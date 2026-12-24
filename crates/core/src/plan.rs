@@ -134,6 +134,22 @@ pub(crate) fn up_to(entries: Vec<EntryMeta>, heads: &[&str]) -> Vec<EntryMeta> {
 /// By time, but nothing before what it builds on: the clock may stand still between
 /// two changes or differ between devices.
 pub(crate) fn causal(entries: Vec<EntryMeta>) -> Vec<EntryMeta> {
+    causal_by(entries, |e| e.created_at)
+}
+/// The same with the times that access rules go by. What builds on a later change
+/// counts from then on.
+pub(crate) fn by_trusted_time(entries: Vec<EntryMeta>, now: i64) -> Vec<(i64, EntryMeta)> {
+    let mut at: HashMap<String, i64> = HashMap::new();
+    let mut out = vec![];
+    for e in causal_by(entries, |e| e.trusted_time(now)) {
+        let time = e.dependency_ids.iter().filter_map(|d| at.get(d).copied()).fold(e.trusted_time(now), i64::max);
+        at.insert(e.id.clone(), time);
+        out.push((time, e));
+    }
+    out.sort_by_key(|(time, _)| *time);
+    out
+}
+pub(crate) fn causal_by(entries: Vec<EntryMeta>, time: impl Fn(&EntryMeta) -> i64) -> Vec<EntryMeta> {
     let at: HashMap<String, usize> = entries.iter().enumerate().map(|(i, e)| (e.id.clone(), i)).collect();
     let deps = |e: &EntryMeta| -> Vec<usize> {
         let ids = if e.entry_type == "doc_snapshot" { roots(e) } else { e.dependency_ids.iter().map(String::as_str).collect() };
@@ -144,7 +160,7 @@ pub(crate) fn causal(entries: Vec<EntryMeta>) -> Vec<EntryMeta> {
     for (i, e) in entries.iter().enumerate() {
         deps(e).into_iter().for_each(|d| dependents[d].push(i));
     }
-    let key = |i: usize| (entries[i].created_at, entries[i].id.as_str(), i);
+    let key = |i: usize| (time(&entries[i]), entries[i].id.as_str(), i);
     let mut ready: BTreeSet<_> = (0..entries.len()).filter(|i| open[*i] == 0).map(key).collect();
     let mut order = vec![];
     while let Some((.., i)) = ready.pop_first() {

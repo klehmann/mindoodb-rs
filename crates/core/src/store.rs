@@ -300,6 +300,21 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The documents with entries behind a place in the order of arrival, each with the
+    /// place of its last change. A snapshot changes nothing, unless it is all there is.
+    pub fn changed_docs(&self, after: i64, until: Option<i64>) -> Result<Vec<(String, i64)>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT doc_id, coalesce(max(CASE WHEN entry_type<>'doc_snapshot' THEN receipt_order END), max(receipt_order)) AS place
+             FROM entries e WHERE receipt_order>? AND created_at<=?
+               AND entry_type IN ('doc_create','doc_change','doc_delete','doc_undelete','doc_snapshot')
+             GROUP BY doc_id
+             HAVING max(entry_type<>'doc_snapshot') OR NOT EXISTS (SELECT 1 FROM entries r WHERE r.doc_id=e.doc_id
+               AND r.entry_type IN ('doc_create','doc_change','doc_delete','doc_undelete'))
+             ORDER BY place, doc_id",
+        )?;
+        let rows = q.query_map([after, until.unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
     pub fn count(&self) -> Result<i64> {
         Ok(self.db.query_row("SELECT count(*) FROM entries", [], |r| r.get(0))?)
     }

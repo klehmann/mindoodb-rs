@@ -7,12 +7,14 @@ use crate::db::{keep_attachments, Db};
 use crate::doc::{sort_out, Document};
 use crate::edit;
 use crate::files::attachments;
-use crate::{path, plan, EntryMeta, KeyRing};
+use crate::{clock, path, plan, EntryMeta, KeyRing};
 use anyhow::{anyhow, bail, ensure, Result};
 
 /// A change with the document as it was right after it.
 pub struct Revision {
     pub entry: EntryMeta,
+    /// From when on access rules see it. Now, as long as no server has confirmed it.
+    pub trusted_time: i64,
     pub attribution: Option<Attribution>,
     pub doc: Document,
 }
@@ -48,13 +50,31 @@ pub struct Restored {
 
 /// From the first change to the last.
 pub struct History<'a> {
-    db: &'a Db<'a>,
-    keys: KeyRing,
+    fold: Fold<'a>,
     events: std::vec::IntoIter<Event>,
-    doc: Option<Document>,
 }
-impl History<'_> {
-    fn step(&mut self, e: Event) -> Result<Option<Revision>> {
+impl Iterator for History<'_> {
+    type Item = Result<Revision>;
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let e = self.events.next()?;
+            let at = e.entry.trusted_time(clock::now());
+            if let Some(r) = self.fold.step(e, at).transpose() {
+                return Some(r);
+            }
+        }
+    }
+}
+
+/// A document that takes in one change after the other.
+pub(crate) struct Fold<'a> {
+    pub db: &'a Db<'a>,
+    pub keys: KeyRing,
+    pub doc: Option<Document>,
+}
+impl Fold<'_> {
+    /// None if the change made no difference.
+    pub fn step(&mut self, e: Event, trusted_time: i64) -> Result<Option<Revision>> {
         let first = self.doc.is_none();
         if first && e.entry.entry_type != "doc_create" {
             return Ok(None);
@@ -64,48 +84,44 @@ impl History<'_> {
         let differs = doc.step(&e.entry, &data)?;
         doc.deleted = e.deleted;
         let shown = first || differs || matches!(e.entry.entry_type.as_str(), "doc_delete" | "doc_undelete");
-        Ok(shown.then(|| Revision { attribution: Attribution::of(&data), entry: e.entry, doc: doc.clone() }))
+        Ok(shown.then(|| Revision { attribution: Attribution::of(&data), entry: e.entry, trusted_time, doc: doc.clone() }))
     }
 }
-impl Iterator for History<'_> {
-    type Item = Result<Revision>;
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let e = self.events.next()?;
-            if let Some(r) = self.step(e).transpose() {
-                return Some(r);
-            }
+/// Whether the document was deleted after each of the changes.
+pub(crate) fn states(metas: Vec<EntryMeta>) -> Vec<Event> {
+    let mut deleted = false;
+    let state = metas.iter().enumerate().map(|(i, m)| {
+        if matches!(m.entry_type.as_str(), "doc_delete" | "doc_undelete") {
+            deleted = plan::is_deleted(metas[..=i].iter());
         }
-    }
+        deleted
+    });
+    let state: Vec<bool> = state.collect();
+    metas.into_iter().zip(state).map(|(entry, deleted)| Event { entry, deleted, attribution: None }).collect()
 }
 
 impl Db<'_> {
-    fn plain(&self, keys: &KeyRing, m: &EntryMeta) -> Result<Vec<u8>> {
+    pub(crate) fn plain(&self, keys: &KeyRing, m: &EntryMeta) -> Result<Vec<u8>> {
         let e = self.store().get(std::slice::from_ref(&m.id))?.pop().ok_or_else(|| anyhow!("entry {} is gone", m.id))?;
         keys.decrypt(&m.decryption_key_id, &e.data)
     }
-    /// The changes that count. None comes before one it builds on.
-    fn events(&self, doc_id: &str) -> Result<Vec<Event>> {
+    /// The changes and snapshots of a document that count.
+    pub(crate) fn valid_metas(&self, doc_id: &str) -> Result<Vec<EntryMeta>> {
         let directory = self.tenant.directory()?;
         let mut metas = self.metas(&self.store(), doc_id)?;
         sort_out(&mut metas, self.judge(&directory))?;
-        let mut metas = plan::grounded(metas);
+        Ok(metas)
+    }
+    /// None comes before one it builds on.
+    fn events(&self, doc_id: &str) -> Result<Vec<Event>> {
+        let mut metas = plan::grounded(self.valid_metas(doc_id)?);
         metas.retain(EntryMeta::is_replay);
-        let metas = plan::causal(metas);
-        let mut deleted = false;
-        let state = metas.iter().enumerate().map(|(i, m)| {
-            if matches!(m.entry_type.as_str(), "doc_delete" | "doc_undelete") {
-                deleted = plan::is_deleted(metas[..=i].iter());
-            }
-            deleted
-        });
-        let state: Vec<bool> = state.collect();
-        Ok(metas.into_iter().zip(state).map(|(entry, deleted)| Event { entry, deleted, attribution: None }).collect())
+        Ok(states(plan::causal(metas)))
     }
 
     /// Every state the document was in. Changes whose content is gone are missing.
     pub fn history(&self, doc_id: &str) -> Result<History<'_>> {
-        Ok(History { db: self, keys: self.tenant.ring(), events: self.events(doc_id)?.into_iter(), doc: None })
+        Ok(History { fold: Fold { db: self, keys: self.tenant.ring(), doc: None }, events: self.events(doc_id)?.into_iter() })
     }
     /// `limit` changes from the one numbered `from` on, without reading the document.
     /// To know who else had a part in them, each one has to be decrypted.

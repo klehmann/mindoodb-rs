@@ -95,6 +95,10 @@ four chunks at most. Each document entry names the files of its document, signed
 
 - Every hundredth change writes a snapshot (`Db::with_snapshots`), and reading starts at the best one. The heads a snapshot
   names are not covered by its signature: if its content does not match them, it is ignored.
+- `graph.rs` shows how changes build on each other (heads, lines, branches) and what a change touched. `conflicts.rs` finds
+  fields that two devices set apart, who set them, what they were before and which later change decided.
+- `feed.rs`: `Db::changes_since` names changed documents, `revisions_since` every single change. A cursor is a number, the
+  order of arrival in this store. A key that arrives later does not put its documents into the feed again.
 - `interop/history.cjs` and `mdb files` compare history, attribution and snapshots of both sides.
 
 ## Trust

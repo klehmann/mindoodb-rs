@@ -9,15 +9,15 @@ passes is what `cargo test` says.
 |---|---|---|---|
 | 1 entries, signatures, stores, codec | 23 | 202 | 136 |
 | 2 keys, identity, tenant | 39 | 331 | 196 |
-| 3 documents and attachments | 45 | 412 | 242 |
+| 3 documents and attachments | 45 | 412 | 264 |
 | 4 directory, access control, quarantine | 74 | 557 | 139 |
 | 5 sync and transport | 34 | 280 | 50 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 85 | 12 |
-| 7 cache, materialization, history | 20 | 227 | 22 |
+| 7 cache, materialization, history | 20 | 227 | 41 |
 | 8 queries, views, full text | 48 | 444 | 1 |
 | 9 server, join, guests, media | 25 | 267 | 48 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 355 | 2906 | 846 |
+| **Total** | 355 | 2906 | 887 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -29,7 +29,7 @@ BaseMindooTenant 27/28, BaseMindooTenantFactory 17/21, CanonicalSetupName 6/6, C
 
 ## 3 documents and attachments
 
-ApplyChangesInSlices 0/3, AssumeUniqueId 7/7, Attachments 44/45, BulkDocumentOperations 10/10, ChangeAttribution 14/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 0/39, CopyDocumentAttachments 0/11, CopyDocumentProvenance 0/11, Counter 8/9, CreateArrivesLate 0/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 0/9, DocumentConflictAnalysis 0/14, DocumentCreationDates 8/8, DocumentDagAnalysis 2/9, DocumentLifecycle 6/6, DocumentLoadGuard 0/10, DocumentLoadGuardDb 0/1, DocumentLoadGuardQuery 0/1, DocumentPayloads 0/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 0/14, EncryptedFields 0/7, EphemeralDatabase 0/7, IdPrefix 11/11, IdPrefixFiltering 0/7, InaccessibleDocumentCount 0/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 0/2, PersonalShelfPrefix 0/2, RestoreDocumentToEntry 9/9, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 13/15, UndecryptableDocumentQuery 0/3
+ApplyChangesInSlices 0/3, AssumeUniqueId 7/7, Attachments 44/45, BulkDocumentOperations 10/10, ChangeAttribution 14/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 0/39, CopyDocumentAttachments 0/11, CopyDocumentProvenance 0/11, Counter 8/9, CreateArrivesLate 1/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 0/9, DocumentConflictAnalysis 14/14, DocumentCreationDates 8/8, DocumentDagAnalysis 9/9, DocumentLifecycle 6/6, DocumentLoadGuard 0/10, DocumentLoadGuardDb 0/1, DocumentLoadGuardQuery 0/1, DocumentPayloads 0/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 0/14, EncryptedFields 0/7, EphemeralDatabase 0/7, IdPrefix 11/11, IdPrefixFiltering 0/7, InaccessibleDocumentCount 0/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 0/2, PersonalShelfPrefix 0/2, RestoreDocumentToEntry 9/9, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 13/15, UndecryptableDocumentQuery 0/3
 
 ## 4 directory, access control, quarantine
 
@@ -45,7 +45,7 @@ DocHistoryPurgeLocal 0/7, DocHistoryPurgeServer 2/2, DocHistoryPurgeStores 0/3, 
 
 ## 7 cache, materialization, history
 
-ActivityIndex 0/14, ActivityIndexMindooDB 0/3, CacheManagerFlush 0/2, DBCache 2/10, DocCacheBackgroundWarmer 0/16, DocCacheL2 0/15, DocCacheL2Delta 0/8, HistoryAgentActivity 0/1, HistoryAgentRuns 0/3, HistoryIndex 0/3, HistoryQueries 0/5, IterateChangesSince 1/21, LargeScaleQuickFixes 0/8, LocalCacheStore 0/39, Materialization 0/34, MaterializationPool 0/7, TimeTravel 19/19, TimeTravelAsOf 0/6, TimeTravelSummaryCache 0/6, VirtualViewCache 0/7
+ActivityIndex 0/14, ActivityIndexMindooDB 0/3, CacheManagerFlush 0/2, DBCache 2/10, DocCacheBackgroundWarmer 0/16, DocCacheL2 0/15, DocCacheL2Delta 0/8, HistoryAgentActivity 0/1, HistoryAgentRuns 0/3, HistoryIndex 0/3, HistoryQueries 0/5, IterateChangesSince 20/21, LargeScaleQuickFixes 0/8, LocalCacheStore 0/39, Materialization 0/34, MaterializationPool 0/7, TimeTravel 19/19, TimeTravelAsOf 0/6, TimeTravelSummaryCache 0/6, VirtualViewCache 0/7
 
 ## 8 queries, views, full text
 

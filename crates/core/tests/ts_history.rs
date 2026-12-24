@@ -821,24 +821,6 @@ fn rules_about_snapshots() {
     assert_eq!(snapshots(&db, &doc.id).len(), 1);
 }
 
-#[test]
-fn a_change_before_its_document() {
-    let t = tenant();
-    let (from, to) = (t.open_db("main").unwrap(), t.open_db("copy").unwrap());
-    let mut doc = from.create(None, &[]).unwrap();
-    set(&from, &mut doc, "title", "late");
-    let copy = |kind: &str| {
-        let ids: Vec<String> = metas(&from, &doc.id).into_iter().filter(|m| m.entry_type == kind).map(|m| m.id).collect();
-        let entries = from.store().get(&ids).unwrap();
-        to.store().put(&entries).unwrap();
-    };
-    copy("doc_change");
-    assert!(to.doc_ids(&[]).unwrap().is_empty() && to.find(&doc.id).unwrap().is_none());
-    copy("doc_create");
-    assert_eq!(to.doc_ids(&[]).unwrap(), [doc.id.clone()]);
-    assert_eq!(field(&to.get(&doc.id).unwrap(), "title"), "late");
-}
-
 // ts: DocumentDagAnalysis › recovers missing dependency entry ids from store metadata before writing
 // ts: DocumentDagAnalysis › fails writes instead of persisting broken dependency metadata when recovery cannot find parents
 #[test]

@@ -107,6 +107,9 @@ impl Db<'_> {
     pub fn with_chunk_bytes(self, chunk: usize) -> Self {
         Self { chunk: chunk.max(1), ..self }
     }
+    pub fn snapshot_policy(&self) -> Snapshots {
+        self.snapshots
+    }
     pub fn with_snapshots(self, snapshots: Snapshots) -> Self {
         Self { snapshots, ..self }
     }
