@@ -142,3 +142,11 @@ pub fn canonicalize(name: &str) -> Result<String> {
 pub fn label(name: &str) -> Result<String> {
     Ok(join(&rdns(name)?, |k, v| format!("{}={v}", k.to_lowercase())))
 }
+
+/// The full name for what an operator types at setup (`server1/acme`). None
+/// without a common name or an organization: such a name fails later.
+pub fn setup(input: &str) -> Option<String> {
+    let name = expand(input);
+    let p = parse(&name);
+    (!p.cn.is_empty() && !p.o.is_empty()).then_some(name)
+}

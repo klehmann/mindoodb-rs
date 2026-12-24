@@ -7,6 +7,7 @@ const { BaseMindooTenantFactory } = require(`${MDB}/dist/core/BaseMindooTenantFa
 const { InMemoryContentAddressedStoreFactory } = require(`${MDB}/dist/appendonlystores/InMemoryContentAddressedStoreFactory.js`);
 const { NodeCryptoAdapter } = require(`${MDB}/dist/node/crypto/NodeCryptoAdapter.js`);
 const { KeyBag } = require(`${MDB}/dist/core/keys/KeyBag.js`);
+const { readTenantSetupLabel, readTenantSetupAdministrators } = require(`${MDB}/dist/core/tenantSetup.js`);
 const log = console.log; console.log = console.info = () => {};
 (async () => {
   const dir = path.resolve(process.argv[2]), i = JSON.parse(fs.readFileSync(path.join(dir, "info.json"), "utf8"));
@@ -30,12 +31,17 @@ const log = console.log; console.log = console.info = () => {};
   assert.equal(await directory.isUserRevoked(i.other.username), true);
   assert.deepEqual(await directory.getGroupMembers("developers"), ["CN=bob/O=x"]);
   assert.ok((await directory.getUserNamesList("CN=bob/O=x")).includes("developers"));
+  const db = await tenant.openDB("directory");
+  assert.equal(await readTenantSetupLabel(db, tenant), "Acme");
+  assert.deepEqual((await readTenantSetupAdministrators(db, tenant)).map((a) => [a.username, a.keyPairs[0].signingPublicKey]),
+    [[i.admin.username, i.admin.userSigningKeyPair.publicKey]]);
+  assert.equal((await directory.getDBSettings("main")).getData().maxDocuments, 7);
   const data = (await (await tenant.openDB("main")).getDocument("d")).getData();
   assert.equal(data.title, "from Rust");
   assert.deepEqual(JSON.parse(JSON.stringify(data.list)), ["a", { b: 1 }]);
   // And TypeScript can go on with what Rust wrote.
   await directory.registerUser(factory.toPublicUserId(i.other), i.admin.userSigningKeyPair.privateKey, i.password);
   assert.equal(await directory.isUserRevoked(i.other.username), false);
-  log("TypeScript reads users, revocation, groups and documents");
+  log("TypeScript reads users, revocation, groups, settings and documents");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -1296,6 +1296,7 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "getrandom",
+ "hmac",
  "js-sys",
  "pbkdf2",
  "rsa",

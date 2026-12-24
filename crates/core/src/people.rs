@@ -5,7 +5,7 @@
 //! hashes, and in clear only encrypted for members of the tenant.
 use crate::crypto::{b64, sha256_hex, unb64, Identity};
 use crate::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
-use crate::trust::DIRECTORY_DB;
+use crate::trust::{norm, DIRECTORY_DB};
 use crate::user::PublicUserId;
 use crate::{now_ms, Tenant};
 use anyhow::{ensure, Result};
@@ -25,10 +25,31 @@ pub struct Device {
     extra: Map<String, Value>,
 }
 
+/// Signing keys of a user's devices as a login sees them.
+#[derive(Default, Debug)]
+pub struct DeviceKeys {
+    pub active: Vec<String>,
+    /// To be erased. Such a device may still log in to learn that.
+    pub wipe: Vec<String>,
+    pub revoked: Vec<String>,
+}
+
+const WIPE: &str = "wipeRequestedForSigningKeys";
 const KNOWN: [&str; 6] = ["signingPublicKey", "encryptionPublicKey", "label", "addedAt", "revokedAt", "revoked"];
 
 impl Device {
-    fn read(v: &Value, revoked: bool) -> Option<Self> {
+    pub fn new(signing_public_key: &str, encryption_public_key: &str, label: Option<&str>) -> Self {
+        Self {
+            signing_public_key: signing_public_key.into(),
+            encryption_public_key: encryption_public_key.into(),
+            label: label.map(str::trim).filter(|l| !l.is_empty()).map(String::from),
+            added_at: Some(now_ms()),
+            revoked_at: None,
+            revoked: false,
+            extra: Map::new(),
+        }
+    }
+    pub(crate) fn read(v: &Value, revoked: bool) -> Option<Self> {
         let text = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(String::from);
         let time = |k: &str| v[k].as_f64().map(|t| t as i64);
         Some(Self {
@@ -41,7 +62,7 @@ impl Device {
             extra: v.as_object()?.iter().filter(|(k, _)| !KNOWN.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect(),
         })
     }
-    fn write(&self) -> Value {
+    pub(crate) fn write(&self) -> Value {
         let mut m = self.extra.clone();
         m.insert(KNOWN[0].into(), json!(self.signing_public_key));
         m.insert(KNOWN[1].into(), json!(self.encryption_public_key));
@@ -61,7 +82,7 @@ fn strings(v: &Value) -> Vec<String> {
 }
 
 /// All devices of a grant, also from the older forms without pairs.
-fn devices(grant: &Value) -> Vec<Device> {
+pub(crate) fn devices(grant: &Value) -> Vec<Device> {
     let mut out: Vec<Device> = vec![];
     let mut add = |d: Option<Device>| {
         if let Some(d) = d.filter(|d| out.iter().all(|o| o.signing_public_key != d.signing_public_key || o.revoked != d.revoked)) {
@@ -126,7 +147,7 @@ impl Tenant {
         }
         out
     }
-    fn seal(&self, text: &str) -> Result<String> {
+    pub(crate) fn seal(&self, text: &str) -> Result<String> {
         Ok(b64(&self.encrypt(text.as_bytes(), DEFAULT_KEY)?))
     }
 
@@ -151,24 +172,16 @@ impl Tenant {
     }
     /// The device with this signing key, however the PEM is wrapped.
     pub fn device_by_signing_key(&self, pem: &str) -> Result<Option<Device>> {
-        let key = crate::trust::norm(pem);
+        let key = norm(pem);
         let d = self.directory()?;
         let grants = d.records.iter().filter(|(_, v)| v["form"] == "useroperation" && v["type"] == "grantaccess");
-        Ok(grants.flat_map(|(_, v)| devices(v)).find(|d| !d.revoked && crate::trust::norm(&d.signing_public_key) == key))
+        Ok(grants.flat_map(|(_, v)| devices(v)).find(|d| !d.revoked && norm(&d.signing_public_key) == key))
     }
 
     /// Lets a device work in the tenant. A user with other devices gets one more.
     // Does not distribute document keys yet; that needs the person's key.
     pub fn register_user(&self, admin: &Identity, user: &PublicUserId, label: Option<&str>) -> Result<()> {
-        let device = Device {
-            signing_public_key: user.user_signing_public_key.clone(),
-            encryption_public_key: user.user_encryption_public_key.clone(),
-            label: label.map(str::trim).filter(|l| !l.is_empty()).map(String::from),
-            added_at: Some(now_ms()),
-            revoked_at: None,
-            revoked: false,
-            extra: Map::new(),
-        };
+        let device = Device::new(&user.user_signing_public_key, &user.user_encryption_public_key, label);
         let db = self.open_db(DIRECTORY_DB)?;
         let grants = self.grants(&user.username)?;
         let active = grants.iter().rev().find(|(_, v)| devices(v).iter().any(|d| !d.revoked));
@@ -213,6 +226,53 @@ impl Tenant {
                 (d.revoked, d.revoked_at) = (true, Some(now));
             }
         })
+    }
+
+    /// Asks devices to erase the tenant when they connect next. Independent of
+    /// revoking them.
+    pub fn request_wipe(&self, admin: &Identity, username: &str, signing_keys: &[&str]) -> Result<()> {
+        self.edit_wipe(admin, username, |k| k.extend(signing_keys.iter().map(|s| s.to_string())))
+    }
+    pub fn cancel_wipe(&self, admin: &Identity, username: &str, signing_keys: &[&str]) -> Result<()> {
+        self.edit_wipe(admin, username, |k| k.retain(|k| !signing_keys.contains(&k.as_str())))
+    }
+    fn edit_wipe(&self, admin: &Identity, username: &str, edit: impl Fn(&mut Vec<String>)) -> Result<()> {
+        let grants = self.grants(username)?;
+        ensure!(!grants.is_empty(), "No active grant found for user \"{username}\"");
+        let db = self.open_db(DIRECTORY_DB)?;
+        for (id, grant) in grants {
+            let mut keys = strings(&grant[WIPE]);
+            edit(&mut keys);
+            keys.sort();
+            keys.dedup();
+            db.change_as(admin, &mut db.get(&id)?, &[(WIPE, json!(keys))])?;
+        }
+        Ok(())
+    }
+    pub fn device_keys(&self, username: &str) -> Result<DeviceKeys> {
+        let mut out = DeviceKeys::default();
+        for (_, g) in self.grants(username)? {
+            for d in devices(&g) {
+                if d.revoked { &mut out.revoked } else { &mut out.active }.push(d.signing_public_key);
+            }
+            out.wipe.extend(strings(&g[WIPE]));
+        }
+        let active: Vec<String> = out.active.iter().map(|k| norm(k)).collect();
+        out.revoked.retain(|k| !active.contains(&norm(k)));
+        Ok(out)
+    }
+    /// The user a device belongs to: the name, or its hash for a server, which
+    /// cannot read names. `grants` takes both.
+    pub fn user_of_device(&self, signing_key: &str) -> Result<Option<String>> {
+        let (d, key) = (self.directory()?, norm(signing_key));
+        let mut grants = d.records.iter().rev().filter(|(_, v)| v["type"] == "grantaccess");
+        let Some((_, g)) = grants.find(|(_, v)| devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key)) else {
+            return Ok(None);
+        };
+        let open = |s: &str| serde_json::from_slice::<Value>(&self.decrypt(&unb64(s).ok()?, DEFAULT_KEY).ok()?).ok();
+        let details = g["user_details_encrypted"].as_str().and_then(open);
+        let name = details.as_ref().and_then(|d| d["username"].as_str()).or(g["username_hash"].as_str());
+        Ok(name.map(String::from))
     }
 
     fn edit_grants(&self, admin: &Identity, username: &str, edit: impl Fn(&mut Vec<Device>)) -> Result<()> {

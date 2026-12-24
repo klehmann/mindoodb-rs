@@ -73,8 +73,10 @@ pub struct Directory {
     enforced: bool,
     /// From this trusted time on, entries need the signature over the metadata.
     metadata_signature_since: Option<i64>,
-    /// Current user grants and groups by document id, oldest first.
+    /// Current user grants, groups and settings by document id, oldest first.
     pub(crate) records: Vec<(String, Value)>,
+    /// Documents left out for lack of a key.
+    pub unreadable: Vec<String>,
     /// Directory entries that were ignored.
     pub refused: Vec<(String, Reason)>,
 }
@@ -135,12 +137,19 @@ impl Directory {
                     Some(r) => d.refused.push((e.meta.id, r)),
                 }
             }
+            // Servers lack the tenant key. A grant or setting they cannot read
+            // gives nothing, so it is left out. An access rule must not vanish
+            // that way: then reading the directory fails.
+            if !id.starts_with("acl_") && good.iter().any(|e| !keys.has(&e.meta.decryption_key_id)) {
+                d.unreadable.push(id);
+                continue;
+            }
             let revs = replay(good, keys, |m| m.trusted_time(HEAD))?;
             add_spans(&mut d.grants, &revs, granted_keys);
             if let Some(v) = revs
                 .last()
                 .and_then(|r| r.data.as_ref())
-                .filter(|v| v["form"] == "useroperation" || v["form"] == "group" || v["form"] == "dbsettings")
+                .filter(|v| matches!(v["form"].as_str(), Some("useroperation" | "group" | "dbsettings" | "tenantsettings")))
             {
                 d.records.push((id.clone(), v.clone()));
             }

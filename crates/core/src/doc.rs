@@ -1,13 +1,17 @@
 //! Documents as Automerge changes in encrypted, signed entries.
-use crate::crypto::{sha256_hex, Identity, KeyRing};
+use crate::crypto::{sha256_hex, unb64, Identity, KeyRing};
 use crate::entry::{Entry, EntryMeta};
 use crate::ids;
 use crate::trust::{Reason, Trust};
 use crate::{now_ms, Store};
-use anyhow::{anyhow, bail, Result};
-use automerge::{transaction::Transactable, AutoCommit, AutoSerde, ObjId, ObjType, Prop, ReadDoc, ScalarValue, ROOT};
+use anyhow::{anyhow, bail, ensure, Result};
+use automerge::{transaction::Transactable, AutoCommit, AutoSerde, Change, ObjId, ObjType, Prop, ReadDoc, ScalarValue, ROOT};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+
+/// Creates the empty list `_attachments`. Must never change: the entry id of
+/// every document with a chosen id depends on it.
+const FIRST_CHANGE: &str = "hW9Kg7Ve+0UBLwAIAAAAAAAAAMABAQAAAAUVDjQBQgJWAnACfwxfYXR0YWNobWVudHMBfwJ/AH8A";
 
 pub struct Document {
     pub id: String,
@@ -84,15 +88,39 @@ impl Document {
             entry_ids: HashMap::new(),
         };
         d.am.put_object(ROOT, "_attachments", ObjType::List)?;
-        let e = d.write("doc_create", keys, who, fields)?;
+        let e = d.write("doc_create", keys, who, fields, &[])?;
+        Ok((d, e))
+    }
+
+    /// New document under an id of the caller's choice. Its first change is the
+    /// same everywhere, so two devices that create it apart end up with one
+    /// document. Fields must follow as a separate change.
+    pub fn create_named(id: &str, key_id: &str, keys: &KeyRing, who: &Identity) -> Result<(Self, Entry)> {
+        let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        ensure!(id.starts_with(|c: char| c.is_ascii_lowercase()) && id.chars().all(valid), "invalid document id {id:?}");
+        let mut d = Self {
+            id: id.into(),
+            deleted: false,
+            am: AutoCommit::new(),
+            refused: vec![],
+            key_id: key_id.into(),
+            entry_ids: HashMap::new(),
+        };
+        d.am.load_incremental(&unb64(FIRST_CHANGE)?)?;
+        let change = d.am.get_changes(&[]).pop().ok_or_else(|| anyhow!("no first change"))?;
+        let e = d.entry("doc_create", keys, who, change, now_ms())?;
         Ok((d, e))
     }
 
     pub fn change(&mut self, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)]) -> Result<Entry> {
-        self.write("doc_change", keys, who, fields)
+        self.edit(keys, who, fields, &[])
+    }
+    /// Sets fields and takes others away.
+    pub fn edit(&mut self, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)], remove: &[&str]) -> Result<Entry> {
+        self.write("doc_change", keys, who, fields, remove)
     }
 
-    fn write(&mut self, kind: &str, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)]) -> Result<Entry> {
+    fn write(&mut self, kind: &str, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)], remove: &[&str]) -> Result<Entry> {
         let now = now_ms();
         for (k, v) in fields {
             match (v, self.am.get(ROOT, *k)?) {
@@ -100,11 +128,21 @@ impl Document {
                 _ => put(&mut self.am, &ROOT, Prop::from(*k), v, false)?,
             }
         }
+        for k in remove {
+            if self.am.get(ROOT, *k)?.is_some() {
+                self.am.delete(ROOT, *k)?;
+            }
+        }
         if kind == "doc_change" {
             self.am.put(ROOT, "_lastModified", now)?;
         }
         self.am.commit();
         let change = self.am.get_last_local_change().ok_or_else(|| anyhow!("no change was made"))?;
+        self.entry(kind, keys, who, change, now)
+    }
+
+    /// The signed entry for a change of this document.
+    fn entry(&mut self, kind: &str, keys: &KeyRing, who: &Identity, change: Change, now: i64) -> Result<Entry> {
         let hash = change.hash().to_string();
         let deps: Vec<String> = change.deps().iter().map(|h| h.to_string()).collect();
         let plain = change.raw_bytes().to_vec();

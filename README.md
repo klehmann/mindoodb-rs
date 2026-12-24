@@ -32,7 +32,7 @@ with a real tenant.
 ## Run
 
 ```bash
-cargo test -p mindoodb-core                     # layouts against TS vectors, store, merge, tamper
+./test.sh                                       # all core tests: layouts against TS vectors, store, directory, login
 node interop/init-server.cjs DATA admin.json    # Node server data dir
 MINDOODB_SERVER_PASSWORD=server-pass node ../mindoodb/dist/node/server/server.js -d DATA -p 1891
 node interop/seed.cjs http://127.0.0.1:1891 admin.json fix.json 100 3

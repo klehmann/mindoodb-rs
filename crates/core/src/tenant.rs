@@ -165,6 +165,12 @@ impl Db<'_> {
         Ok(d)
     }
 
+    /// None if there is no such document or it was deleted.
+    pub fn find(&self, doc_id: &str) -> Result<Option<Document>> {
+        let known = !self.store().doc_metas(doc_id)?.is_empty();
+        Ok(if known { self.get(doc_id).ok() } else { None })
+    }
+
     /// `id` None makes a new id. Fails for one that is taken.
     pub fn create(&self, id: Option<&str>, fields: &[(&str, Value)]) -> Result<Document> {
         self.create_as(&self.tenant.who, id, crate::keys::DEFAULT_KEY, fields)
@@ -175,19 +181,31 @@ impl Db<'_> {
 
     pub(crate) fn create_as(&self, who: &Identity, id: Option<&str>, key_id: &str, fields: &[(&str, Value)]) -> Result<Document> {
         self.check_writable(who)?;
-        let id = id.map_or_else(|| ids::doc_id(None), Into::into);
-        ensure!(self.store().doc_metas(&id)?.is_empty(), "document {id} exists already");
-        let (doc, entry) = Document::create_as(&id, key_id, &self.tenant.ring(), who, fields)?;
-        self.put(entry)?;
+        let keys = self.tenant.ring();
+        let Some(id) = id else {
+            let (doc, entry) = Document::create_as(&ids::doc_id(None), key_id, &keys, who, fields)?;
+            self.put(&[entry])?;
+            return Ok(doc);
+        };
+        ensure!(self.store().doc_metas(id)?.is_empty(), "document {id} exists already");
+        let (mut doc, first) = Document::create_named(id, key_id, &keys, who)?;
+        let mut entries = vec![first];
+        if !fields.is_empty() {
+            entries.push(doc.change(&keys, who, fields)?);
+        }
+        self.put(&entries)?;
         Ok(doc)
     }
     pub(crate) fn change_as(&self, who: &Identity, doc: &mut Document, fields: &[(&str, Value)]) -> Result<()> {
-        self.check_writable(who)?;
-        let entry = doc.change(&self.tenant.ring(), who, fields)?;
-        self.put(entry)
+        self.edit_as(who, doc, fields, &[])
     }
-    fn put(&self, e: Entry) -> Result<()> {
-        self.store().put(&[e])?;
+    pub(crate) fn edit_as(&self, who: &Identity, doc: &mut Document, fields: &[(&str, Value)], remove: &[&str]) -> Result<()> {
+        self.check_writable(who)?;
+        let entry = doc.edit(&self.tenant.ring(), who, fields, remove)?;
+        self.put(&[entry])
+    }
+    fn put(&self, entries: &[Entry]) -> Result<()> {
+        self.store().put(entries)?;
         Ok(())
     }
     fn check_writable(&self, who: &Identity) -> Result<()> {

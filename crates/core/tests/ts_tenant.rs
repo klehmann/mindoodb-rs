@@ -1,52 +1,16 @@
 //! Ported from BaseMindooTenant, BaseMindooTenantFactory (openTenant),
 //! PublicInfosKey and UsernameHashing.
 use mindoodb_core::crypto::{sha256_hex, unb64};
-use mindoodb_core::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
+use mindoodb_core::keys::{KeyBag, DEFAULT_KEY, PUBLIC_INFOS_KEY};
+use mindoodb_core::people::Device;
 use mindoodb_core::trust::DIRECTORY_DB;
-use mindoodb_core::user::PrivateUserId;
-use mindoodb_core::{now_ms, Identity, Tenant};
+use mindoodb_core::{now_ms, Tenant};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::OnceLock;
 
-const PW: &str = "userpassword123";
-const T: &str = "test-tenant";
+mod common;
+use common::*;
 
-struct People {
-    admin: PrivateUserId,
-    admin_key: Identity,
-    me: PrivateUserId,
-    other: PrivateUserId,
-    wrapping: WrappingKey,
-}
-/// Created once: RSA keys and passwords are slow.
-fn people() -> &'static People {
-    static P: OnceLock<People> = OnceLock::new();
-    P.get_or_init(|| {
-        let new = |name: &str| PrivateUserId::create(name, PW).unwrap();
-        let (admin, me) = (new("CN=admin/O=testtenant"), new("CN=testuser/O=testtenant"));
-        let wrapping = WrappingKey::derive(&me.user_encryption_key_pair.private_key, PW).unwrap();
-        People { admin_key: admin.unlock(PW).unwrap(), admin, me, other: new("CN=otheruser/O=testtenant"), wrapping }
-    })
-}
-fn bag() -> KeyBag {
-    let mut b = KeyBag::new(people().wrapping.clone());
-    b.set(T, DEFAULT_KEY, vec![1; 32], None).unwrap();
-    b.set(T, PUBLIC_INFOS_KEY, vec![2; 32], None).unwrap();
-    b
-}
-fn admin_pem() -> &'static str {
-    &people().admin.user_signing_key_pair.public_key
-}
-fn open_in(dir: Option<PathBuf>) -> Tenant {
-    Tenant::open(T, admin_pem(), &people().me, PW, bag(), dir).unwrap()
-}
-/// With the current user registered.
-fn tenant() -> Tenant {
-    let t = open_in(None);
-    t.register_user(&people().admin_key, &people().me.to_public(), Some("desktop")).unwrap();
-    t
-}
 fn is_hash(v: &Value) -> bool {
     v.as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
@@ -210,6 +174,7 @@ fn documents_keep_every_kind_of_value() {
         assert_eq!(got[k], if k == "list" { json!(["b"]) } else { v });
     }
     assert!(db.create(Some("d"), &[("a", json!(1))]).is_err());
+    assert!(db.create(Some("Not-valid"), &[]).is_err());
 }
 #[test]
 fn tenant_on_disk() {
@@ -229,20 +194,21 @@ fn tenant_on_disk() {
 #[test]
 fn servers_need_no_tenant_key() {
     let (t, p) = (tenant(), people());
-    let mut keys = bag();
-    keys.delete(T, DEFAULT_KEY);
-    let server = Tenant::open(T, admin_pem(), &p.other, PW, keys, None).unwrap();
-    {
-        let (from, to) = (t.open_db(DIRECTORY_DB).unwrap(), server.open_db(DIRECTORY_DB).unwrap());
-        let ids = from.store().all_ids().unwrap();
-        let entries = from.store().get(&ids).unwrap();
-        to.store().put(&entries).unwrap();
-    }
+    // Neither do documents it cannot read keep it from reading the others.
+    t.change_settings(&p.admin_key, &[("tokenExpirationMinutes", json!(15))]).unwrap();
+    let server = server_of(&t);
+    assert_eq!((server.settings().unwrap(), server.directory().unwrap().unreadable.len()), (None, 1));
     assert!(server.is_trusted(admin_pem()).unwrap());
     assert!(server.is_trusted(&p.me.user_signing_key_pair.public_key).unwrap());
     assert!(!server.is_trusted(&p.other.user_signing_key_pair.public_key).unwrap());
     // Names and data stay closed to it.
     assert!(server.encrypt(b"x", DEFAULT_KEY).is_err());
+    // An access rule it cannot read must not be skipped in silence.
+    let (_, rule) =
+        mindoodb_core::doc::Document::create_as("acl_rule_x", DEFAULT_KEY, &bag().ring(T), &p.admin_key, &[("form", json!("acl"))])
+            .unwrap();
+    server.open_db(DIRECTORY_DB).unwrap().store().put(&[rule]).unwrap();
+    assert!(server.directory().is_err() && server.is_trusted(admin_pem()).is_err());
 }
 // ts: PublicInfosKey › grantaccess documents should have username_hash and user_details_encrypted
 // ts: UsernameHashing › writes new grants with the salted, NFKC-normalized v3 hash and a version marker
@@ -328,7 +294,7 @@ fn oldest_grant_form() {
         ("userSigningPublicKey", json!(u.user_signing_public_key)),
         ("userEncryptionPublicKey", json!(u.user_encryption_public_key)),
     ];
-    write_as_admin(&t, &fields);
+    write_as_admin(&t, "old_grant", &fields);
     assert_eq!(t.grants(&u.username).unwrap()[0].1["username_hash"], json!(hash));
     let devices = t.user_devices(&u.username).unwrap();
     assert_eq!(devices[0].signing_public_key, u.user_signing_public_key);
@@ -337,15 +303,6 @@ fn oldest_grant_form() {
     t.revoke_user(&p.admin_key, &u.username, None).unwrap();
     assert!(!t.is_trusted(&u.user_signing_public_key).unwrap());
 }
-/// A directory document of an older client.
-fn write_as_admin(t: &Tenant, fields: &[(&str, Value)]) {
-    let keys = bag().ring(T);
-    let (_, entry) =
-        mindoodb_core::doc::Document::create_as(&mindoodb_core::ids::doc_id(None), PUBLIC_INFOS_KEY, &keys, &people().admin_key, fields)
-            .unwrap();
-    t.open_db(DIRECTORY_DB).unwrap().store().put(&[entry]).unwrap();
-}
-
 // ts: PublicInfosKey › group documents should have members_hashes and members_encrypted
 // ts: PublicInfosKey › getGroupMembers should return decrypted member names
 #[test]
@@ -366,6 +323,24 @@ fn groups() {
     assert!(t.group_members("none").unwrap().is_empty());
 }
 
+/// Two devices that choose the same id apart get one document.
+// ts: CustomIdInitialChange › merges deterministically when applied into independent replicas
+// ts: CustomIdInitialChange › loads into a fresh Automerge document with the empty MindooDoc shape
+#[test]
+fn documents_with_a_chosen_id_converge() {
+    let (a, b) = (tenant(), tenant());
+    let write = |t: &Tenant, field: &str| t.open_db("main").unwrap().create(Some("shared"), &[(field, json!("x"))]).unwrap();
+    let (mut one, mut two) = (write(&a, "a"), write(&b, "b"));
+    let first = |t: &Tenant| t.open_db("main").unwrap().store().all_ids().unwrap()[0].clone();
+    assert_eq!(first(&a), first(&b));
+    assert!(first(&a).ends_with("b55efb45769e62bff921fd6f4fbb325a446d788ded077ec2a625c32e7631a190"));
+    use automerge::ReadDoc;
+    one.am.merge(&mut two.am).unwrap();
+    let v = one.to_json().unwrap();
+    assert_eq!((&v["a"], &v["b"], &v["_attachments"]), (&json!("x"), &json!("x"), &json!([])));
+    assert_eq!(one.am.get_all(automerge::ROOT, "_attachments").unwrap().len(), 1);
+}
+
 /// Writes a directory and its keys for interop/directory.cjs.
 #[test]
 #[ignore]
@@ -378,6 +353,10 @@ fn directory_for_typescript() {
     t.add_to_group(&p.admin_key, "Developers", &["CN=alice/O=x", "CN=bob/O=x"]).unwrap();
     t.remove_from_group(&p.admin_key, "developers", &["CN=alice/O=x"]).unwrap();
     t.open_db("main").unwrap().create(Some("d"), &[("title", json!("from Rust")), ("list", json!(["a", { "b": 1 }]))]).unwrap();
+    t.set_label(&p.admin_key, "Acme").unwrap();
+    let admin = Device::new(admin_pem(), &p.admin.user_encryption_key_pair.public_key, None);
+    t.add_administrator(&p.admin_key, &p.admin.username, &[admin]).unwrap();
+    t.change_db_settings(&p.admin_key, "main", &[("maxDocuments", json!(7))]).unwrap();
     let info = json!({ "tenantId": T, "password": PW, "admin": p.admin, "me": p.me, "other": p.other });
     std::fs::write(dir.join("info.json"), info.to_string()).unwrap();
 }

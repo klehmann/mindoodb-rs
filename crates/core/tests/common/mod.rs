@@ -1,0 +1,66 @@
+//! People and an open tenant for tests. Created once per test program: RSA keys
+//! and passwords are slow.
+#![allow(dead_code)]
+use mindoodb_core::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
+use mindoodb_core::user::PrivateUserId;
+use mindoodb_core::{Identity, Tenant};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+pub const PW: &str = "userpassword123";
+pub const T: &str = "test-tenant";
+
+pub struct People {
+    pub admin: PrivateUserId,
+    pub admin_key: Identity,
+    pub me: PrivateUserId,
+    pub other: PrivateUserId,
+    pub wrapping: WrappingKey,
+}
+pub fn people() -> &'static People {
+    static P: OnceLock<People> = OnceLock::new();
+    P.get_or_init(|| {
+        let new = |name: &str| PrivateUserId::create(name, PW).unwrap();
+        let (admin, me) = (new("CN=admin/O=testtenant"), new("CN=testuser/O=testtenant"));
+        let wrapping = WrappingKey::derive(&me.user_encryption_key_pair.private_key, PW).unwrap();
+        People { admin_key: admin.unlock(PW).unwrap(), admin, me, other: new("CN=otheruser/O=testtenant"), wrapping }
+    })
+}
+pub fn bag() -> KeyBag {
+    let mut b = KeyBag::new(people().wrapping.clone());
+    b.set(T, DEFAULT_KEY, vec![1; 32], None).unwrap();
+    b.set(T, PUBLIC_INFOS_KEY, vec![2; 32], None).unwrap();
+    b
+}
+pub fn admin_pem() -> &'static str {
+    &people().admin.user_signing_key_pair.public_key
+}
+pub fn open_in(dir: Option<PathBuf>) -> Tenant {
+    Tenant::open(T, admin_pem(), &people().me, PW, bag(), dir).unwrap()
+}
+/// With the current user registered.
+pub fn tenant() -> Tenant {
+    let t = open_in(None);
+    t.register_user(&people().admin_key, &people().me.to_public(), Some("desktop")).unwrap();
+    t
+}
+/// Another user's view of the same directory, for example a server's.
+pub fn copy_directory(from: &Tenant, to: &Tenant) {
+    let (from, to) = (from.open_db("directory").unwrap(), to.open_db("directory").unwrap());
+    let ids = from.store().all_ids().unwrap();
+    let entries = from.store().get(&ids).unwrap();
+    to.store().put(&entries).unwrap();
+}
+/// A server's: it has no tenant key.
+pub fn server_of(t: &Tenant) -> Tenant {
+    let mut keys = bag();
+    keys.delete(T, DEFAULT_KEY);
+    let server = Tenant::open(T, admin_pem(), &people().other, PW, keys, None).unwrap();
+    copy_directory(t, &server);
+    server
+}
+/// A directory document as an older client wrote it.
+pub fn write_as_admin(t: &Tenant, id: &str, fields: &[(&str, serde_json::Value)]) {
+    let (_, entry) = mindoodb_core::doc::Document::create_as(id, PUBLIC_INFOS_KEY, &bag().ring(T), &people().admin_key, fields).unwrap();
+    t.open_db("directory").unwrap().store().put(&[entry]).unwrap();
+}

@@ -47,6 +47,9 @@ impl KeyRing {
     pub fn add(&mut self, id: &str, key: Vec<u8>) {
         self.0.entry(id.into()).or_default().insert(0, key);
     }
+    pub fn has(&self, id: &str) -> bool {
+        self.0.contains_key(id)
+    }
     /// `IV(12) || ciphertext+tag`
     pub fn encrypt(&self, id: &str, plain: &[u8]) -> Result<Vec<u8>> {
         let key = self.0.get(id).and_then(|v| v.first()).ok_or_else(|| anyhow!("no key {id}"))?;
