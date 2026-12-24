@@ -1,0 +1,6 @@
+name: mindoodb_dart_probe
+publish_to: none
+environment:
+  sdk: ^3.8.0
+dependencies:
+  flutter_rust_bridge: 2.13.0

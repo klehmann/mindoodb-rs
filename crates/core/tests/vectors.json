@@ -1,0 +1,257 @@
+[
+ {
+  "name": "plain",
+  "meta": {
+   "entryType": "doc_change",
+   "id": "d1_d_abc_ff",
+   "contentHash": "00ff",
+   "docId": "d1",
+   "dependencyIds": [
+    "d1_d_0_aa",
+    "ü-✓"
+   ],
+   "createdAt": 1798108491197,
+   "createdByPublicKey": "-----BEGIN PUBLIC KEY-----\nAAA=\n-----END PUBLIC KEY-----",
+   "decryptionKeyId": "default",
+   "signature": "AAAA",
+   "originalSize": 1,
+   "encryptedSize": 2
+  },
+  "bytes": "AQAAAApkb2NfY2hhbmdlAAAAC2QxX2RfYWJjX2ZmAAAAAmQxAAAAB2RlZmF1bHQAAAGip54tvQAAAAIAAAAJZDFfZF8wX2FhAAAABsO8LeKckwAAAAQwMGZmAAAAOC0tLS0tQkVHSU4gUFVCTElDIEtFWS0tLS0tCkFBQT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0t"
+ },
+ {
+  "name": "emptyRefs",
+  "meta": {
+   "entryType": "doc_change",
+   "id": "d1_d_abc_ff",
+   "contentHash": "00ff",
+   "docId": "d1",
+   "dependencyIds": [
+    "d1_d_0_aa",
+    "ü-✓"
+   ],
+   "createdAt": 1798108491197,
+   "createdByPublicKey": "-----BEGIN PUBLIC KEY-----\nAAA=\n-----END PUBLIC KEY-----",
+   "decryptionKeyId": "default",
+   "signature": "AAAA",
+   "originalSize": 1,
+   "encryptedSize": 2,
+   "attachmentRefs": []
+  },
+  "bytes": "AQAAAApkb2NfY2hhbmdlAAAAC2QxX2RfYWJjX2ZmAAAAAmQxAAAAB2RlZmF1bHQAAAGip54tvQAAAAIAAAAJZDFfZF8wX2FhAAAABsO8LeKckwAAAAQwMGZmAAAAOC0tLS0tQkVHSU4gUFVCTElDIEtFWS0tLS0tCkFBQT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0t"
+ },
+ {
+  "name": "attachments",
+  "meta": {
+   "entryType": "doc_change",
+   "id": "d1_d_abc_ff",
+   "contentHash": "00ff",
+   "docId": "d1",
+   "dependencyIds": [
+    "d1_d_0_aa",
+    "ü-✓"
+   ],
+   "createdAt": 1798108491197,
+   "createdByPublicKey": "-----BEGIN PUBLIC KEY-----\nAAA=\n-----END PUBLIC KEY-----",
+   "decryptionKeyId": "default",
+   "signature": "AAAA",
+   "originalSize": 1,
+   "encryptedSize": 2,
+   "attachmentRefs": [
+    {
+     "attachmentId": "a1",
+     "lastChunkId": "c9",
+     "size": 5000000000,
+     "fileName": "x"
+    }
+   ]
+  },
+  "bytes": "AQAAAApkb2NfY2hhbmdlAAAAC2QxX2RfYWJjX2ZmAAAAAmQxAAAAB2RlZmF1bHQAAAGip54tvQAAAAIAAAAJZDFfZF8wX2FhAAAABsO8LeKckwAAAAQwMGZmAAAAOC0tLS0tQkVHSU4gUFVCTElDIEtFWS0tLS0tCkFBQT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tAAAAAQAAAAJhMQAAAAJjOQAAAAEqBfIA"
+ },
+ {
+  "name": "recipients",
+  "meta": {
+   "entryType": "doc_change",
+   "id": "d1_d_abc_ff",
+   "contentHash": "00ff",
+   "docId": "d1",
+   "dependencyIds": [
+    "d1_d_0_aa",
+    "ü-✓"
+   ],
+   "createdAt": 1798108491197,
+   "createdByPublicKey": "-----BEGIN PUBLIC KEY-----\nAAA=\n-----END PUBLIC KEY-----",
+   "decryptionKeyId": "default",
+   "signature": "AAAA",
+   "originalSize": 1,
+   "encryptedSize": 2,
+   "recipients": {
+    "v": 1,
+    "wraps": [
+     {
+      "to": "k1",
+      "ct": "Zm9v",
+      "n": 1.5
+     }
+    ],
+    "partial": [
+     {
+      "paths": [
+       "/a"
+      ],
+      "wraps": []
+     }
+    ]
+   }
+  },
+  "bytes": "AQAAAApkb2NfY2hhbmdlAAAAC2QxX2RfYWJjX2ZmAAAAAmQxAAAAB2RlZmF1bHQAAAGip54tvQAAAAIAAAAJZDFfZF8wX2FhAAAABsO8LeKckwAAAAQwMGZmAAAAOC0tLS0tQkVHSU4gUFVCTElDIEtFWS0tLS0tCkFBQT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tAwAAAFl7InYiOjEsIndyYXBzIjpbeyJ0byI6ImsxIiwiY3QiOiJabTl2IiwibiI6MS41fV0sInBhcnRpYWwiOlt7InBhdGhzIjpbIi9hIl0sIndyYXBzIjpbXX1dfQ=="
+ },
+ {
+  "name": "emptyRecipients",
+  "meta": {
+   "entryType": "doc_change",
+   "id": "d1_d_abc_ff",
+   "contentHash": "00ff",
+   "docId": "d1",
+   "dependencyIds": [
+    "d1_d_0_aa",
+    "ü-✓"
+   ],
+   "createdAt": 1798108491197,
+   "createdByPublicKey": "-----BEGIN PUBLIC KEY-----\nAAA=\n-----END PUBLIC KEY-----",
+   "decryptionKeyId": "default",
+   "signature": "AAAA",
+   "originalSize": 1,
+   "encryptedSize": 2,
+   "recipients": {
+    "v": 1,
+    "wraps": []
+   }
+  },
+  "bytes": "AQAAAApkb2NfY2hhbmdlAAAAC2QxX2RfYWJjX2ZmAAAAAmQxAAAAB2RlZmF1bHQAAAGip54tvQAAAAIAAAAJZDFfZF8wX2FhAAAABsO8LeKckwAAAAQwMGZmAAAAOC0tLS0tQkVHSU4gUFVCTElDIEtFWS0tLS0tCkFBQT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0t"
+ },
+ {
+  "name": "provenance",
+  "meta": {
+   "entryType": "doc_change",
+   "id": "d1_d_abc_ff",
+   "contentHash": "00ff",
+   "docId": "d1",
+   "dependencyIds": [
+    "d1_d_0_aa",
+    "ü-✓"
+   ],
+   "createdAt": 1798108491197,
+   "createdByPublicKey": "-----BEGIN PUBLIC KEY-----\nAAA=\n-----END PUBLIC KEY-----",
+   "decryptionKeyId": "default",
+   "signature": "AAAA",
+   "originalSize": 1,
+   "encryptedSize": 2,
+   "provenance": {
+    "sourceTenantId": "t0",
+    "sourceDbId": "main",
+    "sourceMetadataSignature": "AQID",
+    "source": {
+     "entryType": "doc_change",
+     "id": "old",
+     "contentHash": "00ff",
+     "docId": "d1",
+     "dependencyIds": [
+      "d1_d_0_aa",
+      "ü-✓"
+     ],
+     "createdAt": 1798108491197,
+     "createdByPublicKey": "-----BEGIN PUBLIC KEY-----\nAAA=\n-----END PUBLIC KEY-----",
+     "decryptionKeyId": "default",
+     "signature": "AAAA",
+     "originalSize": 1,
+     "encryptedSize": 2,
+     "attachmentRefs": [
+      {
+       "attachmentId": "a1",
+       "lastChunkId": "c9",
+       "size": 5000000000,
+       "fileName": "x"
+      }
+     ]
+    }
+   }
+  },
+  "bytes": "AQAAAApkb2NfY2hhbmdlAAAAC2QxX2RfYWJjX2ZmAAAAAmQxAAAAB2RlZmF1bHQAAAGip54tvQAAAAIAAAAJZDFfZF8wX2FhAAAABsO8LeKckwAAAAQwMGZmAAAAOC0tLS0tQkVHSU4gUFVCTElDIEtFWS0tLS0tCkFBQT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tAgAAAAJ0MAAAAARtYWluAAAApgEAAAAKZG9jX2NoYW5nZQAAAANvbGQAAAACZDEAAAAHZGVmYXVsdAAAAaKnni29AAAAAgAAAAlkMV9kXzBfYWEAAAAGw7wt4pyTAAAABDAwZmYAAAA4LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KQUFBPQotLS0tLUVORCBQVUJMSUMgS0VZLS0tLS0AAAABAAAAAmExAAAAAmM5AAAAASoF8gAAAAADAQID"
+ },
+ {
+  "name": "all",
+  "meta": {
+   "entryType": "doc_change",
+   "id": "d1_d_abc_ff",
+   "contentHash": "00ff",
+   "docId": "d1",
+   "dependencyIds": [
+    "d1_d_0_aa",
+    "ü-✓"
+   ],
+   "createdAt": 1798108491197,
+   "createdByPublicKey": "-----BEGIN PUBLIC KEY-----\nAAA=\n-----END PUBLIC KEY-----",
+   "decryptionKeyId": "default",
+   "signature": "AAAA",
+   "originalSize": 1,
+   "encryptedSize": 2,
+   "attachmentRefs": [
+    {
+     "attachmentId": "a1",
+     "lastChunkId": "c9",
+     "size": 5000000000,
+     "fileName": "x"
+    }
+   ],
+   "provenance": {
+    "sourceTenantId": "t0",
+    "sourceDbId": "main",
+    "sourceMetadataSignature": "AQID",
+    "source": {
+     "entryType": "doc_change",
+     "id": "old",
+     "contentHash": "00ff",
+     "docId": "d1",
+     "dependencyIds": [
+      "d1_d_0_aa",
+      "ü-✓"
+     ],
+     "createdAt": 1798108491197,
+     "createdByPublicKey": "-----BEGIN PUBLIC KEY-----\nAAA=\n-----END PUBLIC KEY-----",
+     "decryptionKeyId": "default",
+     "signature": "AAAA",
+     "originalSize": 1,
+     "encryptedSize": 2,
+     "attachmentRefs": [
+      {
+       "attachmentId": "a1",
+       "lastChunkId": "c9",
+       "size": 5000000000,
+       "fileName": "x"
+      }
+     ]
+    }
+   },
+   "recipients": {
+    "v": 1,
+    "wraps": [
+     {
+      "to": "k1",
+      "ct": "Zm9v",
+      "n": 1.5
+     }
+    ],
+    "partial": [
+     {
+      "paths": [
+       "/a"
+      ],
+      "wraps": []
+     }
+    ]
+   }
+  },
+  "bytes": "AQAAAApkb2NfY2hhbmdlAAAAC2QxX2RfYWJjX2ZmAAAAAmQxAAAAB2RlZmF1bHQAAAGip54tvQAAAAIAAAAJZDFfZF8wX2FhAAAABsO8LeKckwAAAAQwMGZmAAAAOC0tLS0tQkVHSU4gUFVCTElDIEtFWS0tLS0tCkFBQT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tAAAAAQAAAAJhMQAAAAJjOQAAAAEqBfIAAgAAAAJ0MAAAAARtYWluAAAApgEAAAAKZG9jX2NoYW5nZQAAAANvbGQAAAACZDEAAAAHZGVmYXVsdAAAAaKnni29AAAAAgAAAAlkMV9kXzBfYWEAAAAGw7wt4pyTAAAABDAwZmYAAAA4LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KQUFBPQotLS0tLUVORCBQVUJMSUMgS0VZLS0tLS0AAAABAAAAAmExAAAAAmM5AAAAASoF8gAAAAADAQIDAwAAAFl7InYiOjEsIndyYXBzIjpbeyJ0byI6ImsxIiwiY3QiOiJabTl2IiwibiI6MS41fV0sInBhcnRpYWwiOlt7InBhdGhzIjpbIi9hIl0sIndyYXBzIjpbXX1dfQ=="
+ }
+]

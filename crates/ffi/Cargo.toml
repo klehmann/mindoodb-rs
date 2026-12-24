@@ -1,0 +1,19 @@
+[package]
+name = "mindoodb-ffi"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib", "cdylib", "lib"]
+name = "mindoodb_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bindgen.rs"
+
+[dependencies]
+mindoodb-core.workspace = true
+thiserror = "2"
+uniffi = { version = "0.33", features = ["cli"] }

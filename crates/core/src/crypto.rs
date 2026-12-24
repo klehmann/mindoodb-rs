@@ -1,0 +1,184 @@
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+use anyhow::{anyhow, bail, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use ed25519_dalek::pkcs8::{DecodePrivateKey, DecodePublicKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use getrandom::{rand_core::UnwrapErr, SysRng};
+use rsa::{Oaep, PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+pub fn b64(b: &[u8]) -> String {
+    STANDARD.encode(b)
+}
+pub fn unb64(s: &str) -> Result<Vec<u8>> {
+    Ok(STANDARD.decode(s)?)
+}
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+pub fn sha256_hex(b: &[u8]) -> String {
+    hex(&Sha256::digest(b))
+}
+pub fn random<const N: usize>() -> [u8; N] {
+    let mut b = [0u8; N];
+    getrandom::fill(&mut b).expect("system random source");
+    b
+}
+
+pub fn aes_seal(key: &[u8], iv: &[u8; 12], plain: &[u8]) -> Result<Vec<u8>> {
+    let c = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("AES-256 key must be 32 bytes"))?;
+    c.encrypt(&Nonce::from(*iv), plain).map_err(|_| anyhow!("AES-GCM encrypt failed"))
+}
+pub fn aes_open(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    let iv: [u8; 12] = iv.try_into().context("IV must be 12 bytes")?;
+    let c = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("AES-256 key must be 32 bytes"))?;
+    c.decrypt(&Nonce::from(iv), data).map_err(|_| anyhow!("AES-GCM authentication failed"))
+}
+
+/// Document keys by id; several versions per id, newest first.
+#[derive(Default, Clone)]
+pub struct KeyRing(HashMap<String, Vec<Vec<u8>>>);
+
+impl KeyRing {
+    pub fn add(&mut self, id: &str, key: Vec<u8>) {
+        self.0.entry(id.into()).or_default().insert(0, key);
+    }
+    /// `IV(12) || ciphertext+tag`
+    pub fn encrypt(&self, id: &str, plain: &[u8]) -> Result<Vec<u8>> {
+        let key = self.0.get(id).and_then(|v| v.first()).ok_or_else(|| anyhow!("no key {id}"))?;
+        let iv = random::<12>();
+        let mut out = iv.to_vec();
+        out.extend(aes_seal(key, &iv, plain)?);
+        Ok(out)
+    }
+    pub fn decrypt(&self, id: &str, data: &[u8]) -> Result<Vec<u8>> {
+        if data.len() < 12 {
+            bail!("encrypted payload too short");
+        }
+        let versions = self.0.get(id).ok_or_else(|| anyhow!("no key {id}"))?;
+        versions
+            .iter()
+            .find_map(|k| aes_open(k, &data[..12], &data[12..]).ok())
+            .ok_or_else(|| anyhow!("no version of key {id} fits"))
+    }
+}
+
+/// Verifies against a PEM key. Parsed keys are cached: a pull usually has few
+/// authors. The cache is bounded so it cannot grow with the data.
+pub fn verify_ed25519(pem: &str, msg: &[u8], sig: &[u8]) -> Result<bool> {
+    static CACHE: Mutex<Vec<(String, VerifyingKey)>> = Mutex::new(Vec::new());
+    let mut cache = CACHE.lock().unwrap();
+    let key = match cache.iter().find(|(p, _)| p == pem) {
+        Some((_, k)) => *k,
+        None => {
+            let k = VerifyingKey::from_public_key_der(&pem_der(pem)?).map_err(|e| anyhow!("Ed25519 public key: {e}"))?;
+            if cache.len() >= 64 {
+                cache.remove(0);
+            }
+            cache.push((pem.into(), k));
+            k
+        }
+    };
+    drop(cache);
+    let Ok(sig) = Signature::from_slice(sig) else { return Ok(false) };
+    Ok(key.verify(msg, &sig).is_ok())
+}
+
+pub fn pem_der(pem: &str) -> Result<Vec<u8>> {
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).flat_map(|l| l.trim().chars()).collect();
+    unb64(&body)
+}
+
+pub fn rsa_wrap(public_pem: &str, key: &[u8]) -> Result<Vec<u8>> {
+    use rsa::pkcs8::DecodePublicKey as _;
+    let k = RsaPublicKey::from_public_key_der(&pem_der(public_pem)?)?;
+    Ok(k.encrypt(&mut UnwrapErr(SysRng), Oaep::<Sha256>::new(), key)?)
+}
+
+/// A device identity with unlocked keys.
+pub struct Identity {
+    pub username: String,
+    pub signing_public_pem: String,
+    signing: SigningKey,
+    encryption: RsaPrivateKey,
+}
+
+impl Identity {
+    pub fn from_pkcs8(username: &str, signing_public_pem: &str, signing: &[u8], encryption: &[u8]) -> Result<Self> {
+        use rsa::pkcs8::DecodePrivateKey as _;
+        let signing = <SigningKey as DecodePrivateKey>::from_pkcs8_der(signing).map_err(|e| anyhow!("signing key: {e}"))?;
+        Ok(Self {
+            username: username.into(),
+            signing_public_pem: signing_public_pem.into(),
+            signing,
+            encryption: RsaPrivateKey::from_pkcs8_der(encryption).map_err(|e| anyhow!("encryption key: {e}"))?,
+        })
+    }
+    pub fn sign(&self, msg: &[u8]) -> Vec<u8> {
+        self.signing.sign(msg).to_bytes().to_vec()
+    }
+    pub fn rsa_unwrap(&self, wrapped: &[u8]) -> Result<Vec<u8>> {
+        // Blinded: RSA decryption timing must not depend on the key.
+        Ok(self.encryption.decrypt_blinded(&mut UnwrapErr(SysRng), Oaep::<Sha256>::new(), wrapped)?)
+    }
+}
+
+/// `EncryptedPrivateKey` of an identity file.
+#[derive(Deserialize)]
+pub struct EncryptedPrivateKey {
+    ciphertext: String,
+    iv: String,
+    tag: String,
+    salt: String,
+    iterations: u32,
+}
+
+/// `purpose` is "signing" or "encryption" (part of the KDF salt).
+pub fn unlock_private_key(k: &EncryptedPrivateKey, password: &str, purpose: &str) -> Result<Vec<u8>> {
+    let mut salt = unb64(&k.salt)?;
+    salt.extend_from_slice(purpose.as_bytes());
+    let mut key = [0u8; 32];
+    pbkdf2::pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, k.iterations, &mut key);
+    let mut data = unb64(&k.ciphertext)?;
+    data.extend(unb64(&k.tag)?);
+    aes_open(&key, &unb64(&k.iv)?, &data)
+}
+
+/// Bytes a client signs for a login challenge. Unknown forms are refused, so a
+/// server cannot obtain a signature over arbitrary data.
+pub fn challenge_bytes(challenge: &str) -> Result<Vec<u8>> {
+    let is_uuid = |s: &str| {
+        s.len() == 36
+            && s.bytes().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == b'-' } else { c.is_ascii_hexdigit() })
+    };
+    match challenge.strip_prefix("mindoodb-auth-challenge/v2:") {
+        Some(u) if is_uuid(u) => Ok([b"mindoodb-auth/v2\0", challenge.as_bytes()].concat()),
+        None if is_uuid(challenge) => Ok(challenge.as_bytes().to_vec()),
+        _ => bail!("refusing to sign a challenge in an unknown format"),
+    }
+}
+
+/// A server's witness key: signs receipts for accepted entries.
+pub struct Witness {
+    key: SigningKey,
+    pub public_pem: String,
+}
+impl Witness {
+    pub fn from_seed(seed: &[u8; 32]) -> Result<Self> {
+        use ed25519_dalek::pkcs8::EncodePublicKey;
+        let key = SigningKey::from_bytes(seed);
+        let der = key.verifying_key().to_public_key_der().map_err(|e| anyhow!("{e}"))?;
+        let public_pem = format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----", b64(der.as_bytes()));
+        Ok(Self { key, public_pem })
+    }
+    pub fn stamp(&self, m: &mut crate::EntryMeta, db_id: &str, now: i64) {
+        let sig = self.key.sign(&m.witness_bytes(db_id, now, &self.public_pem)).to_bytes();
+        m.received_at = Some(now);
+        m.received_by_public_key = Some(self.public_pem.clone());
+        m.received_date_signature = Some(b64(&sig));
+    }
+}
