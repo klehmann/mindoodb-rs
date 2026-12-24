@@ -56,11 +56,12 @@ const f = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), mainUrl = proces
   await files.append(db, "Datei aus Rust");
   await db.pushChangesTo(remoteFiles, { storeKind: "attachments" });
   await db.pushChangesTo(remote);
+  const history = await require("./history.cjs").check(db);
   let edited = null;
   if (target) {
     await db.changeDoc(await db.getDocument(target), (d) => { d.getData().title = "Zurück aus TypeScript"; });
     await db.pushChangesTo(remote); edited = target;
   }
-  print(JSON.stringify({ docs: ids.length, readable, fromRust, kindsFromRust, filesRead, editedByRust, editedByTs: edited, pullSeconds, pullPeakRssMb, peakRssMb: Math.round(process.resourceUsage().maxRSS / 1024) }));
+  print(JSON.stringify({ docs: ids.length, readable, fromRust, kindsFromRust, filesRead, history, editedByRust, editedByTs: edited, pullSeconds, pullPeakRssMb, peakRssMb: Math.round(process.resourceUsage().maxRSS / 1024) }));
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

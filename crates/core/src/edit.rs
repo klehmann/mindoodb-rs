@@ -529,6 +529,112 @@ pub(crate) fn field_type(am: &AutoCommit, root: &ObjId, path: &Path) -> Result<O
     }))
 }
 
+// ---- taking values from another document
+
+/// Whether both show the same. Text counts with its formatting.
+fn same(a: &AutoCommit, x: &Found, b: &AutoCommit, y: &Found) -> Result<bool> {
+    let list = |am: &AutoCommit, id: &ObjId| (0..am.length(id)).map(|i| find(am, id, &Prop::Seq(i))).collect::<Result<Vec<_>>>();
+    Ok(match (x, y) {
+        (Found::Scalar(x), Found::Scalar(y)) => value::read_scalar(x, As::Typed) == value::read_scalar(y, As::Typed),
+        (Found::Object(x, k), Found::Object(y, l)) if k == l => match k {
+            ObjType::Text => a.spans(x)?.eq(b.spans(y)?),
+            ObjType::List => {
+                let (x, y) = (list(a, x)?, list(b, y)?);
+                x.len() == y.len() && x.iter().flatten().zip(y.iter().flatten()).map(|(x, y)| same(a, x, b, y)).try_fold(true, both)?
+            }
+            _ => changes(a, x, b, y)? == Default::default(),
+        },
+        _ => false,
+    })
+}
+fn both(a: bool, b: Result<bool>) -> Result<bool> {
+    Ok(a && b?)
+}
+/// The keys `to` has to set and to remove, so that it reads like `from`.
+fn changes(from: &AutoCommit, a: &ObjId, to: &AutoCommit, b: &ObjId) -> Result<(Vec<String>, Vec<String>)> {
+    let mut set = vec![];
+    for key in from.keys(a) {
+        let prop = Prop::from(key.as_str());
+        let same = match (find(from, a, &prop)?, find(to, b, &prop)?) {
+            (Some(x), Some(y)) => same(from, &x, to, &y)?,
+            _ => false,
+        };
+        if !same {
+            set.push(key);
+        }
+    }
+    let gone = to.keys(b).filter(|k| !from.keys(a).any(|f| f == *k)).collect();
+    Ok((set, gone))
+}
+/// The fields in which two documents differ, without those that MindooDB manages.
+pub(crate) fn differences(from: &AutoCommit, to: &AutoCommit) -> Result<(Vec<String>, Vec<String>)> {
+    let (mut set, mut gone) = changes(from, &ROOT, to, &ROOT)?;
+    [&mut set, &mut gone].into_iter().for_each(|v| v.retain(|k| !k.starts_with('_')));
+    Ok((set, gone))
+}
+
+impl Draft<'_> {
+    /// Makes `at[key]` equal to a value of another document. Objects are merged and
+    /// text is changed where it differs, so both merge with edits of others.
+    fn copy(&mut self, from: &AutoCommit, value: &Found, at: &ObjId, key: Prop, insert: bool) -> Result<()> {
+        let (src, kind) = match value {
+            Found::Scalar(s) => {
+                // The counter as it stands, without its history.
+                let s = if let ScalarValue::Counter(c) = s { ScalarValue::counter(c.into()) } else { s.clone() };
+                match key {
+                    Prop::Seq(i) if insert => self.am.insert(at, i, s)?,
+                    key => self.am.put(at, key, s)?,
+                }
+                return Ok(());
+            }
+            Found::Object(id, kind) => (id, *kind),
+        };
+        let old = if insert || kind == ObjType::List { None } else { find(self.am, at, &key)? };
+        let id = match (old, key) {
+            (Some(Found::Object(id, k)), _) if k == kind => id,
+            (_, Prop::Seq(i)) if insert => self.am.insert_object(at, i, kind)?,
+            (_, key) => self.am.put_object(at, key, kind)?,
+        };
+        match kind {
+            ObjType::Text => {
+                let spans: Vec<Span> = from.spans(src)?.collect();
+                self.am.update_spans(&id, UpdateSpansConfig::default(), spans)?;
+            }
+            ObjType::List => {
+                for i in 0..from.length(src) {
+                    if let Some(v) = find(from, src, &Prop::Seq(i))? {
+                        self.copy(from, &v, &id, Prop::Seq(i), true)?;
+                    }
+                }
+            }
+            _ => {
+                let (set, gone) = changes(from, src, self.am, &id)?;
+                self.take(from, src, &id, &set, &gone)?;
+            }
+        }
+        Ok(())
+    }
+    fn take(&mut self, from: &AutoCommit, src: &ObjId, at: &ObjId, set: &[String], gone: &[String]) -> Result<()> {
+        for key in set {
+            if let Some(v) = find(from, src, &Prop::from(key.as_str()))? {
+                self.copy(from, &v, at, Prop::from(key.as_str()), false)?;
+            }
+        }
+        gone.iter().try_for_each(|k| self.delete(at, Prop::from(k.as_str())))
+    }
+    pub(crate) fn take_fields(&mut self, from: &AutoCommit, set: &[String], gone: &[String]) -> Result<()> {
+        self.take(from, &ROOT, &ROOT, set, gone)
+    }
+    /// The value at `from_path` of another document as the one at `path`.
+    pub(crate) fn copy_from(&mut self, from: &AutoCommit, from_path: &Path, path: &Path) -> Result<()> {
+        let value = lookup(from, &ROOT, from_path)?.ok_or_else(|| anyhow!("no value at '{from_path}'"))?;
+        let (at, key) = self.parent(path)?;
+        self.check_index(&at, &key)?;
+        let insert = matches!(key, Prop::Seq(i) if i == self.am.length(&at));
+        self.copy(from, &value, &at, key, insert)
+    }
+}
+
 // ---- texts
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -7,7 +7,7 @@ use mindoodb_core::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::trust::DIRECTORY_DB;
 use mindoodb_core::user::PrivateUserId;
-use mindoodb_core::{doc::Document, HttpClient, Identity, KeyRing, Store, Tenant};
+use mindoodb_core::{attribution::Attribution, doc::Document, doc::Snapshots, HttpClient, Identity, KeyRing, Store, Tenant};
 use serde_json::{json, Value};
 use std::time::Instant;
 
@@ -115,7 +115,8 @@ fn main() -> Result<()> {
 }
 
 /// Reads all files, as a member of the tenant who trusts nobody but the directory,
-/// continues one and adds one. The content of a file follows from its size.
+/// continues one and adds one. The content of a file follows from its size. Then the
+/// documents with a history like `interop/history.cjs` writes them.
 fn files(fix: &Value, server: &str, path: &str) -> Result<Value> {
     let s = |k: &str| fix[k].as_str().unwrap_or_default();
     let user: PrivateUserId = serde_json::from_value(fix["identity"].clone())?;
@@ -130,10 +131,22 @@ fn files(fix: &Value, server: &str, path: &str) -> Result<Value> {
     login(s("dbId"))?.pull(&mut docs.lock().unwrap(), &who)?;
     let pulled = login(s("dbId"))?.of(Kind::Attachments).pull(&mut chunks.lock().unwrap(), &who)?;
     let pattern = |from: u64, to: u64| (from..to).map(|i| (i * 7 % 251) as u8).collect::<Vec<_>>();
-    let db = tenant.open_db(s("dbId"))?;
+    let db = tenant.open_db(s("dbId"))?.with_snapshots(Snapshots { min_changes: 2, cooldown_ms: 0 });
+    let agent = Attribution { app: Some("probe".into()), ..Attribution::agent("webmcp") };
+    let (mut histories, mut from_snapshots) = (0, 0);
     let (mut read, mut continued) = (0, false);
     for id in db.doc_ids(&[])? {
         let mut doc = db.get(&id)?;
+        if doc.get("title")?.is_some_and(|t| t.as_str().is_some_and(|t| t.starts_with("Verlauf"))) {
+            let states = db.history(&id)?.map(|r| r.and_then(|r| Ok((r.doc.get("n")?, r.attribution)))).collect::<Result<Vec<_>>>()?;
+            let n = |n: i64| Some(json!(n));
+            ensure!(
+                states == [(n(0), Some(agent.clone())), (n(1), None), (n(2), None), (n(1), None)],
+                "the history of {id} differs: {states:?}"
+            );
+            histories += 1;
+            from_snapshots += doc.snapshot.is_some() as usize;
+        }
         for f in doc.attachments()? {
             ensure!(db.read_attachment(&doc, &f.attachment_id)? == pattern(0, f.size), "a file of {id} differs");
             ensure!(db.read_attachment_range(&doc, &f.attachment_id, f.size - 1000, f.size - 1)? == pattern(f.size - 1000, f.size - 1));
@@ -146,9 +159,16 @@ fn files(fix: &Value, server: &str, path: &str) -> Result<Value> {
     }
     let mut doc = db.create(None, &[("title", json!("Datei aus Rust"))])?;
     db.edit(&mut doc, |d| d.add_attachment("probe.bin", "application/octet-stream", &pattern(0, 600_000)[..]).map(|_| ()))?;
+    let mut doc = db.attributed(&agent)?.create(None, &[("title", json!("Verlauf aus Rust")), ("n", json!(0))])?;
+    db.change(&mut doc, &[("n", json!(1))])?;
+    let good = db.history_page(&doc.id, 1, 1, false)?.events.remove(0).entry.id;
+    db.change(&mut doc, &[("n", json!(2))])?;
+    db.restore(&doc.id, &good)?;
     let sent = login(s("dbId"))?.of(Kind::Attachments).push(&mut chunks.lock().unwrap())?;
     ensure!(sent.rejected == 0 && login(s("dbId"))?.push(&mut docs.lock().unwrap())?.rejected == 0, "the server refused something");
-    Ok(json!({ "filesRead": read, "continued": continued, "chunksPulled": pulled.transferred, "chunksPushed": sent.transferred }))
+    Ok(
+        json!({ "filesRead": read, "histories": histories, "fromSnapshots": from_snapshots, "continued": continued, "chunksPulled": pulled.transferred, "chunksPushed": sent.transferred }),
+    )
 }
 
 /// Key order does not matter for the comparison.

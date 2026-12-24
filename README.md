@@ -87,6 +87,16 @@ four chunks at most. Each document entry names the files of its document, signed
   `Db::reclaim_uploads` removes them; call it at program start.
 - `mdb files` and `interop/files.cjs` let both sides read and continue each other's files.
 
+## History
+
+`history.rs`. `Db::history` goes through every state of a document, `history_page` lists the changes without reading it,
+`get_at` and `get_at_heads` read an earlier state, and `Db::restore` returns to one with a single new change.
+`Db::attributed` gives a handle whose changes say that an agent made them (`attribution.rs`).
+
+- Every hundredth change writes a snapshot (`Db::with_snapshots`), and reading starts at the best one. The heads a snapshot
+  names are not covered by its signature: if its content does not match them, it is ignored.
+- `interop/history.cjs` and `mdb files` compare history, attribution and snapshots of both sides.
+
 ## Trust
 
 `trust.rs` derives from the `directory` database who may sign: root admin key, delegated admins with

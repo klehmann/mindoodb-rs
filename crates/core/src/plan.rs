@@ -11,9 +11,10 @@ pub struct Plan {
     pub apply: Vec<String>,
 }
 
-type ById<'a> = HashMap<&'a str, &'a EntryMeta>;
+pub(crate) type ById<'a> = HashMap<&'a str, &'a EntryMeta>;
 
-fn roots(snapshot: &EntryMeta) -> Vec<&str> {
+/// The entries a snapshot was taken at.
+pub(crate) fn roots(snapshot: &EntryMeta) -> Vec<&str> {
     let heads: Vec<&str> =
         snapshot.extra.get("snapshotHeadEntryIds").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str()).collect();
     if heads.is_empty() {
@@ -57,7 +58,8 @@ fn reachable<'a>(replay: &ById<'a>) -> HashSet<&'a str> {
     out
 }
 
-fn ancestors<'a>(id: &'a str, replay: &ById<'a>) -> HashSet<&'a str> {
+/// The entry and all it builds on.
+pub(crate) fn ancestors<'a>(id: &'a str, replay: &ById<'a>) -> HashSet<&'a str> {
     let mut out = HashSet::new();
     let mut stack = vec![id];
     while let Some(id) = stack.pop() {
@@ -82,6 +84,84 @@ pub(crate) fn is_deleted<'a>(entries: impl Iterator<Item = &'a EntryMeta> + Clon
         last.retain(|e| !superseded.contains(e.id.as_str()));
     }
     last.iter().max_by_key(|e| (e.created_at, &e.id)).is_some_and(|e| e.entry_type == "doc_delete")
+}
+
+/// Leaves out what builds on entries that are missing: Automerge would hold such a
+/// change back, while a deletion among them would still count. What a snapshot
+/// covers may be gone (reference: `pruneToGroundedEntries`).
+pub(crate) fn grounded(entries: Vec<EntryMeta>) -> Vec<EntryMeta> {
+    let replay: ById = entries.iter().filter(|e| e.is_replay()).map(|e| (e.id.as_str(), e)).collect();
+    let snapshots = || entries.iter().filter(|e| e.entry_type == "doc_snapshot");
+    // A change can also build on the snapshot itself, if that was all there was.
+    let mut covered: HashSet<&str> = snapshots().map(|e| e.id.as_str()).collect();
+    let mut stack: Vec<&str> = snapshots().flat_map(roots).collect();
+    while let Some(id) = stack.pop() {
+        if covered.insert(id) {
+            stack.extend(replay.get(id).into_iter().flat_map(|e| &e.dependency_ids).map(String::as_str));
+        }
+    }
+    let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut loose: HashSet<&str> = HashSet::new();
+    for e in replay.values().filter(|e| !covered.contains(e.id.as_str())) {
+        for d in &e.dependency_ids {
+            if replay.contains_key(d.as_str()) {
+                dependents.entry(d).or_default().push(&e.id);
+            } else if !covered.contains(d.as_str()) {
+                loose.insert(&e.id);
+            }
+        }
+    }
+    let mut stack: Vec<&str> = loose.iter().copied().collect();
+    while let Some(id) = stack.pop() {
+        stack.extend(dependents.get(id).into_iter().flatten().copied().filter(|d| loose.insert(d)));
+    }
+    let loose: HashSet<String> = loose.into_iter().map(String::from).collect();
+    entries.into_iter().filter(|e| !loose.contains(&e.id)).collect()
+}
+
+/// What the state at `heads` consists of, with the snapshots that fit in it. Heads
+/// that are not there are left out.
+pub(crate) fn up_to(entries: Vec<EntryMeta>, heads: &[&str]) -> Vec<EntryMeta> {
+    let replay: ById = entries.iter().filter(|e| e.is_replay()).map(|e| (e.id.as_str(), e)).collect();
+    let within: HashSet<String> = heads.iter().flat_map(|h| ancestors(h, &replay)).map(String::from).collect();
+    let fits = |e: &EntryMeta| {
+        let r = roots(e);
+        within.contains(&e.id) || (e.entry_type == "doc_snapshot" && !r.is_empty() && r.iter().all(|r| within.contains(*r)))
+    };
+    entries.into_iter().filter(fits).collect()
+}
+
+/// By time, but nothing before what it builds on: the clock may stand still between
+/// two changes or differ between devices.
+pub(crate) fn causal(entries: Vec<EntryMeta>) -> Vec<EntryMeta> {
+    let at: HashMap<String, usize> = entries.iter().enumerate().map(|(i, e)| (e.id.clone(), i)).collect();
+    let deps = |e: &EntryMeta| -> Vec<usize> {
+        let ids = if e.entry_type == "doc_snapshot" { roots(e) } else { e.dependency_ids.iter().map(String::as_str).collect() };
+        ids.into_iter().filter_map(|d| at.get(d).copied()).collect()
+    };
+    let mut open: Vec<usize> = entries.iter().map(|e| deps(e).len()).collect();
+    let mut dependents: Vec<Vec<usize>> = vec![vec![]; entries.len()];
+    for (i, e) in entries.iter().enumerate() {
+        deps(e).into_iter().for_each(|d| dependents[d].push(i));
+    }
+    let key = |i: usize| (entries[i].created_at, entries[i].id.as_str(), i);
+    let mut ready: BTreeSet<_> = (0..entries.len()).filter(|i| open[*i] == 0).map(key).collect();
+    let mut order = vec![];
+    while let Some((.., i)) = ready.pop_first() {
+        order.push(i);
+        for &d in &dependents[i] {
+            open[d] -= 1;
+            if open[d] == 0 {
+                ready.insert(key(d));
+            }
+        }
+    }
+    // Only damaged metadata has a cycle; still return every entry.
+    let mut rest: Vec<usize> = (0..entries.len()).filter(|i| open[*i] > 0).collect();
+    rest.sort_by_key(|i| key(*i));
+    order.extend(rest);
+    let mut entries: Vec<Option<EntryMeta>> = entries.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| entries[i].take()).collect()
 }
 
 fn dependencies_first(ids: &HashSet<&str>, replay: &ById) -> Vec<String> {

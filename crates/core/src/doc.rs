@@ -1,16 +1,16 @@
 //! Documents as Automerge changes in encrypted, signed entries.
 use crate::crypto::{sha256_hex, unb64, Identity, KeyRing};
 use crate::edit::{self, At, DocumentUpdate, Draft, FieldType, Move, Path, RichSpan};
-use crate::entry::{Entry, EntryMeta};
+use crate::entry::{AttachmentRef, Entry, EntryMeta};
 use crate::files::{self, Files};
 use crate::ids;
 use crate::trust::{Reason, Trust};
 use crate::value::{self, As};
-use crate::{now_ms, plan, Store};
+use crate::{clock, plan, Store};
 use anyhow::{anyhow, ensure, Result};
 use automerge::transaction::{CommitOptions, Transactable};
 use automerge::{AutoCommit, Change, ChangeHash, ObjType, ROOT};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 /// Creates the empty list `_attachments`. Must never change: the entry id of
@@ -34,17 +34,36 @@ impl std::fmt::Display for Gone {
     }
 }
 
+#[derive(Clone)]
 pub struct Document {
     pub id: String,
     pub deleted: bool,
     pub am: AutoCommit,
     /// Entries that were left out, with the reason.
     pub refused: Vec<(String, Reason)>,
+    /// When its first entry was written, or the oldest snapshot if that one is gone.
+    pub created_at: i64,
     /// When its newest entry was written.
     pub last_modified: i64,
+    /// The snapshot this copy was read from.
+    pub snapshot: Option<String>,
     key_id: String,
     /// Automerge hash -> entry id, needed for `dependencyIds`.
     entry_ids: HashMap<String, String>,
+    /// The entries of the store this copy takes into account, one way or another.
+    seen: HashSet<String>,
+    /// The newest snapshot's time, and how many entries came after it.
+    snapshot_at: Option<i64>,
+    since_snapshot: usize,
+}
+
+/// Who writes a change, with which keys.
+#[derive(Clone, Copy)]
+pub(crate) struct Author<'a> {
+    pub keys: &'a KeyRing,
+    pub who: &'a Identity,
+    /// Message of the change; see `attribution.rs`.
+    pub message: Option<&'a str>,
 }
 
 impl Document {
@@ -62,48 +81,95 @@ impl Document {
         until: Option<i64>,
         judge: impl Fn(&EntryMeta) -> Result<Option<Reason>>,
     ) -> Result<Self> {
-        let mut entries = store.doc_entries(doc_id)?;
-        // Snapshots and attachment chunks are derived or side data.
-        entries.retain(|e| e.meta.is_replay());
-        if let Some(t) = until {
-            // Clocks differ: what builds on something later is later, too.
-            let mut later: HashSet<String> = HashSet::new();
-            loop {
-                let before = entries.len();
-                entries.retain(|e| {
-                    let ok = e.meta.created_at <= t && !e.meta.dependency_ids.iter().any(|d| later.contains(d));
-                    if !ok {
-                        later.insert(e.meta.id.clone());
-                    }
-                    ok
-                });
-                if entries.len() == before {
-                    break;
-                }
+        let mut metas = store.doc_metas(doc_id)?;
+        metas.retain(|m| until.is_none_or(|t| m.created_at <= t));
+        Self::load_from(store, keys, doc_id, metas, judge)
+    }
+
+    /// The state that these entries of the document make up.
+    pub(crate) fn load_from(
+        store: &Store,
+        keys: &KeyRing,
+        doc_id: &str,
+        mut metas: Vec<EntryMeta>,
+        judge: impl Fn(&EntryMeta) -> Result<Option<Reason>>,
+    ) -> Result<Self> {
+        metas.retain(is_state);
+        let seen = metas.iter().filter(|m| m.is_replay()).map(|m| m.id.clone()).collect();
+        let refused = sort_out(&mut metas, judge)?;
+        let (mut am, apply, snapshot) = loop {
+            metas = plan::grounded(metas);
+            ensure!(!metas.is_empty(), Gone::NotFound(doc_id.into()));
+            let mut plan = plan::plan(doc_id, &metas);
+            let Some(id) = plan.snapshot.take() else { break (AutoCommit::new(), plan.apply, None) };
+            match from_snapshot(store, keys, &id, &metas, &plan.apply) {
+                Some(am) => break (am, plan.apply, metas.iter().find(|m| m.id == id).cloned()),
+                // Then without it. What only it could vouch for is out, too.
+                None => metas.retain(|m| m.id != id),
             }
-        }
-        entries.sort_by(|a, b| a.meta.replay_order().cmp(&b.meta.replay_order()));
-        let refused = refuse(&mut entries, |e| &e.meta, judge)?;
-        let mut am = AutoCommit::new();
+        };
         let mut buf = Vec::new();
-        let mut entry_ids = HashMap::new();
-        let mut key_id = "default".to_string();
-        let deleted = plan::is_deleted(entries.iter().map(|e| &e.meta));
-        let mut last_modified = 0;
-        for e in &entries {
-            let m = &e.meta;
-            last_modified = last_modified.max(m.created_at);
-            key_id.clone_from(&m.decryption_key_id);
-            if let Some((_, h)) = m.id.rsplit_once('_') {
-                entry_ids.insert(h.to_string(), m.id.clone());
+        store.for_each(&apply, |e| {
+            buf.extend(keys.decrypt(&e.meta.decryption_key_id, &e.data)?);
+            Ok(())
+        })?;
+        if !buf.is_empty() {
+            am.load_incremental(&buf)?;
+        }
+        let replay = || metas.iter().filter(|m| m.is_replay());
+        let hash = |m: &EntryMeta| m.id.rsplit_once('_').map(|(_, h)| (h.to_string(), m.id.clone()));
+        let mut entry_ids: HashMap<String, String> = replay().filter_map(hash).collect();
+        // Entries the snapshot stands for may be gone. Then it is what later ones build on.
+        if let Some(s) = &snapshot {
+            for h in snapshot_heads(s) {
+                entry_ids.entry(h).or_insert_with(|| s.id.clone());
             }
-            buf.extend(keys.decrypt(&m.decryption_key_id, &e.data)?);
         }
-        if buf.is_empty() {
-            return Err(Gone::NotFound(doc_id.into()).into());
+        let snapshot_at = metas.iter().filter(|m| !m.is_replay()).map(|m| m.created_at).max();
+        Ok(Self {
+            id: doc_id.into(),
+            deleted: plan::is_deleted(replay()),
+            am,
+            refused,
+            created_at: metas.iter().map(|m| m.created_at).min().unwrap_or(0),
+            last_modified: replay().map(|m| m.created_at).max().or(snapshot_at).unwrap_or(0),
+            snapshot: snapshot.map(|s| s.id),
+            key_id: replay().next_back().or(metas.last()).map(|m| m.decryption_key_id.clone()).unwrap_or_default(),
+            entry_ids,
+            seen,
+            since_snapshot: replay().filter(|m| snapshot_at.is_none_or(|t| m.created_at > t)).count(),
+            snapshot_at,
+        })
+    }
+    /// Nothing in it yet.
+    pub(crate) fn empty(id: &str, key_id: &str, created_at: i64) -> Self {
+        Self {
+            id: id.into(),
+            deleted: false,
+            am: AutoCommit::new(),
+            refused: vec![],
+            created_at,
+            last_modified: 0,
+            snapshot: None,
+            key_id: key_id.into(),
+            entry_ids: HashMap::new(),
+            seen: HashSet::new(),
+            snapshot_at: None,
+            since_snapshot: 0,
         }
-        am.load_incremental(&buf)?;
-        Ok(Self { id: doc_id.into(), deleted, am, refused, last_modified, key_id, entry_ids })
+    }
+
+    /// A first state from the entries that are there, one change after the other; see
+    /// `history.rs`. False if the change made no difference.
+    pub(crate) fn step(&mut self, m: &EntryMeta, change: &[u8]) -> Result<bool> {
+        let before = self.am.get_heads();
+        self.am.load_incremental(change)?;
+        if let Some((_, h)) = m.id.rsplit_once('_') {
+            self.entry_ids.insert(h.into(), m.id.clone());
+        }
+        self.seen.insert(m.id.clone());
+        self.last_modified = m.created_at;
+        Ok(before != self.am.get_heads())
     }
 
     pub fn to_json(&self) -> Result<Value> {
@@ -135,10 +201,20 @@ impl Document {
     pub fn resolve_cursors(&self, path: impl Into<Path>, cursors: &[String], heads: Option<&[String]>) -> Result<Vec<usize>> {
         edit::resolve_cursors(&self.am, &path.into(), cursors, heads.map(edit::heads).transpose()?.as_deref())
     }
-    /// Whether the document was read with this entry, or decided against it.
     pub(crate) fn knows(&self, entry_id: &str) -> bool {
-        entry_id.rsplit_once('_').is_some_and(|(_, hash)| self.entry_ids.contains_key(hash))
-            || self.refused.iter().any(|(id, _)| id == entry_id)
+        self.seen.contains(entry_id)
+    }
+    /// Entries this state builds on that `store` has lost. Nothing may be written then.
+    pub(crate) fn check_heads(&mut self, store: &Store) -> Result<()> {
+        let heads = self.am.get_heads();
+        let ids: Vec<String> = heads.iter().filter_map(|h| self.entry_ids.get(&h.to_string()).cloned()).collect();
+        let missing = store.missing(&ids)?;
+        ensure!(
+            ids.len() == heads.len() && missing.is_empty(),
+            "Could not resolve automerge dependency hashes of document {}: missing {missing:?}",
+            self.id
+        );
+        Ok(())
     }
 
     /// New document; returns it with its `doc_create` entry (not stored yet).
@@ -147,26 +223,17 @@ impl Document {
     }
 
     pub fn create_as(id: &str, key_id: &str, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)]) -> Result<(Self, Entry)> {
-        Self::create_with(id, key_id, keys, who, None, |d| edit::set_all(d, fields))
+        Self::create_with(id, key_id, Author { keys, who, message: None }, None, |d| edit::set_all(d, fields))
     }
     pub(crate) fn create_with(
         id: &str,
         key_id: &str,
-        keys: &KeyRing,
-        who: &Identity,
+        by: Author,
         files: Option<&Files>,
         f: impl FnOnce(&mut Draft) -> Result<()>,
     ) -> Result<(Self, Entry)> {
-        let mut d = Self {
-            id: id.into(),
-            deleted: false,
-            am: AutoCommit::new(),
-            refused: vec![],
-            last_modified: 0,
-            key_id: key_id.into(),
-            entry_ids: HashMap::new(),
-        };
-        let e = d.write("doc_create", keys, who, None, files, |d| {
+        let mut d = Self::empty(id, key_id, clock::now());
+        let e = d.write("doc_create", by, None, files, |d| {
             d.set("_attachments", Value::Array(vec![]))?;
             f(d)
         })?;
@@ -179,18 +246,10 @@ impl Document {
     pub fn create_named(id: &str, key_id: &str, keys: &KeyRing, who: &Identity) -> Result<(Self, Entry)> {
         let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
         ensure!(id.starts_with(|c: char| c.is_ascii_lowercase()) && id.chars().all(valid), "invalid document id {id:?}");
-        let mut d = Self {
-            id: id.into(),
-            deleted: false,
-            am: AutoCommit::new(),
-            refused: vec![],
-            last_modified: 0,
-            key_id: key_id.into(),
-            entry_ids: HashMap::new(),
-        };
+        let mut d = Self::empty(id, key_id, clock::now());
         d.am.load_incremental(&unb64(FIRST_CHANGE)?)?;
         let change = d.am.get_changes(&[]).pop().ok_or_else(|| anyhow!("no first change"))?;
-        let e = d.entry("doc_create", keys, who, change, now_ms())?;
+        let e = d.entry("doc_create", Author { keys, who, message: None }, change, clock::now())?;
         Ok((d, e))
     }
 
@@ -199,7 +258,7 @@ impl Document {
     }
     /// Sets fields and takes others away.
     pub fn edit(&mut self, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)], remove: &[&str]) -> Result<Entry> {
-        self.write("doc_change", keys, who, None, None, |d| {
+        self.write("doc_change", Author { keys, who, message: None }, None, None, |d| {
             edit::set_all(d, fields)?;
             remove.iter().try_for_each(|k| d.remove(*k))
         })
@@ -209,7 +268,7 @@ impl Document {
     pub fn update(&mut self, keys: &KeyRing, who: &Identity, update: impl Into<DocumentUpdate>) -> Result<Entry> {
         let update = update.into();
         update.check()?;
-        self.write("doc_change", keys, who, update.base()?.as_deref(), None, |d| d.apply(&update))
+        self.write("doc_change", Author { keys, who, message: None }, update.base()?.as_deref(), None, |d| d.apply(&update))
     }
 
     /// One change and its entry. `base` makes it against an older state and merges
@@ -217,13 +276,12 @@ impl Document {
     pub(crate) fn write(
         &mut self,
         kind: &str,
-        keys: &KeyRing,
-        who: &Identity,
+        by: Author,
         base: Option<&[ChangeHash]>,
         files: Option<&Files>,
         f: impl FnOnce(&mut Draft) -> Result<()>,
     ) -> Result<Entry> {
-        let now = now_ms();
+        let now = clock::now();
         let before = self.am.get_heads();
         let older = base.filter(|b| b.len() != before.len() || !before.iter().all(|h| b.contains(h)));
         let mut fork = older.map(|b| self.am.fork_at(b)).transpose()?;
@@ -238,7 +296,13 @@ impl Document {
             am.rollback();
             return Err(e);
         }
-        let options = || CommitOptions::default().with_time(now / 1000);
+        let options = || {
+            let o = CommitOptions::default().with_time(now / 1000);
+            match by.message {
+                Some(m) => o.with_message(m),
+                None => o,
+            }
+        };
         if am.commit_with(options()).is_none() {
             // Nothing differs, even the time is the same.
             am.empty_change(options());
@@ -247,7 +311,7 @@ impl Document {
         if let Some(fork) = &mut fork {
             self.am.merge(fork)?;
         }
-        let entry = self.entry(kind, keys, who, change, now);
+        let entry = self.entry(kind, by, change, now);
         if entry.is_err() {
             self.back_to(&before)?;
         }
@@ -260,17 +324,42 @@ impl Document {
     }
 
     /// The signed entry for a change of this document.
-    fn entry(&mut self, kind: &str, keys: &KeyRing, who: &Identity, change: Change, now: i64) -> Result<Entry> {
+    fn entry(&mut self, kind: &str, by: Author, change: Change, now: i64) -> Result<Entry> {
         let hash = change.hash().to_string();
         let deps: Vec<String> = change.deps().iter().map(|h| h.to_string()).collect();
-        let plain = change.raw_bytes().to_vec();
-        let data = keys.encrypt(&self.key_id, &plain)?;
         let id = ids::doc_entry_id(&self.id, &hash, &deps);
-        let dependency_ids =
-            deps.iter().map(|h| self.entry_ids.get(h).cloned().ok_or_else(|| anyhow!("no entry for change {h}"))).collect::<Result<_>>()?;
         // A deleted document needs none of its files.
-        let attachment_refs = if kind == "doc_delete" { None } else { files::refs(&self.am)? };
+        let refs = if kind == "doc_delete" { None } else { files::refs(&self.am)? };
+        let e = self.seal(kind, by, id.clone(), &deps, change.raw_bytes(), now, refs)?;
         self.entry_ids.insert(hash, id.clone());
+        self.seen.insert(id);
+        self.since_snapshot += 1;
+        match kind {
+            "doc_delete" => self.deleted = true,
+            "doc_undelete" => self.deleted = false,
+            _ => {}
+        }
+        self.last_modified = now;
+        Ok(e)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn seal(
+        &self,
+        kind: &str,
+        by: Author,
+        id: String,
+        deps: &[String],
+        plain: &[u8],
+        now: i64,
+        attachment_refs: Option<Vec<AttachmentRef>>,
+    ) -> Result<Entry> {
+        let dep = |h: &String| self.entry_ids.get(h).cloned().ok_or_else(|| anyhow!("Could not resolve automerge dependency hashes: {h}"));
+        let dependency_ids: Vec<String> = deps.iter().map(dep).collect::<Result<_>>()?;
+        let data = by.keys.encrypt(&self.key_id, plain)?;
+        let extra: &[(&str, Value)] = match kind {
+            "doc_snapshot" => &[("snapshotHeadHashes", json!(deps)), ("snapshotHeadEntryIds", json!(dependency_ids))],
+            _ => &[("entryVersion", json!(2))],
+        };
         let mut e = Entry {
             meta: EntryMeta {
                 entry_type: kind.into(),
@@ -280,7 +369,7 @@ impl Document {
                 dependency_ids,
                 created_at: now,
                 receipt_order: None,
-                created_by_public_key: who.signing_public_pem.clone(),
+                created_by_public_key: by.who.signing_public_pem.clone(),
                 decryption_key_id: self.key_id.clone(),
                 signature: String::new(),
                 metadata_signature: None,
@@ -292,31 +381,85 @@ impl Document {
                 attachment_refs,
                 provenance: None,
                 recipients: None,
-                extra: [("entryVersion".to_string(), Value::from(2))].into_iter().collect(),
+                extra: extra.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
             },
             data,
         };
-        e.sign(who)?;
-        match kind {
-            "doc_delete" => self.deleted = true,
-            "doc_undelete" => self.deleted = false,
-            _ => {}
-        }
-        self.last_modified = now;
+        e.sign(by.who)?;
         Ok(e)
+    }
+
+    // ---- snapshots
+
+    pub(crate) fn needs_snapshot(&self, when: Snapshots) -> bool {
+        let rested = self.snapshot_at.is_none_or(|t| clock::now() - t >= when.cooldown_ms);
+        self.since_snapshot >= when.min_changes && rested
+    }
+    /// The whole document as one entry, with its history. Reading starts there.
+    pub(crate) fn take_snapshot(&mut self, by: Author) -> Result<Entry> {
+        let heads: Vec<String> = self.heads();
+        let id = ids::doc_entry_id(&self.id, &format!("snapshot-{}", ids::uuid_v4()), &heads);
+        let plain = self.am.save();
+        self.seal("doc_snapshot", by, id, &heads, &plain, clock::now(), files::refs(&self.am)?)
+    }
+    pub(crate) fn has_snapshot(&mut self, e: &EntryMeta) {
+        (self.snapshot_at, self.since_snapshot) = (Some(e.created_at), 0);
     }
 }
 
+/// When a document gets a snapshot.
+#[derive(Clone, Copy, Debug)]
+pub struct Snapshots {
+    /// So many entries after the last one.
+    pub min_changes: usize,
+    pub cooldown_ms: i64,
+}
+impl Default for Snapshots {
+    fn default() -> Self {
+        Self { min_changes: 100, cooldown_ms: 10 * 60_000 }
+    }
+}
+
+/// Changes and snapshots; attachment chunks are not part of the state.
+pub(crate) fn is_state(m: &EntryMeta) -> bool {
+    m.is_replay() || m.entry_type == "doc_snapshot"
+}
+
+fn snapshot_heads(m: &EntryMeta) -> Vec<String> {
+    let heads = m.extra.get("snapshotHeadHashes").and_then(Value::as_array);
+    heads.into_iter().flatten().filter_map(|h| h.as_str().map(String::from)).collect()
+}
+/// None if the snapshot is not what it claims to be. Its heads are not signed, so it
+/// must also hold every entry that is not replayed because of it.
+fn from_snapshot(store: &Store, keys: &KeyRing, id: &str, metas: &[EntryMeta], apply: &[String]) -> Option<AutoCommit> {
+    let e = store.get(&[id.to_string()]).ok()?.pop()?;
+    let mut am = AutoCommit::load(&keys.decrypt(&e.meta.decryption_key_id, &e.data).ok()?).ok()?;
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    let heads = am.get_heads().iter().map(ToString::to_string).collect();
+    if sorted(heads) != sorted(snapshot_heads(&e.meta)) {
+        return None;
+    }
+    let apply: HashSet<&str> = apply.iter().map(String::as_str).collect();
+    let holds: HashSet<String> = am.get_changes_meta(&[]).iter().map(|c| c.hash.to_string()).collect();
+    let left_out = metas.iter().filter(|m| m.is_replay() && !apply.contains(m.id.as_str()));
+    left_out.into_iter().all(|m| m.id.rsplit_once('_').is_some_and(|(_, h)| holds.contains(h))).then_some(am)
+}
+
+/// By time, without the entries that do not count. Returns those.
+pub(crate) fn sort_out(metas: &mut Vec<EntryMeta>, judge: impl Fn(&EntryMeta) -> Result<Option<Reason>>) -> Result<Vec<(String, Reason)>> {
+    metas.sort_by(|a, b| a.replay_order().cmp(&b.replay_order()));
+    refuse(metas, judge)
+}
+
 /// Removes entries that do not count, together with everything that builds on them.
-pub(crate) fn refuse<T>(
-    entries: &mut Vec<T>,
-    meta: impl Fn(&T) -> &EntryMeta,
-    judge: impl Fn(&EntryMeta) -> Result<Option<Reason>>,
-) -> Result<Vec<(String, Reason)>> {
+fn refuse(entries: &mut Vec<EntryMeta>, judge: impl Fn(&EntryMeta) -> Result<Option<Reason>>) -> Result<Vec<(String, Reason)>> {
     let mut out: Vec<(String, Reason)> = vec![];
     let mut bad: HashSet<String> = HashSet::new();
     let mut created = false;
-    for e in entries.iter().map(&meta) {
+    for e in entries.iter() {
         let second = e.entry_type == "doc_create" && created;
         let reason = match judge(e)? {
             None if second => Some(Reason::OpTypeMismatch),
@@ -334,7 +477,6 @@ pub(crate) fn refuse<T>(
     loop {
         let more: Vec<String> = entries
             .iter()
-            .map(&meta)
             .filter(|e| !bad.contains(&e.id) && e.dependency_ids.iter().any(|d| bad.contains(d)))
             .map(|e| e.id.clone())
             .collect();
@@ -346,6 +488,6 @@ pub(crate) fn refuse<T>(
             out.push((id, Reason::CascadeDependent));
         }
     }
-    entries.retain(|e| !bad.contains(&meta(e).id));
+    entries.retain(|e| !bad.contains(&e.id));
     Ok(out)
 }

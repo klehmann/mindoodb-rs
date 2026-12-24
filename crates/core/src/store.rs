@@ -287,6 +287,13 @@ impl Store {
         let rows = q.query_map([doc_id], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+    /// Whether there is a state of the document, be it only a snapshot.
+    pub fn has_doc(&self, doc_id: &str) -> Result<bool> {
+        let mut q = self.db.prepare_cached(
+            "SELECT 1 FROM entries WHERE doc_id=? AND entry_type IN ('doc_create','doc_change','doc_delete','doc_undelete','doc_snapshot')",
+        )?;
+        Ok(q.exists([doc_id])?)
+    }
     pub fn doc_ids(&self, after: &str, limit: usize) -> Result<Vec<String>> {
         let mut q = self.db.prepare_cached("SELECT DISTINCT doc_id FROM entries WHERE doc_id>? ORDER BY doc_id LIMIT ?")?;
         let rows = q.query_map(params![after, limit as i64], |r| r.get(0))?;

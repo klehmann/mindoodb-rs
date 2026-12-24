@@ -9,7 +9,7 @@ use crate::store::MissingDependency;
 use crate::tenant::{Kind, SharedStore};
 use crate::trust::{Directory, DIRECTORY_DB};
 use crate::value::{self, utf16_len, As};
-use crate::{ids, now_ms, path, Store};
+use crate::{clock, ids, now_ms, path, Store};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use automerge::{AutoCommit, ReadDoc, ROOT};
 use serde::{Deserialize, Serialize};
@@ -231,7 +231,7 @@ impl Draft<'_> {
         key_id: Option<&str>,
     ) -> Result<Attachment> {
         let files = self.files.context("this draft cannot hold files")?;
-        let (attachment_id, created_at) = (ids::object_id(), now_ms());
+        let (attachment_id, created_at) = (ids::object_id(), clock::now());
         let key_id = key_id.unwrap_or(&files.key_id);
         let (last_chunk_id, size) = files.write(&attachment_id, key_id, "", created_at, data)?;
         let new = Attachment {
@@ -268,7 +268,7 @@ impl Draft<'_> {
     pub fn append_to_attachment(&mut self, id: &str, data: impl Read) -> Result<()> {
         let files = self.files.context("this draft cannot hold files")?;
         let (i, file) = self.file(id)?;
-        let (last, more) = files.write(id, &file.decryption_key_id, &file.last_chunk_id, now_ms(), data)?;
+        let (last, more) = files.write(id, &file.decryption_key_id, &file.last_chunk_id, clock::now(), data)?;
         let mut top = self.top();
         top.set(path![LIST, i, "lastChunkId"], last)?;
         top.set(path![LIST, i, "size"], file.size + more)

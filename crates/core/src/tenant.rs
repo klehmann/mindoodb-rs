@@ -122,7 +122,15 @@ impl Tenant {
         if let Some(why) = self.denies_db(&self.who.signing_public_pem, db_id)? {
             bail!(why);
         }
-        Ok(Db { tenant: self, id: db_id.into(), store: self.store(db_id, Kind::Docs)?, until: None, chunk: crate::files::CHUNK_BYTES })
+        Ok(Db {
+            tenant: self,
+            id: db_id.into(),
+            store: self.store(db_id, Kind::Docs)?,
+            until: None,
+            chunk: crate::files::CHUNK_BYTES,
+            snapshots: Default::default(),
+            message: None,
+        })
     }
     /// Read-only view of what authors had written until `at`.
     pub fn open_db_at(&self, db_id: &str, at: i64) -> Result<Db<'_>> {

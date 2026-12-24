@@ -27,7 +27,7 @@ const b64 = (b) => Buffer.from(b).toString("base64");
   const { tenant, keyBag } = await factory.createTenant({ tenantId, adminUser, adminPassword: PW, appUser: user, userPassword: PW });
   tenant.noteUserDirectoryFetched();
   await tenant.reconcileUserKeys({ allowSelfCreate: true });
-  const db = await tenant.openDB("main");
+  const db = await tenant.openDB("main", require("./history.cjs").config);
   let t = Date.now();
   for (let i = 0; i < DOCS; i++) {
     const doc = await db.createDocument();
@@ -44,6 +44,7 @@ const b64 = (b) => Buffer.from(b).toString("base64");
   await db.applyDocumentUpdate(all, kinds.update);
   const kindsOf = { id: all.getId(), ...(await kinds.read(db, all.getId())) };
   await require("./files.cjs").add(db, "Datei aus TypeScript", 300000);
+  await require("./history.cjs").write(db, "Verlauf aus TypeScript");
   say(`wrote ${DOCS} docs in ${(Date.now() - t) / 1000}s`);
   await tenant.publishToServer(url, { systemAdminUser: sys.user, systemAdminPassword: sys.password, adminUsername: adminUser.username, adminSigningKey: adminUser.userSigningKeyPair.privateKey, adminPassword: PW });
   const push = async (id, auth) => {

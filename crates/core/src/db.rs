@@ -1,7 +1,8 @@
 //! A database of an open tenant: finding, creating, changing and deleting documents
 //! (reference: `BaseMindooDB.ts`).
+use crate::attribution::Attribution;
 use crate::crypto::Identity;
-use crate::doc::{refuse, Document, Gone};
+use crate::doc::{is_state, sort_out, Author, Document, Gone, Snapshots};
 use crate::edit::{DocumentUpdate, Draft};
 use crate::files::{Files, NewFile};
 use crate::keys::DEFAULT_KEY;
@@ -14,12 +15,17 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, MutexGuard};
 
+/// Clones see the same data.
+#[derive(Clone)]
 pub struct Db<'a> {
     pub(crate) tenant: &'a Tenant,
     pub(crate) id: String,
     pub(crate) store: SharedStore,
     pub(crate) until: Option<i64>,
     pub(crate) chunk: usize,
+    pub(crate) snapshots: Snapshots,
+    /// Put on every change; see `attribution.rs`.
+    pub(crate) message: Option<String>,
 }
 
 /// How to create a document. Everything has a default.
@@ -101,6 +107,17 @@ impl Db<'_> {
     pub fn with_chunk_bytes(self, chunk: usize) -> Self {
         Self { chunk: chunk.max(1), ..self }
     }
+    pub fn with_snapshots(self, snapshots: Snapshots) -> Self {
+        Self { snapshots, ..self }
+    }
+    /// The same database for someone who acts for the user. Every change made with it
+    /// says so.
+    pub fn attributed(&self, to: &Attribution) -> Result<Self> {
+        Ok(Self { message: Some(to.encode()?), ..self.clone() })
+    }
+    fn by<'k>(&'k self, keys: &'k KeyRing, who: &'k Identity) -> Author<'k> {
+        Author { keys, who, message: self.message.as_deref() }
+    }
     fn files<'k>(&self, keys: &'k KeyRing, who: &'k Identity, doc_id: &str, key_id: &str) -> Result<Files<'k>> {
         Ok(Files {
             store: self.files_store()?,
@@ -123,16 +140,13 @@ impl Db<'_> {
     }
     /// None if there is no such document or it was deleted.
     pub fn find(&self, doc_id: &str) -> Result<Option<Document>> {
-        let known = !self.store().replay_ids(doc_id)?.is_empty();
+        let known = self.store().has_doc(doc_id)?;
         Ok(if known { self.get(doc_id).ok() } else { None })
     }
     /// The document as its authors had written it until `at`, also a deleted one
     /// (see `deleted`). None before it was created.
     pub fn get_at(&self, doc_id: &str, at: i64) -> Result<Option<Document>> {
-        match self.load(doc_id, Some(self.until.map_or(at, |u| u.min(at)))) {
-            Err(e) if matches!(e.downcast_ref(), Some(Gone::NotFound(_))) => Ok(None),
-            r => r.map(Some),
-        }
+        none_if_gone(self.load(doc_id, Some(self.until.map_or(at, |u| u.min(at)))))
     }
     /// Also a deleted one.
     fn load(&self, doc_id: &str, until: Option<i64>) -> Result<Document> {
@@ -141,7 +155,20 @@ impl Db<'_> {
         let keys = self.tenant.ring();
         Document::load_until(&self.store(), &keys, doc_id, until, self.judge(&directory))
     }
-    fn judge<'d>(&'d self, directory: &'d Directory) -> impl Fn(&EntryMeta) -> Result<Option<Reason>> + 'd {
+    /// The state that some of the entries make up; None if they make up nothing.
+    pub(crate) fn load_some(&self, doc_id: &str, pick: impl FnOnce(Vec<EntryMeta>) -> Vec<EntryMeta>) -> Result<Option<Document>> {
+        let directory = self.tenant.directory()?;
+        let keys = self.tenant.ring();
+        let store = self.store();
+        let metas = pick(self.metas(&store, doc_id)?);
+        none_if_gone(Document::load_from(&store, &keys, doc_id, metas, self.judge(&directory)))
+    }
+    pub(crate) fn metas(&self, store: &Store, doc_id: &str) -> Result<Vec<EntryMeta>> {
+        let mut metas = store.doc_metas(doc_id)?;
+        metas.retain(|m| is_state(m) && self.until.is_none_or(|t| m.created_at <= t));
+        Ok(metas)
+    }
+    pub(crate) fn judge<'d>(&'d self, directory: &'d Directory) -> impl Fn(&EntryMeta) -> Result<Option<Reason>> + 'd {
         |m| match self.id == DIRECTORY_DB {
             // Directory entries follow their own rules, applied when it was read.
             true => Ok(directory.refused.iter().find(|(id, _)| *id == m.id).map(|(_, r)| *r)),
@@ -153,6 +180,14 @@ impl Db<'_> {
     /// id is a prefix or starts with one and `_`; none means all.
     // Reads the metadata of the whole database. A large one needs an index.
     pub fn list(&self, prefixes: &[&str]) -> Result<Vec<Listed>> {
+        self.list_at(prefixes, self.until)
+    }
+    /// The documents there were at `at`.
+    pub fn doc_ids_at(&self, at: i64) -> Result<Vec<String>> {
+        let list = self.list_at(&[], Some(self.until.map_or(at, |u| u.min(at))))?;
+        Ok(list.into_iter().filter(|d| !d.deleted).map(|d| d.id).collect())
+    }
+    fn list_at(&self, prefixes: &[&str], until: Option<i64>) -> Result<Vec<Listed>> {
         let directory = self.tenant.directory()?;
         let keys = self.tenant.ring();
         let prefixes: Vec<&str> = prefixes.iter().map(|p| p.trim_end_matches('_')).collect();
@@ -168,17 +203,17 @@ impl Db<'_> {
                 break;
             }
             cursor = next;
-            for m in page.into_iter().filter(|m| m.is_replay() && self.until.is_none_or(|t| m.created_at <= t) && wanted(&m.doc_id)) {
+            for m in page.into_iter().filter(|m| is_state(m) && until.is_none_or(|t| m.created_at <= t) && wanted(&m.doc_id)) {
                 docs.entry(m.doc_id.clone()).or_default().push(m);
             }
         }
         let mut out = vec![];
         for (id, mut entries) in docs {
-            entries.sort_by(|a, b| a.replay_order().cmp(&b.replay_order()));
-            refuse(&mut entries, |m| m, self.judge(&directory))?;
+            sort_out(&mut entries, self.judge(&directory))?;
+            let entries = plan::grounded(entries);
             let Some(created_at) = entries.iter().map(|m| m.created_at).min() else { continue };
             if entries.iter().all(|m| keys.has(&m.decryption_key_id)) {
-                out.push(Listed { id, created_at, deleted: plan::is_deleted(entries.iter()) });
+                out.push(Listed { id, created_at, deleted: plan::is_deleted(entries.iter().filter(|m| m.is_replay())) });
             }
         }
         out.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
@@ -211,7 +246,7 @@ impl Db<'_> {
     }
     /// The document with this id, restored if it was deleted.
     fn existing(&self, who: &Identity, id: &str) -> Result<Option<Document>> {
-        if self.store().replay_ids(id)?.is_empty() {
+        if !self.store().has_doc(id)? {
             return Ok(None);
         }
         let mut doc = self.load(id, None)?;
@@ -247,14 +282,14 @@ impl Db<'_> {
                     let (mut doc, first) = Document::create_named(id, key_id, &keys, who)?;
                     entries.push(first);
                     if !fields.is_empty() {
-                        entries.push(doc.change(&keys, who, &fields)?);
+                        entries.push(doc.write("doc_change", self.by(&keys, who), None, None, |d| crate::edit::set_all(d, &fields))?);
                     }
                     out.push(doc);
                 }
                 id => {
                     let id = id.map_or_else(|| ids::doc_id(n.id_prefix), str::to_string);
                     let files = (!n.attachments.is_empty()).then(|| self.files(&keys, who, &id, key_id)).transpose()?;
-                    let (doc, entry) = Document::create_with(&id, key_id, &keys, who, files.as_ref(), |d| {
+                    let (doc, entry) = Document::create_with(&id, key_id, self.by(&keys, who), files.as_ref(), |d| {
                         crate::edit::set_all(d, &fields)?;
                         n.attachments.iter().try_for_each(|f| d.add_attachment(f.name, f.mime_type, f.data).map(|_| ()))
                     })?;
@@ -356,7 +391,7 @@ impl Db<'_> {
         ensure!(!doc.deleted, Gone::Deleted(doc.id.clone()));
         self.write(who, doc, "doc_change", base, f)
     }
-    fn write(
+    pub(crate) fn write(
         &self,
         who: &Identity,
         doc: &mut Document,
@@ -364,17 +399,33 @@ impl Db<'_> {
         base: Option<&[ChangeHash]>,
         f: impl FnOnce(&mut Draft) -> Result<()>,
     ) -> Result<()> {
+        doc.check_heads(&self.store())?;
         let before = doc.am.get_heads();
         let keys = self.tenant.ring();
         let files = self.files(&keys, who, &doc.id, doc.key_id())?;
-        let entry = doc.write(kind, &keys, who, base, Some(&files), f)?;
+        let entry = doc.write(kind, self.by(&keys, who), base, Some(&files), f)?;
         self.put(&[entry]).or_else(|e| doc.back_to(&before).and(Err(e)))?;
-        files.keep()
+        files.keep()?;
+        // The change is safe; a snapshot only makes reading faster.
+        if doc.needs_snapshot(self.snapshots) {
+            let _ = self.snapshot(self.by(&keys, who), doc);
+        }
+        Ok(())
+    }
+    fn snapshot(&self, by: Author, doc: &mut Document) -> Result<()> {
+        let e = doc.take_snapshot(by)?;
+        let rules = self.tenant.directory()?.rules_at(HEAD);
+        // Servers would refuse it again and again.
+        if self.id != DIRECTORY_DB && self.tenant.may_write(&rules, &e, &self.id, None)?.allowed {
+            self.put(std::slice::from_ref(&e))?;
+            doc.has_snapshot(&e.meta);
+        }
+        Ok(())
     }
     /// Reads the document again if the store has entries it does not know.
     pub fn refresh(&self, doc: &mut Document) -> Result<()> {
+        ensure!(self.store().has_doc(&doc.id)?, Gone::NotFound(doc.id.clone()));
         let ids = self.store().replay_ids(&doc.id)?;
-        ensure!(!ids.is_empty(), Gone::NotFound(doc.id.clone()));
         if !ids.iter().all(|id| doc.knows(id)) {
             *doc = self.load(&doc.id, self.until)?;
         }
@@ -401,7 +452,7 @@ impl Db<'_> {
         let mut entries = vec![];
         for id in doc_ids {
             match self.load(id, None) {
-                Ok(mut d) if !d.deleted => entries.push(d.write("doc_delete", &keys, who, None, None, keep_attachments)?),
+                Ok(mut d) if !d.deleted => entries.push(d.write("doc_delete", self.by(&keys, who), None, None, keep_attachments)?),
                 Err(e) if e.downcast_ref::<Gone>().is_none() => return Err(e),
                 _ => {}
             }
@@ -421,7 +472,7 @@ impl Db<'_> {
             Ok(())
         }
     }
-    fn end(&self, who: &Identity, doc: &mut Document, kind: &str) -> Result<()> {
+    pub(crate) fn end(&self, who: &Identity, doc: &mut Document, kind: &str) -> Result<()> {
         self.write(who, doc, kind, None, keep_attachments)
     }
 
@@ -429,7 +480,7 @@ impl Db<'_> {
         self.store().put(entries)?;
         Ok(())
     }
-    fn check_writable(&self, who: &Identity) -> Result<()> {
+    pub(crate) fn check_writable(&self, who: &Identity) -> Result<()> {
         if self.is_read_only() {
             bail!("database \"{}\" is opened in time travel read-only mode", self.id);
         }
@@ -443,8 +494,15 @@ impl Db<'_> {
     }
 }
 
+fn none_if_gone(r: Result<Document>) -> Result<Option<Document>> {
+    match r {
+        Err(e) if matches!(e.downcast_ref(), Some(Gone::NotFound(_))) => Ok(None),
+        r => r.map(Some),
+    }
+}
+
 /// Old documents may lack the list that everyone expects.
-fn keep_attachments(d: &mut Draft) -> Result<()> {
+pub(crate) fn keep_attachments(d: &mut Draft) -> Result<()> {
     match d.get("_attachments")? {
         Some(Value::Array(_)) => Ok(()),
         _ => d.set("_attachments", json!([])),
