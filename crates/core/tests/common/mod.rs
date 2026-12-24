@@ -67,10 +67,10 @@ pub fn write_as_admin(t: &Tenant, id: &str, fields: &[(&str, serde_json::Value)]
 /// Gives every entry that has no receipt yet one from a server's clock.
 pub fn stamp(t: &Tenant, db: &str, at: i64) {
     let witness = mindoodb_core::crypto::Witness::from_seed(&[7; 32]).unwrap();
-    let db = t.open_db_for_others(db).unwrap();
-    let mut store = db.store();
+    let store = t.store(db, mindoodb_core::tenant::Kind::Docs).unwrap();
+    let mut store = store.lock().unwrap();
     let mut metas = store.scan(None, usize::MAX >> 1).unwrap().0;
     metas.retain(|m| m.received_at.is_none());
-    metas.iter_mut().for_each(|m| witness.stamp(m, db.id(), at));
+    metas.iter_mut().for_each(|m| witness.stamp(m, db, at));
     store.apply_receipts(&metas).unwrap();
 }

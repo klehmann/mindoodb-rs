@@ -1,6 +1,7 @@
 //! Login of devices at a server: challenge, signature, token
 //! (reference: `AuthenticationService.ts`; guests are not part of it yet).
 use crate::crypto::{challenge_bytes, random, verify_ed25519};
+use crate::people::DeviceKeys;
 use crate::trust::norm;
 use crate::{ids, now_ms, Tenant};
 use anyhow::Result;
@@ -10,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
+/// A delegated administrator has no name, only this and the key.
+const ADMIN_KEY_USER: &str = "$adminkey:";
 /// More open challenges than this push out the oldest: nobody is logged in yet
 /// when asking for one.
 const MAX_CHALLENGES: usize = 10_000;
@@ -51,8 +54,18 @@ struct Challenge {
     used: bool,
 }
 
+/// Someone who logs in although the directory does not list them as a user: the
+/// tenant's administrator before the first sync, and other servers.
+#[derive(Clone, Debug)]
+pub struct Known {
+    pub name: String,
+    pub signing_key: String,
+    pub encryption_key: String,
+}
+
 pub struct Logins {
     secret: [u8; 32],
+    pub known: Vec<Known>,
     pub challenge_ms: i64,
     pub token_ms: i64,
     /// Old clients sign the bare challenge.
@@ -62,7 +75,14 @@ pub struct Logins {
 }
 impl Default for Logins {
     fn default() -> Self {
-        Self { secret: random(), challenge_ms: 5 * 60_000, token_ms: 60 * 60_000, accept_legacy: true, challenges: Mutex::default() }
+        Self {
+            secret: random(),
+            known: vec![],
+            challenge_ms: 5 * 60_000,
+            token_ms: 60 * 60_000,
+            accept_legacy: true,
+            challenges: Mutex::default(),
+        }
     }
 }
 
@@ -85,6 +105,35 @@ fn internal(e: anyhow::Error) -> Denied {
 }
 
 impl Logins {
+    fn keys(&self, tenant: &Tenant, user: &str) -> Result<DeviceKeys> {
+        if let Some(key) = user.strip_prefix(ADMIN_KEY_USER) {
+            let active = tenant.directory()?.delegated_admin(key).map(|(k, _)| k.to_string());
+            return Ok(DeviceKeys { active: active.into_iter().collect(), ..Default::default() });
+        }
+        let mut keys = tenant.device_keys(user)?;
+        keys.active.extend(self.known.iter().filter(|k| k.name.to_lowercase() == user.to_lowercase()).map(|k| k.signing_key.clone()));
+        Ok(keys)
+    }
+    fn user_of(&self, tenant: &Tenant, device: &str) -> Result<Option<String>> {
+        if let Some(user) = tenant.user_of_device(device)? {
+            return Ok(Some(user));
+        }
+        if let Some((key, _)) = tenant.directory()?.delegated_admin(device) {
+            return Ok(Some(format!("{ADMIN_KEY_USER}{}", key.split_whitespace().collect::<String>())));
+        }
+        Ok(self.known.iter().find(|k| same_key(&k.signing_key, device)).map(|k| k.name.clone()))
+    }
+    /// The key that payloads for a device are encrypted with.
+    pub fn encryption_key(&self, tenant: &Tenant, device: &str) -> Result<Option<String>> {
+        if let Some(d) = tenant.device_by_signing_key(device)? {
+            return Ok(Some(d.encryption_public_key));
+        }
+        if let Some((_, key)) = tenant.directory()?.delegated_admin(device) {
+            return Ok(Some(key.into()));
+        }
+        Ok(self.known.iter().find(|k| same_key(&k.signing_key, device)).map(|k| k.encryption_key.clone()))
+    }
+
     /// A challenge for a user, a device's signing key, or both. The server need
     /// not learn the name.
     pub fn challenge(&self, tenant: &Tenant, username: Option<&str>, device: Option<&str>) -> Result<String, Denied> {
@@ -93,14 +142,14 @@ impl Logins {
         let device = device.filter(|d| !d.is_empty());
         let user = match (username, device) {
             (Some(u), _) => u.to_string(),
-            (None, Some(d)) => tenant.user_of_device(d).map_err(internal)?.ok_or_else(|| {
+            (None, Some(d)) => self.user_of(tenant, d).map_err(internal)?.ok_or_else(|| {
                 Denied::Unknown(format!(
                     "No active access grant is known for the provided signing key on this server. The access may have been revoked, {sync}"
                 ))
             })?,
             _ => return Err(Denied::Unknown("A username or signing public key is required to request a challenge.".into())),
         };
-        let keys = tenant.device_keys(&user).map_err(internal)?;
+        let keys = self.keys(tenant, &user).map_err(internal)?;
         if keys.active.is_empty() && keys.wipe.is_empty() {
             return Err(if keys.revoked.is_empty() {
                 Denied::Unknown(format!(
@@ -152,7 +201,7 @@ impl Logins {
             (c.user.clone(), c.device.clone())
         };
         // Read again: the directory may have changed since the challenge.
-        let keys = tenant.device_keys(&user).map_err(internal)?;
+        let keys = self.keys(tenant, &user).map_err(internal)?;
         let mut candidates = keys.active.iter().chain(&keys.wipe).filter(|k| device.as_ref().is_none_or(|d| norm(d) == norm(k))).peekable();
         if candidates.peek().is_none() {
             let gone = device.as_ref().map_or(!keys.revoked.is_empty(), |d| has(&keys.revoked, d));
@@ -195,7 +244,7 @@ impl Logins {
     /// The token if its device may still work in the tenant now.
     pub fn validate(&self, tenant: &Tenant, token: &str) -> Option<Token> {
         let mut t = self.read(tenant, token)?;
-        let keys = tenant.device_keys(&t.sub).ok()?;
+        let keys = self.keys(tenant, &t.sub).ok()?;
         t.wipe = has(&keys.wipe, &t.device_signing_key);
         (t.wipe || has(&keys.active, &t.device_signing_key)).then_some(t)
     }

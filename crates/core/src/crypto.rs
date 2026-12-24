@@ -202,6 +202,10 @@ pub struct Witness {
     pub public_pem: String,
 }
 impl Witness {
+    /// Servers sign receipts with their identity's key.
+    pub fn of(who: &Identity) -> Self {
+        Self { key: who.signing.clone(), public_pem: who.signing_public_pem.clone() }
+    }
     pub fn from_seed(seed: &[u8; 32]) -> Result<Self> {
         use ed25519_dalek::pkcs8::EncodePublicKey;
         let key = SigningKey::from_bytes(seed);

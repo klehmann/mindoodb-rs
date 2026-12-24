@@ -4,7 +4,7 @@ use crate::login::same_key;
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::trust::{ADMIN_KEY, DIRECTORY_DB, WITNESS};
 use anyhow::Result;
-use automerge::{AutoCommit, ReadDoc, ROOT};
+use automerge::{AutoCommit, ObjType, ReadDoc, Value, ROOT};
 
 /// Documents in the user directory that belong to the person who made them.
 /// Only the owner can read most of them.
@@ -91,5 +91,10 @@ pub fn refuse(w: &Write) -> Option<&'static str> {
 pub fn username_hash(first: &[u8]) -> Result<Option<String>> {
     let mut am = AutoCommit::new();
     am.load_incremental(first)?;
-    Ok(am.get(ROOT, "username_hash")?.and_then(|(v, _)| v.as_str().map(String::from)).filter(|h| !h.is_empty()))
+    let hash = match am.get(ROOT, "username_hash")? {
+        Some((Value::Object(ObjType::Text), id)) => Some(am.text(&id)?),
+        Some((v, _)) => v.as_str().map(String::from),
+        None => None,
+    };
+    Ok(hash.filter(|h| !h.is_empty()))
 }

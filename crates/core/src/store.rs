@@ -6,7 +6,7 @@ use crate::plan::{plan, Plan};
 use crate::schema::{self, Step};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// Payloads from this size on are files in a store directory.
@@ -486,6 +486,31 @@ impl Store {
             }
         }
     }
+}
+
+/// Removes a document's history from both stores of its database. Attachments that
+/// another document still uses stay.
+pub fn purge(docs: &mut Store, attachments: &mut Store, doc_id: &str) -> Result<()> {
+    let own: HashMap<String, EntryMeta> = attachments.doc_metas(doc_id)?.into_iter().map(|m| (m.id.clone(), m)).collect();
+    let (mut kept, mut open) = (HashSet::new(), vec![]);
+    let mut cursor = None;
+    while !own.is_empty() {
+        let (metas, next) = docs.scan(cursor.as_ref(), 1000)?;
+        let Some(next) = next else { break };
+        cursor = Some(next);
+        let others = metas.iter().filter(|m| m.doc_id != doc_id);
+        open.extend(others.flat_map(|m| m.attachment_refs.iter().flatten()).map(|r| r.last_chunk_id.clone()));
+    }
+    while let Some(id) = open.pop() {
+        if let Some(chunk) = own.get(&id).filter(|_| !kept.contains(&id)) {
+            open.extend(chunk.dependency_ids.iter().cloned());
+            kept.insert(id);
+        }
+    }
+    let gone: Vec<String> = own.into_keys().filter(|id| !kept.contains(id)).collect();
+    attachments.delete(&gone)?;
+    docs.purge_doc(doc_id)?;
+    Ok(())
 }
 
 fn blob_path(root: &Path, hash: &str) -> Result<PathBuf> {

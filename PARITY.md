@@ -7,21 +7,21 @@ passes is what `cargo test` says.
 
 | Area | Suites | Tests | Ported |
 |---|---|---|---|
-| 1 entries, signatures, stores, codec | 23 | 202 | 127 |
+| 1 entries, signatures, stores, codec | 23 | 202 | 136 |
 | 2 keys, identity, tenant | 39 | 331 | 155 |
 | 3 documents and attachments | 45 | 412 | 10 |
-| 4 directory, access control, quarantine | 74 | 557 | 78 |
+| 4 directory, access control, quarantine | 74 | 557 | 110 |
 | 5 sync and transport | 34 | 280 | 15 |
-| 6 sealed documents, recovery, purge, wipe | 25 | 85 | 6 |
+| 6 sealed documents, recovery, purge, wipe | 25 | 85 | 12 |
 | 7 cache, materialization, history | 20 | 227 | 0 |
 | 8 queries, views, full text | 48 | 444 | 0 |
 | 9 server, join, guests, media | 25 | 267 | 0 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 355 | 2906 | 391 |
+| **Total** | 355 | 2906 | 438 |
 
 ## 1 entries, signatures, stores, codec
 
-BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddleware 0/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 0/2, ReceiptValidation 18/18, RpcContentAddressedStore 0/5, ServerSqliteStore 2/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 0/1, V2FormatFloor 2/11, V2FormatFloorTenant 0/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 0/23, indexeddb-virtual-view.spec 0/3
+BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddleware 0/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 0/2, ReceiptValidation 18/18, RpcContentAddressedStore 0/5, ServerSqliteStore 2/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 0/1, V2FormatFloor 11/11, V2FormatFloorTenant 0/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 0/23, indexeddb-virtual-view.spec 0/3
 
 ## 2 keys, identity, tenant
 
@@ -33,7 +33,7 @@ ApplyChangesInSlices 0/3, AssumeUniqueId 0/7, Attachments 0/45, BulkDocumentOper
 
 ## 4 directory, access control, quarantine
 
-AccessControlAdminApi 0/12, AccessControlSchema 0/32, AdminKeyWindows 0/7, AppDistributionAdminApi 0/4, AuthorGrantLevel 0/5, AuthorScopedReadHttp 0/6, AuthorScopedReadPolicy 0/5, AuthorTrustReconcile 0/4, AuthorTrustSealedConsumers 0/2, AuthorTrustSealedSummary 0/1, AwaitingWitnessFlag 0/5, BuiltinDbInvariants 15/15, CapabilityMatcher 0/28, ClusterCapabilities 0/2, CrmWorkedExample 0/4, DatabaseReadAccessGate 4/4, DelegatedAdmins 0/9, DirectoryGrantIndex 0/3, DirectoryLegacyEntriesNoDeadlock 0/1, DirectoryPrivateGatewayConfig 0/1, DirectoryRestrictedDbPolicy 5/5, DirectorySealedFields 0/1, DirectoryStateIntegration 0/3, DirectoryStateNode 0/20, DirectoryTimeTravelHistory 0/5, DirectoryTimeTravelIndex 0/6, DirectoryTimeTravelOracle 0/3, DirectoryTimeTravelScenarios 0/5, DirectoryTrustCache 0/5, DocHistoryPurgeAdminApi 0/5, EvaluateAccess 46/46, EventGatewayPolicy 0/10, FirstSyncWitnessReceiptLoop 0/1, GrantAccess 0/6, GroupDepositKeys 0/5, GroupKeyConcurrentRotation 0/5, GroupKeyDocuments 0/8, GroupMailAddress 0/3, GroupManagement 0/25, InboundQuarantineLog 0/4, IrohPeerSyncGuards 0/8, LlmEndpointPolicy 0/19, MaterializationGuard 0/14, MediaGatewayPolicy 0/7, PeerIngestBuiltinInvariant 0/5, PersonalUserdirectoryDocuments 0/7, PublishedSelfGrantKey 0/4, PushQuarantineRecording 0/6, QuarantineCascade 0/6, QuarantineDocuments 0/12, QuarantineView 0/8, ReadAccessControlAdminApi 0/2, ReadIssuedToken 4/4, RecoveryAdminApprovalServer 0/1, RegisterUserScaling 0/4, ResubmitQuarantined 0/11, SealedGroupModel 0/1, ServerAccessControlHttp 0/8, ServerPublicInfosAccess 4/4, ServerWitnessStamping 0/27, ShardAccessControl 0/6, SimpleMindooDirectory 0/3, SyncRejectionClasses 0/9, SyncSetupPolicyAdminApi 0/5, TeamMailboxAccess 0/2, Tier2FieldOperators 0/2, Tier2Quarantine 0/3, Tier2QuarantineIncrementalSync 0/2, TrustModel 0/18, UserDirectoryDatabase 0/3, UserDirectoryInvariant 0/9, UserDirectoryInvariantComposition 0/3, VersionAwareTrustedTime 0/4, WriteAccessPrecheck 0/9
+AccessControlAdminApi 0/12, AccessControlSchema 0/32, AdminKeyWindows 0/7, AppDistributionAdminApi 0/4, AuthorGrantLevel 0/5, AuthorScopedReadHttp 0/6, AuthorScopedReadPolicy 0/5, AuthorTrustReconcile 0/4, AuthorTrustSealedConsumers 0/2, AuthorTrustSealedSummary 0/1, AwaitingWitnessFlag 0/5, BuiltinDbInvariants 15/15, CapabilityMatcher 0/28, ClusterCapabilities 0/2, CrmWorkedExample 0/4, DatabaseReadAccessGate 4/4, DelegatedAdmins 0/9, DirectoryGrantIndex 0/3, DirectoryLegacyEntriesNoDeadlock 0/1, DirectoryPrivateGatewayConfig 0/1, DirectoryRestrictedDbPolicy 5/5, DirectorySealedFields 0/1, DirectoryStateIntegration 0/3, DirectoryStateNode 0/20, DirectoryTimeTravelHistory 0/5, DirectoryTimeTravelIndex 0/6, DirectoryTimeTravelOracle 0/3, DirectoryTimeTravelScenarios 0/5, DirectoryTrustCache 0/5, DocHistoryPurgeAdminApi 0/5, EvaluateAccess 46/46, EventGatewayPolicy 0/10, FirstSyncWitnessReceiptLoop 0/1, GrantAccess 0/6, GroupDepositKeys 0/5, GroupKeyConcurrentRotation 0/5, GroupKeyDocuments 0/8, GroupMailAddress 0/3, GroupManagement 0/25, InboundQuarantineLog 0/4, IrohPeerSyncGuards 0/8, LlmEndpointPolicy 0/19, MaterializationGuard 0/14, MediaGatewayPolicy 0/7, PeerIngestBuiltinInvariant 0/5, PersonalUserdirectoryDocuments 0/7, PublishedSelfGrantKey 0/4, PushQuarantineRecording 0/6, QuarantineCascade 0/6, QuarantineDocuments 0/12, QuarantineView 0/8, ReadAccessControlAdminApi 0/2, ReadIssuedToken 4/4, RecoveryAdminApprovalServer 0/1, RegisterUserScaling 0/4, ResubmitQuarantined 0/11, SealedGroupModel 0/1, ServerAccessControlHttp 8/8, ServerPublicInfosAccess 4/4, ServerWitnessStamping 23/27, ShardAccessControl 0/6, SimpleMindooDirectory 0/3, SyncRejectionClasses 0/9, SyncSetupPolicyAdminApi 0/5, TeamMailboxAccess 0/2, Tier2FieldOperators 0/2, Tier2Quarantine 0/3, Tier2QuarantineIncrementalSync 0/2, TrustModel 0/18, UserDirectoryDatabase 0/3, UserDirectoryInvariant 1/9, UserDirectoryInvariantComposition 0/3, VersionAwareTrustedTime 0/4, WriteAccessPrecheck 0/9
 
 ## 5 sync and transport
 
@@ -41,7 +41,7 @@ AuthChallenge 8/13, ChangeFeedEpoch 0/4, ChangefeedIndex 0/7, ChunkedPullIngest 
 
 ## 6 sealed documents, recovery, purge, wipe
 
-DocHistoryPurgeLocal 0/7, DocHistoryPurgeServer 0/2, DocHistoryPurgeStores 0/3, MultiDeviceHarness 0/1, PaperRescueServer 0/1, PurgedDocRegistry 0/2, RecoveryContactsServer 0/1, RecoveryProtectionState 0/2, RecoveryShamirAndPackages 0/8, RemoteWipe 6/15, SealedAttachments 0/6, SealedDocumentRecipients 0/7, SealedForkedCreate 0/1, SealedForwardSecrecy 0/3, SealedKeyIdAcrossDatabases 0/2, SealedRecheckWarmOpen 0/1, SealedRecipientConcurrency 0/1, SealedRecipientMutation 0/6, SealedRecipientSameDevice 0/3, SealedRecipientVisibility 0/5, SealedRemovalReload 0/1, SealedRichTextReload 0/2, SealedStaleGeneration 0/2, SealedUnwrapKeysCache 0/2, SealedWarmOpenReconcile 0/1
+DocHistoryPurgeLocal 0/7, DocHistoryPurgeServer 2/2, DocHistoryPurgeStores 0/3, MultiDeviceHarness 0/1, PaperRescueServer 0/1, PurgedDocRegistry 0/2, RecoveryContactsServer 0/1, RecoveryProtectionState 0/2, RecoveryShamirAndPackages 0/8, RemoteWipe 10/15, SealedAttachments 0/6, SealedDocumentRecipients 0/7, SealedForkedCreate 0/1, SealedForwardSecrecy 0/3, SealedKeyIdAcrossDatabases 0/2, SealedRecheckWarmOpen 0/1, SealedRecipientConcurrency 0/1, SealedRecipientMutation 0/6, SealedRecipientSameDevice 0/3, SealedRecipientVisibility 0/5, SealedRemovalReload 0/1, SealedRichTextReload 0/2, SealedStaleGeneration 0/2, SealedUnwrapKeysCache 0/2, SealedWarmOpenReconcile 0/1
 
 ## 7 cache, materialization, history
 

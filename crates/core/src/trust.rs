@@ -217,6 +217,13 @@ impl Directory {
         window.is_some_and(|(from, to)| (from..to).contains(&at))
     }
 
+    /// Public keys (signing, encryption) of a delegated administrator, as long as
+    /// the appointment lasts.
+    pub fn delegated_admin(&self, pem: &str) -> Option<(&str, &str)> {
+        let v = self.admins.get(&norm(pem)).filter(|_| self.is_admin_at(pem, HEAD))?.last()?.data.as_ref()?;
+        Some((text(v, "signingPublicKey")?, text(v, "encryptionPublicKey")?))
+    }
+
     /// Whether a user grant listed the key as an active device at `at`.
     pub fn is_granted_at(&self, pem: &str, at: i64) -> bool {
         covers(&self.grants, pem, at)

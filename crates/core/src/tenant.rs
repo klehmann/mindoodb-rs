@@ -20,9 +20,24 @@ pub struct Tenant {
     keys: Mutex<KeyBag>,
     /// None keeps everything in memory.
     dir: Option<PathBuf>,
-    stores: Mutex<HashMap<String, Arc<Mutex<Store>>>>,
+    stores: Mutex<HashMap<(String, Kind), Arc<Mutex<Store>>>>,
     /// With the store position it was read at.
     directory: Mutex<Option<(i64, Arc<Directory>)>>,
+}
+
+/// Each database has two stores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Docs,
+    Attachments,
+}
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Docs => "docs",
+            Kind::Attachments => "attachments",
+        }
+    }
 }
 
 impl Tenant {
@@ -48,6 +63,9 @@ impl Tenant {
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+    pub fn root_admin(&self) -> &str {
+        &self.root_admin_pem
     }
     pub fn user(&self) -> &PublicUserId {
         &self.user
@@ -79,18 +97,21 @@ impl Tenant {
         Ok(d.is_admin_at(pem, HEAD) || d.is_granted_at(pem, HEAD))
     }
 
-    fn store(&self, db_id: &str) -> Result<Arc<Mutex<Store>>> {
+    /// The entries of a database, whether or not the user may open it. For servers;
+    /// others use `open_db`.
+    pub fn store(&self, db_id: &str, kind: Kind) -> Result<Arc<Mutex<Store>>> {
         validate::database_id(db_id)?;
         let mut stores = self.stores.lock().unwrap();
-        if let Some(s) = stores.get(db_id) {
+        let key = (db_id.to_string(), kind);
+        if let Some(s) = stores.get(&key) {
             return Ok(s.clone());
         }
         let store = match &self.dir {
-            Some(d) => Store::open_dir(d.join(db_id).join("docs"))?,
+            Some(d) => Store::open_dir(d.join(db_id).join(kind.name()))?,
             None => Store::in_memory()?,
         };
         let store = Arc::new(Mutex::new(store));
-        stores.insert(db_id.into(), store.clone());
+        stores.insert(key, store.clone());
         Ok(store)
     }
     /// The same database for the same id, as long as the tenant is open. Fails for
@@ -100,14 +121,7 @@ impl Tenant {
         if let Some(why) = self.denies_db(&self.who.signing_public_pem, db_id)? {
             bail!(why);
         }
-        self.db(db_id)
-    }
-    /// For a server: whether its user may read says nothing about the clients.
-    pub fn open_db_for_others(&self, db_id: &str) -> Result<Db<'_>> {
-        self.db(db_id)
-    }
-    fn db(&self, db_id: &str) -> Result<Db<'_>> {
-        Ok(Db { tenant: self, id: db_id.into(), store: self.store(db_id)?, until: None })
+        Ok(Db { tenant: self, id: db_id.into(), store: self.store(db_id, Kind::Docs)?, until: None })
     }
     /// Read-only view of what authors had written until `at`.
     pub fn open_db_at(&self, db_id: &str, at: i64) -> Result<Db<'_>> {
@@ -118,7 +132,7 @@ impl Tenant {
     // Reads the whole directory again after every change. Good for thousands of
     // entries; a larger directory needs an incremental version.
     pub fn directory(&self) -> Result<Arc<Directory>> {
-        let store = self.store(DIRECTORY_DB)?;
+        let store = self.store(DIRECTORY_DB, Kind::Docs)?;
         let store = store.lock().unwrap();
         let mut cached = self.directory.lock().unwrap();
         let at = store.max_order();

@@ -110,5 +110,10 @@ fn hash_from_the_first_entry() {
     assert_eq!(username_hash(&am.save()).unwrap().as_deref(), Some("h1"));
     let change = am.get_last_local_change().unwrap().raw_bytes().to_vec();
     assert_eq!(username_hash(&change).unwrap().as_deref(), Some("h1"));
+    // Current clients write collaborative text.
+    let mut am = AutoCommit::new();
+    let text = am.put_object(ROOT, "username_hash", automerge::ObjType::Text).unwrap();
+    am.splice_text(&text, 0, 0, "h2").unwrap();
+    assert_eq!(username_hash(&am.save()).unwrap().as_deref(), Some("h2"));
     assert_eq!(username_hash(&AutoCommit::new().save()).unwrap(), None);
 }
