@@ -280,7 +280,7 @@ fn main() -> Result<()> {
         tenant: s("tenantId")?,
         db: s("dbId")?,
         devices: vec![Device { signing_pem: s("signingPublicKeyPem")?, encryption_pem: s("encryptionPublicKeyPem")? }],
-        store: Mutex::new(Store::open(format!("{}/docs.db", a[2]))?),
+        store: Mutex::new(Store::open_dir(format!("{}/docs", a[2]))?),
         witness: Witness::from_seed(&seed)?,
         challenges: Default::default(),
         tokens: Default::default(),

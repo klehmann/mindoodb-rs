@@ -4,13 +4,18 @@ use crate::bloom::{Bloom, BloomSummary};
 use crate::entry::{Entry, EntryMeta};
 use crate::plan::{plan, Plan};
 use crate::schema::{self, Step};
-use anyhow::Result;
+use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use std::collections::{HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Payloads from this size on are files in a store directory.
+const BLOB_BYTES: usize = 64 * 1024;
 
 pub struct Store {
     db: Connection,
+    /// Where large payloads live, for a store that is a directory.
+    blobs: Option<PathBuf>,
     pub epoch: String,
     next_order: i64,
 }
@@ -91,21 +96,39 @@ fn marks(n: usize) -> String {
 }
 
 impl Store {
+    /// Everything in one file.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::init(Connection::open(path)?)
+        Self::init(Connection::open(path)?, None)
+    }
+    /// The layout of the server: `store.db`, large payloads in `blobs/ab/cd/<hash>`.
+    pub fn open_dir(dir: impl AsRef<Path>) -> Result<Self> {
+        let dir = dir.as_ref();
+        std::fs::create_dir_all(dir)?;
+        let db = Connection::open(dir.join("store.db"))?;
+        // Only takes effect before the first table exists.
+        db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
+        Self::init(db, Some(dir.join("blobs")))
     }
     pub fn in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(db: Connection) -> Result<Self> {
+    fn init(db: Connection, blobs: Option<PathBuf>) -> Result<Self> {
         // Fixed upper bounds: 2 MB page cache, no mmap.
         db.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=-2000; PRAGMA mmap_size=0;
              PRAGMA temp_store=FILE; PRAGMA journal_size_limit=4194304;",
         )?;
         schema::migrate(&db, "", "store", &[Step { breaking: false, run: |db| Ok(db.execute_batch(SCHEMA)?) }], None)?;
-        let mut s = Self { db, epoch: String::new(), next_order: 1 };
+        if blobs.is_some() {
+            db.execute_batch("CREATE TABLE IF NOT EXISTS content_external (content_hash TEXT PRIMARY KEY NOT NULL)")?;
+        } else if db.prepare("SELECT 1 FROM sqlite_master WHERE name='content_external'")?.exists([])?
+            && db.prepare("SELECT 1 FROM content_external")?.exists([])?
+        {
+            // Reading on would return large payloads as empty.
+            bail!("this store keeps payloads in files, open its directory instead");
+        }
+        let mut s = Self { db, blobs, epoch: String::new(), next_order: 1 };
         s.next_order = s.meta("nextReceiptOrder")?.and_then(|v| v.parse().ok()).unwrap_or(1);
         s.epoch = match s.meta("epoch")? {
             Some(e) => e,
@@ -129,6 +152,7 @@ impl Store {
 
     /// Writes new entries in one transaction and returns how many were new.
     pub fn put(&mut self, entries: &[Entry]) -> Result<usize> {
+        let blobs = self.blobs.clone();
         let tx = self.db.transaction()?;
         let mut order = self.next_order;
         let mut added = 0;
@@ -147,7 +171,17 @@ impl Store {
                 }
                 let mut m = e.meta.clone();
                 m.receipt_order = Some(order);
-                content.execute(params![m.content_hash, e.data])?;
+                match &blobs {
+                    Some(root) if e.data.len() >= BLOB_BYTES => {
+                        // The file first: a crash leaves an unused file, never a row without its payload.
+                        if !tx.prepare_cached("SELECT 1 FROM content WHERE content_hash=?")?.exists([&m.content_hash])? {
+                            write_blob(root, &m.content_hash, &e.data)?;
+                        }
+                        content.execute(params![m.content_hash, [0u8; 0]])?;
+                        tx.execute("INSERT OR IGNORE INTO content_external VALUES(?)", [&m.content_hash])?;
+                    }
+                    _ => drop(content.execute(params![m.content_hash, e.data])?),
+                }
                 insert.execute(params![m.id, m.doc_id, m.entry_type, m.created_at, m.content_hash, order, serde_json::to_string(&m)?])?;
                 order += 1;
                 added += 1;
@@ -160,6 +194,16 @@ impl Store {
         tx.commit()?;
         self.next_order = order;
         Ok(added)
+    }
+
+    fn entry(&self, json: &str, mut data: Vec<u8>) -> Result<Entry> {
+        let meta: EntryMeta = serde_json::from_str(json)?;
+        if let (true, Some(root)) = (data.is_empty(), &self.blobs) {
+            if self.db.prepare_cached("SELECT 1 FROM content_external WHERE content_hash=?")?.exists([&meta.content_hash])? {
+                data = std::fs::read(blob_path(root, &meta.content_hash)?).with_context(|| format!("payload file of {}", meta.id))?;
+            }
+        }
+        Ok(Entry { meta, data })
     }
 
     pub fn missing(&self, ids: &[String]) -> Result<Vec<String>> {
@@ -186,7 +230,7 @@ impl Store {
         for id in ids {
             let row = q.query_row([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))).optional()?;
             if let Some((json, data)) = row {
-                f(Entry { meta: serde_json::from_str(&json)?, data })?;
+                f(self.entry(&json, data)?)?;
             }
         }
         Ok(())
@@ -209,7 +253,7 @@ impl Store {
         let rows = q.query_map([doc_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
         rows.map(|r| {
             let (json, data) = r?;
-            Ok(Entry { meta: serde_json::from_str(&json)?, data })
+            self.entry(&json, data)
         })
         .collect()
     }
@@ -326,16 +370,28 @@ impl Store {
     pub fn delete(&mut self, ids: &[String]) -> Result<usize> {
         let tx = self.db.transaction()?;
         let mut n = 0;
+        let mut files = vec![];
         for id in ids {
             let hash: Option<String> =
                 tx.query_row("DELETE FROM entries WHERE id=? RETURNING content_hash", [id], |r| r.get(0)).optional()?;
             if let Some(h) = hash {
                 tx.execute("UPDATE content SET ref_count=ref_count-1 WHERE content_hash=?", [&h])?;
-                tx.execute("DELETE FROM content WHERE content_hash=? AND ref_count<=0", [&h])?;
+                let gone = tx.execute("DELETE FROM content WHERE content_hash=? AND ref_count<=0", [&h])? > 0;
+                if gone && self.blobs.is_some() && tx.execute("DELETE FROM content_external WHERE content_hash=?", [&h])? > 0 {
+                    files.push(h);
+                }
                 n += 1;
             }
         }
         tx.commit()?;
+        if let Some(root) = &self.blobs {
+            for h in files {
+                match std::fs::remove_file(blob_path(root, &h)?) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
+        }
         Ok(n)
     }
     pub fn purge_doc(&mut self, doc_id: &str) -> Result<usize> {
@@ -385,4 +441,71 @@ impl Store {
         out.reverse();
         Ok(out)
     }
+
+    /// Deletes everything. The new epoch tells peers that their cursors are void.
+    pub fn clear(&mut self) -> Result<()> {
+        let epoch = crate::ids::uuid_v4();
+        let tx = self.db.transaction()?;
+        tx.execute_batch("DELETE FROM entries; DELETE FROM content; DELETE FROM store_meta;")?;
+        if self.blobs.is_some() {
+            tx.execute("DELETE FROM content_external", [])?;
+        }
+        tx.execute("INSERT INTO store_meta VALUES('epoch',?),('nextReceiptOrder','1')", [&epoch])?;
+        tx.commit()?;
+        (self.epoch, self.next_order) = (epoch, 1);
+        match self.blobs.as_ref().map(std::fs::remove_dir_all) {
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Copies all entries of `source` behind `from`, in its receipt order.
+    /// `progress` gets the position after each batch; pass the last one as `from`
+    /// to go on after an interruption. Returns the number of entries copied.
+    pub fn copy_from(
+        &mut self,
+        source: &Store,
+        from: Option<Cursor>,
+        batch: usize,
+        mut progress: impl FnMut(&Cursor) -> Result<()>,
+    ) -> Result<usize> {
+        let (mut cursor, mut copied) = (from, 0);
+        loop {
+            let page = source.scan_filtered(cursor.as_ref(), batch.max(1), &ScanFilter::default())?;
+            let ids: Vec<String> = page.entries.into_iter().map(|m| m.id).collect();
+            let entries = source.get(&ids)?;
+            ensure!(entries.len() == ids.len(), "source store lacks payloads of {} entries", ids.len() - entries.len());
+            self.put(&entries)?;
+            copied += entries.len();
+            match page.next {
+                Some(c) if !ids.is_empty() => progress(cursor.insert(c))?,
+                _ => {}
+            }
+            if !page.more {
+                return Ok(copied);
+            }
+        }
+    }
+}
+
+fn blob_path(root: &Path, hash: &str) -> Result<PathBuf> {
+    // Hashes come from other machines and must not become arbitrary paths.
+    ensure!(hash.len() >= 4 && hash.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), "invalid content hash");
+    Ok(root.join(&hash[..2]).join(&hash[2..4]).join(hash))
+}
+
+/// Durable before the row that names it is committed.
+fn write_blob(root: &Path, hash: &str, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let path = blob_path(root, hash)?;
+    let dir = path.parent().expect("blob path has a directory");
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!("{hash}.tmp-{}", crate::ids::uuid_v4()));
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, &path)?;
+    // Not every platform can sync a directory; the rename stays atomic.
+    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    Ok(())
 }

@@ -68,7 +68,7 @@ fn store_deduplicates_and_keeps_order_across_reopen() {
     let dir = std::env::temp_dir().join(format!("mdbrs-{}", hex(&random::<8>())));
     let (mut d, a) = sample();
     let b = d.change(&keys(), me(), &[("title", json!("zwei"))]).unwrap();
-    assert_eq!(b.meta.dependency_ids, [a.meta.id.clone()]);
+    assert_eq!(b.meta.dependency_ids, std::slice::from_ref(&a.meta.id));
     let epoch = {
         let mut s = Store::open(&dir).unwrap();
         assert_eq!(s.put(&[a.clone(), a.clone()]).unwrap(), 1);

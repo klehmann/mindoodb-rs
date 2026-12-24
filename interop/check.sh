@@ -16,4 +16,4 @@ $B/mdb-server "$F" "$W/srv" "${RUST_PORT:-1894}" & P=$!; trap 'kill $P' EXIT
 for _ in $(seq 50); do curl -sf "$R/health" >/dev/null && break; sleep 0.1; done
 MDB_SERVER=$R $B/mdb push "$F" "$W/a.db"
 ts "$R"; MDB_SERVER=$R $B/mdb pull "$F" "$W/b.db"
-echo "== entry counts (a: before the last TS edit)"; for d in a b srv/docs; do sqlite3 "$W/$d.db" "select '$d', count(*), count(distinct doc_id) from entries"; done
+echo "== entry counts (a: before the last TS edit)"; for d in a b srv/docs/store; do sqlite3 "$W/$d.db" "select '$d', count(*), count(distinct doc_id) from entries"; done

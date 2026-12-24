@@ -51,6 +51,11 @@ server for the comparison is the image from `../mindoodb/src/node/server/Dockerf
 A Rust test names its original in a comment, `// ts: <File> › <title>`. `node interop/parity.cjs` counts
 them into `PARITY.md` and fails when TypeScript has no such test (any more).
 
+Rust has one store, SQLite. Tests of the TypeScript file store count when they describe behaviour (restart,
+cursors, purge) and stay open when they describe its segment files. The browser store tests stay open until the
+same tests run inside a browser. `Store::open_dir` uses the server's directory layout (`store.db`, `blobs/`);
+`interop/store-file.cjs` checks it in both directions.
+
 ## Trust
 
 `trust.rs` derives from the `directory` database who may sign: root admin key, delegated admins with

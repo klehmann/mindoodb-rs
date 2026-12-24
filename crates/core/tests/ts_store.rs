@@ -400,3 +400,228 @@ fn column_is_added_once() {
     db.execute_batch("INSERT INTO t (a) VALUES (1)").unwrap();
     assert_eq!(db.query_row("SELECT a, b FROM t", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap(), (1, 7));
 }
+
+/// A store directory that is removed at the end.
+struct Dir(std::path::PathBuf);
+impl Dir {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("mdb-test-{}", mindoodb_core::ids::uuid_v4())))
+    }
+    fn open(&self) -> Store {
+        Store::open_dir(&self.0).unwrap()
+    }
+    fn blobs(&self) -> Vec<std::path::PathBuf> {
+        fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                if e.path().is_dir() {
+                    walk(&e.path(), out)
+                } else {
+                    out.push(e.path())
+                }
+            }
+        }
+        let mut out = vec![];
+        walk(&self.0.join("blobs"), &mut out);
+        out
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn many(count: usize) -> Vec<Entry> {
+    (0..count)
+        .map(|i| {
+            let mut e = entry(&format!("doc{}", i % 7), &format!("doc{}_d_{i}", i % 7), &format!("c0ffee{i:08x}"));
+            e.data = (0..if i % 10 == 0 { 100 * 1024 } else { 40 }).map(|j| ((i * 31 + j) % 251) as u8).collect();
+            if i % 3 != 0 {
+                e.meta.received_at = Some(1_700_000_100_000 + i as i64);
+                e.meta.received_by_public_key = Some("witness-key".into());
+                e.meta.received_date_signature = Some("BwgJ".into());
+            }
+            e
+        })
+        .collect()
+}
+fn assert_holds(s: &Store, want: &[Entry]) {
+    assert_eq!(s.count().unwrap(), want.len() as i64);
+    let got = s.get(&want.iter().map(|e| e.meta.id.clone()).collect::<Vec<_>>()).unwrap();
+    assert_eq!(got.len(), want.len());
+    for (a, b) in got.iter().zip(want) {
+        assert!(a.data == b.data, "{}", b.meta.id);
+        assert_eq!(
+            (&a.meta.signature, a.meta.received_at, &a.meta.received_date_signature),
+            (&b.meta.signature, b.meta.received_at, &b.meta.received_date_signature)
+        );
+    }
+}
+// ts: ServerSqliteStore › keeps large payloads as blob files and small ones inline, across reopen
+#[test]
+fn large_payloads_are_files() {
+    let d = Dir::new();
+    d.open().put(&many(30)).unwrap();
+    assert_eq!(d.blobs().len(), 3);
+    assert!(d.blobs().contains(&d.0.join("blobs/c0/ff/c0ffee00000014")));
+    assert_holds(&d.open(), &many(30));
+}
+#[test]
+fn payload_files_go_with_their_last_entry() {
+    let d = Dir::new();
+    let mut s = d.open();
+    let (mut a, mut b) = (entry("doc1", "id1", "c0ffee01"), entry("doc2", "id2", "c0ffee01"));
+    (a.data, b.data) = (vec![7; 70_000], vec![7; 70_000]);
+    s.put(&[a, b]).unwrap();
+    s.purge_doc("doc1").unwrap();
+    assert_eq!(d.blobs().len(), 1);
+    assert_eq!(s.get(&strings(&["id2"])).unwrap()[0].data.len(), 70_000);
+    s.purge_doc("doc2").unwrap();
+    assert!(d.blobs().is_empty());
+}
+#[test]
+fn missing_payload_file_is_an_error() {
+    let d = Dir::new();
+    d.open().put(&many(1)).unwrap();
+    std::fs::remove_file(&d.blobs()[0]).unwrap();
+    assert!(d.open().get(&strings(&["doc0_d_0"])).is_err());
+}
+#[test]
+fn store_with_payload_files_needs_its_directory() {
+    let d = Dir::new();
+    d.open();
+    assert!(Store::open(d.0.join("store.db")).is_ok());
+    d.open().put(&many(1)).unwrap();
+    assert!(Store::open(d.0.join("store.db")).is_err());
+}
+#[test]
+fn content_hash_cannot_leave_the_directory() {
+    let mut e = entry("doc1", "id1", "../../../../evil");
+    e.data = vec![1; 70_000];
+    let d = Dir::new();
+    assert!(d.open().put(&[e]).is_err());
+    assert_eq!(d.open().count().unwrap(), 0);
+}
+// ts: ServerSqliteStore › resumes an interrupted move from its checkpoint
+#[test]
+fn copy_goes_on_after_an_interruption() {
+    let (from, to) = (Dir::new(), Dir::new());
+    let source = &mut from.open();
+    source.put(&many(90)).unwrap();
+    let mut at = None;
+    let mut batches = 0;
+    let killed = to.open().copy_from(source, None, 20, |c| {
+        at = Some(c.clone());
+        batches += 1;
+        if batches == 2 {
+            anyhow::bail!("killed")
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(killed.unwrap_err().to_string(), "killed");
+    let mut target = to.open();
+    assert_eq!(target.count().unwrap(), 40);
+    assert_eq!(target.copy_from(source, at, 20, |_| Ok(())).unwrap(), 50);
+    assert_holds(&target, &many(90));
+    assert_eq!(target.all_ids().unwrap(), source.all_ids().unwrap());
+}
+
+// Rust has one store on disk, SQLite. The tests of the TypeScript file store that
+// describe behaviour, not its segment files, run against that.
+// ts: BasicOnDiskContentAddressedStore › persists entries across restart
+#[test]
+fn directory_store_survives_a_restart() {
+    let d = Dir::new();
+    d.open().put(&[entry("doc1", "id1", "content1")]).unwrap();
+    assert_eq!(d.open().get(&strings(&["id1"])).unwrap()[0].data, DATA);
+}
+// ts: BasicOnDiskContentAddressedStore › the store head never counts an entry readers cannot find yet
+#[test]
+fn head_never_runs_ahead() {
+    // Another connection to the same file reads while this one writes.
+    let d = Dir::new();
+    let mut s = d.open();
+    let reader = Connection::open(d.0.join("store.db")).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|t| {
+        t.spawn(|| {
+            for i in 0..50 {
+                let part: Vec<Entry> = (0..8).map(|j| entry("doc", &format!("id{i}-{j}"), &format!("c{i}-{j}"))).collect();
+                s.put(&part).unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let sql = "SELECT (SELECT CAST(value AS INTEGER) FROM store_meta WHERE key='nextReceiptOrder'), (SELECT count(*) FROM entries)";
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            let (next, found): (Option<i64>, i64) = reader.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert!(next.unwrap_or(1) - 1 <= found, "head {next:?}, found {found}");
+        }
+    });
+    assert_eq!(d.open().max_order(), 400);
+}
+// ts: BasicOnDiskContentAddressedStore › explicit clearAllLocalData wipes existing data
+// ts: BasicOnDiskContentAddressedStore › clearLocalDataOnStartup starts with empty store
+#[test]
+fn clear_starts_over() {
+    let d = Dir::new();
+    let mut s = d.open();
+    s.put(&many(30)).unwrap();
+    let epoch = s.epoch.clone();
+    s.clear().unwrap();
+    assert!(d.blobs().is_empty());
+    for s in [&s, &d.open()] {
+        assert_eq!((s.count().unwrap(), s.max_order()), (0, 0));
+        assert_ne!(s.epoch, epoch);
+    }
+    s.put(&many(30)).unwrap();
+    assert_holds(&d.open(), &many(30));
+}
+// ts: BasicOnDiskContentAddressedStore › supports cursor scan pagination
+// ts: BasicOnDiskContentAddressedStore › scan pagination remains correct after restart and append
+#[test]
+fn cursor_outlives_a_restart() {
+    let d = Dir::new();
+    d.open().put(&[entry("doc1", "id1", "c1"), entry("doc1", "id2", "c2")]).unwrap();
+    let one = d.open().scan_filtered(None, 1, &ScanFilter::default()).unwrap();
+    assert_eq!((ids(&one.entries), one.more), (vec!["id1"], true));
+    let mut s = d.open();
+    s.put(&[entry("doc1", "id3", "c3")]).unwrap();
+    let two = s.scan_filtered(one.next.as_ref(), 10, &ScanFilter::default()).unwrap();
+    assert_eq!((ids(&two.entries), two.more), (vec!["id2", "id3"], false));
+}
+// ts: BasicOnDiskContentAddressedStore › supports doc-scoped cursor scan with pagination and filters
+#[test]
+fn scan_one_document_by_date() {
+    let e = |doc: &str, id: &str, at| typed(doc, id, id, &[], "doc_change", at);
+    let s = store(&[e("docA", "id1", 10), e("docB", "id2", 11), e("docA", "id3", 12), e("docA", "id4", 13)]);
+    let one = s.scan_filtered(None, 2, &only("docA")).unwrap();
+    assert_eq!((ids(&one.entries), one.more), (vec!["id1", "id3"], true));
+    let two = s.scan_filtered(one.next.as_ref(), 2, &only("docA")).unwrap();
+    assert_eq!((ids(&two.entries), two.more), (vec!["id4"], false));
+    let late = ScanFilter { created_from: Some(11), ..only("docA") };
+    assert_eq!(ids(&s.scan_filtered(None, 100, &late).unwrap().entries), ["id3", "id4"]);
+}
+// ts: BasicOnDiskContentAddressedStore › scan pagination remains correct after purge
+#[test]
+fn scan_after_a_purge() {
+    let mut s = store(&[entry("docA", "id1", "c1"), entry("docB", "id2", "c2"), entry("docA", "id3", "c3")]);
+    s.purge_doc("docA").unwrap();
+    let page = s.scan_filtered(None, 10, &ScanFilter::default()).unwrap();
+    assert_eq!((ids(&page.entries), page.more), (vec!["id2"], false));
+}
+
+/// interop/store-file.cjs fills the directory with TypeScript and reads it again
+/// after this test has added to it.
+#[test]
+#[ignore = "needs MDB_STORE_DIR"]
+fn directory_shared_with_typescript() {
+    let mut s = Store::open_dir(std::env::var("MDB_STORE_DIR").unwrap()).unwrap();
+    let all = s.all_ids().unwrap();
+    let hash = mindoodb_core::crypto::sha256_hex;
+    let got = s.get(&all).unwrap();
+    assert_eq!((got.len(), got.iter().filter(|e| e.data.len() == 100_000).count()), (30, 3));
+    assert!(got.iter().all(|e| hash(&e.data) == e.meta.content_hash));
+    let mut new = many(10);
+    new.iter_mut().for_each(|e| e.meta.content_hash = hash(&e.data));
+    s.put(&new).unwrap();
+}
