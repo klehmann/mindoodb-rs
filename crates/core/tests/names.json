@@ -1,0 +1,437 @@
+[
+ {
+  "input": "",
+  "abbreviate": "",
+  "expand": "",
+  "isCanonical": false,
+  "parse": {
+   "cn": "",
+   "ou": "",
+   "o": ""
+  },
+  "variants": [],
+  "key": "",
+  "canonical": null,
+  "label": null
+ },
+ {
+  "input": " ",
+  "abbreviate": "",
+  "expand": "",
+  "isCanonical": false,
+  "parse": {
+   "cn": "",
+   "ou": "",
+   "o": ""
+  },
+  "variants": [],
+  "key": "",
+  "canonical": null,
+  "label": null
+ },
+ {
+  "input": "alice",
+  "abbreviate": "alice",
+  "expand": "alice",
+  "isCanonical": false,
+  "parse": {
+   "cn": "",
+   "ou": "",
+   "o": ""
+  },
+  "variants": [
+   "alice"
+  ],
+  "key": "alice",
+  "canonical": null,
+  "label": null
+ },
+ {
+  "input": "CN=alice",
+  "abbreviate": "alice",
+  "expand": "CN=alice",
+  "isCanonical": true,
+  "parse": {
+   "cn": "alice",
+   "ou": "",
+   "o": ""
+  },
+  "variants": [
+   "CN=alice",
+   "alice"
+  ],
+  "key": "alice",
+  "canonical": null,
+  "label": null
+ },
+ {
+  "input": "Alice/Acme",
+  "abbreviate": "Alice/Acme",
+  "expand": "cn=Alice/o=Acme",
+  "isCanonical": false,
+  "parse": {
+   "cn": "Alice",
+   "ou": "",
+   "o": "Acme"
+  },
+  "variants": [
+   "Alice/Acme",
+   "Alice"
+  ],
+  "key": "alice/acme",
+  "canonical": "CN=alice/O=acme",
+  "label": "cn=Alice/o=Acme"
+ },
+ {
+  "input": "Alice/HR/West/Acme",
+  "abbreviate": "Alice/HR/West/Acme",
+  "expand": "cn=Alice/ou=HR/ou=West/o=Acme",
+  "isCanonical": false,
+  "parse": {
+   "cn": "Alice",
+   "ou": "HR/West",
+   "o": "Acme"
+  },
+  "variants": [
+   "Alice/HR/West/Acme",
+   "Alice"
+  ],
+  "key": "alice/hr/west/acme",
+  "canonical": "CN=alice/OU=hr/OU=west/O=acme",
+  "label": "cn=Alice/ou=HR/ou=West/o=Acme"
+ },
+ {
+  "input": "cn=Jane Doe/ou=Sales/o=Acme",
+  "abbreviate": "Jane Doe/Sales/Acme",
+  "expand": "cn=Jane Doe/ou=Sales/o=Acme",
+  "isCanonical": true,
+  "parse": {
+   "cn": "Jane Doe",
+   "ou": "Sales",
+   "o": "Acme"
+  },
+  "variants": [
+   "cn=Jane Doe/ou=Sales/o=Acme",
+   "Jane Doe/Sales/Acme",
+   "Jane Doe"
+  ],
+  "key": "jane doe/sales/acme",
+  "canonical": "CN=jane doe/OU=sales/O=acme",
+  "label": "cn=Jane Doe/ou=Sales/o=Acme"
+ },
+ {
+  "input": "test/o=myorg",
+  "abbreviate": "test/o=myorg",
+  "expand": "cn=test/o=myorg",
+  "isCanonical": false,
+  "parse": {
+   "cn": "test",
+   "ou": "",
+   "o": "myorg"
+  },
+  "variants": [
+   "test/o=myorg",
+   "test"
+  ],
+  "key": "test/o=myorg",
+  "canonical": "CN=test/O=myorg",
+  "label": "cn=test/o=myorg"
+ },
+ {
+  "input": "cn=test/myorg",
+  "abbreviate": "cn=test/myorg",
+  "expand": "cn=test/o=myorg",
+  "isCanonical": false,
+  "parse": {
+   "cn": "test",
+   "ou": "",
+   "o": "myorg"
+  },
+  "variants": [
+   "cn=test/myorg",
+   "cn=test"
+  ],
+  "key": "cn=test/myorg",
+  "canonical": "CN=test/O=myorg",
+  "label": "cn=test/o=myorg"
+ },
+ {
+  "input": "cn=/o=Mindoo",
+  "abbreviate": "cn=/o=Mindoo",
+  "expand": "cn=/o=Mindoo",
+  "isCanonical": false,
+  "parse": {
+   "cn": "",
+   "ou": "",
+   "o": "Mindoo"
+  },
+  "variants": [
+   "cn=/o=Mindoo",
+   "cn="
+  ],
+  "key": "cn=/o=mindoo",
+  "canonical": null,
+  "label": null
+ },
+ {
+  "input": "=x/o=a",
+  "abbreviate": "=x/o=a",
+  "expand": "cn==x/o=a",
+  "isCanonical": false,
+  "parse": {
+   "cn": "=x",
+   "ou": "",
+   "o": "a"
+  },
+  "variants": [
+   "=x/o=a",
+   "=x"
+  ],
+  "key": "=x/o=a",
+  "canonical": "CN==x/O=a",
+  "label": "cn==x/o=a"
+ },
+ {
+  "input": "cn=a=b/o=c",
+  "abbreviate": "a=b/c",
+  "expand": "cn=a=b/o=c",
+  "isCanonical": true,
+  "parse": {
+   "cn": "a=b",
+   "ou": "",
+   "o": "c"
+  },
+  "variants": [
+   "cn=a=b/o=c",
+   "a=b/c",
+   "a=b"
+  ],
+  "key": "a=b/c",
+  "canonical": "CN=a=b/O=c",
+  "label": "cn=a=b/o=c"
+ },
+ {
+  "input": " cn = Jane / o = Acme ",
+  "abbreviate": "Jane/Acme",
+  "expand": "cn = Jane / o = Acme",
+  "isCanonical": true,
+  "parse": {
+   "cn": "Jane",
+   "ou": "",
+   "o": "Acme"
+  },
+  "variants": [
+   "cn = Jane / o = Acme",
+   "Jane/Acme",
+   "Jane"
+  ],
+  "key": "jane/acme",
+  "canonical": "CN=jane/O=acme",
+  "label": "cn=Jane/o=Acme"
+ },
+ {
+  "input": "CN=a//O=b/",
+  "abbreviate": "a/b",
+  "expand": "CN=a//O=b/",
+  "isCanonical": true,
+  "parse": {
+   "cn": "a",
+   "ou": "",
+   "o": "b"
+  },
+  "variants": [
+   "CN=a//O=b/",
+   "a/b",
+   "a"
+  ],
+  "key": "a/b",
+  "canonical": "CN=a/O=b",
+  "label": "cn=a/o=b"
+ },
+ {
+  "input": "O=x/CN=y",
+  "abbreviate": "x/y",
+  "expand": "O=x/CN=y",
+  "isCanonical": true,
+  "parse": {
+   "cn": "y",
+   "ou": "",
+   "o": "x"
+  },
+  "variants": [
+   "O=x/CN=y",
+   "x/y",
+   "x"
+  ],
+  "key": "x/y",
+  "canonical": "O=x/CN=y",
+  "label": "o=x/cn=y"
+ },
+ {
+  "input": "uid=k/OU=dev/OU=ops/O=M",
+  "abbreviate": "k/dev/ops/M",
+  "expand": "uid=k/OU=dev/OU=ops/O=M",
+  "isCanonical": true,
+  "parse": {
+   "cn": "",
+   "ou": "dev/ops",
+   "o": "M"
+  },
+  "variants": [
+   "uid=k/OU=dev/OU=ops/O=M",
+   "k/dev/ops/M",
+   "k"
+  ],
+  "key": "k/dev/ops/m",
+  "canonical": "UID=k/OU=dev/OU=ops/O=m",
+  "label": "uid=k/ou=dev/ou=ops/o=M"
+ },
+ {
+  "input": "﻿cn=a/o=b",
+  "abbreviate": "a/b",
+  "expand": "cn=a/o=b",
+  "isCanonical": true,
+  "parse": {
+   "cn": "a",
+   "ou": "",
+   "o": "b"
+  },
+  "variants": [
+   "cn=a/o=b",
+   "a/b",
+   "a"
+  ],
+  "key": "a/b",
+  "canonical": "CN=a/O=b",
+  "label": "cn=a/o=b"
+ },
+ {
+  "input": "a/b",
+  "abbreviate": "a/b",
+  "expand": "cn=a/o=b",
+  "isCanonical": false,
+  "parse": {
+   "cn": "a",
+   "ou": "",
+   "o": "b"
+  },
+  "variants": [
+   "a/b",
+   "a"
+  ],
+  "key": "a/b",
+  "canonical": "CN=a/O=b",
+  "label": "cn=a/o=b"
+ },
+ {
+  "input": "cn=a\nb/o=c",
+  "abbreviate": "cn=a\nb/o=c",
+  "expand": "cn=cn=a\nb/o=c",
+  "isCanonical": false,
+  "parse": {
+   "cn": "",
+   "ou": "",
+   "o": "c"
+  },
+  "variants": [
+   "cn=a\nb/o=c",
+   "cn=a\nb"
+  ],
+  "key": "cn=a\nb/o=c",
+  "canonical": null,
+  "label": null
+ },
+ {
+  "input": "cn=Ａlice/o=Aﬁ",
+  "abbreviate": "Ａlice/Aﬁ",
+  "expand": "cn=Ａlice/o=Aﬁ",
+  "isCanonical": true,
+  "parse": {
+   "cn": "Ａlice",
+   "ou": "",
+   "o": "Aﬁ"
+  },
+  "variants": [
+   "cn=Ａlice/o=Aﬁ",
+   "Ａlice/Aﬁ",
+   "Ａlice"
+  ],
+  "key": "ａlice/aﬁ",
+  "canonical": "CN=alice/O=afi",
+  "label": "cn=Alice/o=Afi"
+ },
+ {
+  "input": "CN=ΟΔΥΣΣΕΥΣ/O=İstanbul",
+  "abbreviate": "ΟΔΥΣΣΕΥΣ/İstanbul",
+  "expand": "CN=ΟΔΥΣΣΕΥΣ/O=İstanbul",
+  "isCanonical": true,
+  "parse": {
+   "cn": "ΟΔΥΣΣΕΥΣ",
+   "ou": "",
+   "o": "İstanbul"
+  },
+  "variants": [
+   "CN=ΟΔΥΣΣΕΥΣ/O=İstanbul",
+   "ΟΔΥΣΣΕΥΣ/İstanbul",
+   "ΟΔΥΣΣΕΥΣ"
+  ],
+  "key": "οδυσσευς/i̇stanbul",
+  "canonical": "CN=οδυσσευς/O=i̇stanbul",
+  "label": "cn=ΟΔΥΣΣΕΥΣ/o=İstanbul"
+ },
+ {
+  "input": "cn=Straße/o=GROẞ",
+  "abbreviate": "Straße/GROẞ",
+  "expand": "cn=Straße/o=GROẞ",
+  "isCanonical": true,
+  "parse": {
+   "cn": "Straße",
+   "ou": "",
+   "o": "GROẞ"
+  },
+  "variants": [
+   "cn=Straße/o=GROẞ",
+   "Straße/GROẞ",
+   "Straße"
+  ],
+  "key": "straße/groß",
+  "canonical": "CN=straße/O=groß",
+  "label": "cn=Straße/o=GROẞ"
+ },
+ {
+  "input": "a/b=",
+  "abbreviate": "a/b=",
+  "expand": "cn=a/b=",
+  "isCanonical": false,
+  "parse": {
+   "cn": "a",
+   "ou": "",
+   "o": ""
+  },
+  "variants": [
+   "a/b=",
+   "a"
+  ],
+  "key": "a/b=",
+  "canonical": null,
+  "label": null
+ },
+ {
+  "input": "cn=a/ou/o=c",
+  "abbreviate": "cn=a/ou/o=c",
+  "expand": "cn=a/ou=ou/o=c",
+  "isCanonical": false,
+  "parse": {
+   "cn": "a",
+   "ou": "ou",
+   "o": "c"
+  },
+  "variants": [
+   "cn=a/ou/o=c",
+   "cn=a"
+  ],
+  "key": "cn=a/ou/o=c",
+  "canonical": "CN=a/OU=ou/O=c",
+  "label": "cn=a/ou=ou/o=c"
+ }
+]

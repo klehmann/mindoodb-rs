@@ -6,7 +6,7 @@ use ed25519_dalek::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use getrandom::{rand_core::UnwrapErr, SysRng};
 use rsa::{Oaep, PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -124,15 +124,18 @@ impl Identity {
     }
 }
 
-/// `EncryptedPrivateKey` of an identity file.
-#[derive(Deserialize)]
+/// A key that is encrypted with a password, as in identity files.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EncryptedPrivateKey {
-    ciphertext: String,
-    iv: String,
-    tag: String,
-    salt: String,
+    pub ciphertext: String,
+    pub iv: String,
+    pub tag: String,
+    pub salt: String,
     #[serde(default)]
-    iterations: serde_json::Value,
+    pub iterations: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
 }
 
 pub const PBKDF2_ITERATIONS: u32 = 310_000;
@@ -145,15 +148,32 @@ pub fn stored_iterations(stored: &serde_json::Value) -> u32 {
     n.map_or(PBKDF2_ITERATIONS, |n| (n as u32).max(MIN_PBKDF2_ITERATIONS))
 }
 
-/// `purpose` is "signing" or "encryption" (part of the KDF salt).
-pub fn unlock_private_key(k: &EncryptedPrivateKey, password: &str, purpose: &str) -> Result<Vec<u8>> {
-    let mut salt = unb64(&k.salt)?;
-    salt.extend_from_slice(purpose.as_bytes());
+pub fn derive_key(password: &str, salt: &[u8], iterations: u32) -> [u8; 32] {
     let mut key = [0u8; 32];
-    pbkdf2::pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, stored_iterations(&k.iterations), &mut key);
-    let mut data = unb64(&k.ciphertext)?;
-    data.extend(unb64(&k.tag)?);
-    aes_open(&key, &unb64(&k.iv)?, &data)
+    pbkdf2::pbkdf2_hmac::<Sha256>(password.as_bytes(), salt, iterations, &mut key);
+    key
+}
+
+/// `purpose` is part of the salt: "signing" or "encryption" for the keys of an
+/// identity.
+pub fn unlock_key(k: &EncryptedPrivateKey, password: &str, purpose: &str) -> Result<Vec<u8>> {
+    let salt = [unb64(&k.salt)?, purpose.into()].concat();
+    let data = [unb64(&k.ciphertext)?, unb64(&k.tag)?].concat();
+    aes_open(&derive_key(password, &salt, stored_iterations(&k.iterations)), &unb64(&k.iv)?, &data)
+}
+pub fn lock_key(plain: &[u8], password: &str, purpose: &str) -> Result<EncryptedPrivateKey> {
+    let (salt, iv) = (random::<16>(), random::<12>());
+    let key = derive_key(password, &[&salt, purpose.as_bytes()].concat(), PBKDF2_ITERATIONS);
+    let sealed = aes_seal(&key, &iv, plain)?;
+    let (data, tag) = sealed.split_at(plain.len());
+    Ok(EncryptedPrivateKey {
+        ciphertext: b64(data),
+        iv: b64(&iv),
+        tag: b64(tag),
+        salt: b64(&salt),
+        iterations: PBKDF2_ITERATIONS.into(),
+        created_at: None,
+    })
 }
 
 /// Bytes a client signs for a login challenge. Unknown forms are refused, so a

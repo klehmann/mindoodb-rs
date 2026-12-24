@@ -6,6 +6,8 @@ pub mod doc;
 pub mod entry;
 pub mod framing;
 pub mod ids;
+pub mod keys;
+pub mod names;
 pub mod plan;
 pub mod receipt;
 pub mod schema;

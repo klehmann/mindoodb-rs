@@ -19,3 +19,7 @@ base64 = "0.22"
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# Key derivation and ciphers are far too slow without it.
+[profile.dev.package."*"]
+opt-level = 2

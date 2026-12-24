@@ -1,7 +1,7 @@
 //! Test and benchmark client of the spike.
 //!   mdb pull|push|verify|create|edit <fixture.json> <store.db> [arg] ; MDB_SERVER overrides the URL
 use anyhow::{bail, ensure, Context, Result};
-use mindoodb_core::crypto::{unb64, unlock_private_key};
+use mindoodb_core::crypto::{unb64, unlock_key};
 use mindoodb_core::{doc::Document, HttpClient, Identity, KeyRing, Store};
 use serde_json::{json, Value};
 use std::time::Instant;
@@ -21,7 +21,7 @@ fn main() -> Result<()> {
     let fix: Value = serde_json::from_slice(&std::fs::read(&a[2]).context("fixture")?)?;
     let s = |k: &str| fix[k].as_str().unwrap_or_default().to_string();
     // The signing key goes through the password path of real identity files.
-    let signing = unlock_private_key(&serde_json::from_value(fix["encryptedSigningKey"].clone())?, &s("password"), "signing")?;
+    let signing = unlock_key(&serde_json::from_value(fix["encryptedSigningKey"].clone())?, &s("password"), "signing")?;
     ensure!(signing == unb64(&s("signingPrivateKeyPkcs8"))?, "PBKDF2 unlock differs from TypeScript");
     let who = Identity::from_pkcs8(&s("username"), &s("signingPublicKeyPem"), &signing, &unb64(&s("encryptionPrivateKeyPkcs8"))?)?;
     let mut keys = KeyRing::default();

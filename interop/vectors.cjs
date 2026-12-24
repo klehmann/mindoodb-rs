@@ -25,3 +25,28 @@ const { createIdBloomSummary } = require(`${MDB}/dist/core/appendonlystores/bloo
 const bloom = [[], ["one"], ["ü-✓", "🦀"], Array.from({ length: 500 }, (_, i) => `doc${i}_d_0_${i * 7919}`)]
   .map((ids) => ({ ids, summary: createIdBloomSummary(ids) }));
 fs.writeFileSync(path.join(__dirname, "../crates/core/tests/bloom.json"), JSON.stringify(bloom));
+
+// User names, and a key bag saved with a throwaway password.
+const names = require(`${MDB}/dist/core/userid/canonicalUsername.js`);
+const attempt = (f) => { try { return f(); } catch { return null; } };
+const inputs = ["", " ", "alice", "CN=alice", "Alice/Acme", "Alice/HR/West/Acme", "cn=Jane Doe/ou=Sales/o=Acme", "test/o=myorg", "cn=test/myorg",
+  "cn=/o=Mindoo", "=x/o=a", "cn=a=b/o=c", " cn = Jane / o = Acme ", "CN=a//O=b/", "O=x/CN=y", "uid=k/OU=dev/OU=ops/O=M", "\ufeffcn=a/o=b",
+  "\u0085a/b", "cn=a\nb/o=c", "cn=\uff21lice/o=A\ufb01", "CN=ΟΔΥΣΣΕΥΣ/O=İstanbul", "cn=Straße/o=GROẞ", "a/b=", "cn=a/ou/o=c"];
+const nameCases = inputs.map((input) => ({ input, abbreviate: names.abbreviateCanonicalName(input), expand: names.expandAbbreviatedName(input),
+  isCanonical: names.isCanonicalName(input), parse: names.parseCanonicalName(input), variants: names.getCanonicalNameVariants(input),
+  key: names.normalizeCanonicalNameForComparison(input), canonical: attempt(() => names.canonicalizeUsername(input)),
+  label: attempt(() => names.formatCanonicalUsernameLabel(input)) }));
+fs.writeFileSync(path.join(__dirname, "../crates/core/tests/names.json"), JSON.stringify(nameCases, null, 1));
+(async () => {
+  const { KeyBag } = require(`${MDB}/dist/core/keys/KeyBag.js`);
+  const { NodeCryptoAdapter } = require(`${MDB}/dist/node/crypto/NodeCryptoAdapter.js`);
+  const b64 = (b) => Buffer.from(b).toString("base64"), crypto = new NodeCryptoAdapter();
+  const userKey = { ciphertext: "", iv: "", tag: "", salt: b64(Buffer.alloc(16, 7)), iterations: 310000 };
+  const bag = new KeyBag(userKey, "vector-password", crypto);
+  await bag.set("doc", "t1", "default", new Uint8Array(32).fill(1), 1000, 5);
+  await bag.set("doc", "t1", "default", new Uint8Array(32).fill(2), 2000, 6);
+  await bag.set("doc", "t:2", "named", new Uint8Array([9]), undefined, 7);
+  const exported = await bag.encryptAndExportKey("doc", "t1", "default", "export-password");
+  fs.writeFileSync(path.join(__dirname, "../crates/core/tests/keybag.json"), JSON.stringify({ userKey, saved: b64(await bag.save()), exported,
+    fingerprint: await bag.getDocKeyFingerprint("t1") }, null, 1));
+})();
