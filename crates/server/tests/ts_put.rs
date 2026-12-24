@@ -5,7 +5,7 @@ use mdb_server::purges::Purges;
 use mindoodb_core::crypto::Witness;
 use mindoodb_core::doc::Document;
 use mindoodb_core::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
-use mindoodb_core::login::{Known, Token};
+use mindoodb_core::login::{Known, Logins, Token};
 use mindoodb_core::rights::Rule;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::{now_ms, Entry, EntryMeta, Identity, Tenant};
@@ -53,7 +53,9 @@ impl Lab {
     fn with(seed: u8, trusts: Vec<Known>) -> Self {
         let client = tenant();
         client.register_user(admin(), &people().other.to_public(), None).unwrap();
-        let host = Host::new(stamped(&client), Default::default(), witness(seed), trusts, Purges::default()).unwrap();
+        let logins = Logins::default();
+        *logins.servers.write().unwrap() = trusts;
+        let host = Host::new(stamped(&client), logins, witness(seed), Purges::default()).unwrap();
         Self { client, host, alice: people().me.unlock(PW).unwrap(), bob: people().other.unlock(PW).unwrap() }
     }
     fn put_at(&self, who: &str, db: &str, entries: &[Entry], now: i64) -> Result<Ack, Refused> {
@@ -174,7 +176,7 @@ fn receipts_of_other_servers() {
 fn a_server_does_not_witness_itself() {
     let mut lab = Lab::new();
     let own = Witness::of(&lab.bob);
-    lab.host = Host::new(stamped(&lab.client), Default::default(), own, vec![], Purges::default()).unwrap();
+    lab.host = Host::new(stamped(&lab.client), Default::default(), own, Purges::default()).unwrap();
     let ack = lab.put(&lab.alice, "main", &[create(&lab.bob).1, create(&lab.alice).1]);
     assert_eq!(receipt(&ack.receipts[0]), (None, None));
     assert_eq!(ack.receipts[1].received_by_public_key.as_ref(), Some(&lab.bob.signing_public_pem));
@@ -483,7 +485,7 @@ fn purged_documents() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("purged-docs.json");
     let mut lab = Lab::new();
-    lab.host = Host::new(stamped(&lab.client), Default::default(), witness(1), vec![], Purges::open(file.clone()).unwrap()).unwrap();
+    lab.host = Host::new(stamped(&lab.client), Default::default(), witness(1), Purges::open(file.clone()).unwrap()).unwrap();
     let alice = token(&lab.alice.signing_public_pem);
     let chunk = |id: &str, doc: &Document, needs: &[&str]| {
         let e = create(&lab.alice).1;
@@ -513,7 +515,7 @@ fn purged_documents() {
     // Still known after a restart, and in the Node server's format.
     let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!((&saved["version"], saved["processedRequestDocIds"].as_array().unwrap().len()), (&json!(1), 2));
-    let restarted = Host::new(stamped(&lab.client), Default::default(), witness(1), vec![], Purges::open(file).unwrap()).unwrap();
+    let restarted = Host::new(stamped(&lab.client), Default::default(), witness(1), Purges::open(file).unwrap()).unwrap();
     assert_eq!(classes(&restarted.put(&alice, "main", Kind::Docs, vec![gone_first], T_A).unwrap()), [Class::Purged]);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -1,17 +1,19 @@
 //! The data directory of a server and the tenants in it (layout of the Node
 //! server, see `TenantManager.ts`).
+use crate::config::write_file;
 use crate::host::Host;
 use crate::purges::Purges;
 use anyhow::{ensure, Context, Result};
 use mindoodb_core::crypto::{sha256_hex, Witness};
 use mindoodb_core::keys::{KeyBag, WrappingKey, PUBLIC_INFOS_KEY};
-use mindoodb_core::login::{admin_key_user, Known, Logins};
+use mindoodb_core::login::{admin_key_user, same_key, Known, Logins};
 use mindoodb_core::user::PrivateUserId;
-use mindoodb_core::{validate, Tenant};
+use mindoodb_core::{now_ms, validate, Tenant};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// What a server tells about itself, and how it remembers others.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -21,14 +23,45 @@ pub struct ServerInfo {
     pub signing_public_key: String,
     pub encryption_public_key: String,
 }
+/// Another server that may log in here, with the settings for replication.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TrustedServer {
+    #[serde(flatten)]
+    pub info: ServerInfo,
+    #[serde(flatten)]
+    pub settings: Map<String, Value>,
+}
+impl TrustedServer {
+    fn known(&self) -> Known {
+        let i = self.info.clone();
+        Known { name: i.name, signing_key: i.signing_public_key, encryption_key: i.encryption_public_key }
+    }
+    fn is(&self, name: &str) -> bool {
+        self.info.name.to_lowercase() == name.to_lowercase()
+    }
+}
 
-#[derive(Deserialize)]
+#[derive(Debug, PartialEq)]
+pub enum Registered {
+    New,
+    /// It is here already, with the same key.
+    Known,
+    /// The name is taken by a tenant with another key.
+    Taken,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TenantConfig {
-    #[serde(default)]
-    admin_username: Option<String>,
-    admin_signing_public_key: String,
-    admin_encryption_public_key: String,
+pub struct TenantConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_username: Option<String>,
+    pub admin_signing_public_key: String,
+    pub admin_encryption_public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_store_type: Option<String>,
+    /// What only the Node server knows.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
 }
 
 type Slot = Mutex<Option<Arc<Host>>>;
@@ -40,6 +73,13 @@ pub struct Hub {
     wrapping: WrappingKey,
     /// One lock per tenant, so that opening one does not hold up the others.
     open: Mutex<HashMap<String, Arc<Slot>>>,
+    /// Held while tenants or keys change.
+    changing: Mutex<()>,
+    servers: Mutex<Vec<TrustedServer>>,
+    /// What the open tenants see of `servers`.
+    known_servers: Arc<RwLock<Vec<Known>>>,
+    /// See [`Logins`].
+    pub accept_legacy: bool,
 }
 
 impl Hub {
@@ -49,12 +89,27 @@ impl Hub {
         let identity: PrivateUserId = read_json(&file)?.with_context(|| format!("there is no server identity in {}", file.display()))?;
         identity.unlock(password).context("the server's identity cannot be unlocked, is the password right?")?;
         let wrapping = WrappingKey::derive(&identity.user_encryption_key_pair.private_key, password)?;
-        Ok(Self { dir, identity, password: password.into(), wrapping, open: Mutex::default() })
+        let servers: Vec<TrustedServer> = read_json(&dir.join("trusted-servers.json"))?.unwrap_or_default();
+        let known_servers = Arc::new(RwLock::new(servers.iter().map(TrustedServer::known).collect()));
+        Ok(Self {
+            dir,
+            identity,
+            password: password.into(),
+            wrapping,
+            open: Mutex::default(),
+            changing: Mutex::default(),
+            servers: Mutex::new(servers),
+            known_servers,
+            accept_legacy: true,
+        })
     }
 
     pub fn info(&self) -> ServerInfo {
         let p = self.identity.to_public();
         ServerInfo { name: p.username, signing_public_key: p.user_signing_public_key, encryption_public_key: p.user_encryption_public_key }
+    }
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
     fn tenant_dir(&self, id: &str) -> PathBuf {
         self.dir.join(id)
@@ -88,27 +143,149 @@ impl Hub {
         if let Some(h) = &*slot {
             return Ok(h.clone());
         }
+        // It may have been removed while this waited.
+        ensure!(self.has(id), "Tenant {id} not found");
         let host = Arc::new(self.load(id).with_context(|| format!("tenant {id}"))?);
         *slot = Some(host.clone());
         Ok(host)
     }
     fn load(&self, id: &str) -> Result<Host> {
         let dir = self.tenant_dir(id);
-        let config: TenantConfig = read_json(&dir.join("config.json"))?.context("config.json is missing")?;
-        let servers: Vec<ServerInfo> = read_json(&self.dir.join("trusted-servers.json"))?.unwrap_or_default();
-        let servers =
-            servers.into_iter().map(|s| Known { name: s.name, signing_key: s.signing_public_key, encryption_key: s.encryption_public_key });
+        let config: TenantConfig = self.config(id)?.context("config.json is missing")?;
         let admin = Known {
             name: config.admin_username.filter(|n| !n.is_empty()).unwrap_or_else(|| admin_key_user(&config.admin_signing_public_key)),
             signing_key: config.admin_signing_public_key.clone(),
             encryption_key: config.admin_encryption_public_key,
         };
-        let stores = Some(dir.join("stores"));
+        let stores = (config.default_store_type.as_deref() != Some("inmemory")).then(|| dir.join("stores"));
         let tenant = Tenant::open(id, &config.admin_signing_public_key, &self.identity, &self.password, self.keys()?, stores)?;
         let mut logins = Logins::default();
         logins.known.push(admin);
+        logins.servers = self.known_servers.clone();
+        logins.accept_legacy = self.accept_legacy;
         let witness = Witness::of(&self.identity.unlock(&self.password)?);
-        Host::new(tenant, logins, witness, servers.collect(), Purges::open(dir.join("purged-docs.json"))?)
+        Host::new(tenant, logins, witness, Purges::open(dir.join("purged-docs.json"))?)
+    }
+}
+
+/// Administration.
+impl Hub {
+    fn config(&self, id: &str) -> Result<Option<TenantConfig>> {
+        validate::tenant_id(id)?; // or the path could lead elsewhere
+        read_json(&self.tenant_dir(id).join("config.json"))
+    }
+    pub fn tenants(&self) -> Result<Vec<String>> {
+        let mut all = vec![];
+        for d in std::fs::read_dir(&self.dir)? {
+            let name = d?.file_name().to_string_lossy().into_owned();
+            if self.has(&name) {
+                all.push(name);
+            }
+        }
+        all.sort();
+        Ok(all)
+    }
+    /// Whether the key is the one a tenant was registered with.
+    pub fn is_admin_of(&self, id: &str, key: &str) -> bool {
+        self.has(id) && self.config(id).ok().flatten().is_some_and(|c| same_key(&c.admin_signing_public_key, key))
+    }
+
+    /// The key for `$publicinfos` as clients send it, encrypted for this server.
+    pub fn open_key(&self, sealed: &[u8]) -> Result<Vec<u8>> {
+        self.identity.unlock(&self.password)?.open_sealed(sealed)
+    }
+    fn change_keys(&self, change: impl FnOnce(&mut KeyBag) -> Result<()>) -> Result<()> {
+        let mut bag = self.keys()?;
+        change(&mut bag)?;
+        write_file(&self.dir.join("server.keybag"), &bag.save()?)
+    }
+    /// `id` must be valid.
+    pub fn register(&self, id: &str, config: &TenantConfig, public_infos_key: Vec<u8>) -> Result<Registered> {
+        validate::tenant_id(id)?;
+        let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        if self.has(id) {
+            let same = self.keys()?.versions(id, PUBLIC_INFOS_KEY).iter().any(|v| v.key == public_infos_key);
+            return Ok(if same { Registered::Known } else { Registered::Taken });
+        }
+        // The key first: a tenant exists as soon as it has a configuration.
+        self.change_keys(|bag| {
+            bag.delete(id, PUBLIC_INFOS_KEY); // left over from an attempt that failed
+            bag.set(id, PUBLIC_INFOS_KEY, public_infos_key, Some(now_ms()))
+        })?;
+        std::fs::create_dir_all(self.tenant_dir(id))?;
+        self.save(id, config)?;
+        eprintln!("registered tenant {id}");
+        Ok(Registered::New)
+    }
+    fn save(&self, id: &str, config: &TenantConfig) -> Result<()> {
+        write_file(&self.tenant_dir(id).join("config.json"), &serde_json::to_vec_pretty(config)?)
+    }
+    /// Devices have to log in again if something changed.
+    pub fn set_store_type(&self, id: &str, store_type: &str) -> Result<()> {
+        let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let mut config = self.config(id)?.context("Tenant not found")?;
+        if config.default_store_type.as_deref() != Some(store_type) {
+            config.default_store_type = Some(store_type.into());
+            self.close(id, || self.save(id, &config))?;
+        }
+        Ok(())
+    }
+    /// Deletes a tenant with all its data.
+    pub fn remove(&self, id: &str) -> Result<()> {
+        ensure!(self.has(id), "Tenant {id} not found");
+        let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = self.tenant_dir(id);
+        self.close(id, || {
+            // From here on the tenant does not exist, even if the rest fails.
+            std::fs::remove_file(dir.join("config.json"))?;
+            Ok(std::fs::remove_dir_all(&dir)?)
+        })?;
+        self.change_keys(|bag| {
+            bag.delete(id, PUBLIC_INFOS_KEY);
+            Ok(())
+        })?;
+        eprintln!("removed tenant {id}");
+        Ok(())
+    }
+    /// Does something while nobody can open the tenant.
+    fn close(&self, id: &str, then: impl FnOnce() -> Result<()>) -> Result<()> {
+        let slot = self.open.lock().unwrap().entry(id.into()).or_default().clone();
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = None;
+        then()
+    }
+
+    pub fn trusted_servers(&self) -> Vec<TrustedServer> {
+        self.servers.lock().unwrap().clone()
+    }
+    /// False if there is one with that name: replacing its keys must be a decision.
+    pub fn trust(&self, server: TrustedServer) -> Result<bool> {
+        self.change_servers(|all| {
+            let is_new = !all.iter().any(|s| s.is(&server.info.name));
+            if is_new {
+                all.push(server);
+            }
+            is_new
+        })
+    }
+    /// False if there is none with that name.
+    pub fn distrust(&self, name: &str) -> Result<bool> {
+        self.change_servers(|all| {
+            let before = all.len();
+            all.retain(|s| !s.is(name));
+            all.len() < before
+        })
+    }
+    fn change_servers(&self, change: impl FnOnce(&mut Vec<TrustedServer>) -> bool) -> Result<bool> {
+        let mut servers = self.servers.lock().unwrap();
+        let mut new = servers.clone();
+        let changed = change(&mut new);
+        if changed {
+            write_file(&self.dir.join("trusted-servers.json"), &serde_json::to_vec_pretty(&new)?)?;
+            *self.known_servers.write().unwrap() = new.iter().map(TrustedServer::known).collect();
+            *servers = new;
+        }
+        Ok(changed)
     }
 }
 

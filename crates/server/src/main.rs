@@ -2,11 +2,15 @@
 //!
 //! `dataDir` is a data directory of the Node server, which must not run on it at
 //! the same time. Same environment variables as there: MINDOODB_SERVER_PASSWORD or
-//! MINDOODB_SERVER_PASSWORD_FILE, MINDOODB_JSON_BODY_LIMIT, MINDOODB_CORS_ORIGIN.
+//! MINDOODB_SERVER_PASSWORD_FILE, MINDOODB_JSON_BODY_LIMIT, MINDOODB_CORS_ORIGIN,
+//! MINDOODB_TRUST_PROXY, MINDOODB_ADMIN_ALLOWED_IPS, MINDOODB_ALLOW_INSECURE_SYNC_URLS,
+//! MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES.
 //!
-//! NOT for production yet: no rate limits, no TLS, no admin API.
+//! NOT for production yet, see README.
 use anyhow::{bail, Context, Result};
+use mdb_server::limits::{AllowList, TrustProxy};
 use mdb_server::{http, hub::Hub};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 fn env(name: &str) -> Option<String> {
@@ -25,13 +29,23 @@ fn main() -> Result<()> {
     if !(3..=4).contains(&a.len()) {
         bail!("usage: mdb-server <dataDir> <port> [bindAddress]");
     }
-    let limit = env("MINDOODB_JSON_BODY_LIMIT").unwrap_or_else(|| "5mb".into());
-    let origins = http::origins(env("MINDOODB_CORS_ORIGIN").as_deref());
-    let server = Arc::new(http::Server::new(Hub::open(&a[1], &password()?)?, &limit, origins)?);
+    let mut hub = Hub::open(&a[1], &password()?)?;
+    let legacy = env("MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES").unwrap_or_default().trim().to_lowercase();
+    hub.accept_legacy = !["0", "false", "no", "off"].contains(&legacy.as_str());
+    let options = http::Options {
+        max_body: env("MINDOODB_JSON_BODY_LIMIT").unwrap_or_else(|| "5mb".into()),
+        origins: http::origins(env("MINDOODB_CORS_ORIGIN").as_deref()),
+        proxies: TrustProxy::new(env("MINDOODB_TRUST_PROXY").as_deref())?,
+        admin_ips: AllowList::new(env("MINDOODB_ADMIN_ALLOWED_IPS").as_deref()),
+        config_file: None,
+        insecure_peers: env("MINDOODB_ALLOW_INSECURE_SYNC_URLS").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
+    };
+    let server = Arc::new(http::Server::new(hub, options)?);
     let bind = format!("{}:{}", a.get(3).map_or("127.0.0.1", String::as_str), a[2]);
     // One thread for the network, few for the stores: memory stays predictable.
     tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(4).build()?.block_on(async {
-        axum::serve(tokio::net::TcpListener::bind(&bind).await?, http::router(server)).await?;
+        axum::serve(tokio::net::TcpListener::bind(&bind).await?, http::router(server).into_make_service_with_connect_info::<SocketAddr>())
+            .await?;
         Ok(())
     })
 }

@@ -104,6 +104,17 @@ impl Store {
     pub fn open_dir(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = dir.as_ref();
         std::fs::create_dir_all(dir)?;
+        // Tells the Node server that this directory is no store of single files. One
+        // that is must be moved by the Node server; an empty database beside it would
+        // hide its content, and be deleted by a later move.
+        let marker = dir.join("store-backend.json");
+        let marked = std::fs::read(&marker).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        if marked.is_none_or(|m| m["backend"] != "sqlite") {
+            if dir.join("entries").exists() {
+                bail!("{} is a store of single files; open it once with the Node server and store type \"sqlite\"", dir.display());
+            }
+            std::fs::write(&marker, "{\n  \"backend\": \"sqlite\"\n}")?;
+        }
         let db = Connection::open(dir.join("store.db"))?;
         // Only takes effect before the first table exists.
         db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;

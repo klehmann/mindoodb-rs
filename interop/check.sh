@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Round trips between the Rust and the TypeScript implementation, on one server
-# data directory: Node server, Rust server, Node server again.
+# data directory: Node server, Rust server, Node server again; then a tenant founded on the Rust server.
 #   check.sh [docs]        with PLAYWRIGHT_DIR also the browser probe (build it first)
 set -euo pipefail
 cd "$(dirname "$0")/.."; B=target/release; W=$(mktemp -d); P=
@@ -30,5 +30,9 @@ if [ -n "${PLAYWRIGHT_DIR:-}" ]; then
 fi
 stop; echo "== and the Node server again"
 node_server; ts "$N"; rust "$N" pull c; rust "$N" verify c
+stop; echo "== a tenant founded on the Rust server, then read from the Node server"
+rust_server; F=$W/fix2.json; node interop/seed.cjs "$R" "$W/admin.json" "$F" 20 2; node interop/admin.cjs "$R" "$W/admin.json" "$F"
+rust "$R" pull d; rust "$R" verify d; ts "$R"
+stop; node_server; ts "$N"; rust "$N" pull e; rust "$N" verify e; node interop/admin.cjs "$N" "$W/admin.json" "$F"
 stop; echo "== entry counts (a: before the Rust server)"
-for d in a b c; do sqlite3 "$W/$d.db" "select '$d', count(*), count(distinct doc_id) from entries"; done
+for d in a b c d e; do sqlite3 "$W/$d.db" "select '$d', count(*), count(distinct doc_id) from entries"; done

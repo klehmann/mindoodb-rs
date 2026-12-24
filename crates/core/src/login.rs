@@ -7,9 +7,9 @@ use crate::{ids, now_ms, Tenant};
 use anyhow::Result;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as URL64, Engine};
 use hmac::{Hmac, KeyInit, Mac};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 
 /// A delegated administrator has no name, only this and the key.
 const ADMIN_KEY_USER: &str = "$adminkey:";
@@ -47,11 +47,85 @@ pub struct Token {
     pub wipe: bool,
 }
 
-struct Challenge {
-    user: String,
-    device: Option<String>,
+/// Open challenges and what each is for. Each works once.
+pub struct Challenges<T>(Mutex<Open<T>>);
+/// With the order in which they were made.
+type Open<T> = (HashMap<String, Challenge<T>>, VecDeque<String>);
+struct Challenge<T> {
+    subject: T,
     expires: i64,
     used: bool,
+}
+impl<T> Default for Challenges<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+impl<T: Clone> Challenges<T> {
+    pub fn issue(&self, subject: T, valid_ms: i64) -> String {
+        let (c, now) = (new_challenge(), now_ms());
+        let mut all = self.0.lock().unwrap();
+        let (map, order) = &mut *all;
+        while let Some(old) = order.front() {
+            if order.len() < MAX_CHALLENGES && map.get(old).is_some_and(|c| c.expires > now) {
+                break;
+            }
+            map.remove(old);
+            order.pop_front();
+        }
+        map.insert(c.clone(), Challenge { subject, expires: now + valid_ms, used: false });
+        order.push_back(c.clone());
+        c
+    }
+    pub fn take(&self, challenge: &str) -> Result<T, Denied> {
+        let fail = |m: &str| Err(Denied::Failed(m.into()));
+        let mut all = self.0.lock().unwrap();
+        let Some(c) = all.0.get_mut(challenge) else { return fail("Challenge not found or expired") };
+        if c.expires <= now_ms() {
+            return fail("Challenge expired");
+        }
+        if std::mem::replace(&mut c.used, true) {
+            return fail("Challenge already used");
+        }
+        Ok(c.subject.clone())
+    }
+}
+
+/// Whether the key's owner signed the challenge; `accept_legacy` as in [`Logins`].
+pub fn signed_by(key: &str, challenge: &str, signature: &[u8], accept_legacy: bool) -> bool {
+    let ok = |b: &[u8]| verify_ed25519(key, b, signature).unwrap_or(false);
+    challenge_bytes(challenge).is_ok_and(|b| ok(&b)) || accept_legacy && ok(challenge.as_bytes())
+}
+
+/// Signs tokens (JWT with HS256). New with each start.
+pub struct Secret([u8; 32]);
+impl Default for Secret {
+    fn default() -> Self {
+        Self(random())
+    }
+}
+impl Secret {
+    fn mac(&self, text: &str) -> Hmac<sha2::Sha256> {
+        let mut m = Hmac::new_from_slice(&self.0).expect("any length works");
+        m.update(text.as_bytes());
+        m
+    }
+    pub fn sign(&self, t: &impl Serialize) -> Result<String> {
+        let text = format!("{}.{}", URL64.encode(r#"{"alg":"HS256","typ":"JWT"}"#), URL64.encode(serde_json::to_vec(t)?));
+        let mac = URL64.encode(self.mac(&text).finalize().into_bytes());
+        Ok(format!("{text}.{mac}"))
+    }
+    /// The content of a token signed here. Whether it expired is up to the caller.
+    pub fn read<T: DeserializeOwned>(&self, token: &str) -> Option<T> {
+        let (signed, mac) = token.rsplit_once('.')?;
+        let (head, body) = signed.split_once('.')?;
+        let head: serde_json::Value = serde_json::from_slice(&URL64.decode(head).ok()?).ok()?;
+        if head["alg"] != "HS256" {
+            return None;
+        }
+        self.mac(signed).verify_slice(&URL64.decode(mac).ok()?).ok()?;
+        serde_json::from_slice(&URL64.decode(body).ok()?).ok()
+    }
 }
 
 /// Someone who logs in although the directory does not list them as a user: the
@@ -64,24 +138,27 @@ pub struct Known {
 }
 
 pub struct Logins {
-    secret: [u8; 32],
+    secret: Secret,
     pub known: Vec<Known>,
+    /// Other servers. The list is shared with whoever changes it, which takes effect at once.
+    pub servers: Arc<RwLock<Vec<Known>>>,
     pub challenge_ms: i64,
     pub token_ms: i64,
     /// Old clients sign the bare challenge.
     pub accept_legacy: bool,
-    /// With the order in which they were made.
-    challenges: Mutex<(HashMap<String, Challenge>, VecDeque<String>)>,
+    /// User and, if the client named one, device.
+    challenges: Challenges<(String, Option<String>)>,
 }
 impl Default for Logins {
     fn default() -> Self {
         Self {
-            secret: random(),
+            secret: Secret::default(),
             known: vec![],
+            servers: Arc::default(),
             challenge_ms: 5 * 60_000,
             token_ms: 60 * 60_000,
             accept_legacy: true,
-            challenges: Mutex::default(),
+            challenges: Challenges::default(),
         }
     }
 }
@@ -110,6 +187,10 @@ fn internal(e: anyhow::Error) -> Denied {
 }
 
 impl Logins {
+    fn known(&self, is: impl Fn(&Known) -> bool) -> Vec<Known> {
+        let servers = self.servers.read().unwrap();
+        self.known.iter().chain(servers.iter()).filter(|k| is(k)).cloned().collect()
+    }
     fn keys(&self, tenant: &Tenant, user: &str) -> Result<DeviceKeys> {
         let mut keys = match user.strip_prefix(ADMIN_KEY_USER) {
             Some(key) => {
@@ -118,7 +199,7 @@ impl Logins {
             }
             None => tenant.device_keys(user)?,
         };
-        keys.active.extend(self.known.iter().filter(|k| k.name.to_lowercase() == user.to_lowercase()).map(|k| k.signing_key.clone()));
+        keys.active.extend(self.known(|k| k.name.to_lowercase() == user.to_lowercase()).into_iter().map(|k| k.signing_key));
         Ok(keys)
     }
     fn user_of(&self, tenant: &Tenant, device: &str) -> Result<Option<String>> {
@@ -128,7 +209,7 @@ impl Logins {
         if let Some((key, _)) = tenant.directory()?.delegated_admin(device) {
             return Ok(Some(admin_key_user(key)));
         }
-        Ok(self.known.iter().find(|k| same_key(&k.signing_key, device)).map(|k| k.name.clone()))
+        Ok(self.known(|k| same_key(&k.signing_key, device)).into_iter().next().map(|k| k.name))
     }
     /// The key that payloads for a device are encrypted with.
     pub fn encryption_key(&self, tenant: &Tenant, device: &str) -> Result<Option<String>> {
@@ -138,7 +219,7 @@ impl Logins {
         if let Some((_, key)) = tenant.directory()?.delegated_admin(device) {
             return Ok(Some(key.into()));
         }
-        Ok(self.known.iter().find(|k| same_key(&k.signing_key, device)).map(|k| k.encryption_key.clone()))
+        Ok(self.known(|k| same_key(&k.signing_key, device)).into_iter().next().map(|k| k.encryption_key))
     }
 
     /// A challenge for a user, a device's signing key, or both. The server need
@@ -178,35 +259,12 @@ impl Logins {
                 ))
             });
         }
-        let (c, now) = (new_challenge(), now_ms());
-        let mut all = self.challenges.lock().unwrap();
-        let (map, order) = &mut *all;
-        while let Some(old) = order.front() {
-            if order.len() < MAX_CHALLENGES && map.get(old).is_some_and(|c| c.expires > now) {
-                break;
-            }
-            map.remove(old);
-            order.pop_front();
-        }
-        map.insert(c.clone(), Challenge { user, device: device.map(String::from), expires: now + self.challenge_ms, used: false });
-        order.push_back(c.clone());
-        Ok(c)
+        Ok(self.challenges.issue((user, device.map(String::from)), self.challenge_ms))
     }
 
     /// The token for a signed challenge. Each challenge works once.
     pub fn authenticate(&self, tenant: &Tenant, challenge: &str, signature: &[u8]) -> Result<String, Denied> {
-        let fail = |m: &str| Err(Denied::Failed(m.into()));
-        let (user, device) = {
-            let mut all = self.challenges.lock().unwrap();
-            let Some(c) = all.0.get_mut(challenge) else { return fail("Challenge not found or expired") };
-            if c.expires <= now_ms() {
-                return fail("Challenge expired");
-            }
-            if std::mem::replace(&mut c.used, true) {
-                return fail("Challenge already used");
-            }
-            (c.user.clone(), c.device.clone())
-        };
+        let (user, device) = self.challenges.take(challenge)?;
         // Read again: the directory may have changed since the challenge.
         let keys = self.keys(tenant, &user).map_err(internal)?;
         let mut candidates = keys.active.iter().chain(&keys.wipe).filter(|k| device.as_ref().is_none_or(|d| norm(d) == norm(k))).peekable();
@@ -218,34 +276,24 @@ impl Logins {
                 Denied::Unknown(format!("User \"{user}\" has no active access grant on this server."))
             });
         }
-        let mut signed = vec![challenge_bytes(challenge).map_err(internal)?];
-        if self.accept_legacy {
-            signed.push(challenge.as_bytes().to_vec());
-        }
-        let is_his = |k: &&String| signed.iter().any(|b| verify_ed25519(k, b, signature).unwrap_or(false));
-        let Some(key) = candidates.find(is_his) else { return fail("Invalid signature") };
+        let Some(key) = candidates.find(|k| signed_by(k, challenge, signature, self.accept_legacy)) else {
+            return Err(Denied::Failed("Invalid signature".into()));
+        };
         let now = now_ms() / 1000;
-        self.sign(&Token {
+        let token = Token {
             sub: user,
             iat: now,
             exp: now + self.token_ms / 1000,
             tenant_id: tenant.id().into(),
             device_signing_key: key.clone(),
             wipe: has(&keys.wipe, key),
-        })
-        .map_err(internal)
+        };
+        self.secret.sign(&token).map_err(internal)
     }
 
     /// What a token of this server says, even if the user was revoked since.
     pub fn read(&self, tenant: &Tenant, token: &str) -> Option<Token> {
-        let (signed, mac) = token.rsplit_once('.')?;
-        let (head, body) = signed.split_once('.')?;
-        let head: serde_json::Value = serde_json::from_slice(&URL64.decode(head).ok()?).ok()?;
-        if head["alg"] != "HS256" {
-            return None;
-        }
-        self.mac(signed).verify_slice(&URL64.decode(mac).ok()?).ok()?;
-        let t: Token = serde_json::from_slice(&URL64.decode(body).ok()?).ok()?;
+        let t: Token = self.secret.read(token)?;
         (t.exp > now_ms() / 1000 && t.tenant_id == tenant.id()).then_some(t)
     }
     /// The token if its device may still work in the tenant now.
@@ -254,16 +302,5 @@ impl Logins {
         let keys = self.keys(tenant, &t.sub).ok()?;
         t.wipe = has(&keys.wipe, &t.device_signing_key);
         (t.wipe || has(&keys.active, &t.device_signing_key)).then_some(t)
-    }
-
-    fn mac(&self, text: &str) -> Hmac<sha2::Sha256> {
-        let mut m = Hmac::new_from_slice(&self.secret).expect("any length works");
-        m.update(text.as_bytes());
-        m
-    }
-    fn sign(&self, t: &Token) -> Result<String> {
-        let text = format!("{}.{}", URL64.encode(r#"{"alg":"HS256","typ":"JWT"}"#), URL64.encode(serde_json::to_vec(t)?));
-        let mac = URL64.encode(self.mac(&text).finalize().into_bytes());
-        Ok(format!("{text}.{mac}"))
     }
 }

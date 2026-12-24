@@ -129,6 +129,22 @@ impl Identity {
         // Blinded: RSA decryption timing must not depend on the key.
         Ok(self.encryption.decrypt_blinded(&mut UnwrapErr(SysRng), Oaep::<Sha256>::new(), wrapped)?)
     }
+    /// Opens what [`seal_for`] made.
+    pub fn open_sealed(&self, sealed: &[u8]) -> Result<Vec<u8>> {
+        let short = || anyhow!("encrypted data is cut off");
+        let (n, rest) = sealed.split_first_chunk::<2>().ok_or_else(short)?;
+        let (wrapped, rest) = rest.split_at_checked(u16::from_be_bytes(*n) as usize).ok_or_else(short)?;
+        let (iv, data) = rest.split_first_chunk::<12>().ok_or_else(short)?;
+        aes_open(&self.rsa_unwrap(wrapped)?, iv, data)
+    }
+}
+
+/// Encrypts data of any length for the owner of an RSA key: length of the wrapped
+/// AES key (2 bytes), that key, IV, content.
+pub fn seal_for(public_pem: &str, plain: &[u8]) -> Result<Vec<u8>> {
+    let (key, iv) = (random::<32>(), random::<12>());
+    let wrapped = rsa_wrap(public_pem, &key)?;
+    Ok([&(wrapped.len() as u16).to_be_bytes()[..], &wrapped, &iv, &aes_seal(&key, &iv, plain)?].concat())
 }
 
 /// A key that is encrypted with a password, as in identity files.

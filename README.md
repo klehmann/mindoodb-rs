@@ -13,7 +13,7 @@ which this spike does not change.
 | Path | Content |
 |---|---|
 | `crates/core` | entry layout v1 and signatures, AES-GCM/RSA-OAEP/PBKDF2, Automerge documents, SQLite store (same tables as TS), trust decisions from the directory, sync-v5 client (scan, pull, push), `Session` facade |
-| `crates/server` | `mdb-server`: sync-v5 server for the tenants in a Node server's data directory: login, access rules, receipts, purge, remote wipe, change feed |
+| `crates/server` | `mdb-server`: sync-v5 server for the tenants in a Node server's data directory: login, access rules, receipts, purge, remote wipe, change feed, rate limits, administration (`/system`) |
 | `crates/cli` | `mdb pull\|push\|verify\|create\|edit` for tests and measurements |
 | `crates/ffi`, `bindings/swift` | UniFFI probe (Swift runs, Kotlin is only generated) |
 | `crates/dart`, `bindings/dart` | flutter_rust_bridge probe, run as a Dart program, not in a Flutter app |
@@ -22,7 +22,7 @@ which this spike does not change.
 
 ## Not covered
 
-Server: admin API (tenants are set up with the Node server), rate limits, TLS, peers, Iroh, live channels, invitations and
+Server: cluster administration, TLS, peers, Iroh, live channels, invitations and
 guests, personal databases and "own documents only" reading (both refused), time stamps, response compression.
 Client: tier 2 rules, attachments, sealed documents beyond their signature layout, views, full text, drafts.
 The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant and a static list of devices.
@@ -34,7 +34,7 @@ with a real tenant.
 
 ```bash
 ./test.sh                                       # all tests: layouts against TS vectors, store, directory, login, server
-./interop/check.sh                              # clients of both kinds on one data directory: Node, Rust, Node server
+./interop/check.sh                              # clients of both kinds on one data directory: Node, Rust, Node server; a tenant founded on the Rust server
 MINDOODB_SERVER_PASSWORD=... target/release/mdb-server DATA 1894   # not while a Node server uses DATA
 # A fixture for the probes below:
 node interop/init-server.cjs DATA admin.json

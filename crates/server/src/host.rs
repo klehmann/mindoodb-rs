@@ -4,7 +4,7 @@ use crate::purges::Purges;
 use anyhow::Result;
 use mindoodb_core::builtin::{self, is_personal_doc};
 use mindoodb_core::crypto::{sha256_hex, Witness};
-use mindoodb_core::login::{same_key, Known, Logins, Token};
+use mindoodb_core::login::{same_key, Logins, Token};
 use mindoodb_core::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::trust::{DIRECTORY_DB, HEAD};
@@ -74,8 +74,6 @@ pub struct Host {
     pub tenant: Tenant,
     pub logins: Logins,
     witness: Witness,
-    /// Signing keys of other servers, whose receipts count here.
-    peers: Vec<String>,
     /// Locked while entries are checked and written: then nothing that is being
     /// purged slips in again, and an entry gets one receipt only.
     purges: Mutex<Purges>,
@@ -88,10 +86,8 @@ struct Origin {
 }
 
 impl Host {
-    pub fn new(tenant: Tenant, mut logins: Logins, witness: Witness, servers: Vec<Known>, purges: Purges) -> Result<Self> {
-        let peers = servers.iter().map(|s| s.signing_key.clone()).collect();
-        logins.known.extend(servers);
-        let host = Self { tenant, logins, witness, peers, purges: Mutex::new(purges) };
+    pub fn new(tenant: Tenant, logins: Logins, witness: Witness, purges: Purges) -> Result<Self> {
+        let host = Self { tenant, logins, witness, purges: Mutex::new(purges) };
         host.purge(&mut host.purges.lock().unwrap())?;
         Ok(host)
     }
@@ -161,10 +157,14 @@ impl Host {
         Ok(ack)
     }
 
+    /// Another server that this one trusts; its receipts count here.
+    fn is_server(&self, key: &str) -> bool {
+        self.logins.servers.read().unwrap().iter().any(|s| same_key(&s.signing_key, key))
+    }
     /// A receipt of this server or of one it trusts stays; any other is replaced.
     fn keeps_receipt(&self, m: &EntryMeta, db: &str) -> bool {
         let by = m.received_by_public_key.as_deref().unwrap_or_default();
-        let trusted = same_key(by, &self.witness.public_pem) || self.peers.iter().any(|p| same_key(p, by));
+        let trusted = same_key(by, &self.witness.public_pem) || self.is_server(by);
         trusted && m.verify_witness(db)
     }
 
@@ -246,7 +246,7 @@ impl Check<'_> {
                 return no(Class::Policy, &format!("denied: {why}"));
             }
         }
-        if !tenant.is_trusted(author)? && !self.host.peers.iter().any(|p| same_key(p, author)) {
+        if !tenant.is_trusted(author)? && !self.host.is_server(author) {
             return no(Class::UntrustedKey, "was not signed by a trusted user");
         }
         if sha256_hex(&e.data) != m.content_hash {

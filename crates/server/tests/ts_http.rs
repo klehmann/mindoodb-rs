@@ -55,7 +55,7 @@ impl Lab {
         let mut keys = KeyBag::new(WrappingKey::derive(&p.other.user_encryption_key_pair.private_key, PW).unwrap());
         keys.set(T, PUBLIC_INFOS_KEY, vec![2; 32], None).unwrap();
         std::fs::write(dir.join("server.keybag"), keys.save().unwrap()).unwrap();
-        let app = http::router(Arc::new(http::Server::new(Hub::open(&dir, PW).unwrap(), "5mb", http::origins(None)).unwrap()));
+        let app = http::router(Arc::new(http::Server::new(Hub::open(&dir, PW).unwrap(), Default::default()).unwrap()));
         let lab = Self { dir, app, client: tenant() };
         if synced {
             let entries = all(&lab.client, "directory");
@@ -182,7 +182,7 @@ fn before_a_login() {
     let at = |tenant: &str| lab.call(&format!("/{tenant}/auth/challenge"), "", Some(json!({ "username": "anyone" })));
     let (status, v) = at("nonexistent-tenant");
     assert!(status == 404 && v["error"].as_str().unwrap().contains("not found"));
-    for bad in ["..test-tenant", "tenant.with.dot", "%2e%2e", "..%2f..", "system"] {
+    for bad in ["..test-tenant", "tenant.with.dot", "%2e%2e", "..%2f..", "admin"] {
         let (status, v) = at(bad);
         assert!(status == 400 && v["error"].as_str().unwrap().contains("Invalid"), "{bad}: {v}");
     }
@@ -453,7 +453,7 @@ fn restart() {
     lab.put(&lab.login(me()), "main", &doc().1);
     let keys = |t: &Tenant| t.keys().key_ids(T).contains(&DEFAULT_KEY.to_string());
     assert!(keys(&lab.client));
-    let app = http::router(Arc::new(http::Server::new(Hub::open(&lab.dir, PW).unwrap(), "1000", vec![]).unwrap()));
+    let app = http::router(Arc::new(http::Server::new(Hub::open(&lab.dir, PW).unwrap(), Default::default()).unwrap()));
     let again = Lab { dir: PathBuf::from("/nonexistent"), app, client: tenant() };
     let (_, v) = again.call(&format!("/{T}/sync/docs/getAllIds?dbId=main"), &again.login(me()), None);
     assert_eq!(ids(&v["ids"]).len(), 2);

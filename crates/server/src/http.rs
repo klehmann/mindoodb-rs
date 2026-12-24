@@ -1,16 +1,19 @@
-//! sync-v5 over HTTP (reference: `MindooDBServerCore.ts`). Missing so far: rate
-//! limits, the admin API, peers, invitations, guests, live channels, time stamps.
+//! sync-v5 over HTTP (reference: `MindooDBServerCore.ts`, `MindooDBServer.ts`).
+//! Missing so far: peers, invitations, guests, live channels, time stamps.
+use crate::admin::{self, Admins};
+use crate::config::{Config, ConfigFile};
 use crate::host::{Host, Refused, View};
 use crate::hub::Hub;
+use crate::limits::{challenge_key, ip_key, sync_key, AllowList, Count, Limiter, Limits, TrustProxy};
 use anyhow::{Context, Result};
 use axum::body::{to_bytes, Body, Bytes};
-use axum::extract::{Path, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::extract::{ConnectInfo, Extension, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use mindoodb_core::crypto::{aes_seal, b64, random, rsa_wrap, unb64};
+use mindoodb_core::crypto::{aes_seal, b64, random, rsa_wrap, seal_for, unb64};
 use mindoodb_core::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
 use mindoodb_core::login::{Denied, Token};
 use mindoodb_core::store::{is_missing_dependency, Cursor, ScanFilter};
@@ -19,7 +22,9 @@ use mindoodb_core::{now_ms, validate, Entry, EntryMeta, Store};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
@@ -29,6 +34,8 @@ const MAX_LOGIN_FIELD: usize = 4096;
 const MAX_SCAN_PAGE: usize = 1000;
 const GET_BATCH: usize = 50;
 const HEARTBEAT: Duration = Duration::from_secs(30);
+
+const TOO_MANY_LOGINS: &str = "Too many authentication attempts, please try again later";
 
 const HAVEN: [&str; 6] = [
     "http://localhost:4173",
@@ -48,14 +55,46 @@ pub fn origins(configured: Option<&str>) -> Vec<String> {
     each.filter(|o| !o.is_empty() && !list.eq_ignore_ascii_case("none")).map(String::from).collect()
 }
 
-pub struct Server {
-    pub hub: Hub,
-    /// Of one request, in bytes, and as it was configured (`5mb`).
-    pub max_body: usize,
-    pub max_body_text: String,
+/// How a server is run.
+pub struct Options {
+    /// Of one request, like `5mb`, `512kb` or a number of bytes.
+    pub max_body: String,
     /// Web pages from these addresses may use the server.
     pub origins: Vec<String>,
+    pub proxies: TrustProxy,
+    /// Who may administer the server.
+    pub admin_ips: AllowList,
+    /// Default: `config.json` in the data directory.
+    pub config_file: Option<PathBuf>,
+    /// For development: other servers without TLS and in the own network.
+    pub insecure_peers: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            max_body: "5mb".into(),
+            origins: origins(None),
+            proxies: TrustProxy::None,
+            admin_ips: AllowList::new(None),
+            config_file: None,
+            insecure_peers: false,
+        }
+    }
+}
+
+pub struct Server {
+    pub hub: Hub,
+    max_body: usize,
+    max_body_text: String,
+    origins: Vec<String>,
+    proxies: TrustProxy,
     changes: broadcast::Sender<Change>,
+    pub(crate) limits: Limits,
+    pub(crate) admins: Admins,
+    pub(crate) admin_ips: AllowList,
+    pub(crate) config: RwLock<Config>,
+    pub(crate) config_file: ConfigFile,
+    pub(crate) insecure_peers: bool,
 }
 /// Tells listeners that a store has something new, not what.
 #[derive(Clone)]
@@ -64,17 +103,17 @@ struct Change {
     kind: Kind,
     data: Value,
 }
-type S = State<Arc<Server>>;
+pub(crate) type S = State<Arc<Server>>;
 
-pub struct Fail(StatusCode, Option<&'static str>, String);
+pub struct Fail(pub StatusCode, pub Option<&'static str>, pub String);
 impl Fail {
-    fn invalid(m: impl Into<String>) -> Self {
+    pub fn invalid(m: impl Into<String>) -> Self {
         Self(StatusCode::BAD_REQUEST, None, m.into())
     }
     fn token(m: &str) -> Self {
         Self(StatusCode::UNAUTHORIZED, Some("INVALID_TOKEN"), m.into())
     }
-    fn not_found(m: impl Into<String>) -> Self {
+    pub fn not_found(m: impl Into<String>) -> Self {
         Self(StatusCode::NOT_FOUND, None, m.into())
     }
 }
@@ -106,10 +145,10 @@ impl From<Refused> for Fail {
         }
     }
 }
-type R<T> = Result<T, Fail>;
+pub(crate) type R<T> = Result<T, Fail>;
 
 /// Store access and signatures must not hold up the network.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
     tokio::task::spawn_blocking(f).await.map_err(|e| anyhow::anyhow!("worker: {e}"))?
 }
 fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
@@ -117,10 +156,23 @@ fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
 }
 
 impl Server {
-    /// `max_body` is like `5mb`, `512kb` or a number of bytes.
-    pub fn new(hub: Hub, max_body: &str, origins: Vec<String>) -> Result<Self> {
-        let bytes = bytes(max_body).with_context(|| format!("{max_body} is not a size"))?;
-        Ok(Self { hub, max_body: bytes, max_body_text: max_body.into(), origins, changes: broadcast::channel(256).0 })
+    pub fn new(hub: Hub, o: Options) -> Result<Self> {
+        let config_file = ConfigFile(o.config_file.unwrap_or_else(|| hub.dir().join("config.json")));
+        let config = config_file.load()?;
+        Ok(Self {
+            max_body: bytes(&o.max_body).with_context(|| format!("{} is not a size", o.max_body))?,
+            max_body_text: o.max_body,
+            origins: o.origins,
+            proxies: o.proxies,
+            changes: broadcast::channel(256).0,
+            limits: Limits::new(&config.limits),
+            admins: Admins::default(),
+            admin_ips: o.admin_ips,
+            config: RwLock::new(config),
+            config_file,
+            insecure_peers: o.insecure_peers,
+            hub,
+        })
     }
     fn host(&self, tenant: &str) -> R<Arc<Host>> {
         let id = tenant.to_lowercase();
@@ -140,7 +192,7 @@ impl Server {
             }
         })
     }
-    async fn json(&self, body: Body) -> R<Value> {
+    pub(crate) async fn json(&self, body: Body) -> R<Value> {
         let b = self.body(body).await?;
         if b.is_empty() {
             return Ok(json!({}));
@@ -165,6 +217,47 @@ fn too_large() -> Fail {
     Fail(StatusCode::PAYLOAD_TOO_LARGE, None, "Request body too large".into())
 }
 
+/// Counts a request for its client.
+#[derive(Clone)]
+pub(crate) struct Meter {
+    pub ip: Option<IpAddr>,
+    /// How the client stands with the limit that was checked last.
+    last: Arc<Mutex<Option<Count>>>,
+}
+impl Meter {
+    /// What a limit per address counts under.
+    pub fn key(&self) -> String {
+        ip_key(self.ip)
+    }
+    pub fn spend(&self, limiter: &Limiter, key: &str, message: &str) -> R<()> {
+        let count = limiter.hit(key);
+        *self.last.lock().unwrap() = Some(count);
+        if count.exceeded {
+            return Err(Fail(StatusCode::TOO_MANY_REQUESTS, None, message.into()));
+        }
+        Ok(())
+    }
+    pub fn challenge(&self, app: &Server, tenant: &str, user: Option<&str>, device: Option<&str>) -> R<()> {
+        self.spend(&app.limits.challenge, &challenge_key(tenant, &self.key(), user, device), TOO_MANY_LOGINS)
+    }
+    pub fn authenticate(&self, app: &Server, tenant: &str) -> R<()> {
+        self.spend(&app.limits.authenticate, &format!("{tenant}:{}", self.key()), TOO_MANY_LOGINS)
+    }
+    fn headers(&self, h: &mut HeaderMap) {
+        let Some(c) = *self.last.lock().unwrap() else { return };
+        let mut set = |name: &'static str, value: String| {
+            h.insert(HeaderName::from_static(name), value.parse().expect("digits"));
+        };
+        set("ratelimit-policy", format!("{};w={}", c.limit.max, c.limit.window_ms.div_ceil(1000)));
+        set("ratelimit-limit", c.limit.max.to_string());
+        set("ratelimit-remaining", c.remaining.to_string());
+        set("ratelimit-reset", c.reset.to_string());
+        if c.exceeded {
+            set("retry-after", c.reset.to_string());
+        }
+    }
+}
+
 pub fn router(server: Arc<Server>) -> Router {
     Router::new()
         .route("/health", get(|| async { Json(json!({ "status": "ok", "timestamp": now_ms() })) }))
@@ -173,25 +266,34 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/{tenant}/auth/challenge", post(challenge))
         .route("/{tenant}/auth/authenticate", post(authenticate))
         .route("/{tenant}/sync/{kind}/{op}", get(sync_get).post(sync_post))
+        .merge(admin::router(&server))
         .fallback(|| async { Fail::not_found("Not found") })
         .layer(middleware::from_fn_with_state(server.clone(), guard))
         .with_state(server)
 }
 
-/// Applies to every request: size limit and headers for web pages.
-async fn guard(State(app): S, req: Request, next: Next) -> Response {
+/// Applies to every request: limits, and headers for web pages.
+async fn guard(State(app): S, mut req: Request, next: Next) -> Response {
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+    // A proxy may add a header of its own instead of extending the one it got.
+    let forwarded: Vec<&str> = req.headers().get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).collect();
+    let meter = Meter { ip: app.proxies.client(peer, Some(&forwarded.join(","))), last: Arc::default() };
     let origin = req.headers().get(header::ORIGIN).cloned();
     let allowed = origin.filter(|o| app.origins.iter().any(|a| a == "*" || a.as_bytes() == o.as_bytes()));
     let preflight = req.method() == Method::OPTIONS;
     let size = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
     let mut r = if preflight {
         StatusCode::NO_CONTENT.into_response()
+    } else if let Err(f) = meter.spend(&app.limits.global, &meter.key(), "Too many requests, please try again later") {
+        f.into_response()
     } else if size.is_some_and(|n| n > app.max_body) {
         too_large().into_response()
     } else {
+        req.extensions_mut().insert(meter.clone());
         next.run(req).await
     };
     let h = r.headers_mut();
+    meter.headers(h);
     h.insert(header::VARY, HeaderValue::from_static("Origin"));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
@@ -227,8 +329,14 @@ async fn fingerprints(State(app): S, Path(tenant): Path<String>) -> R<Json<Value
     .await
 }
 
+pub(crate) fn at_most_chars(s: &str, max: usize, name: &str) -> R<()> {
+    if s.chars().count() > max {
+        return Err(Fail::invalid(format!("{name} must be at most {max} characters")));
+    }
+    Ok(())
+}
 /// A text field of a login; an absent one is None.
-fn login_field<'a>(body: &'a Value, name: &str) -> R<Option<&'a str>> {
+pub(crate) fn login_field<'a>(body: &'a Value, name: &str) -> R<Option<&'a str>> {
     match &body[name] {
         Value::Null => Ok(None),
         Value::String(s) if s.len() <= MAX_LOGIN_FIELD => Ok(Some(s)),
@@ -237,8 +345,9 @@ fn login_field<'a>(body: &'a Value, name: &str) -> R<Option<&'a str>> {
     }
 }
 
-async fn challenge(State(app): S, Path(tenant): Path<String>, body: Body) -> R<Json<Value>> {
+async fn challenge(State(app): S, Path(tenant): Path<String>, Extension(meter): Extension<Meter>, body: Body) -> R<Json<Value>> {
     let body = app.json(body).await?;
+    meter.challenge(&app, &tenant.to_lowercase(), body["username"].as_str(), body["signingPublicKey"].as_str())?;
     blocking(move || {
         let host = app.host(&tenant)?;
         let (user, device) = (login_field(&body, "username")?, login_field(&body, "signingPublicKey")?);
@@ -255,7 +364,8 @@ async fn challenge(State(app): S, Path(tenant): Path<String>, body: Body) -> R<J
     .await
 }
 
-async fn authenticate(State(app): S, Path(tenant): Path<String>, body: Body) -> R<Response> {
+async fn authenticate(State(app): S, Path(tenant): Path<String>, Extension(meter): Extension<Meter>, body: Body) -> R<Response> {
+    meter.authenticate(&app, &tenant.to_lowercase())?;
     let body = app.json(body).await?;
     blocking(move || {
         let host = app.host(&tenant)?;
@@ -280,7 +390,7 @@ struct Caller {
     kind: Kind,
 }
 
-async fn caller(app: &Arc<Server>, tenant: String, kind: &str, headers: &HeaderMap) -> R<Caller> {
+async fn caller(app: &Arc<Server>, tenant: String, kind: &str, headers: &HeaderMap, meter: Meter) -> R<Caller> {
     let kind = match kind {
         "docs" => Kind::Docs,
         "attachments" => Kind::Attachments,
@@ -291,6 +401,9 @@ async fn caller(app: &Arc<Server>, tenant: String, kind: &str, headers: &HeaderM
     let app = app.clone();
     blocking(move || {
         let host = app.host(&tenant)?;
+        let device = token.as_ref().and_then(|t| host.logins.read(&host.tenant, t)).map(|t| t.device_signing_key);
+        let key = sync_key(host.tenant.id(), device.as_deref(), &meter.key());
+        meter.spend(&app.limits.sync, &key, "Too many sync requests, please try again later")?;
         let token = token.ok_or_else(|| Fail::token("Missing or invalid Authorization header"))?;
         let who = host.logins.validate(&host.tenant, &token).ok_or_else(|| Fail::token("Invalid or expired token"))?;
         Ok(Caller { app, host, who, kind })
@@ -302,9 +415,10 @@ async fn sync_get(
     State(app): S,
     Path((tenant, kind, op)): Path<(String, String, String)>,
     Query(query): Query<HashMap<String, String>>,
+    Extension(meter): Extension<Meter>,
     headers: HeaderMap,
 ) -> R<Response> {
-    let c = caller(&app, tenant, &kind, &headers).await?;
+    let c = caller(&app, tenant, &kind, &headers, meter).await?;
     let db = query.get("dbId").filter(|d| !d.is_empty()).cloned();
     if op == "events" {
         return events(c, db.unwrap_or_else(|| "directory".into())).await;
@@ -333,9 +447,15 @@ async fn sync_get(
     .await
 }
 
-async fn sync_post(State(app): S, Path((tenant, kind, op)): Path<(String, String, String)>, headers: HeaderMap, body: Body) -> R<Response> {
+async fn sync_post(
+    State(app): S,
+    Path((tenant, kind, op)): Path<(String, String, String)>,
+    Extension(meter): Extension<Meter>,
+    headers: HeaderMap,
+    body: Body,
+) -> R<Response> {
     // Nobody unknown gets to send large bodies.
-    let c = caller(&app, tenant, &kind, &headers).await?;
+    let c = caller(&app, tenant, &kind, &headers, meter).await?;
     let body = app.body(body).await?;
     blocking(move || {
         if op == "putEntriesBinary" {
@@ -525,10 +645,7 @@ fn get_entries(c: &Caller, store: Arc<Mutex<Store>>, view: View, body: &Value, b
                 m["sessionEncryptedPayload"] = json!(b64(&aes_seal(&key, &iv, &e.data)?));
             } else {
                 // Old clients: a key of its own for each entry.
-                let key = random::<32>();
-                let wrapped = rsa_wrap(&device, &key)?;
-                let packed = [&(wrapped.len() as u16).to_be_bytes()[..], &wrapped, &iv, &aes_seal(&key, &iv, &e.data)?].concat();
-                m["rsaEncryptedPayload"] = json!(b64(&packed));
+                m["rsaEncryptedPayload"] = json!(b64(&seal_for(&device, &e.data)?));
             }
             entries.push(m);
         }

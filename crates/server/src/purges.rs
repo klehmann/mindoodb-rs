@@ -56,8 +56,6 @@ impl Purges {
     fn save(&mut self) -> Result<()> {
         self.data.version = 1;
         let Some(file) = &self.file else { return Ok(()) };
-        let new = file.with_extension("json.new");
-        std::fs::write(&new, serde_json::to_vec_pretty(&self.data)?)?;
-        Ok(std::fs::rename(&new, file)?)
+        crate::config::write_file(file, &serde_json::to_vec_pretty(&self.data)?)
     }
 }
