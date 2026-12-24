@@ -4,7 +4,9 @@ pub mod access;
 pub mod bloom;
 pub mod builtin;
 pub mod crypto;
+pub mod db;
 pub mod doc;
+pub mod edit;
 pub mod entry;
 pub mod framing;
 pub mod ids;
@@ -25,6 +27,7 @@ mod transport;
 pub mod trust;
 pub mod user;
 pub mod validate;
+pub mod value;
 
 pub use crypto::{Identity, KeyRing};
 pub use entry::{Entry, EntryMeta};

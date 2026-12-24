@@ -269,6 +269,14 @@ impl Store {
         .collect()
     }
 
+    /// The entries that make up the document.
+    pub fn replay_ids(&self, doc_id: &str) -> Result<Vec<String>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT id FROM entries WHERE doc_id=? AND entry_type IN ('doc_create','doc_change','doc_delete','doc_undelete')",
+        )?;
+        let rows = q.query_map([doc_id], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
     pub fn doc_ids(&self, after: &str, limit: usize) -> Result<Vec<String>> {
         let mut q = self.db.prepare_cached("SELECT DISTINCT doc_id FROM entries WHERE doc_id>? ORDER BY doc_id LIMIT ?")?;
         let rows = q.query_map(params![after, limit as i64], |r| r.get(0))?;

@@ -57,6 +57,33 @@ fn reachable<'a>(replay: &ById<'a>) -> HashSet<&'a str> {
     out
 }
 
+fn ancestors<'a>(id: &'a str, replay: &ById<'a>) -> HashSet<&'a str> {
+    let mut out = HashSet::new();
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        if let Some(e) = replay.get(id) {
+            if out.insert(id) {
+                stack.extend(e.dependency_ids.iter().map(String::as_str));
+            }
+        }
+    }
+    out
+}
+
+/// Whether the last word of a document's entries is a deletion. A delete or
+/// undelete that another one builds on is out; of concurrent ones the newest
+/// counts. Plain changes never bring a document back.
+pub(crate) fn is_deleted<'a>(entries: impl Iterator<Item = &'a EntryMeta> + Clone) -> bool {
+    let mut last: Vec<&EntryMeta> = entries.clone().filter(|e| matches!(e.entry_type.as_str(), "doc_delete" | "doc_undelete")).collect();
+    if last.len() > 1 {
+        let replay: ById = entries.map(|e| (e.id.as_str(), e)).collect();
+        let superseded: HashSet<&str> =
+            last.iter().flat_map(|e| ancestors(&e.id, &replay).into_iter().filter(|id| *id != e.id).collect::<Vec<_>>()).collect();
+        last.retain(|e| !superseded.contains(e.id.as_str()));
+    }
+    last.iter().max_by_key(|e| (e.created_at, &e.id)).is_some_and(|e| e.entry_type == "doc_delete")
+}
+
 fn dependencies_first(ids: &HashSet<&str>, replay: &ById) -> Vec<String> {
     let mut open: HashMap<&str, usize> = HashMap::new();
     let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();

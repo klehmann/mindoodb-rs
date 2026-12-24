@@ -173,7 +173,9 @@ fn documents_keep_every_kind_of_value() {
     for (k, v) in fields {
         assert_eq!(got[k], if k == "list" { json!(["b"]) } else { v });
     }
-    assert!(db.create(Some("d"), &[("a", json!(1))]).is_err());
+    // Again under the same id: the same document, changed.
+    assert_eq!(db.create(Some("d"), &[("n", json!(4))]).unwrap().get("text").unwrap(), Some(json!("Größe")));
+    assert_eq!(db.get("d").unwrap().get("n").unwrap(), Some(json!(4)));
     assert!(db.create(Some("Not-valid"), &[]).is_err());
 }
 #[test]

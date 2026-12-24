@@ -2,6 +2,7 @@
 //!   mdb pull|push|verify|create|edit <fixture.json> <store.db> [arg] ; MDB_SERVER overrides the URL
 use anyhow::{bail, ensure, Context, Result};
 use mindoodb_core::crypto::{unb64, unlock_key};
+use mindoodb_core::edit::{DocumentUpdate, Path};
 use mindoodb_core::{doc::Document, HttpClient, Identity, KeyRing, Store};
 use serde_json::{json, Value};
 use std::time::Instant;
@@ -41,6 +42,11 @@ fn main() -> Result<()> {
                 let (mut d, first) = Document::create(&keys, &who, &[("title", json!(format!("Aus Rust {i}"))), ("n", json!(i))])?;
                 let second = d.change(&keys, &who, &[("title", json!(format!("Aus Rust {i} – geändert ✓"))), ("done", json!(true))])?;
                 store.put(&[first, second])?;
+                if i == 0 {
+                    // Every kind of value, as the TypeScript client writes them.
+                    let update: DocumentUpdate = serde_json::from_str(include_str!("../../../interop/kinds.json"))?;
+                    store.put(&[d.update(&keys, &who, update)?])?;
+                }
                 ids.push(d.id);
             }
             json!({ "ids": ids })
@@ -56,6 +62,20 @@ fn main() -> Result<()> {
                 let id = want["id"].as_str().unwrap_or_default();
                 let got = Document::load(&store, &keys, id, None)?.to_json()?;
                 ensure!(sorted(&got) == sorted(&want["data"]), "document {id} differs:\n{got}\n{}", want["data"]);
+            }
+            if let Some(id) = fix["kinds"]["id"].as_str() {
+                let (d, want) = (Document::load(&store, &keys, id, None)?, &fix["kinds"]);
+                for (field, v) in want["data"].as_object().into_iter().flatten() {
+                    let got = d.get(field.as_str())?.unwrap_or_default();
+                    ensure!(sorted(&got) == sorted(v), "{field} differs: {got} {v}");
+                }
+                for (field, v) in want["types"].as_object().into_iter().flatten() {
+                    let path: Vec<Value> = field.split('.').map(|s| s.parse::<usize>().map_or_else(|_| json!(s), |i| json!(i))).collect();
+                    let got = json!(d.field_type(serde_json::from_value::<Path>(json!(path))?)?);
+                    ensure!(got == *v, "the type of {field} differs: {got} {v}");
+                }
+                let got = json!(d.spans("kRich")?);
+                ensure!(got == want["spans"], "rich text differs:\n{got}\n{}", want["spans"]);
             }
             let (mut docs, mut after) = (0, String::new());
             loop {

@@ -11,6 +11,7 @@ const { decryptPrivateKey } = require(`${MDB}/dist/core/crypto/privateKeyEncrypt
 
 const [, , url, adminFile, out, docsArg = "10000", changesArg = "3"] = process.argv;
 const DOCS = Number(docsArg), CHANGES = Number(changesArg), PW = "bench-pass";
+const kinds = require("./kinds.cjs");
 const quiet = console.log; console.log = () => {};
 const say = (...a) => quiet("[seed]", ...a);
 const b64 = (b) => Buffer.from(b).toString("base64");
@@ -38,6 +39,10 @@ const b64 = (b) => Buffer.from(b).toString("base64");
       });
     }
   }
+  // One document with every kind of value.
+  const all = await db.createDocument({ initialValues: { title: "Alle Arten" } });
+  await db.applyDocumentUpdate(all, kinds.update);
+  const kindsOf = { id: all.getId(), ...(await kinds.read(db, all.getId())) };
   say(`wrote ${DOCS} docs in ${(Date.now() - t) / 1000}s`);
   await tenant.publishToServer(url, { systemAdminUser: sys.user, systemAdminPassword: sys.password, adminUsername: adminUser.username, adminSigningKey: adminUser.userSigningKeyPair.privateKey, adminPassword: PW });
   const push = async (id, auth) => {
@@ -61,7 +66,7 @@ const b64 = (b) => Buffer.from(b).toString("base64");
     encryptionPrivateKeyPkcs8: await raw(user.userEncryptionKeyPair.privateKey, "encryption"),
     identity: user, adminSigningPem: adminUser.userSigningKeyPair.publicKey, adminEncryptionPem: adminUser.userEncryptionKeyPair.publicKey,
     publicInfosKey: b64(await keyBag.get("doc", tenantId, "$publicinfos")),
-    defaultKey: b64(await keyBag.get("doc", tenantId, "default")), samples,
+    defaultKey: b64(await keyBag.get("doc", tenantId, "default")), samples, kinds: kindsOf,
   }, null, 1));
   say("fixture written", out); process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

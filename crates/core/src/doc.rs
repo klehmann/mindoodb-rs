@@ -1,11 +1,14 @@
 //! Documents as Automerge changes in encrypted, signed entries.
 use crate::crypto::{sha256_hex, unb64, Identity, KeyRing};
+use crate::edit::{self, At, DocumentUpdate, Draft, FieldType, Move, Path, RichSpan};
 use crate::entry::{Entry, EntryMeta};
 use crate::ids;
 use crate::trust::{Reason, Trust};
-use crate::{now_ms, Store};
-use anyhow::{anyhow, bail, ensure, Result};
-use automerge::{transaction::Transactable, AutoCommit, AutoSerde, Change, ObjId, ObjType, Prop, ReadDoc, ScalarValue, ROOT};
+use crate::value::{self, As};
+use crate::{now_ms, plan, Store};
+use anyhow::{anyhow, ensure, Result};
+use automerge::transaction::{CommitOptions, Transactable};
+use automerge::{AutoCommit, Change, ChangeHash, ObjType, ROOT};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -13,12 +16,31 @@ use std::collections::{HashMap, HashSet};
 /// every document with a chosen id depends on it.
 const FIRST_CHANGE: &str = "hW9Kg7Ve+0UBLwAIAAAAAAAAAMABAQAAAAUVDjQBQgJWAnACfwxfYXR0YWNobWVudHMBfwJ/AH8A";
 
+/// Why there is no document to work with. Find out with `Error::downcast_ref`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Gone {
+    Deleted(String),
+    /// Not there, or nothing in it counts.
+    NotFound(String),
+}
+impl std::error::Error for Gone {}
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Gone::Deleted(id) => write!(f, "document {id} is deleted"),
+            Gone::NotFound(id) => write!(f, "document {id} not found or without trusted entries"),
+        }
+    }
+}
+
 pub struct Document {
     pub id: String,
     pub deleted: bool,
     pub am: AutoCommit,
     /// Entries that were left out, with the reason.
     pub refused: Vec<(String, Reason)>,
+    /// When its newest entry was written.
+    pub last_modified: i64,
     key_id: String,
     /// Automerge hash -> entry id, needed for `dependencyIds`.
     entry_ids: HashMap<String, String>,
@@ -41,36 +63,81 @@ impl Document {
     ) -> Result<Self> {
         let mut entries = store.doc_entries(doc_id)?;
         // Snapshots and attachment chunks are derived or side data.
-        entries.retain(|e| e.meta.is_replay() && until.is_none_or(|t| e.meta.created_at <= t));
+        entries.retain(|e| e.meta.is_replay());
+        if let Some(t) = until {
+            // Clocks differ: what builds on something later is later, too.
+            let mut later: HashSet<String> = HashSet::new();
+            loop {
+                let before = entries.len();
+                entries.retain(|e| {
+                    let ok = e.meta.created_at <= t && !e.meta.dependency_ids.iter().any(|d| later.contains(d));
+                    if !ok {
+                        later.insert(e.meta.id.clone());
+                    }
+                    ok
+                });
+                if entries.len() == before {
+                    break;
+                }
+            }
+        }
         entries.sort_by(|a, b| a.meta.replay_order().cmp(&b.meta.replay_order()));
-        let refused = refuse(&mut entries, judge)?;
+        let refused = refuse(&mut entries, |e| &e.meta, judge)?;
         let mut am = AutoCommit::new();
         let mut buf = Vec::new();
         let mut entry_ids = HashMap::new();
         let mut key_id = "default".to_string();
-        let mut deleted = false;
+        let deleted = plan::is_deleted(entries.iter().map(|e| &e.meta));
+        let mut last_modified = 0;
         for e in &entries {
             let m = &e.meta;
+            last_modified = last_modified.max(m.created_at);
             key_id.clone_from(&m.decryption_key_id);
-            match m.entry_type.as_str() {
-                "doc_delete" => deleted = true,
-                "doc_undelete" => deleted = false,
-                _ => {}
-            }
             if let Some((_, h)) = m.id.rsplit_once('_') {
                 entry_ids.insert(h.to_string(), m.id.clone());
             }
             buf.extend(keys.decrypt(&m.decryption_key_id, &e.data)?);
         }
         if buf.is_empty() {
-            bail!("document {doc_id} not found or without trusted entries ({} refused)", refused.len());
+            return Err(Gone::NotFound(doc_id.into()).into());
         }
         am.load_incremental(&buf)?;
-        Ok(Self { id: doc_id.into(), deleted, am, refused, key_id, entry_ids })
+        Ok(Self { id: doc_id.into(), deleted, am, refused, last_modified, key_id, entry_ids })
     }
 
     pub fn to_json(&self) -> Result<Value> {
-        Ok(serde_json::to_value(AutoSerde::from(&self.am))?)
+        value::read(&self.am, &ROOT, ObjType::Map, As::Plain)
+    }
+    pub fn get(&self, path: impl Into<Path>) -> Result<Option<Value>> {
+        edit::get(&self.am, &path.into())
+    }
+    pub fn field_type(&self, path: impl Into<Path>) -> Result<Option<FieldType>> {
+        edit::field_type(&self.am, &ROOT, &path.into())
+    }
+    /// A text with its formatting.
+    pub fn spans(&self, path: impl Into<Path>) -> Result<Vec<RichSpan>> {
+        edit::spans(&self.am, &path.into())
+    }
+    pub fn key_id(&self) -> &str {
+        &self.key_id
+    }
+    /// The state the document is in, to base later edits on.
+    pub fn heads(&mut self) -> Vec<String> {
+        self.am.get_heads().iter().map(ToString::to_string).collect()
+    }
+    /// Marks that stay at their character while the text around it changes, on every
+    /// device. `heads` reads the text as it was then.
+    pub fn cursors(&self, path: impl Into<Path>, at: &[At], to: Move, heads: Option<&[String]>) -> Result<Vec<String>> {
+        edit::cursors(&self.am, &path.into(), at, to, heads.map(edit::heads).transpose()?.as_deref())
+    }
+    /// Where the marks are now, or were at `heads`.
+    pub fn resolve_cursors(&self, path: impl Into<Path>, cursors: &[String], heads: Option<&[String]>) -> Result<Vec<usize>> {
+        edit::resolve_cursors(&self.am, &path.into(), cursors, heads.map(edit::heads).transpose()?.as_deref())
+    }
+    /// Whether the document was read with this entry, or decided against it.
+    pub(crate) fn knows(&self, entry_id: &str) -> bool {
+        entry_id.rsplit_once('_').is_some_and(|(_, hash)| self.entry_ids.contains_key(hash))
+            || self.refused.iter().any(|(id, _)| id == entry_id)
     }
 
     /// New document; returns it with its `doc_create` entry (not stored yet).
@@ -84,11 +151,14 @@ impl Document {
             deleted: false,
             am: AutoCommit::new(),
             refused: vec![],
+            last_modified: 0,
             key_id: key_id.into(),
             entry_ids: HashMap::new(),
         };
-        d.am.put_object(ROOT, "_attachments", ObjType::List)?;
-        let e = d.write("doc_create", keys, who, fields, &[])?;
+        let e = d.write("doc_create", keys, who, None, |d| {
+            d.set("_attachments", Value::Array(vec![]))?;
+            edit::set_all(d, fields)
+        })?;
         Ok((d, e))
     }
 
@@ -103,6 +173,7 @@ impl Document {
             deleted: false,
             am: AutoCommit::new(),
             refused: vec![],
+            last_modified: 0,
             key_id: key_id.into(),
             entry_ids: HashMap::new(),
         };
@@ -117,28 +188,63 @@ impl Document {
     }
     /// Sets fields and takes others away.
     pub fn edit(&mut self, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)], remove: &[&str]) -> Result<Entry> {
-        self.write("doc_change", keys, who, fields, remove)
+        self.write("doc_change", keys, who, None, |d| {
+            edit::set_all(d, fields)?;
+            remove.iter().try_for_each(|k| d.remove(*k))
+        })
     }
 
-    fn write(&mut self, kind: &str, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)], remove: &[&str]) -> Result<Entry> {
+    /// A patch or several kinds of edits.
+    pub fn update(&mut self, keys: &KeyRing, who: &Identity, update: impl Into<DocumentUpdate>) -> Result<Entry> {
+        let update = update.into();
+        update.check()?;
+        self.write("doc_change", keys, who, update.base()?.as_deref(), |d| d.apply(&update))
+    }
+
+    /// One change and its entry. `base` makes it against an older state and merges
+    /// it. When anything fails the document stays as it was.
+    pub(crate) fn write(
+        &mut self,
+        kind: &str,
+        keys: &KeyRing,
+        who: &Identity,
+        base: Option<&[ChangeHash]>,
+        f: impl FnOnce(&mut Draft) -> Result<()>,
+    ) -> Result<Entry> {
         let now = now_ms();
-        for (k, v) in fields {
-            match (v, self.am.get(ROOT, *k)?) {
-                (Value::String(s), Some((automerge::Value::Object(ObjType::Text), id))) => self.am.update_text(&id, s)?,
-                _ => put(&mut self.am, &ROOT, Prop::from(*k), v, false)?,
+        let before = self.am.get_heads();
+        let older = base.filter(|b| b.len() != before.len() || !before.iter().all(|h| b.contains(h)));
+        let mut fork = older.map(|b| self.am.fork_at(b)).transpose()?;
+        let am = fork.as_mut().unwrap_or(&mut self.am);
+        let done = f(&mut Draft::new(am)).and_then(|()| {
+            if kind != "doc_create" {
+                am.put(ROOT, "_lastModified", now)?;
             }
+            Ok(())
+        });
+        if let Err(e) = done {
+            am.rollback();
+            return Err(e);
         }
-        for k in remove {
-            if self.am.get(ROOT, *k)?.is_some() {
-                self.am.delete(ROOT, *k)?;
-            }
+        let options = || CommitOptions::default().with_time(now / 1000);
+        if am.commit_with(options()).is_none() {
+            // Nothing differs, even the time is the same.
+            am.empty_change(options());
         }
-        if kind == "doc_change" {
-            self.am.put(ROOT, "_lastModified", now)?;
+        let change = am.get_last_local_change().ok_or_else(|| anyhow!("no change was made"))?;
+        if let Some(fork) = &mut fork {
+            self.am.merge(fork)?;
         }
-        self.am.commit();
-        let change = self.am.get_last_local_change().ok_or_else(|| anyhow!("no change was made"))?;
-        self.entry(kind, keys, who, change, now)
+        let entry = self.entry(kind, keys, who, change, now);
+        if entry.is_err() {
+            self.back_to(&before)?;
+        }
+        entry
+    }
+    /// Takes back changes that could not be stored: nothing may build on them.
+    pub(crate) fn back_to(&mut self, heads: &[ChangeHash]) -> Result<()> {
+        self.am = self.am.fork_at(heads)?;
+        Ok(())
     }
 
     /// The signed entry for a change of this document.
@@ -177,76 +283,46 @@ impl Document {
             data,
         };
         e.sign(who)?;
+        match kind {
+            "doc_delete" => self.deleted = true,
+            "doc_undelete" => self.deleted = false,
+            _ => {}
+        }
+        self.last_modified = now;
         Ok(e)
     }
 }
 
-/// Writes a value as the TypeScript side does: strings become mergeable text,
-/// lists and maps replace what was there.
-fn put(am: &mut AutoCommit, at: &ObjId, key: Prop, v: &Value, insert: bool) -> Result<()> {
-    let kind = match v {
-        Value::String(_) => ObjType::Text,
-        Value::Array(_) => ObjType::List,
-        Value::Object(_) => ObjType::Map,
-        _ => {
-            let scalar = match v {
-                Value::Bool(b) => ScalarValue::Boolean(*b),
-                Value::Number(n) => n.as_i64().map_or_else(|| ScalarValue::F64(n.as_f64().unwrap_or(0.0)), ScalarValue::Int),
-                _ => ScalarValue::Null,
-            };
-            match key {
-                Prop::Seq(i) if insert => am.insert(at, i, scalar)?,
-                key => am.put(at, key, scalar)?,
-            }
-            return Ok(());
-        }
-    };
-    let id = match key {
-        Prop::Seq(i) if insert => am.insert_object(at, i, kind)?,
-        key => am.put_object(at, key, kind)?,
-    };
-    match v {
-        Value::String(s) => am.splice_text(&id, 0, 0, s)?,
-        Value::Array(list) => {
-            for (i, v) in list.iter().enumerate() {
-                put(am, &id, Prop::Seq(i), v, true)?;
-            }
-        }
-        Value::Object(map) => {
-            for (k, v) in map {
-                put(am, &id, Prop::from(k.as_str()), v, false)?;
-            }
-        }
-        _ => unreachable!("handled above"),
-    }
-    Ok(())
-}
-
 /// Removes entries that do not count, together with everything that builds on them.
-fn refuse(entries: &mut Vec<Entry>, judge: impl Fn(&EntryMeta) -> Result<Option<Reason>>) -> Result<Vec<(String, Reason)>> {
+pub(crate) fn refuse<T>(
+    entries: &mut Vec<T>,
+    meta: impl Fn(&T) -> &EntryMeta,
+    judge: impl Fn(&EntryMeta) -> Result<Option<Reason>>,
+) -> Result<Vec<(String, Reason)>> {
     let mut out: Vec<(String, Reason)> = vec![];
     let mut bad: HashSet<String> = HashSet::new();
     let mut created = false;
-    for e in entries.iter() {
-        let second = e.meta.entry_type == "doc_create" && created;
-        let reason = match judge(&e.meta)? {
+    for e in entries.iter().map(&meta) {
+        let second = e.entry_type == "doc_create" && created;
+        let reason = match judge(e)? {
             None if second => Some(Reason::OpTypeMismatch),
             r => r,
         };
         match reason {
             Some(r) => {
-                bad.insert(e.meta.id.clone());
-                out.push((e.meta.id.clone(), r));
+                bad.insert(e.id.clone());
+                out.push((e.id.clone(), r));
             }
-            None => created |= e.meta.entry_type == "doc_create",
+            None => created |= e.entry_type == "doc_create",
         }
     }
     // Until nothing changes: clocks can order a change before what it builds on.
     loop {
         let more: Vec<String> = entries
             .iter()
-            .filter(|e| !bad.contains(&e.meta.id) && e.meta.dependency_ids.iter().any(|d| bad.contains(d)))
-            .map(|e| e.meta.id.clone())
+            .map(&meta)
+            .filter(|e| !bad.contains(&e.id) && e.dependency_ids.iter().any(|d| bad.contains(d)))
+            .map(|e| e.id.clone())
             .collect();
         if more.is_empty() {
             break;
@@ -256,6 +332,6 @@ fn refuse(entries: &mut Vec<Entry>, judge: impl Fn(&EntryMeta) -> Result<Option<
             out.push((id, Reason::CascadeDependent));
         }
     }
-    entries.retain(|e| !bad.contains(&e.meta.id));
+    entries.retain(|e| !bad.contains(&meta(e).id));
     Ok(out)
 }

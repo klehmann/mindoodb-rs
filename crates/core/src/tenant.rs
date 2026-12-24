@@ -1,24 +1,23 @@
 //! An open tenant: one user's identity and keys, the databases and the directory
 //! that says whom to trust (reference: `BaseMindooTenant.ts`).
 use crate::crypto::{verify_ed25519, Identity, KeyRing};
-use crate::doc::Document;
+use crate::db::Db;
 use crate::keys::{KeyBag, PUBLIC_INFOS_KEY};
-use crate::trust::{norm, Directory, Trust, DIRECTORY_DB, HEAD};
+use crate::trust::{norm, Directory, DIRECTORY_DB, HEAD};
 use crate::user::{PrivateUserId, PublicUserId};
-use crate::{ids, validate, Entry, Store};
+use crate::{validate, Store};
 use anyhow::{bail, ensure, Result};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-type SharedStore = Arc<Mutex<Store>>;
+pub(crate) type SharedStore = Arc<Mutex<Store>>;
 
 pub struct Tenant {
     id: String,
     root_admin_pem: String,
     user: PublicUserId,
-    who: Identity,
+    pub(crate) who: Identity,
     keys: Mutex<KeyBag>,
     /// None keeps everything in memory.
     dir: Option<PathBuf>,
@@ -146,106 +145,5 @@ impl Tenant {
                 Ok(d)
             }
         }
-    }
-}
-
-/// A database of an open tenant.
-pub struct Db<'a> {
-    tenant: &'a Tenant,
-    id: String,
-    store: Arc<Mutex<Store>>,
-    until: Option<i64>,
-}
-
-impl Db<'_> {
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-    pub fn tenant(&self) -> &Tenant {
-        self.tenant
-    }
-    /// Both see the same data.
-    pub fn is_same(&self, other: &Db) -> bool {
-        Arc::ptr_eq(&self.store, &other.store) && self.until == other.until
-    }
-    pub fn is_read_only(&self) -> bool {
-        self.until.is_some()
-    }
-    /// The store, for syncing. Holds a lock.
-    pub fn store(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().unwrap()
-    }
-
-    pub fn get(&self, doc_id: &str) -> Result<Document> {
-        // Before the store is locked: the directory may be this very store.
-        let directory = self.tenant.directory()?;
-        let keys = self.tenant.ring();
-        let d = if self.id == DIRECTORY_DB {
-            // Directory entries follow their own rules, applied when it was read.
-            Document::load_until(&self.store(), &keys, doc_id, self.until, |m| {
-                Ok(directory.refused.iter().find(|(id, _)| *id == m.id).map(|(_, r)| *r))
-            })?
-        } else {
-            let t = Trust { directory: &directory, db_id: &self.id };
-            Document::load_until(&self.store(), &keys, doc_id, self.until, |m| t.directory.judge(m, t.db_id))?
-        };
-        ensure!(!d.deleted, "document {doc_id} is deleted");
-        Ok(d)
-    }
-
-    /// None if there is no such document or it was deleted.
-    pub fn find(&self, doc_id: &str) -> Result<Option<Document>> {
-        let known = !self.store().doc_metas(doc_id)?.is_empty();
-        Ok(if known { self.get(doc_id).ok() } else { None })
-    }
-
-    /// `id` None makes a new id. Fails for one that is taken.
-    pub fn create(&self, id: Option<&str>, fields: &[(&str, Value)]) -> Result<Document> {
-        self.create_as(&self.tenant.who, id, crate::keys::DEFAULT_KEY, fields)
-    }
-    pub fn change(&self, doc: &mut Document, fields: &[(&str, Value)]) -> Result<()> {
-        self.change_as(&self.tenant.who, doc, fields)
-    }
-
-    pub(crate) fn create_as(&self, who: &Identity, id: Option<&str>, key_id: &str, fields: &[(&str, Value)]) -> Result<Document> {
-        self.check_writable(who)?;
-        let keys = self.tenant.ring();
-        let Some(id) = id else {
-            let (doc, entry) = Document::create_as(&ids::doc_id(None), key_id, &keys, who, fields)?;
-            self.put(&[entry])?;
-            return Ok(doc);
-        };
-        ensure!(self.store().doc_metas(id)?.is_empty(), "document {id} exists already");
-        let (mut doc, first) = Document::create_named(id, key_id, &keys, who)?;
-        let mut entries = vec![first];
-        if !fields.is_empty() {
-            entries.push(doc.change(&keys, who, fields)?);
-        }
-        self.put(&entries)?;
-        Ok(doc)
-    }
-    pub(crate) fn change_as(&self, who: &Identity, doc: &mut Document, fields: &[(&str, Value)]) -> Result<()> {
-        self.edit_as(who, doc, fields, &[])
-    }
-    pub(crate) fn edit_as(&self, who: &Identity, doc: &mut Document, fields: &[(&str, Value)], remove: &[&str]) -> Result<()> {
-        self.check_writable(who)?;
-        let entry = doc.edit(&self.tenant.ring(), who, fields, remove)?;
-        self.put(&[entry])
-    }
-    fn put(&self, entries: &[Entry]) -> Result<()> {
-        self.store().put(entries)?;
-        Ok(())
-    }
-    fn check_writable(&self, who: &Identity) -> Result<()> {
-        if self.is_read_only() {
-            bail!("database \"{}\" is opened in time travel read-only mode", self.id);
-        }
-        // Everyone would ignore such an entry, so it must not be stored either.
-        let ok = self.id != DIRECTORY_DB || self.tenant.directory()?.is_admin_at(&who.signing_public_pem, HEAD);
-        ensure!(
-            ok,
-            "Signing key pair mismatch: the private key belongs to neither the root admin key nor an active delegated admin of this tenant"
-        );
-        Ok(())
     }
 }

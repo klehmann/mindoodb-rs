@@ -1,0 +1,379 @@
+//! A database of an open tenant: finding, creating, changing and deleting documents
+//! (reference: `BaseMindooDB.ts`).
+use crate::crypto::Identity;
+use crate::doc::{refuse, Document, Gone};
+use crate::edit::{DocumentUpdate, Draft};
+use crate::keys::DEFAULT_KEY;
+use crate::tenant::{SharedStore, Tenant};
+use crate::trust::{Directory, Reason, DIRECTORY_DB, HEAD};
+use crate::{ids, plan, value, Entry, EntryMeta, Store};
+use anyhow::{bail, ensure, Result};
+use automerge::ChangeHash;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::sync::{Arc, MutexGuard};
+
+pub struct Db<'a> {
+    pub(crate) tenant: &'a Tenant,
+    pub(crate) id: String,
+    pub(crate) store: SharedStore,
+    pub(crate) until: Option<i64>,
+}
+
+/// How to create a document. Everything has a default.
+#[derive(Clone, Default)]
+pub struct NewDoc<'a> {
+    /// An id of your own. If the document exists, creating returns it. Devices that
+    /// create it apart end up with one document.
+    pub id: Option<&'a str>,
+    /// Puts `<prefix>_` in front of a generated id.
+    pub id_prefix: Option<&'a str>,
+    /// `id` is random, so nobody else creates the same document. Saves an entry.
+    pub assume_unique_id: bool,
+    pub key_id: Option<&'a str>,
+    /// First fields, as a JSON object. Names starting with `_` are left out.
+    pub values: Map<String, Value>,
+    /// Someone else than the tenant's user.
+    pub signer: Option<&'a Identity>,
+}
+impl NewDoc<'_> {
+    fn check(&self) -> Result<()> {
+        if let Some(id) = self.id {
+            let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+            ensure!(
+                id.starts_with(|c: char| c.is_ascii_lowercase()) && id.chars().all(valid),
+                "invalid document id {id:?}. Custom document IDs must match ^[a-z][a-z0-9_]*$."
+            );
+            ensure!(self.id_prefix.is_none(), "id and idPrefix are mutually exclusive");
+        }
+        if let Some(p) = self.id_prefix {
+            let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+            ensure!(
+                p.len() <= 10 && p.starts_with(|c: char| c.is_ascii_lowercase()) && p.chars().all(valid),
+                "invalid idPrefix {p:?}. ID prefixes must match ^[a-z][a-z0-9]{{0,9}}$."
+            );
+        }
+        ensure!(!self.assume_unique_id || self.id.is_some(), "assumeUniqueId requires a caller-provided id");
+        self.values.values().try_for_each(value::check)
+    }
+    fn fields(&self) -> Vec<(&str, Value)> {
+        self.values.iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k.as_str(), v.clone())).collect()
+    }
+}
+
+/// A document in a listing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub id: String,
+    pub created_at: i64,
+    pub deleted: bool,
+}
+
+impl Db<'_> {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    pub fn tenant(&self) -> &Tenant {
+        self.tenant
+    }
+    /// Both see the same data.
+    pub fn is_same(&self, other: &Db) -> bool {
+        Arc::ptr_eq(&self.store, &other.store) && self.until == other.until
+    }
+    pub fn is_read_only(&self) -> bool {
+        self.until.is_some()
+    }
+    /// The store, for syncing. Holds a lock.
+    pub fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().unwrap()
+    }
+
+    // ---- reading
+
+    pub fn get(&self, doc_id: &str) -> Result<Document> {
+        let d = self.load(doc_id, self.until)?;
+        ensure!(!d.deleted, Gone::Deleted(doc_id.into()));
+        Ok(d)
+    }
+    /// None if there is no such document or it was deleted.
+    pub fn find(&self, doc_id: &str) -> Result<Option<Document>> {
+        let known = !self.store().replay_ids(doc_id)?.is_empty();
+        Ok(if known { self.get(doc_id).ok() } else { None })
+    }
+    /// The document as its authors had written it until `at`, also a deleted one
+    /// (see `deleted`). None before it was created.
+    pub fn get_at(&self, doc_id: &str, at: i64) -> Result<Option<Document>> {
+        match self.load(doc_id, Some(self.until.map_or(at, |u| u.min(at)))) {
+            Err(e) if matches!(e.downcast_ref(), Some(Gone::NotFound(_))) => Ok(None),
+            r => r.map(Some),
+        }
+    }
+    /// Also a deleted one.
+    fn load(&self, doc_id: &str, until: Option<i64>) -> Result<Document> {
+        // Before the store is locked: the directory may be this very store.
+        let directory = self.tenant.directory()?;
+        let keys = self.tenant.ring();
+        Document::load_until(&self.store(), &keys, doc_id, until, self.judge(&directory))
+    }
+    fn judge<'d>(&'d self, directory: &'d Directory) -> impl Fn(&EntryMeta) -> Result<Option<Reason>> + 'd {
+        |m| match self.id == DIRECTORY_DB {
+            // Directory entries follow their own rules, applied when it was read.
+            true => Ok(directory.refused.iter().find(|(id, _)| *id == m.id).map(|(_, r)| *r)),
+            false => directory.judge(m, &self.id),
+        }
+    }
+
+    /// The documents whose key is here, oldest first. `prefixes` keeps those whose
+    /// id is a prefix or starts with one and `_`; none means all.
+    // Reads the metadata of the whole database. A large one needs an index.
+    pub fn list(&self, prefixes: &[&str]) -> Result<Vec<Listed>> {
+        let directory = self.tenant.directory()?;
+        let keys = self.tenant.ring();
+        let prefixes: Vec<&str> = prefixes.iter().map(|p| p.trim_end_matches('_')).collect();
+        let wanted = |id: &str| {
+            let fits = |p: &str| p.is_empty() || id.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with('_'));
+            prefixes.is_empty() || prefixes.iter().any(|p| fits(p))
+        };
+        let mut docs: BTreeMap<String, Vec<EntryMeta>> = BTreeMap::new();
+        let mut cursor = None;
+        loop {
+            let (page, next) = self.store().scan(cursor.as_ref(), 1000)?;
+            if page.is_empty() {
+                break;
+            }
+            cursor = next;
+            for m in page.into_iter().filter(|m| m.is_replay() && self.until.is_none_or(|t| m.created_at <= t) && wanted(&m.doc_id)) {
+                docs.entry(m.doc_id.clone()).or_default().push(m);
+            }
+        }
+        let mut out = vec![];
+        for (id, mut entries) in docs {
+            entries.sort_by(|a, b| a.replay_order().cmp(&b.replay_order()));
+            refuse(&mut entries, |m| m, self.judge(&directory))?;
+            let Some(created_at) = entries.iter().map(|m| m.created_at).min() else { continue };
+            if entries.iter().all(|m| keys.has(&m.decryption_key_id)) {
+                out.push(Listed { id, created_at, deleted: plan::is_deleted(entries.iter()) });
+            }
+        }
+        out.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        Ok(out)
+    }
+    pub fn doc_ids(&self, prefixes: &[&str]) -> Result<Vec<String>> {
+        Ok(self.list(prefixes)?.into_iter().filter(|d| !d.deleted).map(|d| d.id).collect())
+    }
+    pub fn deleted_doc_ids(&self, prefixes: &[&str]) -> Result<Vec<String>> {
+        Ok(self.list(prefixes)?.into_iter().filter(|d| d.deleted).map(|d| d.id).collect())
+    }
+
+    // ---- creating
+
+    pub fn create_doc(&self, new: NewDoc) -> Result<Document> {
+        let seeded = new.id.is_some() && !new.assume_unique_id;
+        ensure!(
+            !seeded || new.fields().is_empty(),
+            "initialValues is not supported together with a custom id; create the document, then change it"
+        );
+        if let Some(id) = new.id {
+            new.check()?;
+            let who = new.signer.unwrap_or(&self.tenant.who);
+            self.check_writable(who)?;
+            if let Some(doc) = self.existing(who, id)? {
+                return Ok(doc);
+            }
+        }
+        self.create_docs(&[new]).map(|mut d| d.remove(0))
+    }
+    /// The document with this id, restored if it was deleted.
+    fn existing(&self, who: &Identity, id: &str) -> Result<Option<Document>> {
+        if self.store().replay_ids(id)?.is_empty() {
+            return Ok(None);
+        }
+        let mut doc = self.load(id, None)?;
+        if doc.deleted {
+            self.end(who, &mut doc, "doc_undelete")?;
+        }
+        Ok(Some(doc))
+    }
+    /// The new ones as one write. Unlike `create_doc` this takes first fields for
+    /// chosen ids; they become a second entry. For a document that exists they are
+    /// changed there.
+    pub fn create_docs(&self, new: &[NewDoc]) -> Result<Vec<Document>> {
+        for n in new {
+            n.check()?;
+            self.check_writable(n.signer.unwrap_or(&self.tenant.who))?;
+        }
+        let keys = self.tenant.ring();
+        let (mut out, mut entries) = (vec![], vec![]);
+        for n in new {
+            let who = n.signer.unwrap_or(&self.tenant.who);
+            let (key_id, fields) = (n.key_id.unwrap_or(DEFAULT_KEY), n.fields());
+            if let Some(id) = n.id {
+                if let Some(mut doc) = self.existing(who, id)? {
+                    if !fields.is_empty() {
+                        self.change_as(who, &mut doc, &fields)?;
+                    }
+                    out.push(doc);
+                    continue;
+                }
+            }
+            match n.id {
+                Some(id) if !n.assume_unique_id => {
+                    let (mut doc, first) = Document::create_named(id, key_id, &keys, who)?;
+                    entries.push(first);
+                    if !fields.is_empty() {
+                        entries.push(doc.change(&keys, who, &fields)?);
+                    }
+                    out.push(doc);
+                }
+                id => {
+                    let id = id.map_or_else(|| ids::doc_id(n.id_prefix), str::to_string);
+                    let (doc, entry) = Document::create_as(&id, key_id, &keys, who, &fields)?;
+                    entries.push(entry);
+                    out.push(doc);
+                }
+            }
+        }
+        self.put(&entries)?;
+        Ok(out)
+    }
+    /// Short form of `create_docs`. `id` None makes a new id.
+    pub fn create(&self, id: Option<&str>, fields: &[(&str, Value)]) -> Result<Document> {
+        self.create_as(&self.tenant.who, id, DEFAULT_KEY, fields)
+    }
+    pub(crate) fn create_as(&self, who: &Identity, id: Option<&str>, key_id: &str, fields: &[(&str, Value)]) -> Result<Document> {
+        let values = fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        self.create_docs(&[NewDoc { id, key_id: Some(key_id), values, signer: Some(who), ..Default::default() }]).map(|mut d| d.remove(0))
+    }
+
+    // ---- changing
+
+    /// One change with everything `f` does to the draft; nothing if it fails. `doc`
+    /// is brought up to date first.
+    pub fn edit(&self, doc: &mut Document, f: impl FnOnce(&mut Draft) -> Result<()>) -> Result<()> {
+        self.write_as(&self.tenant.who, doc, None, f)
+    }
+    pub fn edit_with(&self, who: &Identity, doc: &mut Document, f: impl FnOnce(&mut Draft) -> Result<()>) -> Result<()> {
+        self.write_as(who, doc, None, f)
+    }
+    /// A patch or several kinds of edits, as one change. With `base_heads` they are
+    /// made against that state and merged with what came after it.
+    pub fn update(&self, doc: &mut Document, update: impl Into<DocumentUpdate>) -> Result<()> {
+        let update = update.into();
+        update.check()?;
+        self.write_as(&self.tenant.who, doc, update.base()?.as_deref(), |d| d.apply(&update))
+    }
+    pub fn change(&self, doc: &mut Document, fields: &[(&str, Value)]) -> Result<()> {
+        self.change_as(&self.tenant.who, doc, fields)
+    }
+    pub(crate) fn change_as(&self, who: &Identity, doc: &mut Document, fields: &[(&str, Value)]) -> Result<()> {
+        self.edit_as(who, doc, fields, &[])
+    }
+    pub(crate) fn edit_as(&self, who: &Identity, doc: &mut Document, fields: &[(&str, Value)], remove: &[&str]) -> Result<()> {
+        self.write_as(who, doc, None, |d| {
+            crate::edit::set_all(d, fields)?;
+            remove.iter().try_for_each(|k| d.remove(*k))
+        })
+    }
+    fn write_as(
+        &self,
+        who: &Identity,
+        doc: &mut Document,
+        base: Option<&[ChangeHash]>,
+        f: impl FnOnce(&mut Draft) -> Result<()>,
+    ) -> Result<()> {
+        self.check_writable(who)?;
+        self.refresh(doc)?;
+        ensure!(!doc.deleted, Gone::Deleted(doc.id.clone()));
+        self.write(who, doc, "doc_change", base, f)
+    }
+    fn write(
+        &self,
+        who: &Identity,
+        doc: &mut Document,
+        kind: &str,
+        base: Option<&[ChangeHash]>,
+        f: impl FnOnce(&mut Draft) -> Result<()>,
+    ) -> Result<()> {
+        let before = doc.am.get_heads();
+        let entry = doc.write(kind, &self.tenant.ring(), who, base, f)?;
+        self.put(&[entry]).or_else(|e| doc.back_to(&before).and(Err(e)))
+    }
+    /// Reads the document again if the store has entries it does not know.
+    pub fn refresh(&self, doc: &mut Document) -> Result<()> {
+        let ids = self.store().replay_ids(&doc.id)?;
+        ensure!(!ids.is_empty(), Gone::NotFound(doc.id.clone()));
+        if !ids.iter().all(|id| doc.knows(id)) {
+            *doc = self.load(&doc.id, self.until)?;
+        }
+        Ok(())
+    }
+
+    // ---- deleting
+
+    /// Marks the document as deleted. Its content stays and can be brought back.
+    pub fn delete(&self, doc_id: &str) -> Result<()> {
+        self.delete_as(&self.tenant.who, doc_id)
+    }
+    pub fn delete_as(&self, who: &Identity, doc_id: &str) -> Result<()> {
+        self.check_writable(who)?;
+        let doc = self.load(doc_id, None).ok().filter(|d| !d.deleted);
+        let Some(mut doc) = doc else { bail!("Document {doc_id} not found or already deleted") };
+        self.end(who, &mut doc, "doc_delete")
+    }
+    /// As one write. Skips what is missing or already deleted.
+    pub fn delete_all(&self, doc_ids: &[&str]) -> Result<()> {
+        let who = &self.tenant.who;
+        self.check_writable(who)?;
+        let keys = self.tenant.ring();
+        let mut entries = vec![];
+        for id in doc_ids {
+            match self.load(id, None) {
+                Ok(mut d) if !d.deleted => entries.push(d.write("doc_delete", &keys, who, None, keep_attachments)?),
+                Err(e) if e.downcast_ref::<Gone>().is_none() => return Err(e),
+                _ => {}
+            }
+        }
+        self.put(&entries)
+    }
+    /// Does nothing for a document that is there.
+    pub fn undelete(&self, doc_id: &str) -> Result<()> {
+        self.undelete_as(&self.tenant.who, doc_id)
+    }
+    pub fn undelete_as(&self, who: &Identity, doc_id: &str) -> Result<()> {
+        self.check_writable(who)?;
+        let mut doc = self.load(doc_id, None)?;
+        if doc.deleted {
+            self.end(who, &mut doc, "doc_undelete")
+        } else {
+            Ok(())
+        }
+    }
+    fn end(&self, who: &Identity, doc: &mut Document, kind: &str) -> Result<()> {
+        self.write(who, doc, kind, None, keep_attachments)
+    }
+
+    fn put(&self, entries: &[Entry]) -> Result<()> {
+        self.store().put(entries)?;
+        Ok(())
+    }
+    fn check_writable(&self, who: &Identity) -> Result<()> {
+        if self.is_read_only() {
+            bail!("database \"{}\" is opened in time travel read-only mode", self.id);
+        }
+        // Everyone would ignore such an entry, so it must not be stored either.
+        let ok = self.id != DIRECTORY_DB || self.tenant.directory()?.is_admin_at(&who.signing_public_pem, HEAD);
+        ensure!(
+            ok,
+            "Signing key pair mismatch: the private key belongs to neither the root admin key nor an active delegated admin of this tenant"
+        );
+        Ok(())
+    }
+}
+
+/// Old documents may lack the list that everyone expects.
+fn keep_attachments(d: &mut Draft) -> Result<()> {
+    match d.get("_attachments")? {
+        Some(Value::Array(_)) => Ok(()),
+        _ => d.set("_attachments", json!([])),
+    }
+}

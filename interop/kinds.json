@@ -1,0 +1,23 @@
+{
+  "set": { "kStatus": { "$mindoo": "atomic", "value": "offen" }, "kHuge": 1e20, "kEmoji": "a😀b" },
+  "json": {
+    "set": [
+      { "path": ["kMap", "due"], "value": { "$mindoo": "timestamp", "value": "2026-10-01T12:00:00.000Z" } },
+      { "path": ["kMap", "votes"], "value": { "$mindoo": "counter", "value": 5 } },
+      { "path": ["kMap", "none"], "value": null }
+    ],
+    "listInsert": [{ "path": ["kList"], "index": 0, "values": ["Text", { "$mindoo": "atomic", "value": "fest" }, 1.5, [true]] }],
+    "textSplice": [{ "path": ["kEmoji"], "index": 3, "deleteCount": 1, "insert": "ü" }],
+    "counterIncrement": [{ "path": ["kMap", "votes"], "delta": -2 }, { "path": ["kNew"], "delta": 3 }]
+  },
+  "text": [{ "path": ["kNote"], "edits": [{ "index": 0, "deleteCount": 0, "insert": "Notiz" }] }],
+  "richText": [{
+    "path": ["kRich"],
+    "spans": [
+      { "type": "block", "value": { "type": { "type": "immutableString", "value": "heading" }, "attrs": { "level": 2 }, "parents": [] } },
+      { "type": "text", "value": "Fett", "marks": { "strong": true, "link": "https://example.org" } },
+      { "type": "text", "value": " und normal" }
+    ]
+  }],
+  "richTextSteps": [{ "path": ["kRich"], "steps": [{ "type": "splice", "index": 5, "deleteCount": 0, "insert": " kursiv", "marks": [{ "index": 6, "length": 6, "marks": { "em": true } }] }] }]
+}

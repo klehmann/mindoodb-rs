@@ -1,6 +1,7 @@
 //! People and an open tenant for tests. Created once per test program: RSA keys
 //! and passwords are slow.
 #![allow(dead_code)]
+use mindoodb_core::db::Db;
 use mindoodb_core::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{Identity, Tenant};
@@ -73,4 +74,22 @@ pub fn stamp(t: &Tenant, db: &str, at: i64) {
     metas.retain(|m| m.received_at.is_none());
     metas.iter_mut().for_each(|m| witness.stamp(m, db, at));
     store.apply_receipts(&metas).unwrap();
+}
+/// Another person's device with its own stores. They are registered in both.
+pub fn second_device(t: &Tenant) -> Tenant {
+    t.register_user(&people().admin_key, &people().other.to_public(), Some("laptop")).unwrap();
+    let b = Tenant::open(T, admin_pem(), &people().other, PW, bag(), None).unwrap();
+    copy_directory(t, &b);
+    b
+}
+pub fn pull(to: &Db, from: &Db) {
+    let entries = {
+        let store = from.store();
+        store.get(&store.all_ids().unwrap()).unwrap()
+    };
+    to.store().put(&entries).unwrap();
+}
+/// How the text of an error reads.
+pub fn why<T>(r: anyhow::Result<T>) -> String {
+    r.err().expect("must fail").to_string()
 }

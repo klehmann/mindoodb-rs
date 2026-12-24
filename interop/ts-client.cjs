@@ -41,11 +41,19 @@ const f = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), mainUrl = proces
     if (d.title?.startsWith("Aus Rust") && d.title.endsWith("geändert ✓") && d.done === true) { fromRust++; target ??= id; }
     if (d.editedBy === "rust") editedByRust++;
   }
+  // The same update written by either side reads the same.
+  const kinds = require("./kinds.cjs"), { id: kindsId, ...want } = f.kinds ?? {};
+  let kindsFromRust = 0;
+  for (const id of f.kinds ? ids : []) {
+    if (id === kindsId || (await db.getDocument(id)).getData().kRich === undefined) continue;
+    require("assert").deepStrictEqual(await kinds.read(db, id), want);
+    kindsFromRust++;
+  }
   let edited = null;
   if (target) {
     await db.changeDoc(await db.getDocument(target), (d) => { d.getData().title = "Zurück aus TypeScript"; });
     await db.pushChangesTo(remote); edited = target;
   }
-  print(JSON.stringify({ docs: ids.length, readable, fromRust, editedByRust, editedByTs: edited, pullSeconds, pullPeakRssMb, peakRssMb: Math.round(process.resourceUsage().maxRSS / 1024) }));
+  print(JSON.stringify({ docs: ids.length, readable, fromRust, kindsFromRust, editedByRust, editedByTs: edited, pullSeconds, pullPeakRssMb, peakRssMb: Math.round(process.resourceUsage().maxRSS / 1024) }));
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

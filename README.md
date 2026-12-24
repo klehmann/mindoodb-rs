@@ -61,6 +61,19 @@ cursors, purge) and stay open when they describe its segment files. The browser 
 same tests run inside a browser. `Store::open_dir` uses the server's directory layout (`store.db`, `blobs/`);
 `interop/store-file.cjs` checks it in both directions.
 
+## Documents
+
+`Db` (`db.rs`) finds, creates, changes and deletes documents. One `edit` is one change: the closure works on a `Draft`
+(`edit.rs`) with paths, `d.set(path!["rows", 0, "name"], "x")`, and an error leaves nothing behind. `Db::update` takes the
+patches of the TypeScript client in their JSON shape (JSON, text, rich text, steps, or all at once), also against older heads.
+`value.rs` holds typed values (atomic strings, counters, dates, bytes). Text positions count UTF-16 units.
+`interop/kinds.json` is one update with every kind of value; `check.sh` compares what both sides read from it.
+
+- `create` for an id that exists returns that document, restored if it was deleted.
+- JavaScript's proxies have no counterpart: a `Node` keeps hold of a list element while the list around it changes.
+- `Db::list` reads the metadata of the whole database each time. Large databases need the index that comes with views.
+- Clients do not check access rules before they write yet.
+
 ## Trust
 
 `trust.rs` derives from the `directory` database who may sign: root admin key, delegated admins with
