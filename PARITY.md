@@ -9,15 +9,15 @@ passes is what `cargo test` says.
 |---|---|---|---|
 | 1 entries, signatures, stores, codec | 23 | 202 | 136 |
 | 2 keys, identity, tenant | 39 | 331 | 196 |
-| 3 documents and attachments | 45 | 412 | 264 |
-| 4 directory, access control, quarantine | 74 | 557 | 139 |
+| 3 documents and attachments | 45 | 412 | 326 |
+| 4 directory, access control, quarantine | 74 | 557 | 145 |
 | 5 sync and transport | 34 | 280 | 50 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 85 | 12 |
 | 7 cache, materialization, history | 20 | 227 | 41 |
 | 8 queries, views, full text | 48 | 444 | 1 |
-| 9 server, join, guests, media | 25 | 267 | 48 |
+| 9 server, join, guests, media | 25 | 267 | 63 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 355 | 2906 | 887 |
+| **Total** | 355 | 2906 | 970 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -29,11 +29,11 @@ BaseMindooTenant 27/28, BaseMindooTenantFactory 17/21, CanonicalSetupName 6/6, C
 
 ## 3 documents and attachments
 
-ApplyChangesInSlices 0/3, AssumeUniqueId 7/7, Attachments 44/45, BulkDocumentOperations 10/10, ChangeAttribution 14/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 0/39, CopyDocumentAttachments 0/11, CopyDocumentProvenance 0/11, Counter 8/9, CreateArrivesLate 1/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 0/9, DocumentConflictAnalysis 14/14, DocumentCreationDates 8/8, DocumentDagAnalysis 9/9, DocumentLifecycle 6/6, DocumentLoadGuard 0/10, DocumentLoadGuardDb 0/1, DocumentLoadGuardQuery 0/1, DocumentPayloads 0/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 0/14, EncryptedFields 0/7, EphemeralDatabase 0/7, IdPrefix 11/11, IdPrefixFiltering 0/7, InaccessibleDocumentCount 0/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 0/2, PersonalShelfPrefix 0/2, RestoreDocumentToEntry 9/9, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 13/15, UndecryptableDocumentQuery 0/3
+ApplyChangesInSlices 0/3, AssumeUniqueId 7/7, Attachments 44/45, BulkDocumentOperations 10/10, ChangeAttribution 15/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 39/39, CopyDocumentAttachments 11/11, CopyDocumentProvenance 11/11, Counter 8/9, CreateArrivesLate 1/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 0/9, DocumentConflictAnalysis 14/14, DocumentCreationDates 8/8, DocumentDagAnalysis 9/9, DocumentLifecycle 6/6, DocumentLoadGuard 0/10, DocumentLoadGuardDb 0/1, DocumentLoadGuardQuery 0/1, DocumentPayloads 0/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 0/14, EncryptedFields 0/7, EphemeralDatabase 0/7, IdPrefix 11/11, IdPrefixFiltering 0/7, InaccessibleDocumentCount 0/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 0/2, PersonalShelfPrefix 0/2, RestoreDocumentToEntry 9/9, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 13/15, UndecryptableDocumentQuery 0/3
 
 ## 4 directory, access control, quarantine
 
-AccessControlAdminApi 0/12, AccessControlSchema 0/32, AdminKeyWindows 0/7, AppDistributionAdminApi 0/4, AuthorGrantLevel 0/5, AuthorScopedReadHttp 0/6, AuthorScopedReadPolicy 0/5, AuthorTrustReconcile 0/4, AuthorTrustSealedConsumers 0/2, AuthorTrustSealedSummary 0/1, AwaitingWitnessFlag 0/5, BuiltinDbInvariants 15/15, CapabilityMatcher 28/28, ClusterCapabilities 0/2, CrmWorkedExample 0/4, DatabaseReadAccessGate 4/4, DelegatedAdmins 0/9, DirectoryGrantIndex 0/3, DirectoryLegacyEntriesNoDeadlock 0/1, DirectoryPrivateGatewayConfig 0/1, DirectoryRestrictedDbPolicy 5/5, DirectorySealedFields 0/1, DirectoryStateIntegration 0/3, DirectoryStateNode 0/20, DirectoryTimeTravelHistory 0/5, DirectoryTimeTravelIndex 0/6, DirectoryTimeTravelOracle 0/3, DirectoryTimeTravelScenarios 0/5, DirectoryTrustCache 0/5, DocHistoryPurgeAdminApi 0/5, EvaluateAccess 46/46, EventGatewayPolicy 0/10, FirstSyncWitnessReceiptLoop 1/1, GrantAccess 0/6, GroupDepositKeys 0/5, GroupKeyConcurrentRotation 0/5, GroupKeyDocuments 0/8, GroupMailAddress 0/3, GroupManagement 0/25, InboundQuarantineLog 0/4, IrohPeerSyncGuards 0/8, LlmEndpointPolicy 0/19, MaterializationGuard 0/14, MediaGatewayPolicy 0/7, PeerIngestBuiltinInvariant 0/5, PersonalUserdirectoryDocuments 0/7, PublishedSelfGrantKey 0/4, PushQuarantineRecording 0/6, QuarantineCascade 0/6, QuarantineDocuments 0/12, QuarantineView 0/8, ReadAccessControlAdminApi 0/2, ReadIssuedToken 4/4, RecoveryAdminApprovalServer 0/1, RegisterUserScaling 0/4, ResubmitQuarantined 0/11, SealedGroupModel 0/1, ServerAccessControlHttp 8/8, ServerPublicInfosAccess 4/4, ServerWitnessStamping 23/27, ShardAccessControl 0/6, SimpleMindooDirectory 0/3, SyncRejectionClasses 0/9, SyncSetupPolicyAdminApi 0/5, TeamMailboxAccess 0/2, Tier2FieldOperators 0/2, Tier2Quarantine 0/3, Tier2QuarantineIncrementalSync 0/2, TrustModel 0/18, UserDirectoryDatabase 0/3, UserDirectoryInvariant 1/9, UserDirectoryInvariantComposition 0/3, VersionAwareTrustedTime 0/4, WriteAccessPrecheck 0/9
+AccessControlAdminApi 0/12, AccessControlSchema 0/32, AdminKeyWindows 0/7, AppDistributionAdminApi 0/4, AuthorGrantLevel 0/5, AuthorScopedReadHttp 0/6, AuthorScopedReadPolicy 0/5, AuthorTrustReconcile 0/4, AuthorTrustSealedConsumers 0/2, AuthorTrustSealedSummary 0/1, AwaitingWitnessFlag 0/5, BuiltinDbInvariants 15/15, CapabilityMatcher 28/28, ClusterCapabilities 0/2, CrmWorkedExample 0/4, DatabaseReadAccessGate 4/4, DelegatedAdmins 0/9, DirectoryGrantIndex 0/3, DirectoryLegacyEntriesNoDeadlock 0/1, DirectoryPrivateGatewayConfig 0/1, DirectoryRestrictedDbPolicy 5/5, DirectorySealedFields 0/1, DirectoryStateIntegration 0/3, DirectoryStateNode 0/20, DirectoryTimeTravelHistory 0/5, DirectoryTimeTravelIndex 0/6, DirectoryTimeTravelOracle 0/3, DirectoryTimeTravelScenarios 0/5, DirectoryTrustCache 0/5, DocHistoryPurgeAdminApi 0/5, EvaluateAccess 46/46, EventGatewayPolicy 0/10, FirstSyncWitnessReceiptLoop 1/1, GrantAccess 0/6, GroupDepositKeys 0/5, GroupKeyConcurrentRotation 0/5, GroupKeyDocuments 0/8, GroupMailAddress 0/3, GroupManagement 0/25, InboundQuarantineLog 0/4, IrohPeerSyncGuards 0/8, LlmEndpointPolicy 0/19, MaterializationGuard 0/14, MediaGatewayPolicy 0/7, PeerIngestBuiltinInvariant 0/5, PersonalUserdirectoryDocuments 0/7, PublishedSelfGrantKey 0/4, PushQuarantineRecording 0/6, QuarantineCascade 0/6, QuarantineDocuments 0/12, QuarantineView 0/8, ReadAccessControlAdminApi 0/2, ReadIssuedToken 4/4, RecoveryAdminApprovalServer 0/1, RegisterUserScaling 0/4, ResubmitQuarantined 0/11, SealedGroupModel 0/1, ServerAccessControlHttp 8/8, ServerPublicInfosAccess 4/4, ServerWitnessStamping 23/27, ShardAccessControl 6/6, SimpleMindooDirectory 0/3, SyncRejectionClasses 0/9, SyncSetupPolicyAdminApi 0/5, TeamMailboxAccess 0/2, Tier2FieldOperators 0/2, Tier2Quarantine 0/3, Tier2QuarantineIncrementalSync 0/2, TrustModel 0/18, UserDirectoryDatabase 0/3, UserDirectoryInvariant 1/9, UserDirectoryInvariantComposition 0/3, VersionAwareTrustedTime 0/4, WriteAccessPrecheck 0/9
 
 ## 5 sync and transport
 
@@ -53,7 +53,7 @@ Aggregate 0/2, CollationKey 0/5, DocumentFullTextIndex 1/53, DocumentSummaryStor
 
 ## 9 server, join, guests, media
 
-CorsOrigins 3/4, DocDepositHttp 0/27, DocDepositRules 0/5, DomainStatement 0/10, ExampleServer 27/38, GuestAdmissionsChat 0/4, GuestCallsHttp 0/5, GuestTickets 0/17, GuestTicketsHttp 0/17, InternalMailCounters 0/3, JoinFlow 0/30, JoinNewUserServer 0/1, JoinRequestInboxServer 0/1, JoinRequestInvitations 0/8, JoinRequestUri 0/14, JoinSecondDeviceServer 0/1, MindooDBServer 2/2, MindooURI 0/25, PersonalDelegationHttp 0/8, PersonalDelegationMatrix 0/10, ServerCoreInMemory 0/5, ServerRateLimits 9/9, ShardDatabase 0/15, SystemIpAllowlist 7/7, TeamMailboxHttp 0/1
+CorsOrigins 3/4, DocDepositHttp 0/27, DocDepositRules 0/5, DomainStatement 0/10, ExampleServer 27/38, GuestAdmissionsChat 0/4, GuestCallsHttp 0/5, GuestTickets 0/17, GuestTicketsHttp 0/17, InternalMailCounters 0/3, JoinFlow 0/30, JoinNewUserServer 0/1, JoinRequestInboxServer 0/1, JoinRequestInvitations 0/8, JoinRequestUri 0/14, JoinSecondDeviceServer 0/1, MindooDBServer 2/2, MindooURI 0/25, PersonalDelegationHttp 0/8, PersonalDelegationMatrix 0/10, ServerCoreInMemory 0/5, ServerRateLimits 9/9, ShardDatabase 15/15, SystemIpAllowlist 7/7, TeamMailboxHttp 0/1
 
 ## 10 benchmarks, logging, platform adapters
 

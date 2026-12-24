@@ -163,6 +163,11 @@ fn fields_from_json(v: &Value) -> Result<Fields<'_>> {
     })
 }
 
+/// What the author of the original entry signed, from the record a copy carries.
+pub(crate) fn provenance_source_bytes(record: &Value) -> Result<Vec<u8>> {
+    build(&fields_from_json(&record["source"])?)
+}
+
 impl EntryMeta {
     /// Bytes covered by `metadataSignature`.
     pub fn signing_bytes(&self) -> Result<Vec<u8>> {

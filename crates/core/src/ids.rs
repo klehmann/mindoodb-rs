@@ -25,6 +25,12 @@ pub fn doc_id(prefix: Option<&str>) -> String {
     }
 }
 
+/// Whether an id is the prefix or starts with it and `_`. Everything has the empty one.
+pub(crate) fn has_prefix(id: &str, prefix: &str) -> bool {
+    let prefix = prefix.trim_end_matches('_');
+    prefix.is_empty() || id.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+}
+
 fn uuid(mut b: [u8; 16], version: u8) -> String {
     b[6] = (b[6] & 0x0f) | (version << 4);
     b[8] = (b[8] & 0x3f) | 0x80;

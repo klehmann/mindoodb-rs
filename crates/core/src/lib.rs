@@ -6,6 +6,7 @@ pub mod bloom;
 pub mod builtin;
 pub mod clock;
 pub mod conflicts;
+pub mod copy;
 pub mod crypto;
 pub mod db;
 pub mod doc;

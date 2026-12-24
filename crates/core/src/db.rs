@@ -47,7 +47,7 @@ pub struct NewDoc<'a> {
     pub attachments: Vec<NewFile<'a>>,
 }
 impl NewDoc<'_> {
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         if let Some(id) = self.id {
             let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
             ensure!(
@@ -118,10 +118,10 @@ impl Db<'_> {
     pub fn attributed(&self, to: &Attribution) -> Result<Self> {
         Ok(Self { message: Some(to.encode()?), ..self.clone() })
     }
-    fn by<'k>(&'k self, keys: &'k KeyRing, who: &'k Identity) -> Author<'k> {
+    pub(crate) fn by<'k>(&'k self, keys: &'k KeyRing, who: &'k Identity) -> Author<'k> {
         Author { keys, who, message: self.message.as_deref() }
     }
-    fn files<'k>(&self, keys: &'k KeyRing, who: &'k Identity, doc_id: &str, key_id: &str) -> Result<Files<'k>> {
+    pub(crate) fn files<'k>(&self, keys: &'k KeyRing, who: &'k Identity, doc_id: &str, key_id: &str) -> Result<Files<'k>> {
         Ok(Files {
             store: self.files_store()?,
             keys,
@@ -193,11 +193,7 @@ impl Db<'_> {
     fn list_at(&self, prefixes: &[&str], until: Option<i64>) -> Result<Vec<Listed>> {
         let directory = self.tenant.directory()?;
         let keys = self.tenant.ring();
-        let prefixes: Vec<&str> = prefixes.iter().map(|p| p.trim_end_matches('_')).collect();
-        let wanted = |id: &str| {
-            let fits = |p: &str| p.is_empty() || id.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with('_'));
-            prefixes.is_empty() || prefixes.iter().any(|p| fits(p))
-        };
+        let wanted = |id: &str| prefixes.is_empty() || prefixes.iter().any(|p| ids::has_prefix(id, p));
         let mut docs: BTreeMap<String, Vec<EntryMeta>> = BTreeMap::new();
         let mut cursor = None;
         loop {

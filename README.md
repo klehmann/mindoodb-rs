@@ -101,6 +101,18 @@ four chunks at most. Each document entry names the files of its document, signed
   order of arrival in this store. A key that arrives later does not put its documents into the feed again.
 - `interop/history.cjs` and `mdb files` compare history, attribution and snapshots of both sides.
 
+## Copying
+
+`copy.rs`. `Db::copy_doc` and `Db::copy_docs` (ids or prefixes) copy into another database, also of another tenant:
+
+- *Flatten*: the current or an earlier state as a new document. *Graft*: the entries as they are, with their authors; needs
+  no key, so a server can split a database. *Replay*: every change again in the name of whoever copies, each new entry with a
+  signed record of the one it came from (`EntryMeta::origin`).
+- Repeating a graft or a replay under a fixed id adds only what is new. `CopiedDocs::moved` gives the ids to erase from the
+  source afterwards, and refuses if a document or file did not get across.
+- Other than TypeScript: a replay leaves out changes that do not count in the source instead of signing them again, a copy
+  within one database never shares chunks with its source, and a flat copy keeps formatting and types.
+
 ## Trust
 
 `trust.rs` derives from the `directory` database who may sign: root admin key, delegated admins with
