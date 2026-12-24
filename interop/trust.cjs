@@ -76,7 +76,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   docs.aliceLegacy = await write(aliceT, null, "backdated, posing as a legacy entry"); Date.now = now;
   await take(aliceT, ({ entryVersion, ...e }) => e);
   await write(aliceT, docs.ann, "ann, overwritten by revoked alice"); await take(aliceT);
-  docs.eve = (await (await db(bobT, "main")).createDocument({ signingKeyPair: eve.userSigningKeyPair, signingKeyPassword: PW })).getId(); await take(bobT);
+  docs.eve = (await (await db(bobT, "main")).createDocument({ signingKeyPair: eve.userSigningKeyPair, signingKeyPassword: PW, initialValues: { title: "never granted" } })).getId(); await take(bobT);
+  docs.exAdminBackdated = (await (await db(bobT, "main")).createDocument({ signingKeyPair: bobAdmin.userSigningKeyPair, signingKeyPassword: PW, initialValues: { title: "backdated by an ended admin" } })).getId();
+  await take(bobT, (e) => ({ ...e, receivedAt: times.delegated }));
   await (await bobT.openDirectory()).registerUser(pub(dave), bobKey, PW).catch(() => {}); const bobLate = await fresh(bobT, "directory");
   await store.putEntries(forged); await (await db(annT, "directory")).getStore().putEntries(bobLate);
 

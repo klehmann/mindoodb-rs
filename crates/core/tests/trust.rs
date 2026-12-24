@@ -45,7 +45,7 @@ fn check(dir: &Path) {
         let got = Document::load(&store, &keys, id, Some(Trust { directory: &directory, db_id: "main" }));
         // TypeScript accepts a receipt without a signature and with it a time the
         // sender made up. Rust deliberately refuses that.
-        if name.starts_with("aliceBackdated") {
+        if name.contains("Backdated") {
             assert!(got.is_err(), "{name}");
             continue;
         }
