@@ -32,7 +32,9 @@ fn main() -> Result<()> {
     let t = Instant::now();
     let mut out = match a[1].as_str() {
         "pull" => json!(HttpClient::login(&server, &s("tenantId"), &s("dbId"), &who)?.pull(&mut store, &who)?),
-        "push" => json!(HttpClient::login(&server, &s("tenantId"), &s("dbId"), &who)?.push(&store)?),
+        "push" => {
+            json!(HttpClient::login(&server, &s("tenantId"), &s("dbId"), &who)?.push(&store)?)
+        }
         "create" => {
             let mut ids = vec![];
             for i in 0..n() {
@@ -69,9 +71,11 @@ fn main() -> Result<()> {
             let (mut witnessed, mut cursor) = (0, None);
             loop {
                 let (page, next) = store.scan(cursor.as_ref(), 1000)?;
-                if page.is_empty() { break }
+                if page.is_empty() {
+                    break;
+                }
                 for m in &page {
-                    witnessed += m.verify_witness(&s("dbId"))? as usize;
+                    witnessed += m.verify_witness(&s("dbId")) as usize;
                 }
                 cursor = next;
             }

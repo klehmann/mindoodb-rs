@@ -76,10 +76,8 @@ impl Store {
         Ok(self.db.query_row("SELECT value FROM store_meta WHERE key=?", [key], |r| r.get(0)).optional()?)
     }
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO store_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [key, value],
-        )?;
+        self.db
+            .execute("INSERT INTO store_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, value])?;
         Ok(())
     }
 
@@ -151,9 +149,8 @@ impl Store {
     /// Raw metadata JSON in receipt order after `cursor`.
     pub fn scan_json(&self, cursor: Option<&Cursor>, limit: usize) -> Result<Vec<String>> {
         let (order, id) = cursor.map_or((-1, ""), |c| (c.receipt_order, c.id.as_str()));
-        let mut q = self.db.prepare_cached(
-            "SELECT metadata_json FROM entries WHERE (receipt_order,id)>(?,?) ORDER BY receipt_order,id LIMIT ?",
-        )?;
+        let mut q =
+            self.db.prepare_cached("SELECT metadata_json FROM entries WHERE (receipt_order,id)>(?,?) ORDER BY receipt_order,id LIMIT ?")?;
         let rows = q.query_map(params![order, id, limit as i64], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -186,8 +183,7 @@ impl Store {
 
     /// Metadata of a scan page plus the cursor behind it.
     pub fn scan(&self, cursor: Option<&Cursor>, limit: usize) -> Result<(Vec<EntryMeta>, Option<Cursor>)> {
-        let metas: Vec<EntryMeta> =
-            self.scan_json(cursor, limit)?.iter().map(|j| serde_json::from_str(j)).collect::<Result<_, _>>()?;
+        let metas: Vec<EntryMeta> = self.scan_json(cursor, limit)?.iter().map(|j| serde_json::from_str(j)).collect::<Result<_, _>>()?;
         let next = metas.last().map(|m| Cursor { receipt_order: m.receipt_order.unwrap_or(0), id: m.id.clone() });
         Ok((metas, next))
     }

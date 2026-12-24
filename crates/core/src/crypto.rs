@@ -60,10 +60,7 @@ impl KeyRing {
             bail!("encrypted payload too short");
         }
         let versions = self.0.get(id).ok_or_else(|| anyhow!("no key {id}"))?;
-        versions
-            .iter()
-            .find_map(|k| aes_open(k, &data[..12], &data[12..]).ok())
-            .ok_or_else(|| anyhow!("no version of key {id} fits"))
+        versions.iter().find_map(|k| aes_open(k, &data[..12], &data[12..]).ok()).ok_or_else(|| anyhow!("no version of key {id} fits"))
     }
 }
 
@@ -152,8 +149,7 @@ pub fn unlock_private_key(k: &EncryptedPrivateKey, password: &str, purpose: &str
 /// server cannot obtain a signature over arbitrary data.
 pub fn challenge_bytes(challenge: &str) -> Result<Vec<u8>> {
     let is_uuid = |s: &str| {
-        s.len() == 36
-            && s.bytes().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == b'-' } else { c.is_ascii_hexdigit() })
+        s.len() == 36 && s.bytes().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == b'-' } else { c.is_ascii_hexdigit() })
     };
     match challenge.strip_prefix("mindoodb-auth-challenge/v2:") {
         Some(u) if is_uuid(u) => Ok([b"mindoodb-auth/v2\0", challenge.as_bytes()].concat()),

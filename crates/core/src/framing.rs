@@ -1,6 +1,7 @@
 //! `application/octet-stream` framing of getEntriesBinary / putEntriesBinary.
 use anyhow::{bail, Result};
 use serde::Serialize;
+use serde_json::Value;
 
 pub const GET_FORMAT: &str = "mdb-entries-v2";
 pub const PUT_FORMAT: &str = "mdb-put-v2";
@@ -27,11 +28,11 @@ impl<'a> Reader<'a> {
             return Ok(None);
         }
         if self.0.len() < 4 {
-            bail!("truncated binary message");
+            bail!("Truncated binary message");
         }
         let n = u32::from_be_bytes(self.0[..4].try_into()?) as usize;
         if self.0.len() - 4 < n {
-            bail!("truncated binary message ({n} bytes expected)");
+            bail!("Truncated binary message ({n} bytes expected)");
         }
         let chunk = &self.0[4..4 + n];
         self.0 = &self.0[4 + n..];
@@ -40,7 +41,43 @@ impl<'a> Reader<'a> {
     pub fn require(&mut self) -> Result<&'a [u8]> {
         match self.next_chunk()? {
             Some(c) => Ok(c),
-            None => bail!("truncated binary message"),
+            None => bail!("Truncated binary message"),
         }
+    }
+}
+
+/// One decoded body: the batch header and `(metadata, payload)` per entry.
+#[derive(Debug, PartialEq)]
+pub struct Message {
+    pub header: Value,
+    pub entries: Vec<(Value, Vec<u8>)>,
+}
+
+impl Message {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        put_json(&mut out, &self.header)?;
+        for (meta, payload) in &self.entries {
+            put_json(&mut out, meta)?;
+            put_chunk(&mut out, payload);
+        }
+        Ok(out)
+    }
+    /// Size of [`encode`](Self::encode), to split batches at a server's body limit.
+    pub fn encoded_len(&self) -> Result<usize> {
+        let mut n = 4 + serde_json::to_vec(&self.header)?.len();
+        for (meta, payload) in &self.entries {
+            n += 8 + serde_json::to_vec(meta)?.len() + payload.len();
+        }
+        Ok(n)
+    }
+    pub fn decode(body: &[u8]) -> Result<Self> {
+        let mut r = Reader(body);
+        let header = serde_json::from_slice(r.require()?)?;
+        let mut entries = vec![];
+        while let Some(meta) = r.next_chunk()? {
+            entries.push((serde_json::from_slice(meta)?, r.require()?.to_vec()));
+        }
+        Ok(Self { header, entries })
     }
 }

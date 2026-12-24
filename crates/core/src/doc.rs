@@ -76,7 +76,14 @@ impl Document {
 
     /// New document; returns it with its `doc_create` entry (not stored yet).
     pub fn create(keys: &KeyRing, who: &Identity, fields: &[(&str, Value)]) -> Result<(Self, Entry)> {
-        let mut d = Self { id: new_doc_id(), deleted: false, am: AutoCommit::new(), refused: vec![], key_id: "default".into(), entry_ids: HashMap::new() };
+        let mut d = Self {
+            id: new_doc_id(),
+            deleted: false,
+            am: AutoCommit::new(),
+            refused: vec![],
+            key_id: "default".into(),
+            entry_ids: HashMap::new(),
+        };
         d.am.put_object(ROOT, "_attachments", ObjType::List)?;
         let e = d.write("doc_create", keys, who, fields)?;
         Ok((d, e))
@@ -116,10 +123,8 @@ impl Document {
         let plain = change.raw_bytes().to_vec();
         let data = keys.encrypt(&self.key_id, &plain)?;
         let id = entry_id(&self.id, &hash, &deps);
-        let dependency_ids = deps
-            .iter()
-            .map(|h| self.entry_ids.get(h).cloned().ok_or_else(|| anyhow!("no entry for change {h}")))
-            .collect::<Result<_>>()?;
+        let dependency_ids =
+            deps.iter().map(|h| self.entry_ids.get(h).cloned().ok_or_else(|| anyhow!("no entry for change {h}"))).collect::<Result<_>>()?;
         self.entry_ids.insert(hash, id.clone());
         let mut e = Entry {
             meta: EntryMeta {

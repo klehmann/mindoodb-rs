@@ -50,14 +50,6 @@ fn norm(pem: &str) -> String {
 }
 
 impl EntryMeta {
-    /// Written by a witness-aware client but not yet accepted by a server.
-    pub fn is_provisional(&self) -> bool {
-        self.received_at.is_none() && self.extra.get("entryVersion").is_some_and(|v| !v.is_null())
-    }
-    /// Receipt time, `HEAD` while provisional, author time for legacy entries.
-    pub fn trusted_time(&self) -> i64 {
-        self.received_at.unwrap_or(if self.is_provisional() { HEAD } else { self.created_at })
-    }
     /// Order in which a document's entries are replayed.
     pub(crate) fn replay_order(&self) -> (i64, &str) {
         (self.received_at.unwrap_or(self.created_at), &self.id)
@@ -115,8 +107,7 @@ impl Directory {
         // their author time, because the check must not depend on itself.
         let mut stamped_by: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
         for (id, entries) in root_only {
-            let (mine, foreign): (Vec<_>, Vec<_>) =
-                entries.into_iter().partition(|e| norm(&e.meta.created_by_public_key) == d.root);
+            let (mine, foreign): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| norm(&e.meta.created_by_public_key) == d.root);
             d.refused.extend(foreign.into_iter().map(|e| (e.meta.id, Reason::UntrustedAuthor)));
             if id.starts_with(ADMIN_KEY) {
                 let revs = replay(mine, keys, |m| m.received_at.unwrap_or(m.created_at))?;
@@ -131,7 +122,7 @@ impl Directory {
                     key.map(norm).into_iter().collect::<Vec<_>>()
                 };
                 add_spans(&mut stamped_by, &replay(mine.clone(), keys, |m| m.received_at.unwrap_or(m.created_at))?, named);
-                add_spans(&mut d.witnesses, &replay(mine, keys, EntryMeta::trusted_time)?, named);
+                add_spans(&mut d.witnesses, &replay(mine, keys, |m| m.trusted_time(HEAD))?, named);
             }
         }
         for (id, entries) in other {
@@ -142,7 +133,7 @@ impl Directory {
                     Some(r) => d.refused.push((e.meta.id, r)),
                 }
             }
-            let revs = replay(good, keys, EntryMeta::trusted_time)?;
+            let revs = replay(good, keys, |m| m.trusted_time(HEAD))?;
             add_spans(&mut d.grants, &revs, granted_keys);
             if id == DEFAULT_POLICY {
                 let head = revs.iter().rev().find_map(|r| r.data.as_ref()).filter(|v| is_acl(v, "defaultpolicy"));
@@ -159,7 +150,9 @@ impl Directory {
         if norm(&m.created_by_public_key) == self.root {
             return Ok(None);
         }
-        let Some(at) = m.receipt_time() else { return Ok(Some(Reason::UntrustedAuthor)) };
+        let Some(at) = m.receipt_time() else {
+            return Ok(Some(Reason::UntrustedAuthor));
+        };
         if !self.is_admin_at(&m.created_by_public_key, at) {
             return Ok(Some(Reason::UntrustedAuthor));
         }
@@ -176,16 +169,17 @@ impl Directory {
         let mut window: Option<(i64, i64)> = None;
         for r in self.admins.get(&key).into_iter().flatten().filter(|r| r.at <= at) {
             let active = window.filter(|(from, to)| (*from..*to).contains(&r.at));
-            window = r.data.as_ref().filter(|v| is_acl(v, "adminkey") && text(v, "signingPublicKey").is_some_and(|k| norm(k) == key)).map(|v| {
-                let ms = |k: &str| v[k].as_f64().map(|x| x as i64);
-                let asked = ms("validFrom");
-                // Neither end may lie before the revision that set it.
-                let from = match active {
-                    Some((from, _)) if asked.is_none_or(|a| a <= r.at) => from,
-                    _ => asked.unwrap_or(r.at).max(r.at),
-                };
-                (from, ms("validUntil").map_or(HEAD, |u| u.max(r.at)))
-            });
+            window =
+                r.data.as_ref().filter(|v| is_acl(v, "adminkey") && text(v, "signingPublicKey").is_some_and(|k| norm(k) == key)).map(|v| {
+                    let ms = |k: &str| v[k].as_f64().map(|x| x as i64);
+                    let asked = ms("validFrom");
+                    // Neither end may lie before the revision that set it.
+                    let from = match active {
+                        Some((from, _)) if asked.is_none_or(|a| a <= r.at) => from,
+                        _ => asked.unwrap_or(r.at).max(r.at),
+                    };
+                    (from, ms("validUntil").map_or(HEAD, |u| u.max(r.at)))
+                });
         }
         window.is_some_and(|(from, to)| (from..to).contains(&at))
     }
@@ -216,12 +210,12 @@ impl Directory {
         if self.enforced && claimed && !receipt {
             return Ok(Some(Reason::InvalidWitnessReceipt));
         }
-        let at = if self.enforced || receipt { m.trusted_time() } else { HEAD };
+        let at = if self.enforced || receipt { m.trusted_time(HEAD) } else { HEAD };
         let granted = self.is_granted_at(&m.created_by_public_key, if self.enforced { at } else { HEAD });
         if !granted && !self.is_admin_at(&m.created_by_public_key, at) {
             return Ok(Some(Reason::UntrustedAuthor));
         }
-        if m.metadata_signature.is_none() && self.metadata_signature_since.is_some_and(|since| m.trusted_time() >= since) {
+        if m.metadata_signature.is_none() && self.metadata_signature_since.is_some_and(|since| m.trusted_time(HEAD) >= since) {
             return Ok(Some(Reason::InvalidSignature));
         }
         Ok(None)
@@ -236,12 +230,14 @@ pub struct Trust<'a> {
 }
 
 fn receipt_ok(m: &EntryMeta, db_id: &str, witnesses: &HashMap<String, Vec<(i64, i64)>>) -> Result<bool> {
-    let (Some(at), Some(by)) = (m.receipt_time(), &m.received_by_public_key) else { return Ok(false) };
+    let (Some(at), Some(by)) = (m.receipt_time(), &m.received_by_public_key) else {
+        return Ok(false);
+    };
     let scheme = m.extra.get("receiptScheme").and_then(Value::as_str);
     Ok(scheme.is_none_or(|s| s == "ed25519-witness")
         && at <= now_ms().saturating_add(CLOCK_SKEW_MS)
         && covers(witnesses, by, at)
-        && m.verify_witness(db_id).unwrap_or(false))
+        && m.verify_witness(db_id))
 }
 
 fn covers(spans: &HashMap<String, Vec<(i64, i64)>>, pem: &str, at: i64) -> bool {

@@ -4,6 +4,7 @@ pub mod crypto;
 pub mod doc;
 pub mod entry;
 pub mod framing;
+pub mod receipt;
 pub mod session;
 pub mod store;
 pub mod sync;
@@ -22,8 +23,5 @@ pub fn now_ms() -> i64 {
 }
 #[cfg(not(target_family = "wasm"))]
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }

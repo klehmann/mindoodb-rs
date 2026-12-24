@@ -29,7 +29,7 @@ pub struct EntryMeta {
     pub received_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub received_by_public_key: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "stored_signature", skip_serializing_if = "Option::is_none")]
     pub received_date_signature: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachment_refs: Option<Vec<AttachmentRef>>,
@@ -39,6 +39,20 @@ pub struct EntryMeta {
     pub recipients: Option<Value>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// Base64, or the index-keyed object `{"0":172,"1":92}` that older TypeScript
+/// SQLite stores wrote for this field.
+fn stored_signature<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Option::<Value>::deserialize(d)? {
+        None => None,
+        Some(Value::String(s)) => Some(s),
+        Some(Value::Object(o)) => {
+            let byte = |i: usize| o.get(&i.to_string()).and_then(Value::as_u64).unwrap_or(0) as u8;
+            Some(b64(&(0..o.len()).map(byte).collect::<Vec<_>>()))
+        }
+        Some(_) => return Err(serde::de::Error::custom("receivedDateSignature must be base64")),
+    })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -161,12 +175,7 @@ impl EntryMeta {
             deps: self.dependency_ids.iter().map(String::as_str).collect(),
             content_hash: &self.content_hash,
             author: &self.created_by_public_key,
-            refs: self
-                .attachment_refs
-                .iter()
-                .flatten()
-                .map(|r| (r.attachment_id.as_str(), r.last_chunk_id.as_str(), r.size))
-                .collect(),
+            refs: self.attachment_refs.iter().flatten().map(|r| (r.attachment_id.as_str(), r.last_chunk_id.as_str(), r.size)).collect(),
             provenance: self.provenance.as_ref(),
             recipients: self.recipients.as_ref(),
         })
@@ -185,12 +194,24 @@ impl EntryMeta {
         o
     }
 
-    /// Checks the receipt against the key it names (not whether that key is trusted).
-    pub fn verify_witness(&self, db_id: &str) -> Result<bool> {
+    /// Checks the receipt against the key it names (not whether that key is
+    /// trusted). False for an incomplete receipt or unusable key material.
+    pub fn verify_witness(&self, db_id: &str) -> bool {
         let (Some(at), Some(by), Some(sig)) = (self.received_at, &self.received_by_public_key, &self.received_date_signature) else {
-            return Ok(false);
+            return false;
         };
-        verify_ed25519(by, &self.witness_bytes(db_id, at, by), &unb64(sig)?)
+        unb64(sig).and_then(|sig| verify_ed25519(by, &self.witness_bytes(db_id, at, by), &sig)).unwrap_or(false)
+    }
+
+    /// Written by a witness-aware client but not yet accepted by a server.
+    pub fn is_provisional(&self) -> bool {
+        self.received_at.is_none() && self.extra.get("entryVersion").is_some_and(|v| !v.is_null())
+    }
+
+    /// The time an entry is ordered and judged at: the witness time, `now` while
+    /// it is provisional, `createdAt` for entries older than witnesses.
+    pub fn trusted_time(&self, now: i64) -> i64 {
+        self.received_at.unwrap_or(if self.is_provisional() { now } else { self.created_at })
     }
 }
 

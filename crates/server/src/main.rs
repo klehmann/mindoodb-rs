@@ -167,11 +167,7 @@ async fn scan(State(app): S, Path(tenant): Path<String>, headers: HeaderMap, Jso
             }
             None => json!(cursor),
         };
-        let out = format!(
-            "{{\"entries\":[{}],\"nextCursor\":{next},\"hasMore\":{more},\"epoch\":\"{}\"}}",
-            rows.join(","),
-            s.epoch
-        );
+        let out = format!("{{\"entries\":[{}],\"nextCursor\":{next},\"hasMore\":{more},\"epoch\":\"{}\"}}", rows.join(","), s.epoch);
         Ok(([("content-type", "application/json")], out).into_response())
     })
     .await

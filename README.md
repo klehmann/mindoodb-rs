@@ -1,8 +1,11 @@
-# mindoodb-rs (spike, internal)
+# mindoodb-rs (internal)
+
+Goal: feature parity with the TypeScript implementation, with every one of its tests
+reimplemented here and passing. `PARITY.md` shows how far that is.
 
 Question: does a Rust core make MindooDB easier to embed in native apps, and does
 it give a predictable memory footprint on small devices (router with 1 GB RAM)?
-Not published, not production-ready. Reference is `../mindoodb` (TypeScript, 0.5.2),
+The spike answered yes to both. Not published, not production-ready. Reference is `../mindoodb` (TypeScript, 0.5.2),
 which this spike does not change.
 
 ## What is here
@@ -42,6 +45,11 @@ node interop/seed.cjs http://127.0.0.1:1891 admin.json fix.json 100 3
 `check.sh` needs a freshly seeded fixture. `interop/vectors.cjs` rewrites the test vectors.
 The Linux binary (aarch64, musl, static) is built in `rust:1.97-alpine`; the Node
 server for the comparison is the image from `../mindoodb/src/node/server/Dockerfile`.
+
+## Porting tests
+
+A Rust test names its original in a comment, `// ts: <File> › <title>`. `node interop/parity.cjs` counts
+them into `PARITY.md` and fails when TypeScript has no such test (any more).
 
 ## Trust
 

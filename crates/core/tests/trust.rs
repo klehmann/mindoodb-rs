@@ -28,9 +28,11 @@ fn check(dir: &Path) {
     for v in case["verdicts"].as_array().unwrap() {
         let pem = v["pem"].as_str().unwrap();
         let at = v["at"].as_i64().filter(|t| *t < (1 << 53) - 1).unwrap_or(HEAD);
-        for (kind, got) in
-            [("granted", directory.is_granted_at(pem, at)), ("admin", directory.is_admin_at(pem, at)), ("witness", directory.is_witness_at(pem, at))]
-        {
+        for (kind, got) in [
+            ("granted", directory.is_granted_at(pem, at)),
+            ("admin", directory.is_admin_at(pem, at)),
+            ("witness", directory.is_witness_at(pem, at)),
+        ] {
             if let Some(want) = v[kind].as_bool() {
                 assert_eq!(got, want, "{} {} {kind}", v["key"], v["t"]);
                 compared += 1;
