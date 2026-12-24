@@ -3,6 +3,7 @@
 //!
 //! Servers read the directory without the tenant key, so names are stored as
 //! hashes, and in clear only encrypted for members of the tenant.
+use crate::access::group_name;
 use crate::crypto::{b64, sha256_hex, unb64, Identity};
 use crate::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use crate::trust::{norm, DIRECTORY_DB};
@@ -34,7 +35,7 @@ pub struct DeviceKeys {
     pub revoked: Vec<String>,
 }
 
-const WIPE: &str = "wipeRequestedForSigningKeys";
+pub(crate) const WIPE: &str = "wipeRequestedForSigningKeys";
 const KNOWN: [&str; 6] = ["signingPublicKey", "encryptionPublicKey", "label", "addedAt", "revokedAt", "revoked"];
 
 impl Device {
@@ -77,7 +78,7 @@ impl Device {
     }
 }
 
-fn strings(v: &Value) -> Vec<String> {
+pub(crate) fn strings(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
@@ -120,16 +121,18 @@ fn device_fields(all: &[Device]) -> Vec<(&'static str, Value)> {
     out
 }
 
-fn group_name(name: &str) -> String {
-    name.nfkc().collect::<String>().to_lowercase()
+/// The name and `*/O=…` for each level above it, up to `*`.
+pub(crate) fn with_wildcards(name: &str) -> Vec<String> {
+    let above = name.match_indices('/').map(|(i, _)| format!("*{}", &name[i..]));
+    [name.to_string()].into_iter().chain(above).chain(["*".to_string()]).collect()
 }
 
 impl Tenant {
-    fn name_hash(&self, name: &str) -> String {
+    pub(crate) fn name_hash(&self, name: &str) -> String {
         sha256_hex(format!("{}/{}", self.id(), name.nfkc().collect::<String>().to_lowercase()).as_bytes())
     }
     /// Every form under which a name may be stored, oldest first.
-    fn name_hashes(&self, name: &str) -> Vec<String> {
+    pub(crate) fn name_hashes(&self, name: &str) -> Vec<String> {
         let lower = name.to_lowercase();
         let mut out = vec![sha256_hex(lower.as_bytes()), sha256_hex(format!("{}/{lower}", self.id()).as_bytes()), self.name_hash(name)];
         out.dedup();
@@ -138,9 +141,8 @@ impl Tenant {
     /// Hashes of the name and of `*/O=…` for each level above it. Servers match
     /// rules with wildcards against them.
     fn identity_hashes(&self, name: &str) -> Vec<String> {
-        let above = name.match_indices('/').map(|(i, _)| format!("*{}", &name[i..]));
         let mut out: Vec<String> = vec![];
-        for h in [name.to_string()].into_iter().chain(above).chain(["*".to_string()]).flat_map(|v| self.name_hashes(&v)) {
+        for h in with_wildcards(name).iter().flat_map(|v| self.name_hashes(v)) {
             if !out.contains(&h) {
                 out.push(h);
             }
@@ -149,6 +151,9 @@ impl Tenant {
     }
     pub(crate) fn seal(&self, text: &str) -> Result<String> {
         Ok(b64(&self.encrypt(text.as_bytes(), DEFAULT_KEY)?))
+    }
+    pub(crate) fn unseal(&self, text: &str) -> Option<String> {
+        String::from_utf8(self.decrypt(&unb64(text).ok()?, DEFAULT_KEY).ok()?).ok()
     }
 
     /// Current grants of a user by document id, oldest first; also those without
@@ -269,7 +274,7 @@ impl Tenant {
         let Some((_, g)) = grants.find(|(_, v)| devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key)) else {
             return Ok(None);
         };
-        let open = |s: &str| serde_json::from_slice::<Value>(&self.decrypt(&unb64(s).ok()?, DEFAULT_KEY).ok()?).ok();
+        let open = |s: &str| serde_json::from_str::<Value>(&self.unseal(s)?).ok();
         let details = g["user_details_encrypted"].as_str().and_then(open);
         let name = details.as_ref().and_then(|d| d["username"].as_str()).or(g["username_hash"].as_str());
         Ok(name.map(String::from))
@@ -308,9 +313,8 @@ impl Tenant {
     /// Members whose names this user can read.
     pub fn group_members(&self, group: &str) -> Result<Vec<String>> {
         let Some((_, g)) = self.group(group)? else { return Ok(vec![]) };
-        let open = |s: &String| String::from_utf8(self.decrypt(&unb64(s).ok()?, DEFAULT_KEY).ok()?).ok();
         let mut out: Vec<String> = vec![];
-        for name in strings(&g["members_encrypted"]).iter().filter_map(open).map(|n| n.trim().to_string()) {
+        for name in strings(&g["members_encrypted"]).iter().filter_map(|s| self.unseal(s)).map(|n| n.trim().to_string()) {
             if !name.is_empty() && !out.contains(&name) {
                 out.push(name);
             }

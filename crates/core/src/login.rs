@@ -70,8 +70,12 @@ pub fn new_challenge() -> String {
     format!("mindoodb-auth-challenge/v2:{}", ids::uuid_v4())
 }
 
+/// Keys as text differ in line breaks.
+pub fn same_key(a: &str, b: &str) -> bool {
+    a == b || norm(a) == norm(b)
+}
 fn has(keys: &[String], key: &str) -> bool {
-    keys.iter().any(|k| norm(k) == norm(key))
+    keys.iter().any(|k| same_key(k, key))
 }
 fn revoked(user: &str) -> String {
     format!("Device access revoked: the tenant administrator revoked this device's access for user \"{user}\". It can no longer sync with this server.")

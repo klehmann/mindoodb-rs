@@ -1,6 +1,8 @@
 //! Spike: MindooDB core in Rust. Wire- and format-compatible with the
 //! TypeScript implementation (entry layout v1, sync-v5, SQLite store schema v1).
+pub mod access;
 pub mod bloom;
+pub mod builtin;
 pub mod crypto;
 pub mod doc;
 pub mod entry;
@@ -12,6 +14,7 @@ pub mod names;
 pub mod people;
 pub mod plan;
 pub mod receipt;
+pub mod rights;
 pub mod schema;
 pub mod session;
 pub mod settings;

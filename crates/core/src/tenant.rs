@@ -93,8 +93,20 @@ impl Tenant {
         stores.insert(db_id.into(), store.clone());
         Ok(store)
     }
-    /// The same database for the same id, as long as the tenant is open.
+    /// The same database for the same id, as long as the tenant is open. Fails for
+    /// one the tenant's rules keep the user out of.
     pub fn open_db(&self, db_id: &str) -> Result<Db<'_>> {
+        validate::database_id(db_id)?;
+        if let Some(why) = self.denies_db(&self.who.signing_public_pem, db_id)? {
+            bail!(why);
+        }
+        self.db(db_id)
+    }
+    /// For a server: whether its user may read says nothing about the clients.
+    pub fn open_db_for_others(&self, db_id: &str) -> Result<Db<'_>> {
+        self.db(db_id)
+    }
+    fn db(&self, db_id: &str) -> Result<Db<'_>> {
         Ok(Db { tenant: self, id: db_id.into(), store: self.store(db_id)?, until: None })
     }
     /// Read-only view of what authors had written until `at`.

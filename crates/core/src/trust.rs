@@ -7,8 +7,9 @@
 //! does not rewrite its earlier work.
 //!
 //! Not supported yet, therefore refused (never accepted unchecked): devices
-//! certified by a person (userkeys.md §9.6), guest tickets, join requests, and
-//! policy rules about WHAT an author may do.
+//! certified by a person (userkeys.md §9.6), guest tickets and join requests.
+//! WHAT an author may do is decided by `access`; `judge` does not ask it yet.
+use crate::access::{is_rule_type, Rules};
 use crate::crypto::{sha256_hex, KeyRing};
 use crate::entry::{Entry, EntryMeta};
 use crate::{now_ms, Store};
@@ -21,9 +22,10 @@ pub const DIRECTORY_DB: &str = "directory";
 /// "Now" as a decision time: the newest known directory state.
 pub const HEAD: i64 = i64::MAX;
 const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
-const ADMIN_KEY: &str = "acl_adminkey_";
-const WITNESS: &str = "acl_trustedwitness_";
+pub(crate) const ADMIN_KEY: &str = "acl_adminkey_";
+pub(crate) const WITNESS: &str = "acl_trustedwitness_";
 const DEFAULT_POLICY: &str = "acl_defaultpolicy";
+const DB_POLICY: &str = "acl_dbpolicy_";
 
 /// Why an entry does not count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -67,12 +69,16 @@ pub struct Directory {
     root: String,
     /// Signing key -> [from, to) spans in which some grant listed it.
     grants: HashMap<String, Vec<(i64, i64)>>,
+    /// Signing key -> [from, to) with the hash of the user it belonged to.
+    owners: HashMap<String, Vec<(i64, i64, String)>>,
     witnesses: HashMap<String, Vec<(i64, i64)>>,
     admins: HashMap<String, Vec<Revision>>,
     /// A default policy exists and does not switch the checks off.
     enforced: bool,
     /// From this trusted time on, entries need the signature over the metadata.
     metadata_signature_since: Option<i64>,
+    /// All other `acl_` documents by id: policies, rules, key distributions, purges.
+    acl: Vec<(String, Vec<Revision>)>,
     /// Current user grants, groups and settings by document id, oldest first.
     pub(crate) records: Vec<(String, Value)>,
     /// Documents left out for lack of a key.
@@ -145,7 +151,13 @@ impl Directory {
                 continue;
             }
             let revs = replay(good, keys, |m| m.trusted_time(HEAD))?;
-            add_spans(&mut d.grants, &revs, granted_keys);
+            let mut spans = HashMap::new();
+            add_spans(&mut spans, &revs, granted_keys);
+            let hash = revs.iter().rev().find_map(|r| r.data.as_ref()?["username_hash"].as_str()).unwrap_or_default();
+            for (key, spans) in spans {
+                d.owners.entry(key.clone()).or_default().extend(spans.iter().map(|(from, to)| (*from, *to, hash.to_string())));
+                d.grants.entry(key).or_default().extend(spans);
+            }
             if let Some(v) = revs
                 .last()
                 .and_then(|r| r.data.as_ref())
@@ -157,6 +169,9 @@ impl Directory {
                 let head = revs.iter().rev().find_map(|r| r.data.as_ref()).filter(|v| is_acl(v, "defaultpolicy"));
                 d.enforced = head.is_some_and(|v| v["disableAllAccessChecksAndPolicies"] != true);
                 d.metadata_signature_since = head.and_then(|v| v["requireMetadataSignatureSince"].as_f64()).map(|v| v as i64);
+            }
+            if id.starts_with("acl_") {
+                d.acl.push((id, revs));
             }
         }
         Ok(d)
@@ -210,8 +225,56 @@ impl Directory {
         covers(&self.witnesses, pem, at)
     }
 
+    /// Policies and rules as they were at `at`.
+    pub fn rules_at(&self, at: i64) -> Rules {
+        let mut out = Rules::default();
+        for (id, revs) in &self.acl {
+            let past = &revs[..revs.partition_point(|r| r.at <= at)];
+            if id == DEFAULT_POLICY || id.starts_with(DB_POLICY) {
+                // Deleting a policy does not lift it: the last version stays.
+                let mut versions = past.iter().rev().filter_map(|r| r.data.as_ref());
+                let Some(policy) = versions.find(|v| is_acl(v, "defaultpolicy")).cloned() else { continue };
+                match id.strip_prefix(DB_POLICY).and_then(unescape) {
+                    Some(db) => _ = out.databases.insert(db, policy),
+                    None if id == DEFAULT_POLICY => out.default = Some(policy),
+                    None => {}
+                }
+                continue;
+            }
+            let rule = past.last().and_then(|r| r.data.as_ref()).filter(|v| v["form"] == "accesscontrol" && v["ruleId"].is_string());
+            out.rules.extend(rule.filter(|v| is_rule_type(v["type"].as_str().unwrap_or_default())).cloned());
+        }
+        out
+    }
+    /// Current documents of one kind, such as `keydistribution`.
+    pub(crate) fn acl_docs<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = (&'a String, &'a Value)> {
+        self.acl.iter().filter_map(|(id, revs)| Some((id, revs.last()?.data.as_ref()?))).filter(move |(_, v)| is_acl(v, kind))
+    }
+
+    /// Hash of the name of the user a device belonged to.
+    pub fn user_hash_at(&self, pem: &str, at: i64) -> Option<&str> {
+        let spans = self.owners.get(&norm(pem)).into_iter().flatten();
+        let then = spans.filter(|(from, to, _)| *from <= at && (at < *to || *to == HEAD)).max_by_key(|(from, _, _)| *from);
+        then.map(|(_, _, hash)| hash.as_str())
+    }
+    /// Whether the author of the first entry is the person who signed the second
+    /// one, perhaps with another device. The first may have lost the device since.
+    pub fn is_same_person(&self, creator: (&str, i64), signer: (&str, i64)) -> bool {
+        let made = self.owners.get(&norm(creator.0)).into_iter().flatten();
+        let made_by = made.filter(|(from, _, _)| *from <= creator.1).max_by_key(|(from, _, _)| *from);
+        match (made_by, self.user_hash_at(signer.0, signer.1)) {
+            (Some(a), Some(b)) => a.2 == b,
+            (None, None) => norm(creator.0) == norm(signer.0),
+            _ => false,
+        }
+    }
+
     pub fn is_enforced(&self) -> bool {
         self.enforced
+    }
+    /// Whether an entry that arrives now needs the signature over its metadata.
+    pub fn needs_metadata_signature(&self, now: i64) -> bool {
+        self.metadata_signature_since.is_some_and(|since| now >= since)
     }
 
     /// Judges one entry of a data database. Expects a valid content hash and
@@ -292,6 +355,22 @@ fn replay(mut entries: Vec<Entry>, keys: &KeyRing, time: impl Fn(&EntryMeta) -> 
         out.push(Revision { at: time(&e.meta), data });
     }
     Ok(out)
+}
+
+/// Lower-case letters and digits stay, any other byte becomes `_xx`.
+pub(crate) fn escape(name: &str) -> String {
+    let one = |b: u8| if b.is_ascii_lowercase() || b.is_ascii_digit() { (b as char).to_string() } else { format!("_{b:02x}") };
+    name.bytes().map(one).collect()
+}
+/// `_xx` stands for a byte that document ids cannot contain.
+fn unescape(id: &str) -> Option<String> {
+    let mut parts = id.split('_');
+    let mut out = parts.next()?.as_bytes().to_vec();
+    for p in parts {
+        out.push(u8::from_str_radix(p.get(..2)?, 16).ok()?);
+        out.extend_from_slice(&p.as_bytes()[2..]);
+    }
+    String::from_utf8(out).ok()
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
