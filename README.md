@@ -13,7 +13,7 @@ which this spike does not change.
 | Path | Content |
 |---|---|
 | `crates/core` | entry layout v1 and signatures, AES-GCM/RSA-OAEP/PBKDF2, Automerge documents, SQLite store (same tables as TS), trust decisions from the directory, sync-v5 client (scan, pull, push), `Session` facade |
-| `crates/server` | `mdb-server`: one tenant, one database, enough of sync-v5 for Rust and TS clients |
+| `crates/server` | `mdb-server`: sync-v5 server for the tenants in a Node server's data directory: login, access rules, receipts, purge, remote wipe, change feed |
 | `crates/cli` | `mdb pull\|push\|verify\|create\|edit` for tests and measurements |
 | `crates/ffi`, `bindings/swift` | UniFFI probe (Swift runs, Kotlin is only generated) |
 | `crates/dart`, `bindings/dart` | flutter_rust_bridge probe, run as a Dart program, not in a Flutter app |
@@ -22,9 +22,10 @@ which this spike does not change.
 
 ## Not covered
 
-Policy rules, the directory in the Rust server (it trusts a static file), attachments, sealed documents beyond their signature layout, views, full
-text, drafts, purge, Iroh, live feed, rate limits, TLS, scan filters, bloom filter.
-RAM figures of `mdb-server` are therefore a lower bound for a full server.
+Server: admin API (tenants are set up with the Node server), rate limits, TLS, peers, Iroh, live channels, invitations and
+guests, personal databases and "own documents only" reading (both refused), time stamps, response compression.
+Client: tier 2 rules, attachments, sealed documents beyond their signature layout, views, full text, drafts.
+The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant and a static list of devices.
 
 Fixture files contain the raw keys of throwaway test identities. Never use them
 with a real tenant.
@@ -32,11 +33,13 @@ with a real tenant.
 ## Run
 
 ```bash
-./test.sh                                       # all core tests: layouts against TS vectors, store, directory, login
-node interop/init-server.cjs DATA admin.json    # Node server data dir
+./test.sh                                       # all tests: layouts against TS vectors, store, directory, login, server
+./interop/check.sh                              # clients of both kinds on one data directory: Node, Rust, Node server
+MINDOODB_SERVER_PASSWORD=... target/release/mdb-server DATA 1894   # not while a Node server uses DATA
+# A fixture for the probes below:
+node interop/init-server.cjs DATA admin.json
 MINDOODB_SERVER_PASSWORD=server-pass node ../mindoodb/dist/node/server/server.js -d DATA -p 1891
 node interop/seed.cjs http://127.0.0.1:1891 admin.json fix.json 100 3
-./interop/check.sh fix.json WORKDIR             # Rust <-> Node server <-> TS, Rust server <-> TS
 MDB_TENANT=DIR cargo test -p mindoodb-core --test ts_tenant -- --ignored && node interop/directory.cjs DIR
 MDB_IDENTITY=FILE cargo test -p mindoodb-core --test ts_identity -- --ignored && node interop/identity.cjs FILE
 ./bindings/swift/build.sh && build/swift/swift-probe fix.json store.db
@@ -44,7 +47,7 @@ MDB_IDENTITY=FILE cargo test -p mindoodb-core --test ts_identity -- --ignored &&
 ./bindings/dart/build.sh                        # needs flutter_rust_bridge_codegen 2.13.0
 ```
 
-`check.sh` needs a freshly seeded fixture. `interop/vectors.cjs` rewrites the test vectors.
+`interop/vectors.cjs` rewrites the test vectors.
 The Linux binary (aarch64, musl, static) is built in `rust:1.97-alpine`; the Node
 server for the comparison is the image from `../mindoodb/src/node/server/Dockerfile`.
 
@@ -66,7 +69,7 @@ everything built on them. `crates/core/tests/trust` holds cases written by the T
 (`interop/trust.cjs`); both decide the same for every key at every checked time.
 
 Not supported yet and therefore refused: devices certified by a person, guest tickets, join requests.
-Not checked yet: policy rules about what an author may do (tier 1 and 2), so do not rely on them here.
+The server checks tier 1 rules and the fixed rules of the built-in databases. Clients do not check them yet, nor tier 2.
 
 Two gaps in the format's rules, found while comparing (access control on, entry handed over without an honest server):
 

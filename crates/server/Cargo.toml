@@ -10,7 +10,11 @@ mindoodb-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-tokio = { version = "1", features = ["rt", "net", "sync", "macros"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time"] }
 tokio-stream = "0.1"
-bytes = "1"
+http-body-util = "0.1"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }

@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+type SharedStore = Arc<Mutex<Store>>;
+
 pub struct Tenant {
     id: String,
     root_admin_pem: String,
@@ -20,7 +22,7 @@ pub struct Tenant {
     keys: Mutex<KeyBag>,
     /// None keeps everything in memory.
     dir: Option<PathBuf>,
-    stores: Mutex<HashMap<(String, Kind), Arc<Mutex<Store>>>>,
+    stores: Mutex<HashMap<(String, Kind), SharedStore>>,
     /// With the store position it was read at.
     directory: Mutex<Option<(i64, Arc<Directory>)>>,
 }
@@ -99,7 +101,7 @@ impl Tenant {
 
     /// The entries of a database, whether or not the user may open it. For servers;
     /// others use `open_db`.
-    pub fn store(&self, db_id: &str, kind: Kind) -> Result<Arc<Mutex<Store>>> {
+    pub fn store(&self, db_id: &str, kind: Kind) -> Result<SharedStore> {
         validate::database_id(db_id)?;
         let mut stores = self.stores.lock().unwrap();
         let key = (db_id.to_string(), kind);

@@ -122,7 +122,7 @@ fn receipts() {
     let e = create(&lab.alice).1;
     let key = witness(1).public_pem;
     let pem = lab.alice.signing_public_pem.as_str();
-    let first = lab.put_at(pem, "main", &[e.clone()], T_A).unwrap();
+    let first = lab.put_at(pem, "main", std::slice::from_ref(&e), T_A).unwrap();
     assert_eq!(receipt(&first.receipts[0]), (Some(T_A), Some(key.as_str())));
     let stored = &lab.stored("main")[0].meta;
     assert!(stored.verify_witness("main") && !stored.verify_witness("other"));
@@ -315,7 +315,7 @@ fn administrators_at_the_time_of_the_receipt() {
 fn deny_rules() {
     let lab = Lab::new();
     let (mut doc, first) = create(&lab.alice);
-    lab.put(&lab.alice, "main", &[first.clone()]);
+    lab.put(&lab.alice, "main", std::slice::from_ref(&first));
     lab.client.set_policy(admin(), None, &[]).unwrap();
     let ops = ["doc_create", "doc_change", "doc_delete", "doc_undelete"];
     for op in ops {
@@ -458,7 +458,7 @@ fn user_directory() {
     let by_alice = key.change(&ring, &lab.alice, &[("x", json!(1))]).unwrap();
     assert!(classes(&put(&lab.alice, &[first.clone(), by_alice])).is_empty());
     let by_bob = key.change(&ring, &lab.bob, &[("username_hash", hash(BOB))]).unwrap();
-    assert_refused(put(&lab.bob, &[by_bob.clone()]), Class::Policy, "only the owning person can change");
+    assert_refused(put(&lab.bob, std::slice::from_ref(&by_bob)), Class::Policy, "only the owning person can change");
     // Not even with a claim about who made the document.
     let claim = altered(&doc("userkey_2", &lab.bob, BOB).1, &lab.bob, "claim", |m| m.doc_id = "userkey_1".into());
     assert_eq!(classes(&put(&lab.bob, &[by_bob, claim]))[0], Class::Policy);
@@ -471,7 +471,7 @@ fn user_directory() {
     // Sealed ones belong to whoever created them.
     let (mut own, own_first) = doc("wks_1", &lab.alice, BOB);
     let foreign = own.change(&ring, &lab.bob, &[("x", json!(1))]).unwrap();
-    assert_refused(put(&lab.bob, &[foreign.clone()]), Class::Policy, "owner could not be resolved");
+    assert_refused(put(&lab.bob, std::slice::from_ref(&foreign)), Class::Policy, "owner could not be resolved");
     assert_eq!(classes(&put(&lab.alice, &[own_first, foreign])), [Class::Policy]);
 }
 
@@ -507,7 +507,7 @@ fn purged_documents() {
     };
     purge("req-1", &gone);
     assert_eq!((ids(Kind::Docs), ids(Kind::Attachments)), (vec!["kept".to_string()], ["c1", "c2", "k1"].map(String::from).to_vec()));
-    assert_refused(lab.put(&lab.alice, "main", &[gone_first.clone()]), Class::Purged, "purged document");
+    assert_refused(lab.put(&lab.alice, "main", std::slice::from_ref(&gone_first)), Class::Purged, "purged document");
     purge("req-2", &kept);
     assert!(ids(Kind::Docs).is_empty() && ids(Kind::Attachments).is_empty());
     // Still known after a restart, and in the Node server's format.

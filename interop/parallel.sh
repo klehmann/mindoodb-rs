@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."; K=$1; F=$2; N=$3; W=$(mktemp -d); NAME=mdbrs-p-$K; LIMI
 trap 'rm -rf "$W"; docker rm -f $NAME >/dev/null 2>&1' EXIT
 case $K in node-file) P=1921 V=mdbrs-nfile;; node-sqlite) P=1922 V=mdbrs-nsqlite;; rust) P=1923 V=mdbrs-rust;; esac
 C=(-d --name $NAME --memory $LIMIT --memory-swap $LIMIT --cpus 4 -p 127.0.0.1:$P:1661 -v $V:/data)
-if [ $K = rust ]; then docker run "${C[@]}" -v mdbrs-target:/t:ro -v "$F":/trust.json:ro alpine:3 /t/release/mdb-server /trust.json /data 1661 0.0.0.0 >/dev/null
+if [ $K = rust ]; then docker run "${C[@]}" -e MINDOODB_SERVER_PASSWORD=server-pass -v mdbrs-target:/t:ro alpine:3 /t/release/mdb-server /data 1661 0.0.0.0 >/dev/null
 else docker run "${C[@]}" -e MINDOO_LOG_LEVEL=error -e MINDOODB_SERVER_PASSWORD=server-pass mdbrs-nodeserver >/dev/null; fi
 for _ in $(seq 150); do curl -sf http://127.0.0.1:$P/health >/dev/null && break; sleep 0.1; done
 t=$(date +%s); pids=(); ok=0

@@ -33,7 +33,7 @@ fn main() -> Result<()> {
     let mut out = match a[1].as_str() {
         "pull" => json!(HttpClient::login(&server, &s("tenantId"), &s("dbId"), &who)?.pull(&mut store, &who)?),
         "push" => {
-            json!(HttpClient::login(&server, &s("tenantId"), &s("dbId"), &who)?.push(&store)?)
+            json!(HttpClient::login(&server, &s("tenantId"), &s("dbId"), &who)?.push(&mut store)?)
         }
         "create" => {
             let mut ids = vec![];

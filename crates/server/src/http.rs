@@ -1,0 +1,657 @@
+//! sync-v5 over HTTP (reference: `MindooDBServerCore.ts`). Missing so far: rate
+//! limits, the admin API, peers, invitations, guests, live channels, time stamps.
+use crate::host::{Host, Refused, View};
+use crate::hub::Hub;
+use anyhow::{Context, Result};
+use axum::body::{to_bytes, Body, Bytes};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use mindoodb_core::crypto::{aes_seal, b64, random, rsa_wrap, unb64};
+use mindoodb_core::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
+use mindoodb_core::login::{Denied, Token};
+use mindoodb_core::store::{is_missing_dependency, Cursor, ScanFilter};
+use mindoodb_core::tenant::Kind;
+use mindoodb_core::{now_ms, validate, Entry, EntryMeta, Store};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc};
+
+const MAX_IDS: usize = 100_000;
+const MAX_PUT_ENTRIES: usize = 10_000;
+const MAX_LOGIN_FIELD: usize = 4096;
+const MAX_SCAN_PAGE: usize = 1000;
+const GET_BATCH: usize = 50;
+const HEARTBEAT: Duration = Duration::from_secs(30);
+
+const HAVEN: [&str; 6] = [
+    "http://localhost:4173",
+    "http://localhost:4174",
+    "http://localhost:4175",
+    "https://haven.mindoodb.com",
+    "https://mindoodb-haven-develop.pages.dev",
+    "https://haven-ext.mindoodb.com",
+];
+/// Web pages that may use the server: a list, `none`, or by default Haven's.
+pub fn origins(configured: Option<&str>) -> Vec<String> {
+    let list = configured.unwrap_or_default().trim();
+    if list.is_empty() {
+        return HAVEN.map(String::from).to_vec();
+    }
+    let each = list.split(',').map(str::trim);
+    each.filter(|o| !o.is_empty() && !list.eq_ignore_ascii_case("none")).map(String::from).collect()
+}
+
+pub struct Server {
+    pub hub: Hub,
+    /// Of one request, in bytes, and as it was configured (`5mb`).
+    pub max_body: usize,
+    pub max_body_text: String,
+    /// Web pages from these addresses may use the server.
+    pub origins: Vec<String>,
+    changes: broadcast::Sender<Change>,
+}
+/// Tells listeners that a store has something new, not what.
+#[derive(Clone)]
+struct Change {
+    tenant: String,
+    kind: Kind,
+    data: Value,
+}
+type S = State<Arc<Server>>;
+
+pub struct Fail(StatusCode, Option<&'static str>, String);
+impl Fail {
+    fn invalid(m: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, None, m.into())
+    }
+    fn token(m: &str) -> Self {
+        Self(StatusCode::UNAUTHORIZED, Some("INVALID_TOKEN"), m.into())
+    }
+    fn not_found(m: impl Into<String>) -> Self {
+        Self(StatusCode::NOT_FOUND, None, m.into())
+    }
+}
+impl IntoResponse for Fail {
+    fn into_response(self) -> Response {
+        let mut body = json!({ "error": self.2 });
+        if let Some(kind) = self.1 {
+            body["type"] = json!(kind);
+        }
+        (self.0, Json(body)).into_response()
+    }
+}
+/// Details of a failure stay in the log.
+impl From<anyhow::Error> for Fail {
+    fn from(e: anyhow::Error) -> Self {
+        if is_missing_dependency(&e) {
+            return Self(StatusCode::CONFLICT, Some("MISSING_DEPENDENCY"), e.to_string());
+        }
+        eprintln!("request failed: {e:#}");
+        Self(StatusCode::INTERNAL_SERVER_ERROR, None, "Internal server error".into())
+    }
+}
+impl From<Refused> for Fail {
+    fn from(r: Refused) -> Self {
+        match r {
+            Refused::Invalid(m) => Self::invalid(m),
+            Refused::Denied(m) => Self(StatusCode::FORBIDDEN, Some("ACCESS_DENIED"), m),
+            Refused::Failed(e) => e.into(),
+        }
+    }
+}
+type R<T> = Result<T, Fail>;
+
+/// Store access and signatures must not hold up the network.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| anyhow::anyhow!("worker: {e}"))?
+}
+fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
+    store.lock().unwrap()
+}
+
+impl Server {
+    /// `max_body` is like `5mb`, `512kb` or a number of bytes.
+    pub fn new(hub: Hub, max_body: &str, origins: Vec<String>) -> Result<Self> {
+        let bytes = bytes(max_body).with_context(|| format!("{max_body} is not a size"))?;
+        Ok(Self { hub, max_body: bytes, max_body_text: max_body.into(), origins, changes: broadcast::channel(256).0 })
+    }
+    fn host(&self, tenant: &str) -> R<Arc<Host>> {
+        let id = tenant.to_lowercase();
+        validate::tenant_id(&id).map_err(|_| Fail::invalid("Invalid tenant ID format"))?;
+        if !self.hub.has(&id) {
+            return Err(Fail::not_found(format!("Tenant {id} not found on server {}", self.hub.info().name)));
+        }
+        Ok(self.hub.host(&id)?)
+    }
+    async fn body(&self, body: Body) -> R<Bytes> {
+        to_bytes(body, self.max_body).await.map_err(|e| {
+            let source = std::error::Error::source(&e);
+            if source.is_some_and(|s| s.is::<http_body_util::LengthLimitError>()) {
+                too_large()
+            } else {
+                Fail::invalid("The request body could not be read")
+            }
+        })
+    }
+    async fn json(&self, body: Body) -> R<Value> {
+        let b = self.body(body).await?;
+        if b.is_empty() {
+            return Ok(json!({}));
+        }
+        serde_json::from_slice(&b).map_err(|_| Fail::invalid("Invalid JSON body"))
+    }
+}
+
+fn bytes(limit: &str) -> Option<usize> {
+    let limit = limit.trim().to_lowercase();
+    let digits = limit.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = match &limit[digits.len()..] {
+        "" | "b" => 1.0,
+        "kb" => 1024.0,
+        "mb" => 1024.0 * 1024.0,
+        "gb" => 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    digits.trim().parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| (n * unit) as usize)
+}
+fn too_large() -> Fail {
+    Fail(StatusCode::PAYLOAD_TOO_LARGE, None, "Request body too large".into())
+}
+
+pub fn router(server: Arc<Server>) -> Router {
+    Router::new()
+        .route("/health", get(|| async { Json(json!({ "status": "ok", "timestamp": now_ms() })) }))
+        .route("/.well-known/mindoodb-server-info", get(info))
+        .route("/.well-known/mindoodb-tenants/{tenant}/publicinfos-fingerprints", get(fingerprints))
+        .route("/{tenant}/auth/challenge", post(challenge))
+        .route("/{tenant}/auth/authenticate", post(authenticate))
+        .route("/{tenant}/sync/{kind}/{op}", get(sync_get).post(sync_post))
+        .fallback(|| async { Fail::not_found("Not found") })
+        .layer(middleware::from_fn_with_state(server.clone(), guard))
+        .with_state(server)
+}
+
+/// Applies to every request: size limit and headers for web pages.
+async fn guard(State(app): S, req: Request, next: Next) -> Response {
+    let origin = req.headers().get(header::ORIGIN).cloned();
+    let allowed = origin.filter(|o| app.origins.iter().any(|a| a == "*" || a.as_bytes() == o.as_bytes()));
+    let preflight = req.method() == Method::OPTIONS;
+    let size = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
+    let mut r = if preflight {
+        StatusCode::NO_CONTENT.into_response()
+    } else if size.is_some_and(|n| n > app.max_body) {
+        too_large().into_response()
+    } else {
+        next.run(req).await
+    };
+    let h = r.headers_mut();
+    h.insert(header::VARY, HeaderValue::from_static("Origin"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
+    if let Some(o) = allowed {
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
+        if preflight {
+            h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET,POST,PUT,DELETE"));
+            h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("Content-Type,Authorization"));
+        }
+    }
+    r
+}
+
+async fn info(State(app): S) -> R<Json<Value>> {
+    let mut v = serde_json::to_value(app.hub.info()).map_err(anyhow::Error::from)?;
+    v["clusterRole"] = json!("peer");
+    v["maxJsonRequestBodyLimit"] = json!(app.max_body_text);
+    v["maxJsonRequestBodyBytes"] = json!(app.max_body);
+    v["timestamping"] = json!({ "enabled": false, "providers": [] });
+    Ok(Json(v))
+}
+
+async fn fingerprints(State(app): S, Path(tenant): Path<String>) -> R<Json<Value>> {
+    blocking(move || {
+        let id = tenant.to_lowercase();
+        validate::tenant_id(&id).map_err(|e| Fail::invalid(e.to_string()))?;
+        let all = if app.hub.has(&id) { app.hub.fingerprints(&id)? } else { vec![] };
+        if all.is_empty() {
+            return Err(Fail::not_found("Tenant not found on server"));
+        }
+        Ok(Json(json!({ "tenantId": id, "fingerprints": all })))
+    })
+    .await
+}
+
+/// A text field of a login; an absent one is None.
+fn login_field<'a>(body: &'a Value, name: &str) -> R<Option<&'a str>> {
+    match &body[name] {
+        Value::Null => Ok(None),
+        Value::String(s) if s.len() <= MAX_LOGIN_FIELD => Ok(Some(s)),
+        Value::String(_) => Err(Fail::invalid(format!("{name} must be at most {MAX_LOGIN_FIELD} characters"))),
+        _ => Err(Fail::invalid(format!("{name} must be a string"))),
+    }
+}
+
+async fn challenge(State(app): S, Path(tenant): Path<String>, body: Body) -> R<Json<Value>> {
+    let body = app.json(body).await?;
+    blocking(move || {
+        let host = app.host(&tenant)?;
+        let (user, device) = (login_field(&body, "username")?, login_field(&body, "signingPublicKey")?);
+        if user.is_some_and(|u| u.is_empty() || u.chars().count() > 256 || u.contains(|c: char| c.is_ascii_control())) {
+            return Err(Fail::invalid("username must have 1 to 256 characters and no control characters"));
+        }
+        let c = host.logins.challenge(&host.tenant, user, device).map_err(|e| match e {
+            Denied::Unknown(m) => Fail(StatusCode::NOT_FOUND, Some("USER_NOT_FOUND"), m),
+            Denied::Revoked(m) => Fail(StatusCode::FORBIDDEN, Some("USER_REVOKED"), m),
+            Denied::Failed(m) => anyhow::anyhow!("challenge: {m}").into(),
+        })?;
+        Ok(Json(json!({ "challenge": c })))
+    })
+    .await
+}
+
+async fn authenticate(State(app): S, Path(tenant): Path<String>, body: Body) -> R<Response> {
+    let body = app.json(body).await?;
+    blocking(move || {
+        let host = app.host(&tenant)?;
+        let text = |name| login_field(&body, name).map(|f| f.filter(|s| !s.is_empty()));
+        let (Some(c), Some(signature)) = (text("challenge")?, text("signature")?) else {
+            return Err(Fail::invalid("challenge and signature are required"));
+        };
+        let signature = unb64(signature).map_err(|_| Fail::invalid("signature must be base64"))?;
+        Ok(match host.logins.authenticate(&host.tenant, c, &signature) {
+            Ok(token) => Json(json!({ "success": true, "token": token })).into_response(),
+            Err(e) => (StatusCode::UNAUTHORIZED, Json(json!({ "success": false, "error": e.to_string() }))).into_response(),
+        })
+    })
+    .await
+}
+
+/// A request of a device that is logged in.
+struct Caller {
+    app: Arc<Server>,
+    host: Arc<Host>,
+    who: Token,
+    kind: Kind,
+}
+
+async fn caller(app: &Arc<Server>, tenant: String, kind: &str, headers: &HeaderMap) -> R<Caller> {
+    let kind = match kind {
+        "docs" => Kind::Docs,
+        "attachments" => Kind::Attachments,
+        _ => return Err(Fail::not_found("Not found")),
+    };
+    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    let token = token.map(String::from);
+    let app = app.clone();
+    blocking(move || {
+        let host = app.host(&tenant)?;
+        let token = token.ok_or_else(|| Fail::token("Missing or invalid Authorization header"))?;
+        let who = host.logins.validate(&host.tenant, &token).ok_or_else(|| Fail::token("Invalid or expired token"))?;
+        Ok(Caller { app, host, who, kind })
+    })
+    .await
+}
+
+async fn sync_get(
+    State(app): S,
+    Path((tenant, kind, op)): Path<(String, String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> R<Response> {
+    let c = caller(&app, tenant, &kind, &headers).await?;
+    let db = query.get("dbId").filter(|d| !d.is_empty()).cloned();
+    if op == "events" {
+        return events(c, db.unwrap_or_else(|| "directory".into())).await;
+    }
+    blocking(move || {
+        let db = db.unwrap_or_default();
+        let view = c.host.enter(&c.who, &db)?;
+        match op.as_str() {
+            "capabilities" => Ok(Json(json!({ "capabilities": {
+                "protocolVersion": "sync-v5", "supportsCursorScan": true, "supportsIdBloomSummary": true,
+                "supportsCompactionStatus": true, "supportsMaterializationPlanning": true,
+                "supportsBatchMaterializationPlanning": true, "supportsAttachmentReadPlanning": false,
+                "serverTime": now_ms(), "supportsAccessControlV1": true, "supportsRemoteWipeV1": true,
+                "supportsStoreHead": true, "supportsSessionKeyWrap": true, "supportsBinaryEntries": true,
+                "supportsPayloadOnlyEntries": true, "supportsChangeEvents": true,
+            } }))
+            .into_response()),
+            "getAllIds" => {
+                let store = c.host.store(&db, c.kind)?;
+                let ids = lock(&store).all_ids()?;
+                Ok(Json(json!({ "ids": visible(&store, &view, ids)? })).into_response())
+            }
+            _ => Err(Fail::not_found("Not found")),
+        }
+    })
+    .await
+}
+
+async fn sync_post(State(app): S, Path((tenant, kind, op)): Path<(String, String, String)>, headers: HeaderMap, body: Body) -> R<Response> {
+    // Nobody unknown gets to send large bodies.
+    let c = caller(&app, tenant, &kind, &headers).await?;
+    let body = app.body(body).await?;
+    blocking(move || {
+        if op == "putEntriesBinary" {
+            return put_binary(&c, &body);
+        }
+        let body: Value = serde_json::from_slice(&body).map_err(|_| Fail::invalid("Invalid JSON body"))?;
+        let db = body["dbId"].as_str().unwrap_or_default().to_string();
+        let view = c.host.enter(&c.who, &db)?;
+        if op == "putEntries" {
+            return put_json_entries(&c, &db, &body);
+        }
+        let store = c.host.store(&db, c.kind)?;
+        let docs = |f: ScanFilter, known| metas(&store, &view, &f, known);
+        let out = match op.as_str() {
+            "scanEntriesSince" => return scan(&store, &view, &body),
+            "getEntries" | "getEntriesBinary" => return get_entries(&c, store, view, &body, op == "getEntriesBinary"),
+            "findNewEntries" => return docs(ScanFilter::default(), ids(&body, "haveIds")?),
+            "findNewEntriesForDoc" => {
+                return docs(ScanFilter { doc_id: Some(text(&body, "docId")?), ..Default::default() }, ids(&body, "haveIds")?)
+            }
+            "findEntries" => {
+                let filter = ScanFilter {
+                    entry_types: vec![text(&body, "type")?],
+                    created_from: body["creationDateFrom"].as_i64(),
+                    created_until: body["creationDateUntil"].as_i64(),
+                    ..Default::default()
+                };
+                return docs(filter, vec![]);
+            }
+            "getStoreHead" => {
+                let s = lock(&store);
+                json!({ "head": { "epoch": s.epoch, "maxReceiptOrder": s.max_order(), "entryCount": s.count()? } })
+            }
+            "getIdBloomSummary" => json!({ "summary": lock(&store).bloom()? }),
+            // Compaction is the file store's; SQLite does not need it.
+            "getCompactionStatus" => json!({ "status": {
+                "enabled": false, "compactionMinFiles": 0, "compactionMaxBytes": 0, "totalCompactions": 0, "totalCompactedFiles": 0,
+                "totalCompactedBytes": 0, "totalCompactionDurationMs": 0, "lastCompactionAt": null, "lastCompactedFiles": 0,
+                "lastCompactedBytes": 0, "lastCompactionDurationMs": 0,
+            } }),
+            "getEntryMetadata" => {
+                let found = lock(&store).get_meta(&text(&body, "id")?)?;
+                json!({ "entry": found.filter(|m| view.shows(m)) })
+            }
+            "hasEntries" => {
+                let asked = ids(&body, "ids")?;
+                let present = lock(&store).present(&asked)?;
+                json!({ "ids": visible(&store, &view, asked.into_iter().filter(|i| present.contains(i)).collect())? })
+            }
+            "resolveDependencies" => {
+                let start = text(&body, "startId")?;
+                let o = &body["options"];
+                let s = lock(&store);
+                if !view.is_open() && s.get_meta(&start)?.is_none_or(|m| !view.shows(&m)) {
+                    json!({ "ids": [] })
+                } else {
+                    let stop = o["stopAtEntryType"].as_str();
+                    let found = s.resolve(&start, stop, o["maxDepth"].as_u64().map(|d| d as usize))?;
+                    drop(s);
+                    json!({ "ids": visible(&store, &view, found)? })
+                }
+            }
+            "planDocumentMaterialization" => json!({ "plan": plan(&store, &view, &text(&body, "docId")?)? }),
+            "planDocumentMaterializationBatch" => {
+                let plans: Vec<Value> = ids(&body, "docIds")?.iter().map(|d| plan(&store, &view, d)).collect::<Result<_>>()?;
+                json!({ "plan": { "plans": plans } })
+            }
+            _ => return Err(Fail::not_found("Not found")),
+        };
+        Ok(Json(out).into_response())
+    })
+    .await
+}
+
+fn text(body: &Value, name: &str) -> R<String> {
+    let v = body[name].as_str().filter(|s| !s.is_empty());
+    v.map(String::from).ok_or_else(|| Fail::invalid(format!("{name} is required")))
+}
+fn at_most(n: usize, max: usize, name: &str) -> R<()> {
+    if n > max {
+        return Err(Fail::invalid(format!("{name} must contain at most {max} elements (received {n})")));
+    }
+    Ok(())
+}
+fn ids(body: &Value, name: &str) -> R<Vec<String>> {
+    let list = body[name].as_array().map(Vec::as_slice).unwrap_or_default();
+    at_most(list.len(), MAX_IDS, name)?;
+    Ok(list.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+}
+
+/// The ids, without entries the device may not see.
+fn visible(store: &Mutex<Store>, view: &View, ids: Vec<String>) -> Result<Vec<String>> {
+    if view.is_open() {
+        return Ok(ids);
+    }
+    let s = lock(store);
+    let shown = |id: &String| Ok(s.get_meta(id)?.is_some_and(|m| view.shows(&m)));
+    ids.into_iter().filter_map(|id| shown(&id).map(|ok| ok.then_some(id)).transpose()).collect()
+}
+fn plan(store: &Mutex<Store>, view: &View, doc: &str) -> Result<Value> {
+    let metas: Vec<EntryMeta> = lock(store).doc_metas(doc)?.into_iter().filter(|m| view.shows(m)).collect();
+    let p = mindoodb_core::plan::plan(doc, &metas);
+    Ok(json!({ "docId": doc, "snapshotEntryId": p.snapshot, "entryIdsToApply": p.apply }))
+}
+
+fn raw_json(text: String) -> Response {
+    ([(header::CONTENT_TYPE, "application/json")], text).into_response()
+}
+
+/// Metadata of all matching entries but the known ones, page by page.
+fn metas(store: &Mutex<Store>, view: &View, filter: &ScanFilter, known: Vec<String>) -> R<Response> {
+    let known: HashSet<String> = known.into_iter().collect();
+    let (mut out, mut cursor) = (String::from("{\"entries\":["), None);
+    loop {
+        let page = lock(store).scan_filtered(cursor.as_ref(), MAX_SCAN_PAGE, filter)?;
+        for m in page.entries.iter().filter(|m| view.shows(m) && !known.contains(&m.id)) {
+            if !out.ends_with('[') {
+                out.push(',');
+            }
+            out += &serde_json::to_string(m).map_err(anyhow::Error::from)?;
+        }
+        cursor = page.next;
+        if !page.more {
+            return Ok(raw_json(out + "]}"));
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Filters {
+    doc_id: Option<String>,
+    entry_types: Option<Vec<String>>,
+    creation_date_from: Option<i64>,
+    creation_date_until: Option<i64>,
+}
+
+fn scan(store: &Mutex<Store>, view: &View, body: &Value) -> R<Response> {
+    let bad = |name: &'static str| move |_| Fail::invalid(format!("{name} is invalid"));
+    let cursor: Option<Cursor> = serde_json::from_value(body["cursor"].clone()).map_err(bad("cursor"))?;
+    let f: Option<Filters> = serde_json::from_value(body["filters"].clone()).map_err(bad("filters"))?;
+    let limit = body["limit"].as_f64().map_or(MAX_SCAN_PAGE, |l| (l as usize).clamp(1, MAX_SCAN_PAGE));
+    let s = lock(store);
+    let everything = view.is_open() && body["filters"].as_object().is_none_or(|f| f.values().all(Value::is_null));
+    let (rows, next, more) = if everything {
+        // The stored JSON goes out as it is, without parsing it.
+        let mut rows = s.scan_json(cursor.as_ref(), limit + 1)?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let next = rows.last().map(|j| serde_json::from_str::<EntryMeta>(j)).transpose().map_err(anyhow::Error::from)?;
+        (rows, next.map(|m| Cursor { receipt_order: m.receipt_order.unwrap_or(0), id: m.id }).or(cursor), more)
+    } else {
+        let f = f.unwrap_or_default();
+        let filter = ScanFilter {
+            doc_id: f.doc_id,
+            entry_types: f.entry_types.unwrap_or_default(),
+            created_from: f.creation_date_from,
+            created_until: f.creation_date_until,
+        };
+        let page = s.scan_filtered(cursor.as_ref(), limit, &filter)?;
+        let shown = page.entries.iter().filter(|m| view.shows(m)).map(serde_json::to_string);
+        (shown.collect::<Result<_, _>>().map_err(anyhow::Error::from)?, page.next, page.more)
+    };
+    let next = json!(next);
+    Ok(raw_json(format!("{{\"entries\":[{}],\"nextCursor\":{next},\"hasMore\":{more},\"epoch\":\"{}\"}}", rows.join(","), s.epoch)))
+}
+
+/// Payloads are encrypted once more for the device that asked.
+fn get_entries(c: &Caller, store: Arc<Mutex<Store>>, view: View, body: &Value, binary: bool) -> R<Response> {
+    let asked = ids(body, "ids")?;
+    let device = c.host.logins.encryption_key(&c.host.tenant, &c.who.device_signing_key)?;
+    let device =
+        device.ok_or_else(|| Fail(StatusCode::NOT_FOUND, Some("USER_NOT_FOUND"), "No encryption key is known for this device".into()))?;
+    let key = random::<32>();
+    let wrapped = b64(&rsa_wrap(&device, &key)?);
+    if binary {
+        return Ok(stream_entries(store, view, asked, body["payloadOnly"] == true, key, wrapped));
+    }
+    let for_all = body["sessionKeyWrap"] == true;
+    let mut entries: Vec<Value> = vec![];
+    lock(&store).for_each(&asked, |e| {
+        if view.shows(&e.meta) {
+            let iv = random::<12>();
+            let mut m = serde_json::to_value(&e.meta)?;
+            if for_all {
+                m["iv"] = json!(b64(&iv));
+                m["sessionEncryptedPayload"] = json!(b64(&aes_seal(&key, &iv, &e.data)?));
+            } else {
+                // Old clients: a key of its own for each entry.
+                let key = random::<32>();
+                let wrapped = rsa_wrap(&device, &key)?;
+                let packed = [&(wrapped.len() as u16).to_be_bytes()[..], &wrapped, &iv, &aes_seal(&key, &iv, &e.data)?].concat();
+                m["rsaEncryptedPayload"] = json!(b64(&packed));
+            }
+            entries.push(m);
+        }
+        Ok(())
+    })?;
+    let mut out = json!({ "entries": entries });
+    if for_all {
+        out["wrappedSessionKey"] = json!(wrapped);
+    }
+    Ok(Json(out).into_response())
+}
+
+/// Reads the next entries only when the client has taken the ones before, so a slow
+/// one costs neither much memory nor a thread.
+fn stream_entries(store: Arc<Mutex<Store>>, view: View, ids: Vec<String>, payload_only: bool, key: [u8; 32], wrapped: String) -> Response {
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(2);
+    let head = json!({ "format": GET_FORMAT, "wrappedSessionKey": wrapped, "payloadOnly": payload_only });
+    let from = Arc::new((store, view, ids));
+    tokio::spawn(async move {
+        let mut out = vec![];
+        put_json(&mut out, &head).expect("writing to memory");
+        for start in (0..from.2.len()).step_by(GET_BATCH) {
+            if !out.is_empty() && tx.send(Ok(std::mem::take(&mut out).into())).await.is_err() {
+                return; // client is gone
+            }
+            let from = from.clone();
+            let part = blocking(move || {
+                let (store, view, ids) = &*from;
+                let mut out = vec![];
+                lock(store).for_each(&ids[start..ids.len().min(start + GET_BATCH)], |e| {
+                    if !view.shows(&e.meta) {
+                        return Ok(());
+                    }
+                    let iv = random::<12>();
+                    let mut meta = if payload_only { json!({ "id": e.meta.id }) } else { serde_json::to_value(&e.meta)? };
+                    meta["iv"] = json!(b64(&iv));
+                    put_json(&mut out, &meta)?;
+                    put_chunk(&mut out, &aes_seal(&key, &iv, &e.data)?);
+                    Ok(())
+                })?;
+                Ok(out)
+            });
+            match part.await {
+                Ok(part) => out = part,
+                // Breaks the connection, so that the client notices.
+                Err(_) => return drop(tx.send(Err(std::io::Error::other("read failed"))).await),
+            }
+        }
+        if !out.is_empty() {
+            let _ = tx.send(Ok(out.into())).await;
+        }
+    });
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+    ([(header::CONTENT_TYPE, "application/octet-stream")], Body::from_stream(stream)).into_response()
+}
+
+fn put_binary(c: &Caller, body: &[u8]) -> R<Response> {
+    let bad = |e: anyhow::Error| Fail::invalid(e.to_string());
+    let meta = |b: &[u8]| serde_json::from_slice(b).map_err(|_| Fail::invalid("an entry's metadata is invalid"));
+    let mut r = Reader(body);
+    let head: Value = serde_json::from_slice(r.require().map_err(bad)?).map_err(|_| Fail::invalid("the message header is invalid"))?;
+    if head["format"] != PUT_FORMAT {
+        return Err(Fail::invalid(format!("Unsupported binary entry format: {}", head["format"])));
+    }
+    let mut entries = vec![];
+    while let Some(m) = r.next_chunk().map_err(bad)? {
+        at_most(entries.len() + 1, MAX_PUT_ENTRIES, "entries")?;
+        entries.push(Entry { meta: meta(m)?, data: r.require().map_err(bad)?.to_vec() });
+    }
+    put(c, head["dbId"].as_str().unwrap_or_default(), entries)
+}
+fn put_json_entries(c: &Caller, db: &str, body: &Value) -> R<Response> {
+    let list = body["entries"].as_array().map(Vec::as_slice).unwrap_or_default();
+    at_most(list.len(), MAX_PUT_ENTRIES, "entries")?;
+    let read = |v: &Value| -> Option<Entry> {
+        let mut v = v.clone();
+        let data = unb64(v.as_object_mut()?.remove("encryptedData")?.as_str()?).ok()?;
+        Some(Entry { meta: serde_json::from_value(v).ok()?, data })
+    };
+    let entries: Option<Vec<Entry>> = list.iter().map(read).collect();
+    put(c, db, entries.ok_or_else(|| Fail::invalid("an entry is invalid"))?)
+}
+fn put(c: &Caller, db: &str, entries: Vec<Entry>) -> R<Response> {
+    let ack = c.host.put(&c.who, db, c.kind, entries, now_ms())?;
+    if !ack.receipts.is_empty() {
+        let store = c.host.store(db, c.kind)?;
+        let s = lock(&store);
+        let data = json!({ "dbId": db, "storeKind": c.kind.name(), "epoch": s.epoch, "maxReceiptOrder": s.max_order() });
+        // An error only means that nobody listens.
+        let _ = c.app.changes.send(Change { tenant: c.host.tenant.id().into(), kind: c.kind, data });
+    }
+    Ok(Json(json!({ "success": true, "receipts": ack.receipts, "rejected": ack.rejected })).into_response())
+}
+
+/// Server-sent events: which databases of the tenant have something new.
+async fn events(c: Caller, db: String) -> R<Response> {
+    let mut changes = c.app.changes.subscribe();
+    let c = blocking(move || {
+        c.host.enter(&c.who, &db)?;
+        Ok(c)
+    })
+    .await?;
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    tokio::spawn(async move {
+        let mut frame = "event: hello\ndata: {\"protocolVersion\":\"sync-v5\"}\n\n".to_string();
+        let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
+        loop {
+            if !frame.is_empty() && tx.send(Ok(std::mem::take(&mut frame).into())).await.is_err() {
+                return;
+            }
+            tokio::select! {
+                _ = tx.closed() => return,
+                _ = beat.tick() => frame = format!(": heartbeat {}\n\n", now_ms()),
+                change = changes.recv() => match change {
+                    Ok(x) if x.kind == c.kind && x.tenant == c.host.tenant.id() => frame = format!("event: change\ndata: {}\n\n", x.data),
+                    Ok(_) => {}
+                    // Too slow, something is lost: the client connects again and catches up.
+                    Err(_) => return,
+                },
+            }
+        }
+    });
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+    let head = [(header::CONTENT_TYPE, "text/event-stream"), (header::CACHE_CONTROL, "no-cache, no-transform")];
+    Ok((head, [("x-accel-buffering", "no")], Body::from_stream(stream)).into_response())
+}

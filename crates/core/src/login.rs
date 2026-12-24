@@ -90,6 +90,11 @@ pub fn new_challenge() -> String {
     format!("mindoodb-auth-challenge/v2:{}", ids::uuid_v4())
 }
 
+/// The user name of an administrator who has only a key.
+pub fn admin_key_user(pem: &str) -> String {
+    format!("{ADMIN_KEY_USER}{}", pem.split_whitespace().collect::<String>())
+}
+
 /// Keys as text differ in line breaks.
 pub fn same_key(a: &str, b: &str) -> bool {
     a == b || norm(a) == norm(b)
@@ -106,11 +111,13 @@ fn internal(e: anyhow::Error) -> Denied {
 
 impl Logins {
     fn keys(&self, tenant: &Tenant, user: &str) -> Result<DeviceKeys> {
-        if let Some(key) = user.strip_prefix(ADMIN_KEY_USER) {
-            let active = tenant.directory()?.delegated_admin(key).map(|(k, _)| k.to_string());
-            return Ok(DeviceKeys { active: active.into_iter().collect(), ..Default::default() });
-        }
-        let mut keys = tenant.device_keys(user)?;
+        let mut keys = match user.strip_prefix(ADMIN_KEY_USER) {
+            Some(key) => {
+                let active = tenant.directory()?.delegated_admin(key).map(|(k, _)| k.to_string());
+                DeviceKeys { active: active.into_iter().collect(), ..Default::default() }
+            }
+            None => tenant.device_keys(user)?,
+        };
         keys.active.extend(self.known.iter().filter(|k| k.name.to_lowercase() == user.to_lowercase()).map(|k| k.signing_key.clone()));
         Ok(keys)
     }
@@ -119,7 +126,7 @@ impl Logins {
             return Ok(Some(user));
         }
         if let Some((key, _)) = tenant.directory()?.delegated_admin(device) {
-            return Ok(Some(format!("{ADMIN_KEY_USER}{}", key.split_whitespace().collect::<String>())));
+            return Ok(Some(admin_key_user(key)));
         }
         Ok(self.known.iter().find(|k| same_key(&k.signing_key, device)).map(|k| k.name.clone()))
     }

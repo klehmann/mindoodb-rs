@@ -542,17 +542,16 @@ fn head_never_runs_ahead() {
     let d = Dir::new();
     let mut s = d.open();
     let reader = Connection::open(d.0.join("store.db")).unwrap();
-    let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|t| {
-        t.spawn(|| {
+        let writer = t.spawn(|| {
             for i in 0..50 {
                 let part: Vec<Entry> = (0..8).map(|j| entry("doc", &format!("id{i}-{j}"), &format!("c{i}-{j}"))).collect();
                 s.put(&part).unwrap();
             }
-            done.store(true, std::sync::atomic::Ordering::SeqCst);
         });
         let sql = "SELECT (SELECT CAST(value AS INTEGER) FROM store_meta WHERE key='nextReceiptOrder'), (SELECT count(*) FROM entries)";
-        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+        // Also ends when the writer fails; its panic then fails the test.
+        while !writer.is_finished() {
             let (next, found): (Option<i64>, i64) = reader.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
             assert!(next.unwrap_or(1) - 1 <= found, "head {next:?}, found {found}");
         }

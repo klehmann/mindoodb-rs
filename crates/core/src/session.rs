@@ -58,7 +58,7 @@ impl Session {
         st.directory = Directory::load(&st.directory_store, &self.keys, &self.root_admin_pem)?;
         let c = self.client(&self.db)?;
         let got = c.pull(&mut st.store, &self.who)?.transferred;
-        Ok((got as u32, c.push(&st.store)?.transferred as u32))
+        Ok((got as u32, c.push(&mut st.store)?.transferred as u32))
     }
     fn load(&self, st: &State, id: &str) -> Result<Document> {
         Document::load(&st.store, &self.keys, id, Some(Trust { directory: &st.directory, db_id: &self.db }))

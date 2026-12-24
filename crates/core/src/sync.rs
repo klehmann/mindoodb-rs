@@ -137,12 +137,16 @@ impl HttpClient {
         }
     }
 
-    /// Pushes local entries the server does not have.
-    pub fn push(&self, store: &Store) -> Result<SyncStats> {
+    /// Pushes local entries the server does not have, and keeps its receipts.
+    pub fn push(&self, store: &mut Store) -> Result<SyncStats> {
         let mut stats = SyncStats::default();
+        // A receipt puts an entry at the end of the scan again. Without this limit
+        // the first push would never end.
+        let end = store.max_order();
         let mut cursor: Option<Cursor> = None;
         loop {
-            let (metas, next) = store.scan(cursor.as_ref(), BATCH)?;
+            let (mut metas, next) = store.scan(cursor.as_ref(), BATCH)?;
+            metas.retain(|m| m.receipt_order.is_none_or(|o| o <= end));
             if metas.is_empty() {
                 return Ok(stats);
             }
@@ -161,10 +165,15 @@ impl HttpClient {
                     stats.payload_bytes += e.data.len();
                     Ok(())
                 })?;
-                let ack: Value = serde_json::from_slice(&self.send("sync/docs/putEntriesBinary", "application/octet-stream", &body)?)?;
+                let mut ack: Value =
+                    serde_json::from_slice(&self.send("sync/docs/putEntriesBinary", "application/octet-stream", &body)?)?;
                 let rejected = ack["rejected"].as_array().map_or(0, Vec::len);
                 stats.rejected += rejected;
                 stats.transferred += todo.len() - rejected;
+                let receipts: Vec<EntryMeta> = serde_json::from_value(ack["receipts"].take())?;
+                // Only for what was sent, and only genuine ones.
+                let good = |m: &&EntryMeta| todo.contains(&m.id) && m.verify_witness(&self.db);
+                store.apply_receipts(&receipts.iter().filter(good).cloned().collect::<Vec<_>>())?;
             }
             cursor = next;
         }

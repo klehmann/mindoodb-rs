@@ -153,7 +153,7 @@ impl Store {
     /// Writes new entries in one transaction and returns how many were new.
     pub fn put(&mut self, entries: &[Entry]) -> Result<usize> {
         let blobs = self.blobs.clone();
-        let tx = self.db.transaction()?;
+        let tx = write(&mut self.db)?;
         let mut order = self.next_order;
         let mut added = 0;
         {
@@ -341,7 +341,7 @@ impl Store {
     /// order, so that scans from an older cursor see it again.
     pub fn apply_receipts(&mut self, receipts: &[EntryMeta]) -> Result<()> {
         let mut order = self.next_order;
-        let tx = self.db.transaction()?;
+        let tx = write(&mut self.db)?;
         for r in receipts.iter().filter(|r| r.received_at.is_some()) {
             let json: Option<String> = tx.query_row("SELECT metadata_json FROM entries WHERE id=?", [&r.id], |x| x.get(0)).optional()?;
             let Some(json) = json else { continue };
@@ -368,7 +368,7 @@ impl Store {
 
     /// Removes entries, and contents that no other entry uses.
     pub fn delete(&mut self, ids: &[String]) -> Result<usize> {
-        let tx = self.db.transaction()?;
+        let tx = write(&mut self.db)?;
         let mut n = 0;
         let mut files = vec![];
         for id in ids {
@@ -445,7 +445,7 @@ impl Store {
     /// Deletes everything. The new epoch tells peers that their cursors are void.
     pub fn clear(&mut self) -> Result<()> {
         let epoch = crate::ids::uuid_v4();
-        let tx = self.db.transaction()?;
+        let tx = write(&mut self.db)?;
         tx.execute_batch("DELETE FROM entries; DELETE FROM content; DELETE FROM store_meta;")?;
         if self.blobs.is_some() {
             tx.execute("DELETE FROM content_external", [])?;
@@ -511,6 +511,13 @@ pub fn purge(docs: &mut Store, attachments: &mut Store, doc_id: &str) -> Result<
     attachments.delete(&gone)?;
     docs.purge_doc(doc_id)?;
     Ok(())
+}
+
+/// A transaction that takes the write lock at once. Otherwise SQLite takes it at the
+/// first change, and then fails instead of waiting when someone else has it. Even a
+/// program that only reads the file has it for a moment now and then.
+fn write(db: &mut Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+    db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
 }
 
 fn blob_path(root: &Path, hash: &str) -> Result<PathBuf> {

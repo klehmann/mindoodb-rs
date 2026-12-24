@@ -1,4 +1,4 @@
-// The TypeScript client as counterpart: pulls `main` from <mainUrl> into an
+// The TypeScript client as counterpart: pulls the directory and `main` from <mainUrl> into an
 // empty replica, checks documents written by Rust, edits one, pushes it.
 //   node ts-client.cjs <fixture.json> <mainUrl> [expected titles prefix]
 const fs = require("fs");
@@ -26,7 +26,7 @@ const f = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), mainUrl = proces
   await bag.set("doc", f.tenantId, "$publicinfos", Buffer.from(f.publicInfosKey, "base64"));
   const tenant = await factory.openTenant(f.tenantId, f.adminSigningPem, f.adminEncryptionPem, f.identity, f.password, bag);
   const dir = await tenant.openDB("directory", { adminOnlyDb: true });
-  await dir.pullChangesFrom(await tenant.connectToServer(f.serverUrl, "directory"));
+  await dir.pullChangesFrom(await tenant.connectToServer(mainUrl, "directory"));
   await dir.syncStoreChanges();
   const db = await tenant.openDB("main"), remote = await tenant.connectToServer(mainUrl, "main");
   let t = Date.now();
