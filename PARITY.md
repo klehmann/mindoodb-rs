@@ -7,7 +7,7 @@ passes is what `cargo test` says.
 
 | Area | Suites | Tests | Ported |
 |---|---|---|---|
-| 1 entries, signatures, stores, codec | 23 | 202 | 42 |
+| 1 entries, signatures, stores, codec | 23 | 202 | 117 |
 | 2 keys, identity, tenant | 39 | 331 | 0 |
 | 3 documents and attachments | 45 | 412 | 0 |
 | 4 directory, access control, quarantine | 74 | 557 | 0 |
@@ -17,11 +17,11 @@ passes is what `cargo test` says.
 | 8 queries, views, full text | 48 | 444 | 0 |
 | 9 server, join, guests, media | 25 | 267 | 0 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 355 | 2906 | 42 |
+| **Total** | 355 | 2906 | 117 |
 
 ## 1 entries, signatures, stores, codec
 
-BasicOnDiskContentAddressedStore 0/12, BinaryEntryFraming 8/8, CompressionMiddleware 0/5, ContentAddressedStore 0/24, Ed25519WitnessProvider 0/6, EntrySignatureHardening 0/15, IdGeneration 0/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 0/2, ReceiptValidation 18/18, RpcContentAddressedStore 0/5, ServerSqliteStore 0/8, SqliteContentAddressedStore 0/8, SqliteSchema 0/7, SqliteWitnessSignature 0/4, StoreEntryTime 6/6, StoreMigration 0/1, V2FormatFloor 0/11, V2FormatFloorTenant 0/4, WitnessFieldPersistence 0/3, WitnessReceipt 10/10, indexeddb-store.spec 0/23, indexeddb-virtual-view.spec 0/3
+BasicOnDiskContentAddressedStore 0/12, BinaryEntryFraming 8/8, CompressionMiddleware 0/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 0/2, ReceiptValidation 18/18, RpcContentAddressedStore 0/5, ServerSqliteStore 0/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 0/1, V2FormatFloor 2/11, V2FormatFloorTenant 0/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 0/23, indexeddb-virtual-view.spec 0/3
 
 ## 2 keys, identity, tenant
 

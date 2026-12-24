@@ -3,6 +3,8 @@
 use crate::EntryMeta;
 use std::collections::HashMap;
 
+/// The only kind of receipt so far; entries stamped before the field existed have none.
+pub const SCHEME: &str = "ed25519-witness";
 pub const CLOCK_SKEW_TOLERANCE_MS: i64 = 5 * 60 * 1000;
 /// A receipt older than this is accepted but flagged.
 pub const IMPLAUSIBLE_PAST_MS: i64 = 365 * 24 * 60 * 60 * 1000;
@@ -69,6 +71,9 @@ impl ReceiptValidator {
             // TypeScript up to 0.5.2 treats this as absent, see README "Trust".
             _ => return invalid("incomplete witness receipt"),
         };
+        if let Some(other) = m.receipt_scheme().filter(|s| *s != SCHEME) {
+            return Receipt::Invalid(format!("unsupported receipt scheme: {other}"));
+        }
         if !trusted(by) {
             return invalid("receipt from an untrusted witness key");
         }

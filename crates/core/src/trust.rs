@@ -233,8 +233,7 @@ fn receipt_ok(m: &EntryMeta, db_id: &str, witnesses: &HashMap<String, Vec<(i64, 
     let (Some(at), Some(by)) = (m.receipt_time(), &m.received_by_public_key) else {
         return Ok(false);
     };
-    let scheme = m.extra.get("receiptScheme").and_then(Value::as_str);
-    Ok(scheme.is_none_or(|s| s == "ed25519-witness")
+    Ok(m.receipt_scheme().is_none_or(|s| s == crate::receipt::SCHEME)
         && at <= now_ms().saturating_add(CLOCK_SKEW_MS)
         && covers(witnesses, by, at)
         && m.verify_witness(db_id))

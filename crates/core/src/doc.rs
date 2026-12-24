@@ -1,26 +1,13 @@
 //! Documents as Automerge changes in encrypted, signed entries.
-use crate::crypto::{hex, random, sha256_hex, Identity, KeyRing};
+use crate::crypto::{sha256_hex, Identity, KeyRing};
 use crate::entry::{Entry, EntryMeta};
+use crate::ids;
 use crate::trust::{Reason, Trust};
 use crate::{now_ms, Store};
 use anyhow::{anyhow, bail, Result};
 use automerge::{transaction::Transactable, AutoCommit, AutoSerde, ObjType, ReadDoc, ScalarValue, ROOT};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-
-/// 24 hex chars, the leading 4 bytes are the time in seconds.
-pub fn new_doc_id() -> String {
-    let mut b = random::<12>();
-    b[..4].copy_from_slice(&((now_ms() / 1000) as u32).to_be_bytes());
-    hex(&b)
-}
-
-fn entry_id(doc_id: &str, hash: &str, deps: &[String]) -> String {
-    let mut deps = deps.to_vec();
-    deps.sort();
-    let print = if deps.is_empty() { "0".into() } else { sha256_hex(deps.join(",").as_bytes())[..8].to_string() };
-    format!("{doc_id}_d_{print}_{hash}")
-}
 
 pub struct Document {
     pub id: String,
@@ -77,7 +64,7 @@ impl Document {
     /// New document; returns it with its `doc_create` entry (not stored yet).
     pub fn create(keys: &KeyRing, who: &Identity, fields: &[(&str, Value)]) -> Result<(Self, Entry)> {
         let mut d = Self {
-            id: new_doc_id(),
+            id: ids::doc_id(None),
             deleted: false,
             am: AutoCommit::new(),
             refused: vec![],
@@ -122,7 +109,7 @@ impl Document {
         let deps: Vec<String> = change.deps().iter().map(|h| h.to_string()).collect();
         let plain = change.raw_bytes().to_vec();
         let data = keys.encrypt(&self.key_id, &plain)?;
-        let id = entry_id(&self.id, &hash, &deps);
+        let id = ids::doc_entry_id(&self.id, &hash, &deps);
         let dependency_ids =
             deps.iter().map(|h| self.entry_ids.get(h).cloned().ok_or_else(|| anyhow!("no entry for change {h}"))).collect::<Result<_>>()?;
         self.entry_ids.insert(hash, id.clone());

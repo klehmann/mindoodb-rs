@@ -131,7 +131,18 @@ pub struct EncryptedPrivateKey {
     iv: String,
     tag: String,
     salt: String,
-    iterations: u32,
+    #[serde(default)]
+    iterations: serde_json::Value,
+}
+
+pub const PBKDF2_ITERATIONS: u32 = 310_000;
+pub const MIN_PBKDF2_ITERATIONS: u32 = 60_000;
+
+/// Iterations to unlock a stored key with. Never below the minimum: a file with a
+/// lowered count must not make guessing its password cheap.
+pub fn stored_iterations(stored: &serde_json::Value) -> u32 {
+    let n = stored.as_f64().or_else(|| stored.as_str()?.trim().parse().ok()).filter(|n: &f64| n.is_finite());
+    n.map_or(PBKDF2_ITERATIONS, |n| (n as u32).max(MIN_PBKDF2_ITERATIONS))
 }
 
 /// `purpose` is "signing" or "encryption" (part of the KDF salt).
@@ -139,7 +150,7 @@ pub fn unlock_private_key(k: &EncryptedPrivateKey, password: &str, purpose: &str
     let mut salt = unb64(&k.salt)?;
     salt.extend_from_slice(purpose.as_bytes());
     let mut key = [0u8; 32];
-    pbkdf2::pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, k.iterations, &mut key);
+    pbkdf2::pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, stored_iterations(&k.iterations), &mut key);
     let mut data = unb64(&k.ciphertext)?;
     data.extend(unb64(&k.tag)?);
     aes_open(&key, &unb64(&k.iv)?, &data)
@@ -176,5 +187,6 @@ impl Witness {
         m.received_at = Some(now);
         m.received_by_public_key = Some(self.public_pem.clone());
         m.received_date_signature = Some(b64(&sig));
+        m.extra.insert("receiptScheme".into(), crate::receipt::SCHEME.into());
     }
 }

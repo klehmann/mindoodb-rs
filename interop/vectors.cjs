@@ -19,3 +19,9 @@ const out = Object.entries(cases).map(([name, meta]) => ({
   name, meta, bytes: Buffer.from(buildEntrySigningBytes(entrySignatureFieldsFromEntry(meta))).toString("base64"),
 }));
 fs.writeFileSync(path.join(__dirname, "../crates/core/tests/vectors.json"), JSON.stringify(out, null, 1));
+
+// The id summary of a store has to be the same bit for bit.
+const { createIdBloomSummary } = require(`${MDB}/dist/core/appendonlystores/bloom.js`);
+const bloom = [[], ["one"], ["ü-✓", "🦀"], Array.from({ length: 500 }, (_, i) => `doc${i}_d_0_${i * 7919}`)]
+  .map((ids) => ({ ids, summary: createIdBloomSummary(ids) }));
+fs.writeFileSync(path.join(__dirname, "../crates/core/tests/bloom.json"), JSON.stringify(bloom));

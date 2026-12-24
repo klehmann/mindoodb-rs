@@ -203,6 +203,10 @@ impl EntryMeta {
         unb64(sig).and_then(|sig| verify_ed25519(by, &self.witness_bytes(db_id, at, by), &sig)).unwrap_or(false)
     }
 
+    pub fn receipt_scheme(&self) -> Option<&str> {
+        self.extra.get("receiptScheme").and_then(Value::as_str)
+    }
+
     /// Written by a witness-aware client but not yet accepted by a server.
     pub fn is_provisional(&self) -> bool {
         self.received_at.is_none() && self.extra.get("entryVersion").is_some_and(|v| !v.is_null())
@@ -230,6 +234,15 @@ impl Entry {
             bail!("invalid author signature: {}", self.meta.id);
         }
         Ok(())
+    }
+
+    /// Like `verify`, and refuses the older signature that covers only the content.
+    /// For tenants that demand signed metadata from a certain time on.
+    pub fn verify_metadata_signed(&self) -> Result<()> {
+        if self.meta.metadata_signature.is_none() {
+            bail!("entry has no metadata signature: {}", self.meta.id);
+        }
+        self.verify()
     }
 
     pub fn sign(&mut self, id: &crate::Identity) -> Result<()> {
