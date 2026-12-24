@@ -58,6 +58,21 @@ impl KeyRing {
         out.extend(aes_seal(key, &iv, plain)?);
         Ok(out)
     }
+    /// `1 || IV(12) || ciphertext+tag`. The IV comes from the content, so the same file
+    /// is stored once however many documents have it.
+    pub fn encrypt_file(&self, id: &str, plain: &[u8]) -> Result<Vec<u8>> {
+        let key = self.0.get(id).and_then(|v| v.first()).ok_or_else(|| anyhow!("no key {id}"))?;
+        let iv: [u8; 12] = Sha256::digest(plain)[..12].try_into()?;
+        Ok([&[1][..], &iv, &aes_seal(key, &iv, plain)?].concat())
+    }
+    /// The first byte tells how the IV was chosen (0: at random).
+    pub fn decrypt_file(&self, id: &str, data: &[u8]) -> Result<Vec<u8>> {
+        match data.split_first() {
+            Some((0 | 1, rest)) => self.decrypt(id, rest),
+            Some((mode, _)) => bail!("Invalid encryption mode: {mode}"),
+            None => bail!("encrypted payload too short"),
+        }
+    }
     pub fn decrypt(&self, id: &str, data: &[u8]) -> Result<Vec<u8>> {
         if data.len() < 12 {
             bail!("encrypted payload too short");

@@ -8,6 +8,7 @@ pub mod db;
 pub mod doc;
 pub mod edit;
 pub mod entry;
+pub mod files;
 pub mod framing;
 pub mod ids;
 pub mod keys;

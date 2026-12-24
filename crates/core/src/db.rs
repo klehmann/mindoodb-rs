@@ -3,10 +3,11 @@
 use crate::crypto::Identity;
 use crate::doc::{refuse, Document, Gone};
 use crate::edit::{DocumentUpdate, Draft};
+use crate::files::{Files, NewFile};
 use crate::keys::DEFAULT_KEY;
 use crate::tenant::{SharedStore, Tenant};
 use crate::trust::{Directory, Reason, DIRECTORY_DB, HEAD};
-use crate::{ids, plan, value, Entry, EntryMeta, Store};
+use crate::{ids, plan, value, Entry, EntryMeta, KeyRing, Store};
 use anyhow::{bail, ensure, Result};
 use automerge::ChangeHash;
 use serde_json::{json, Map, Value};
@@ -18,6 +19,7 @@ pub struct Db<'a> {
     pub(crate) id: String,
     pub(crate) store: SharedStore,
     pub(crate) until: Option<i64>,
+    pub(crate) chunk: usize,
 }
 
 /// How to create a document. Everything has a default.
@@ -35,6 +37,8 @@ pub struct NewDoc<'a> {
     pub values: Map<String, Value>,
     /// Someone else than the tenant's user.
     pub signer: Option<&'a Identity>,
+    /// Not together with a chosen `id` that others may create as well.
+    pub attachments: Vec<NewFile<'a>>,
 }
 impl NewDoc<'_> {
     fn check(&self) -> Result<()> {
@@ -54,6 +58,10 @@ impl NewDoc<'_> {
             );
         }
         ensure!(!self.assume_unique_id || self.id.is_some(), "assumeUniqueId requires a caller-provided id");
+        ensure!(
+            self.attachments.is_empty() || self.id.is_none() || self.assume_unique_id,
+            "attachments are not supported together with a custom id; create the document, then add them"
+        );
         self.values.values().try_for_each(value::check)
     }
     fn fields(&self) -> Vec<(&str, Value)> {
@@ -86,6 +94,24 @@ impl Db<'_> {
     /// The store, for syncing. Holds a lock.
     pub fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap()
+    }
+
+    /// Files that are added from now on are cut into chunks of this many bytes. Those
+    /// that exist stay readable.
+    pub fn with_chunk_bytes(self, chunk: usize) -> Self {
+        Self { chunk: chunk.max(1), ..self }
+    }
+    fn files<'k>(&self, keys: &'k KeyRing, who: &'k Identity, doc_id: &str, key_id: &str) -> Result<Files<'k>> {
+        Ok(Files {
+            store: self.files_store()?,
+            keys,
+            who,
+            doc_id: doc_id.into(),
+            key_id: key_id.into(),
+            chunk: self.chunk,
+            written: Default::default(),
+            marks: Default::default(),
+        })
     }
 
     // ---- reading
@@ -203,7 +229,7 @@ impl Db<'_> {
             self.check_writable(n.signer.unwrap_or(&self.tenant.who))?;
         }
         let keys = self.tenant.ring();
-        let (mut out, mut entries) = (vec![], vec![]);
+        let (mut out, mut entries, mut uploads) = (vec![], vec![], vec![]);
         for n in new {
             let who = n.signer.unwrap_or(&self.tenant.who);
             let (key_id, fields) = (n.key_id.unwrap_or(DEFAULT_KEY), n.fields());
@@ -227,13 +253,19 @@ impl Db<'_> {
                 }
                 id => {
                     let id = id.map_or_else(|| ids::doc_id(n.id_prefix), str::to_string);
-                    let (doc, entry) = Document::create_as(&id, key_id, &keys, who, &fields)?;
+                    let files = (!n.attachments.is_empty()).then(|| self.files(&keys, who, &id, key_id)).transpose()?;
+                    let (doc, entry) = Document::create_with(&id, key_id, &keys, who, files.as_ref(), |d| {
+                        crate::edit::set_all(d, &fields)?;
+                        n.attachments.iter().try_for_each(|f| d.add_attachment(f.name, f.mime_type, f.data).map(|_| ()))
+                    })?;
+                    uploads.extend(files);
                     entries.push(entry);
                     out.push(doc);
                 }
             }
         }
         self.put(&entries)?;
+        uploads.into_iter().try_for_each(Files::keep)?;
         Ok(out)
     }
     /// Short form of `create_docs`. `id` None makes a new id.
@@ -249,6 +281,44 @@ impl Db<'_> {
 
     /// One change with everything `f` does to the draft; nothing if it fails. `doc`
     /// is brought up to date first.
+    ///
+    /// The draft is the only way to change a document, and it ends with `f`. These do
+    /// not compile:
+    // ts: Attachments › should throw error when addAttachment is called outside changeDoc
+    // ts: Attachments › should throw error when addAttachmentStream is called outside changeDoc
+    /// ```compile_fail,E0599
+    /// # use mindoodb_core::doc::Document;
+    /// fn f(doc: &mut Document) { doc.add_attachment("a", "b", &[1u8][..]); }
+    /// ```
+    // ts: Attachments › should throw error when removeAttachment is called outside changeDoc
+    /// ```compile_fail,E0599
+    /// # use mindoodb_core::doc::Document;
+    /// fn f(doc: &mut Document) { doc.remove_attachment("a"); }
+    /// ```
+    // ts: Attachments › should throw error when appendToAttachment is called outside changeDoc
+    /// ```compile_fail,E0599
+    /// # use mindoodb_core::doc::Document;
+    /// fn f(doc: &mut Document) { doc.append_to_attachment("a", &[1u8][..]); }
+    /// ```
+    // ts: Attachments › should throw error when captured doc reference is used after callback completes
+    /// ```compile_fail,E0521
+    /// # use mindoodb_core::{db::Db, doc::Document};
+    /// fn f(db: &Db, doc: &mut Document) {
+    ///     let mut kept = None;
+    ///     db.edit(doc, |d| { kept = Some(d); Ok(()) }).unwrap();
+    /// }
+    /// ```
+    /// This does:
+    /// ```
+    /// # use mindoodb_core::{db::Db, doc::Document};
+    /// fn f(db: &Db, doc: &mut Document) -> anyhow::Result<()> {
+    ///     db.edit(doc, |d| {
+    ///         let file = d.add_attachment("a", "b", &[1u8][..])?;
+    ///         d.append_to_attachment(&file.attachment_id, &[2u8][..])?;
+    ///         d.remove_attachment(&file.attachment_id)
+    ///     })
+    /// }
+    /// ```
     pub fn edit(&self, doc: &mut Document, f: impl FnOnce(&mut Draft) -> Result<()>) -> Result<()> {
         self.write_as(&self.tenant.who, doc, None, f)
     }
@@ -295,8 +365,11 @@ impl Db<'_> {
         f: impl FnOnce(&mut Draft) -> Result<()>,
     ) -> Result<()> {
         let before = doc.am.get_heads();
-        let entry = doc.write(kind, &self.tenant.ring(), who, base, f)?;
-        self.put(&[entry]).or_else(|e| doc.back_to(&before).and(Err(e)))
+        let keys = self.tenant.ring();
+        let files = self.files(&keys, who, &doc.id, doc.key_id())?;
+        let entry = doc.write(kind, &keys, who, base, Some(&files), f)?;
+        self.put(&[entry]).or_else(|e| doc.back_to(&before).and(Err(e)))?;
+        files.keep()
     }
     /// Reads the document again if the store has entries it does not know.
     pub fn refresh(&self, doc: &mut Document) -> Result<()> {
@@ -328,7 +401,7 @@ impl Db<'_> {
         let mut entries = vec![];
         for id in doc_ids {
             match self.load(id, None) {
-                Ok(mut d) if !d.deleted => entries.push(d.write("doc_delete", &keys, who, None, keep_attachments)?),
+                Ok(mut d) if !d.deleted => entries.push(d.write("doc_delete", &keys, who, None, None, keep_attachments)?),
                 Err(e) if e.downcast_ref::<Gone>().is_none() => return Err(e),
                 _ => {}
             }

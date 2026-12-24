@@ -9,15 +9,15 @@ passes is what `cargo test` says.
 |---|---|---|---|
 | 1 entries, signatures, stores, codec | 23 | 202 | 136 |
 | 2 keys, identity, tenant | 39 | 331 | 196 |
-| 3 documents and attachments | 45 | 412 | 164 |
+| 3 documents and attachments | 45 | 412 | 209 |
 | 4 directory, access control, quarantine | 74 | 557 | 139 |
 | 5 sync and transport | 34 | 280 | 50 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 85 | 12 |
-| 7 cache, materialization, history | 20 | 227 | 0 |
-| 8 queries, views, full text | 48 | 444 | 0 |
+| 7 cache, materialization, history | 20 | 227 | 2 |
+| 8 queries, views, full text | 48 | 444 | 1 |
 | 9 server, join, guests, media | 25 | 267 | 48 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 355 | 2906 | 745 |
+| **Total** | 355 | 2906 | 793 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -29,7 +29,7 @@ BaseMindooTenant 27/28, BaseMindooTenantFactory 17/21, CanonicalSetupName 6/6, C
 
 ## 3 documents and attachments
 
-ApplyChangesInSlices 0/3, AssumeUniqueId 7/7, Attachments 0/45, BulkDocumentOperations 10/10, ChangeAttribution 0/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 13/14, ConcurrentChangeDelete 1/1, CopyDocument 0/39, CopyDocumentAttachments 0/11, CopyDocumentProvenance 0/11, Counter 8/9, CreateArrivesLate 0/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 0/9, DocumentConflictAnalysis 0/14, DocumentCreationDates 0/8, DocumentDagAnalysis 0/9, DocumentLifecycle 6/6, DocumentLoadGuard 0/10, DocumentLoadGuardDb 0/1, DocumentLoadGuardQuery 0/1, DocumentPayloads 0/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 0/14, EncryptedFields 0/7, EphemeralDatabase 0/7, IdPrefix 11/11, IdPrefixFiltering 0/7, InaccessibleDocumentCount 0/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 0/2, PersonalShelfPrefix 0/2, RestoreDocumentToEntry 0/9, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 13/15, UndecryptableDocumentQuery 0/3
+ApplyChangesInSlices 0/3, AssumeUniqueId 7/7, Attachments 44/45, BulkDocumentOperations 10/10, ChangeAttribution 0/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 0/39, CopyDocumentAttachments 0/11, CopyDocumentProvenance 0/11, Counter 8/9, CreateArrivesLate 0/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 0/9, DocumentConflictAnalysis 0/14, DocumentCreationDates 0/8, DocumentDagAnalysis 0/9, DocumentLifecycle 6/6, DocumentLoadGuard 0/10, DocumentLoadGuardDb 0/1, DocumentLoadGuardQuery 0/1, DocumentPayloads 0/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 0/14, EncryptedFields 0/7, EphemeralDatabase 0/7, IdPrefix 11/11, IdPrefixFiltering 0/7, InaccessibleDocumentCount 0/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 0/2, PersonalShelfPrefix 0/2, RestoreDocumentToEntry 0/9, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 13/15, UndecryptableDocumentQuery 0/3
 
 ## 4 directory, access control, quarantine
 
@@ -45,11 +45,11 @@ DocHistoryPurgeLocal 0/7, DocHistoryPurgeServer 2/2, DocHistoryPurgeStores 0/3, 
 
 ## 7 cache, materialization, history
 
-ActivityIndex 0/14, ActivityIndexMindooDB 0/3, CacheManagerFlush 0/2, DBCache 0/10, DocCacheBackgroundWarmer 0/16, DocCacheL2 0/15, DocCacheL2Delta 0/8, HistoryAgentActivity 0/1, HistoryAgentRuns 0/3, HistoryIndex 0/3, HistoryQueries 0/5, IterateChangesSince 0/21, LargeScaleQuickFixes 0/8, LocalCacheStore 0/39, Materialization 0/34, MaterializationPool 0/7, TimeTravel 0/19, TimeTravelAsOf 0/6, TimeTravelSummaryCache 0/6, VirtualViewCache 0/7
+ActivityIndex 0/14, ActivityIndexMindooDB 0/3, CacheManagerFlush 0/2, DBCache 2/10, DocCacheBackgroundWarmer 0/16, DocCacheL2 0/15, DocCacheL2Delta 0/8, HistoryAgentActivity 0/1, HistoryAgentRuns 0/3, HistoryIndex 0/3, HistoryQueries 0/5, IterateChangesSince 0/21, LargeScaleQuickFixes 0/8, LocalCacheStore 0/39, Materialization 0/34, MaterializationPool 0/7, TimeTravel 0/19, TimeTravelAsOf 0/6, TimeTravelSummaryCache 0/6, VirtualViewCache 0/7
 
 ## 8 queries, views, full text
 
-Aggregate 0/2, CollationKey 0/5, DocumentFullTextIndex 0/53, DocumentSummaryStore 0/33, DraftViews 0/2, ExpressionBuilder 0/9, ExpressionEvaluator 0/20, ExpressionFormulaSource 0/16, ExpressionMetadata 0/2, Filing 0/7, FilingIndexJournal 0/3, FilingPrune 0/4, FilingReplicas 0/2, FilingViews 0/10, FulltextHtml 0/20, FulltextSqlQuery 0/2, FulltextTable 0/4, IncludeSqlLookup 0/2, MindooQuery 0/19, MindooQueryInclude 0/43, MindooQueryKeysetPaging 0/6, MindooQueryRelated 0/7, QueryAcross 0/2, QueryView 0/14, SqlViewFromDb 0/3, SqlViewIndex 0/2, SqlViewNavigator 0/11, SummaryDeltaViewJournal.bench 0/1, SummaryDeltaViewJournal 0/8, SummaryFirstViews 0/12, SummaryNestedCoverage 0/4, SummaryPreparedOnWrite 0/4, SummarySqlFieldNames 0/7, SummaryStoreJournal 0/2, SummaryTableQuery 0/9, SummaryTableViews 0/1, SummaryTimestamps 0/4, SummaryValueInterning 0/1, ViewIdPrefix 0/12, ViewIndexingLifecycle 0/3, ViewNavigatorConformance 0/0, ViewRows 0/2, ViewSortKeys 0/4, VirtualView 0/49, VirtualViewEntryData 0/5, VirtualViewMergedNavigator 0/7, VirtualViewUpdateProgress 0/5, virtual-view.spec 0/1
+Aggregate 0/2, CollationKey 0/5, DocumentFullTextIndex 1/53, DocumentSummaryStore 0/33, DraftViews 0/2, ExpressionBuilder 0/9, ExpressionEvaluator 0/20, ExpressionFormulaSource 0/16, ExpressionMetadata 0/2, Filing 0/7, FilingIndexJournal 0/3, FilingPrune 0/4, FilingReplicas 0/2, FilingViews 0/10, FulltextHtml 0/20, FulltextSqlQuery 0/2, FulltextTable 0/4, IncludeSqlLookup 0/2, MindooQuery 0/19, MindooQueryInclude 0/43, MindooQueryKeysetPaging 0/6, MindooQueryRelated 0/7, QueryAcross 0/2, QueryView 0/14, SqlViewFromDb 0/3, SqlViewIndex 0/2, SqlViewNavigator 0/11, SummaryDeltaViewJournal.bench 0/1, SummaryDeltaViewJournal 0/8, SummaryFirstViews 0/12, SummaryNestedCoverage 0/4, SummaryPreparedOnWrite 0/4, SummarySqlFieldNames 0/7, SummaryStoreJournal 0/2, SummaryTableQuery 0/9, SummaryTableViews 0/1, SummaryTimestamps 0/4, SummaryValueInterning 0/1, ViewIdPrefix 0/12, ViewIndexingLifecycle 0/3, ViewNavigatorConformance 0/0, ViewRows 0/2, ViewSortKeys 0/4, VirtualView 0/49, VirtualViewEntryData 0/5, VirtualViewMergedNavigator 0/7, VirtualViewUpdateProgress 0/5, virtual-view.spec 0/1
 
 ## 9 server, join, guests, media
 

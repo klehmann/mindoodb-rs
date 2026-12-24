@@ -93,3 +93,13 @@ pub fn pull(to: &Db, from: &Db) {
 pub fn why<T>(r: anyhow::Result<T>) -> String {
     r.err().expect("must fail").to_string()
 }
+/// The attachment chunks of a database.
+pub fn pull_files(to: &Tenant, from: &Tenant, db: &str) {
+    use mindoodb_core::tenant::Kind::Attachments;
+    let entries = {
+        let store = from.store(db, Attachments).unwrap();
+        let store = store.lock().unwrap();
+        store.get(&store.all_ids().unwrap()).unwrap()
+    };
+    to.store(db, Attachments).unwrap().lock().unwrap().put(&entries).unwrap();
+}

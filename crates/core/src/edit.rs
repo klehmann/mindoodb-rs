@@ -2,6 +2,7 @@
 //! TypeScript variant (reference: `ChangeDocDraft.ts` and the `apply…` methods of
 //! `BaseMindooDB.ts`). Everything here is part of one Automerge change; the caller
 //! discards it when a step fails.
+use crate::files::Files;
 use crate::value::{self, check, put, read, safe_integer, stored, utf16_len, As, Stored};
 use anyhow::{anyhow, bail, ensure, Result};
 use automerge::marks::{ExpandMark, Mark, MarkSet, UpdateSpansConfig};
@@ -99,16 +100,18 @@ pub struct Node(ObjId);
 
 /// A document while it is changed. Reads see the edits made so far.
 pub struct Draft<'a> {
-    am: &'a mut AutoCommit,
-    root: ObjId,
+    pub(crate) am: &'a mut AutoCommit,
+    pub(crate) root: ObjId,
+    /// Where files go; see `files.rs`.
+    pub(crate) files: Option<&'a Files<'a>>,
 }
 
 /// Which kind of patch complains.
 type What = &'static str;
 
 impl<'a> Draft<'a> {
-    pub(crate) fn new(am: &'a mut AutoCommit) -> Self {
-        Self { am, root: ROOT }
+    pub(crate) fn new(am: &'a mut AutoCommit, files: Option<&'a Files<'a>>) -> Self {
+        Self { am, root: ROOT, files }
     }
 
     // ---- reading
@@ -144,7 +147,7 @@ impl<'a> Draft<'a> {
     /// The same draft with paths starting at `node`.
     pub fn at(&mut self, node: &Node) -> Result<Draft<'_>> {
         ensure!(self.am.parents(&node.0)?.all(|p| p.visible), "this object or list element is no longer part of the document");
-        Ok(Draft { am: self.am, root: node.0.clone() })
+        Ok(Draft { am: self.am, root: node.0.clone(), files: self.files })
     }
 
     // ---- fields

@@ -49,11 +49,18 @@ const f = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), mainUrl = proces
     require("assert").deepStrictEqual(await kinds.read(db, id), want);
     kindsFromRust++;
   }
+  // Files of both sides, and one of Rust's continued.
+  const files = require("./files.cjs"), remoteFiles = await tenant.connectToServer(mainUrl, "main", "attachments");
+  await db.pullChangesFrom(remoteFiles, { storeKind: "attachments" });
+  const filesRead = await files.check(db);
+  await files.append(db, "Datei aus Rust");
+  await db.pushChangesTo(remoteFiles, { storeKind: "attachments" });
+  await db.pushChangesTo(remote);
   let edited = null;
   if (target) {
     await db.changeDoc(await db.getDocument(target), (d) => { d.getData().title = "Zurück aus TypeScript"; });
     await db.pushChangesTo(remote); edited = target;
   }
-  print(JSON.stringify({ docs: ids.length, readable, fromRust, kindsFromRust, editedByRust, editedByTs: edited, pullSeconds, pullPeakRssMb, peakRssMb: Math.round(process.resourceUsage().maxRSS / 1024) }));
+  print(JSON.stringify({ docs: ids.length, readable, fromRust, kindsFromRust, filesRead, editedByRust, editedByTs: edited, pullSeconds, pullPeakRssMb, peakRssMb: Math.round(process.resourceUsage().maxRSS / 1024) }));
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

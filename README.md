@@ -14,7 +14,7 @@ which this spike does not change.
 |---|---|
 | `crates/core` | entry layout v1 and signatures, AES-GCM/RSA-OAEP/PBKDF2, Automerge documents, SQLite store (same tables as TS), trust decisions from the directory, sync-v5 client (scan, pull, push), `Session` facade |
 | `crates/server` | `mdb-server`: sync-v5 server for the tenants in a Node server's data directory: login, access rules, receipts, purge, remote wipe, change feed, rate limits, administration (`/system`) |
-| `crates/cli` | `mdb pull\|push\|verify\|create\|edit` for tests and measurements |
+| `crates/cli` | `mdb pull\|push\|verify\|create\|edit\|files` for tests and measurements |
 | `crates/ffi`, `bindings/swift` | UniFFI probe (Swift runs, Kotlin is only generated) |
 | `crates/dart`, `bindings/dart` | flutter_rust_bridge probe, run as a Dart program, not in a Flutter app |
 | `crates/wasm`, `bindings/web` | browser probe, run in Chromium and WebKit |
@@ -24,7 +24,7 @@ which this spike does not change.
 
 Server: cluster administration, TLS, peers, Iroh, live channels, invitations and
 guests, personal databases and "own documents only" reading (both refused), time stamps, response compression.
-Client: tier 2 rules, attachments, sealed documents beyond their signature layout, views, full text, drafts.
+Client: tier 2 rules, sealed documents beyond their signature layout, views, full text, drafts.
 The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant and a static list of devices.
 
 Fixture files contain the raw keys of throwaway test identities. Never use them
@@ -73,6 +73,19 @@ patches of the TypeScript client in their JSON shape (JSON, text, rich text, ste
 - JavaScript's proxies have no counterpart: a `Node` keeps hold of a list element while the list around it changes.
 - `Db::list` reads the metadata of the whole database each time. Large databases need the index that comes with views.
 - Clients do not check access rules before they write yet.
+
+## Attachments
+
+`files.rs`. Files belong to an `edit`, like fields: `d.add_attachment(name, type, reader)` reads a chunk at a time and writes
+the chunks at once, encrypted, to the database's second store; `append_to_attachment`, `remove_attachment` and
+`set_extracted_text` work on the same draft. If the change fails, its chunks go away again. `Db::stream_attachment` holds
+four chunks at most. Each document entry names the files of its document, signed, so a server without keys knows what is in use.
+
+- Document and file sync separately: `HttpClient::of(Kind::Attachments)`. Until the file is here, reading says so
+  (`MissingDependency`).
+- Chunks written before a crash are marked in the store's own settings, never as synced entries like in TypeScript.
+  `Db::reclaim_uploads` removes them; call it at program start.
+- `mdb files` and `interop/files.cjs` let both sides read and continue each other's files.
 
 ## Trust
 

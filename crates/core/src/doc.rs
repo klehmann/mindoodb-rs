@@ -2,6 +2,7 @@
 use crate::crypto::{sha256_hex, unb64, Identity, KeyRing};
 use crate::edit::{self, At, DocumentUpdate, Draft, FieldType, Move, Path, RichSpan};
 use crate::entry::{Entry, EntryMeta};
+use crate::files::{self, Files};
 use crate::ids;
 use crate::trust::{Reason, Trust};
 use crate::value::{self, As};
@@ -146,6 +147,16 @@ impl Document {
     }
 
     pub fn create_as(id: &str, key_id: &str, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)]) -> Result<(Self, Entry)> {
+        Self::create_with(id, key_id, keys, who, None, |d| edit::set_all(d, fields))
+    }
+    pub(crate) fn create_with(
+        id: &str,
+        key_id: &str,
+        keys: &KeyRing,
+        who: &Identity,
+        files: Option<&Files>,
+        f: impl FnOnce(&mut Draft) -> Result<()>,
+    ) -> Result<(Self, Entry)> {
         let mut d = Self {
             id: id.into(),
             deleted: false,
@@ -155,9 +166,9 @@ impl Document {
             key_id: key_id.into(),
             entry_ids: HashMap::new(),
         };
-        let e = d.write("doc_create", keys, who, None, |d| {
+        let e = d.write("doc_create", keys, who, None, files, |d| {
             d.set("_attachments", Value::Array(vec![]))?;
-            edit::set_all(d, fields)
+            f(d)
         })?;
         Ok((d, e))
     }
@@ -188,7 +199,7 @@ impl Document {
     }
     /// Sets fields and takes others away.
     pub fn edit(&mut self, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)], remove: &[&str]) -> Result<Entry> {
-        self.write("doc_change", keys, who, None, |d| {
+        self.write("doc_change", keys, who, None, None, |d| {
             edit::set_all(d, fields)?;
             remove.iter().try_for_each(|k| d.remove(*k))
         })
@@ -198,7 +209,7 @@ impl Document {
     pub fn update(&mut self, keys: &KeyRing, who: &Identity, update: impl Into<DocumentUpdate>) -> Result<Entry> {
         let update = update.into();
         update.check()?;
-        self.write("doc_change", keys, who, update.base()?.as_deref(), |d| d.apply(&update))
+        self.write("doc_change", keys, who, update.base()?.as_deref(), None, |d| d.apply(&update))
     }
 
     /// One change and its entry. `base` makes it against an older state and merges
@@ -209,6 +220,7 @@ impl Document {
         keys: &KeyRing,
         who: &Identity,
         base: Option<&[ChangeHash]>,
+        files: Option<&Files>,
         f: impl FnOnce(&mut Draft) -> Result<()>,
     ) -> Result<Entry> {
         let now = now_ms();
@@ -216,7 +228,7 @@ impl Document {
         let older = base.filter(|b| b.len() != before.len() || !before.iter().all(|h| b.contains(h)));
         let mut fork = older.map(|b| self.am.fork_at(b)).transpose()?;
         let am = fork.as_mut().unwrap_or(&mut self.am);
-        let done = f(&mut Draft::new(am)).and_then(|()| {
+        let done = f(&mut Draft::new(am, files)).and_then(|()| {
             if kind != "doc_create" {
                 am.put(ROOT, "_lastModified", now)?;
             }
@@ -256,6 +268,8 @@ impl Document {
         let id = ids::doc_entry_id(&self.id, &hash, &deps);
         let dependency_ids =
             deps.iter().map(|h| self.entry_ids.get(h).cloned().ok_or_else(|| anyhow!("no entry for change {h}"))).collect::<Result<_>>()?;
+        // A deleted document needs none of its files.
+        let attachment_refs = if kind == "doc_delete" { None } else { files::refs(&self.am)? };
         self.entry_ids.insert(hash, id.clone());
         let mut e = Entry {
             meta: EntryMeta {
@@ -275,7 +289,7 @@ impl Document {
                 received_at: None,
                 received_by_public_key: None,
                 received_date_signature: None,
-                attachment_refs: None,
+                attachment_refs,
                 provenance: None,
                 recipients: None,
                 extra: [("entryVersion".to_string(), Value::from(2))].into_iter().collect(),

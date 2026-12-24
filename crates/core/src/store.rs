@@ -161,6 +161,16 @@ impl Store {
         Ok(())
     }
 
+    pub fn delete_meta(&self, key: &str) -> Result<()> {
+        self.db.execute("DELETE FROM store_meta WHERE key=?", [key])?;
+        Ok(())
+    }
+    pub fn metas_starting(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut q = self.db.prepare("SELECT key, value FROM store_meta WHERE substr(key,1,?)=? ORDER BY key")?;
+        let rows = q.query_map(params![prefix.chars().count() as i64, prefix], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Writes new entries in one transaction and returns how many were new.
     pub fn put(&mut self, entries: &[Entry]) -> Result<usize> {
         let blobs = self.blobs.clone();

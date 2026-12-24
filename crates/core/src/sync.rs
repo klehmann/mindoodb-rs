@@ -3,6 +3,7 @@ use crate::crypto::{aes_open, b64, challenge_bytes, unb64, Identity};
 use crate::entry::{Entry, EntryMeta};
 use crate::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
 use crate::store::{Cursor, Store};
+use crate::tenant::Kind;
 use crate::transport::Transport;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -10,12 +11,15 @@ use std::collections::HashMap;
 
 const PAGE: usize = 1000;
 const BATCH: usize = 250;
+/// Attachment chunks are large: a batch ends here even with fewer entries.
+const BATCH_BYTES: i64 = 4 * 1024 * 1024;
 
 pub struct HttpClient {
     http: Transport,
     base: String,
     tenant: String,
     db: String,
+    kind: Kind,
     token: String,
 }
 
@@ -31,13 +35,17 @@ impl HttpClient {
     /// Challenge/response login with the device key.
     pub fn login(server: &str, tenant: &str, db: &str, who: &Identity) -> Result<Self> {
         let base = format!("{}/{tenant}", server.trim_end_matches('/'));
-        let mut c = Self { http: Transport::default(), base, tenant: tenant.into(), db: db.into(), token: String::new() };
+        let mut c = Self { http: Transport::default(), base, tenant: tenant.into(), db: db.into(), kind: Kind::Docs, token: String::new() };
         let r = c.post("auth/challenge", &json!({ "username": who.username, "signingPublicKey": who.signing_public_pem }))?;
         let challenge = r["challenge"].as_str().ok_or_else(|| anyhow!("no challenge"))?;
         let signature = b64(&who.sign(&challenge_bytes(challenge)?));
         let r = c.post("auth/authenticate", &json!({ "challenge": challenge, "signature": signature }))?;
         c.token = r["token"].as_str().ok_or_else(|| anyhow!("login failed: {r}"))?.into();
         Ok(c)
+    }
+    /// The same login for the other store of the database.
+    pub fn of(self, kind: Kind) -> Self {
+        Self { kind, ..self }
     }
 
     fn send(&self, path: &str, content_type: &str, body: &[u8]) -> Result<Vec<u8>> {
@@ -55,7 +63,7 @@ impl HttpClient {
     fn sync(&self, op: &str, mut body: Value) -> Result<Value> {
         body["tenantId"] = json!(self.tenant);
         body["dbId"] = json!(self.db);
-        self.post(&format!("sync/docs/{op}"), &body)
+        self.post(&format!("sync/{}/{op}", self.kind.name()), &body)
     }
 
     pub fn head(&self) -> Result<Value> {
@@ -66,7 +74,7 @@ impl HttpClient {
     fn fetch(&self, metas: Vec<EntryMeta>, who: &Identity) -> Result<Vec<Entry>> {
         let ids: Vec<&str> = metas.iter().map(|m| m.id.as_str()).collect();
         let body = json!({ "tenantId": self.tenant, "dbId": self.db, "ids": ids, "payloadOnly": true });
-        let raw = self.send("sync/docs/getEntriesBinary", "application/json", &serde_json::to_vec(&body)?)?;
+        let raw = self.send(&format!("sync/{}/getEntriesBinary", self.kind.name()), "application/json", &serde_json::to_vec(&body)?)?;
         let mut r = Reader(&raw);
         let header: Value = serde_json::from_slice(r.require()?)?;
         if header["format"] != GET_FORMAT {
@@ -115,7 +123,7 @@ impl HttpClient {
             let have = store.present(&ids)?;
             let mut todo: Vec<EntryMeta> = metas.into_iter().filter(|m| !have.contains(&m.id)).collect();
             while !todo.is_empty() {
-                let rest = todo.split_off(todo.len().min(BATCH));
+                let rest = todo.split_off(batch(&todo));
                 let asked = todo.len();
                 let entries = self.fetch(std::mem::replace(&mut todo, rest), who)?;
                 if entries.len() != asked {
@@ -151,11 +159,15 @@ impl HttpClient {
                 return Ok(stats);
             }
             stats.scanned += metas.len();
-            let ids: Vec<String> = metas.into_iter().map(|m| m.id).collect();
+            let ids: Vec<&str> = metas.iter().map(|m| m.id.as_str()).collect();
             let r = self.sync("hasEntries", json!({ "ids": ids }))?;
             let have: Vec<&str> = r["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let todo: Vec<String> = ids.iter().filter(|i| !have.contains(&i.as_str())).cloned().collect();
-            if !todo.is_empty() {
+            metas.retain(|m| !have.contains(&m.id.as_str()));
+            let mut rest = &metas[..];
+            while !rest.is_empty() {
+                let (now, later) = rest.split_at(batch(rest));
+                rest = later;
+                let todo: Vec<String> = now.iter().map(|m| m.id.clone()).collect();
                 let mut body = Vec::new();
                 put_json(&mut body, &json!({ "format": PUT_FORMAT, "tenantId": self.tenant, "dbId": self.db }))?;
                 store.for_each(&todo, |mut e| {
@@ -165,8 +177,8 @@ impl HttpClient {
                     stats.payload_bytes += e.data.len();
                     Ok(())
                 })?;
-                let mut ack: Value =
-                    serde_json::from_slice(&self.send("sync/docs/putEntriesBinary", "application/octet-stream", &body)?)?;
+                let path = format!("sync/{}/putEntriesBinary", self.kind.name());
+                let mut ack: Value = serde_json::from_slice(&self.send(&path, "application/octet-stream", &body)?)?;
                 let rejected = ack["rejected"].as_array().map_or(0, Vec::len);
                 stats.rejected += rejected;
                 stats.transferred += todo.len() - rejected;
@@ -178,4 +190,15 @@ impl HttpClient {
             cursor = next;
         }
     }
+}
+
+/// How many of the next entries go into one request.
+fn batch(metas: &[EntryMeta]) -> usize {
+    let mut bytes = 0;
+    let fit = metas.iter().take(BATCH).take_while(|m| {
+        let first = bytes == 0;
+        bytes += m.encrypted_size.max(1);
+        first || bytes <= BATCH_BYTES
+    });
+    fit.count()
 }

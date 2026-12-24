@@ -43,6 +43,7 @@ const b64 = (b) => Buffer.from(b).toString("base64");
   const all = await db.createDocument({ initialValues: { title: "Alle Arten" } });
   await db.applyDocumentUpdate(all, kinds.update);
   const kindsOf = { id: all.getId(), ...(await kinds.read(db, all.getId())) };
+  await require("./files.cjs").add(db, "Datei aus TypeScript", 300000);
   say(`wrote ${DOCS} docs in ${(Date.now() - t) / 1000}s`);
   await tenant.publishToServer(url, { systemAdminUser: sys.user, systemAdminPassword: sys.password, adminUsername: adminUser.username, adminSigningKey: adminUser.userSigningKeyPair.privateKey, adminPassword: PW });
   const push = async (id, auth) => {
@@ -51,6 +52,7 @@ const b64 = (b) => Buffer.from(b).toString("base64");
   };
   await push("directory", { user: adminUser, password: PW });
   await push(core.USER_DIRECTORY_DB_ID ?? "userdirectory");
+  await db.pushChangesTo(await tenant.connectToServer(url, "main", "attachments"), { storeKind: "attachments" });
   t = Date.now(); await push("main"); say(`pushed main in ${(Date.now() - t) / 1000}s`);
 
   const raw = async (k, salt) => b64(new Uint8Array(await decryptPrivateKey(crypto, k, PW, salt)));
