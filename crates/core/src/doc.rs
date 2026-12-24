@@ -5,7 +5,7 @@ use crate::ids;
 use crate::trust::{Reason, Trust};
 use crate::{now_ms, Store};
 use anyhow::{anyhow, bail, Result};
-use automerge::{transaction::Transactable, AutoCommit, AutoSerde, ObjType, ReadDoc, ScalarValue, ROOT};
+use automerge::{transaction::Transactable, AutoCommit, AutoSerde, ObjId, ObjType, Prop, ReadDoc, ScalarValue, ROOT};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -24,14 +24,22 @@ impl Document {
     /// Replays the entries that `trust` accepts. `None` replays everything and is
     /// meant for tools; applications always pass the directory.
     pub fn load(store: &Store, keys: &KeyRing, doc_id: &str, trust: Option<Trust>) -> Result<Self> {
+        Self::load_until(store, keys, doc_id, None, |m| trust.map_or(Ok(None), |t| t.directory.judge(m, t.db_id)))
+    }
+
+    /// Replays what `judge` has no objection to, as of the author time `until`.
+    pub fn load_until(
+        store: &Store,
+        keys: &KeyRing,
+        doc_id: &str,
+        until: Option<i64>,
+        judge: impl Fn(&EntryMeta) -> Result<Option<Reason>>,
+    ) -> Result<Self> {
         let mut entries = store.doc_entries(doc_id)?;
         // Snapshots and attachment chunks are derived or side data.
-        entries.retain(|e| e.meta.is_replay());
+        entries.retain(|e| e.meta.is_replay() && until.is_none_or(|t| e.meta.created_at <= t));
         entries.sort_by(|a, b| a.meta.replay_order().cmp(&b.meta.replay_order()));
-        let refused = match trust {
-            Some(t) => refuse(&mut entries, t)?,
-            None => vec![],
-        };
+        let refused = refuse(&mut entries, judge)?;
         let mut am = AutoCommit::new();
         let mut buf = Vec::new();
         let mut entry_ids = HashMap::new();
@@ -63,12 +71,16 @@ impl Document {
 
     /// New document; returns it with its `doc_create` entry (not stored yet).
     pub fn create(keys: &KeyRing, who: &Identity, fields: &[(&str, Value)]) -> Result<(Self, Entry)> {
+        Self::create_as(&ids::doc_id(None), "default", keys, who, fields)
+    }
+
+    pub fn create_as(id: &str, key_id: &str, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)]) -> Result<(Self, Entry)> {
         let mut d = Self {
-            id: ids::doc_id(None),
+            id: id.into(),
             deleted: false,
             am: AutoCommit::new(),
             refused: vec![],
-            key_id: "default".into(),
+            key_id: key_id.into(),
             entry_ids: HashMap::new(),
         };
         d.am.put_object(ROOT, "_attachments", ObjType::List)?;
@@ -83,21 +95,9 @@ impl Document {
     fn write(&mut self, kind: &str, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)]) -> Result<Entry> {
         let now = now_ms();
         for (k, v) in fields {
-            match v {
-                Value::String(s) => match self.am.get(ROOT, *k)? {
-                    Some((automerge::Value::Object(ObjType::Text), id)) => self.am.update_text(&id, s)?,
-                    _ => {
-                        let id = self.am.put_object(ROOT, *k, ObjType::Text)?;
-                        self.am.splice_text(&id, 0, 0, s)?;
-                    }
-                },
-                Value::Bool(b) => self.am.put(ROOT, *k, *b)?,
-                Value::Null => self.am.put(ROOT, *k, ScalarValue::Null)?,
-                Value::Number(n) => match n.as_i64() {
-                    Some(i) => self.am.put(ROOT, *k, i)?,
-                    None => self.am.put(ROOT, *k, n.as_f64().unwrap_or(0.0))?,
-                },
-                _ => bail!("spike: only scalar fields can be written ({k})"),
+            match (v, self.am.get(ROOT, *k)?) {
+                (Value::String(s), Some((automerge::Value::Object(ObjType::Text), id))) => self.am.update_text(&id, s)?,
+                _ => put(&mut self.am, &ROOT, Prop::from(*k), v, false)?,
             }
         }
         if kind == "doc_change" {
@@ -143,14 +143,55 @@ impl Document {
     }
 }
 
+/// Writes a value as the TypeScript side does: strings become mergeable text,
+/// lists and maps replace what was there.
+fn put(am: &mut AutoCommit, at: &ObjId, key: Prop, v: &Value, insert: bool) -> Result<()> {
+    let kind = match v {
+        Value::String(_) => ObjType::Text,
+        Value::Array(_) => ObjType::List,
+        Value::Object(_) => ObjType::Map,
+        _ => {
+            let scalar = match v {
+                Value::Bool(b) => ScalarValue::Boolean(*b),
+                Value::Number(n) => n.as_i64().map_or_else(|| ScalarValue::F64(n.as_f64().unwrap_or(0.0)), ScalarValue::Int),
+                _ => ScalarValue::Null,
+            };
+            match key {
+                Prop::Seq(i) if insert => am.insert(at, i, scalar)?,
+                key => am.put(at, key, scalar)?,
+            }
+            return Ok(());
+        }
+    };
+    let id = match key {
+        Prop::Seq(i) if insert => am.insert_object(at, i, kind)?,
+        key => am.put_object(at, key, kind)?,
+    };
+    match v {
+        Value::String(s) => am.splice_text(&id, 0, 0, s)?,
+        Value::Array(list) => {
+            for (i, v) in list.iter().enumerate() {
+                put(am, &id, Prop::Seq(i), v, true)?;
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                put(am, &id, Prop::from(k.as_str()), v, false)?;
+            }
+        }
+        _ => unreachable!("handled above"),
+    }
+    Ok(())
+}
+
 /// Removes entries that do not count, together with everything that builds on them.
-fn refuse(entries: &mut Vec<Entry>, trust: Trust) -> Result<Vec<(String, Reason)>> {
+fn refuse(entries: &mut Vec<Entry>, judge: impl Fn(&EntryMeta) -> Result<Option<Reason>>) -> Result<Vec<(String, Reason)>> {
     let mut out: Vec<(String, Reason)> = vec![];
     let mut bad: HashSet<String> = HashSet::new();
     let mut created = false;
     for e in entries.iter() {
         let second = e.meta.entry_type == "doc_create" && created;
-        let reason = match trust.directory.judge(&e.meta, trust.db_id)? {
+        let reason = match judge(&e.meta)? {
             None if second => Some(Reason::OpTypeMismatch),
             r => r,
         };

@@ -37,6 +37,8 @@ node interop/init-server.cjs DATA admin.json    # Node server data dir
 MINDOODB_SERVER_PASSWORD=server-pass node ../mindoodb/dist/node/server/server.js -d DATA -p 1891
 node interop/seed.cjs http://127.0.0.1:1891 admin.json fix.json 100 3
 ./interop/check.sh fix.json WORKDIR             # Rust <-> Node server <-> TS, Rust server <-> TS
+MDB_TENANT=DIR cargo test -p mindoodb-core --test ts_tenant -- --ignored && node interop/directory.cjs DIR
+MDB_IDENTITY=FILE cargo test -p mindoodb-core --test ts_identity -- --ignored && node interop/identity.cjs FILE
 ./bindings/swift/build.sh && build/swift/swift-probe fix.json store.db
 ./bindings/web/build.sh && PLAYWRIGHT_DIR=... node bindings/web/probe.cjs fix.json chromium "Title"  # or webkit
 ./bindings/dart/build.sh                        # needs flutter_rust_bridge_codegen 2.13.0

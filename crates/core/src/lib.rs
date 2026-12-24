@@ -8,12 +8,14 @@ pub mod framing;
 pub mod ids;
 pub mod keys;
 pub mod names;
+pub mod people;
 pub mod plan;
 pub mod receipt;
 pub mod schema;
 pub mod session;
 pub mod store;
 pub mod sync;
+pub mod tenant;
 mod transport;
 pub mod trust;
 pub mod user;
@@ -23,6 +25,7 @@ pub use crypto::{Identity, KeyRing};
 pub use entry::{Entry, EntryMeta};
 pub use store::Store;
 pub use sync::HttpClient;
+pub use tenant::Tenant;
 pub use trust::{Directory, Trust};
 
 #[cfg(target_family = "wasm")]

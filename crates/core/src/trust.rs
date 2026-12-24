@@ -45,7 +45,7 @@ struct Revision {
 }
 
 /// PEM without whitespace, the form in which keys are compared.
-fn norm(pem: &str) -> String {
+pub(crate) fn norm(pem: &str) -> String {
     pem.split_whitespace().collect()
 }
 
@@ -73,6 +73,8 @@ pub struct Directory {
     enforced: bool,
     /// From this trusted time on, entries need the signature over the metadata.
     metadata_signature_since: Option<i64>,
+    /// Current user grants and groups by document id, oldest first.
+    pub(crate) records: Vec<(String, Value)>,
     /// Directory entries that were ignored.
     pub refused: Vec<(String, Reason)>,
 }
@@ -135,6 +137,13 @@ impl Directory {
             }
             let revs = replay(good, keys, |m| m.trusted_time(HEAD))?;
             add_spans(&mut d.grants, &revs, granted_keys);
+            if let Some(v) = revs
+                .last()
+                .and_then(|r| r.data.as_ref())
+                .filter(|v| v["form"] == "useroperation" || v["form"] == "group" || v["form"] == "dbsettings")
+            {
+                d.records.push((id.clone(), v.clone()));
+            }
             if id == DEFAULT_POLICY {
                 let head = revs.iter().rev().find_map(|r| r.data.as_ref()).filter(|v| is_acl(v, "defaultpolicy"));
                 d.enforced = head.is_some_and(|v| v["disableAllAccessChecksAndPolicies"] != true);
