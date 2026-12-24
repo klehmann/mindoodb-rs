@@ -16,6 +16,8 @@ pub mod store;
 pub mod sync;
 mod transport;
 pub mod trust;
+pub mod user;
+pub mod validate;
 
 pub use crypto::{Identity, KeyRing};
 pub use entry::{Entry, EntryMeta};

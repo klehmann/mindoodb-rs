@@ -1,6 +1,6 @@
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ed25519_dalek::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -108,6 +108,10 @@ impl Identity {
     pub fn from_pkcs8(username: &str, signing_public_pem: &str, signing: &[u8], encryption: &[u8]) -> Result<Self> {
         use rsa::pkcs8::DecodePrivateKey as _;
         let signing = <SigningKey as DecodePrivateKey>::from_pkcs8_der(signing).map_err(|e| anyhow!("signing key: {e}"))?;
+        // Otherwise it could write in the name of someone else, and only others
+        // would notice.
+        let named = VerifyingKey::from_public_key_der(&pem_der(signing_public_pem)?).map_err(|e| anyhow!("signing key: {e}"))?;
+        ensure!(named == signing.verifying_key(), "Signing key pair mismatch: the private key does not belong to the public key");
         Ok(Self {
             username: username.into(),
             signing_public_pem: signing_public_pem.into(),

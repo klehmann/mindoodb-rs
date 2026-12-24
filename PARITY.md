@@ -8,8 +8,8 @@ passes is what `cargo test` says.
 | Area | Suites | Tests | Ported |
 |---|---|---|---|
 | 1 entries, signatures, stores, codec | 23 | 202 | 127 |
-| 2 keys, identity, tenant | 39 | 331 | 75 |
-| 3 documents and attachments | 45 | 412 | 0 |
+| 2 keys, identity, tenant | 39 | 331 | 93 |
+| 3 documents and attachments | 45 | 412 | 8 |
 | 4 directory, access control, quarantine | 74 | 557 | 0 |
 | 5 sync and transport | 34 | 280 | 0 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 85 | 0 |
@@ -17,7 +17,7 @@ passes is what `cargo test` says.
 | 8 queries, views, full text | 48 | 444 | 0 |
 | 9 server, join, guests, media | 25 | 267 | 0 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 355 | 2906 | 202 |
+| **Total** | 355 | 2906 | 228 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -25,11 +25,11 @@ BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddle
 
 ## 2 keys, identity, tenant
 
-BaseMindooTenant 0/28, BaseMindooTenantFactory 0/21, CanonicalSetupName 0/6, CreateTenantIdentityUserKey 0/2, DeviceCertificates 0/6, DeviceCertificatesServer 0/1, DeviceDiscovery 0/5, DeviceKeyIndex 0/9, DeviceKeyIndexServer 0/1, IdentityTools 0/8, JoinUserKeyWrap 0/2, KeyBag 56/56, KeyBagReconcileReentry 0/1, KeyDistributionUserKeyTargets 0/9, KeyVisibilityReconciliation 0/4, MultiKeyDeliveryReveal 0/7, PublicInfosKey 0/7, RpcStoreTenantIntegration 0/1, SealedVisibilityAfterUserKey 0/1, SystemAdmin 0/65, TenantCacheKeyGuard 0/3, TenantSettings 0/13, TenantSetupAdministrators 0/4, TenantSetupLabel 0/3, UserKeyDeviceEnrollment 0/10, UserKeyDeviceRemovalRotation 0/6, UserKeyDocumentId 0/2, UserKeyDocumentLifecycle 0/10, UserKeyFallbackKeepsWraps 0/1, UserKeyGenerationSignature 0/8, UserKeyLegacyDistributedDefault 0/4, UserKeyOrderMatrixLegacy 0/1, UserKeyOrderMatrixLegacySigned 0/1, UserKeyOrderMatrixNew 0/1, UserKeyPartialSyncCertifiedDevice 0/1, UserKeyRotation 0/1, UserKeyScanSkipsSealed 0/1, UsernameHashing 0/2, canonicalUsername 19/19
+BaseMindooTenant 0/28, BaseMindooTenantFactory 15/21, CanonicalSetupName 0/6, CreateTenantIdentityUserKey 0/2, DeviceCertificates 0/6, DeviceCertificatesServer 0/1, DeviceDiscovery 0/5, DeviceKeyIndex 0/9, DeviceKeyIndexServer 0/1, IdentityTools 3/8, JoinUserKeyWrap 0/2, KeyBag 56/56, KeyBagReconcileReentry 0/1, KeyDistributionUserKeyTargets 0/9, KeyVisibilityReconciliation 0/4, MultiKeyDeliveryReveal 0/7, PublicInfosKey 0/7, RpcStoreTenantIntegration 0/1, SealedVisibilityAfterUserKey 0/1, SystemAdmin 0/65, TenantCacheKeyGuard 0/3, TenantSettings 0/13, TenantSetupAdministrators 0/4, TenantSetupLabel 0/3, UserKeyDeviceEnrollment 0/10, UserKeyDeviceRemovalRotation 0/6, UserKeyDocumentId 0/2, UserKeyDocumentLifecycle 0/10, UserKeyFallbackKeepsWraps 0/1, UserKeyGenerationSignature 0/8, UserKeyLegacyDistributedDefault 0/4, UserKeyOrderMatrixLegacy 0/1, UserKeyOrderMatrixLegacySigned 0/1, UserKeyOrderMatrixNew 0/1, UserKeyPartialSyncCertifiedDevice 0/1, UserKeyRotation 0/1, UserKeyScanSkipsSealed 0/1, UsernameHashing 0/2, canonicalUsername 19/19
 
 ## 3 documents and attachments
 
-ApplyChangesInSlices 0/3, AssumeUniqueId 0/7, Attachments 0/45, BulkDocumentOperations 0/10, ChangeAttribution 0/16, ChangeDocNestedEdits 0/13, ChangeDocOptions 0/14, ConcurrentChangeDelete 0/1, CopyDocument 0/39, CopyDocumentAttachments 0/11, CopyDocumentProvenance 0/11, Counter 0/9, CreateArrivesLate 0/1, CreateDocumentInitialValues 0/4, CreateDocumentOptions 0/12, CustomIdInitialChange 0/5, DatabaseIdValidation 0/8, DocStateTable 0/7, DocumentArchive 0/9, DocumentConflictAnalysis 0/14, DocumentCreationDates 0/8, DocumentDagAnalysis 0/9, DocumentLifecycle 0/6, DocumentLoadGuard 0/10, DocumentLoadGuardDb 0/1, DocumentLoadGuardQuery 0/1, DocumentPayloads 0/2, DocumentUpdate 0/4, DocumentUpdateMixedKinds 0/27, Drafts 0/14, EncryptedFields 0/7, EphemeralDatabase 0/7, IdPrefix 0/11, IdPrefixFiltering 0/7, InaccessibleDocumentCount 0/5, JsonPatch 0/6, LargeNumbers 0/3, PersonalJobPrefix 0/2, PersonalShelfPrefix 0/2, RestoreDocumentToEntry 0/9, RichTextPatch 0/7, StringWrites 0/5, TextPatch 0/2, TypedValues 0/15, UndecryptableDocumentQuery 0/3
+ApplyChangesInSlices 0/3, AssumeUniqueId 0/7, Attachments 0/45, BulkDocumentOperations 0/10, ChangeAttribution 0/16, ChangeDocNestedEdits 0/13, ChangeDocOptions 0/14, ConcurrentChangeDelete 0/1, CopyDocument 0/39, CopyDocumentAttachments 0/11, CopyDocumentProvenance 0/11, Counter 0/9, CreateArrivesLate 0/1, CreateDocumentInitialValues 0/4, CreateDocumentOptions 0/12, CustomIdInitialChange 0/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 0/9, DocumentConflictAnalysis 0/14, DocumentCreationDates 0/8, DocumentDagAnalysis 0/9, DocumentLifecycle 0/6, DocumentLoadGuard 0/10, DocumentLoadGuardDb 0/1, DocumentLoadGuardQuery 0/1, DocumentPayloads 0/2, DocumentUpdate 0/4, DocumentUpdateMixedKinds 0/27, Drafts 0/14, EncryptedFields 0/7, EphemeralDatabase 0/7, IdPrefix 0/11, IdPrefixFiltering 0/7, InaccessibleDocumentCount 0/5, JsonPatch 0/6, LargeNumbers 0/3, PersonalJobPrefix 0/2, PersonalShelfPrefix 0/2, RestoreDocumentToEntry 0/9, RichTextPatch 0/7, StringWrites 0/5, TextPatch 0/2, TypedValues 0/15, UndecryptableDocumentQuery 0/3
 
 ## 4 directory, access control, quarantine
 

@@ -47,6 +47,12 @@ fs.writeFileSync(path.join(__dirname, "../crates/core/tests/names.json"), JSON.s
   await bag.set("doc", "t1", "default", new Uint8Array(32).fill(2), 2000, 6);
   await bag.set("doc", "t:2", "named", new Uint8Array([9]), undefined, 7);
   const exported = await bag.encryptAndExportKey("doc", "t1", "default", "export-password");
+  const { BaseMindooTenantFactory } = require(`${MDB}/dist/core/BaseMindooTenantFactory.js`);
+  const log = console.log;
+  console.log = () => {};
+  const identity = await new BaseMindooTenantFactory(null, crypto).createUserId("CN=vector/O=test", "vector-password");
+  console.log = log;
+  fs.writeFileSync(path.join(__dirname, "../crates/core/tests/identity.json"), JSON.stringify(identity, null, 1));
   fs.writeFileSync(path.join(__dirname, "../crates/core/tests/keybag.json"), JSON.stringify({ userKey, saved: b64(await bag.save()), exported,
     fingerprint: await bag.getDocKeyFingerprint("t1") }, null, 1));
 })();
