@@ -30,6 +30,15 @@ RSS can exceed the container limit because it counts shared file pages that are 
 Pull of 40,000 entries: 7.8 s, 18.9 MB peak. Decrypting and materialising all 10,000 documents and checking
 40,000 witness receipts: 9.8 s, 13.4 MB peak.
 
+## Rust core in the browser (WebAssembly, trust checks on, headless on a Mac)
+
+| Browser | First pull, 40,000 entries | Read all 10,000 documents | Sync without news | WebAssembly memory |
+|---|---|---|---|---|
+| Chromium 149 | 13.9 s | 11.5 s | 0.8 s | 7.9 MB |
+| WebKit 26.5 | 10.6 s | 10.3 s | 0.7 s | 7.9 MB |
+
+The memory is the module's linear memory only, not the whole tab. Download size 4.8 MB, 1.8 MB with gzip.
+
 ## Limits of the comparison
 
 - The Rust server is a spike: one tenant, one database, no directory, access control, attachments, live feed or TLS.
@@ -37,5 +46,5 @@ Pull of 40,000 entries: 7.8 s, 18.9 MB peak. Decrypting and materialising all 10
 - Node RSS includes file-backed pages of the node binary; "anon" is the part that cannot be dropped.
 - Small documents only. Automerge history of large documents was not measured.
 - Nothing was measured on the router yet.
-- The Rust client checks signatures and receipts but not whether an author is trusted by the directory.
+- The native client figures were taken before the trust checks existed.
 - Push slowness of the Node server is unexplained; carrying witness receipts is not the cause.

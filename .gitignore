@@ -8,3 +8,5 @@ node_modules/
 build/
 .dart_tool/
 *.log
+build/
+!crates/core/tests/trust/**/*.db

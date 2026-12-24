@@ -45,14 +45,14 @@ fn main() -> Result<()> {
         }
         "edit" => {
             let id = &a[4];
-            let mut d = Document::load(&store, &keys, id)?;
+            let mut d = Document::load(&store, &keys, id, None)?;
             store.put(&[d.change(&keys, &who, &[("editedBy", json!("rust"))])?])?;
             json!({ "id": id })
         }
         "verify" => {
             for want in fix["samples"].as_array().into_iter().flatten() {
                 let id = want["id"].as_str().unwrap_or_default();
-                let got = Document::load(&store, &keys, id)?.to_json()?;
+                let got = Document::load(&store, &keys, id, None)?.to_json()?;
                 ensure!(sorted(&got) == sorted(&want["data"]), "document {id} differs:\n{got}\n{}", want["data"]);
             }
             let (mut docs, mut after) = (0, String::new());
@@ -61,7 +61,7 @@ fn main() -> Result<()> {
                 let Some(last) = ids.last() else { break };
                 after.clone_from(last);
                 for id in &ids {
-                    let d = Document::load(&store, &keys, id)?;
+                    let d = Document::load(&store, &keys, id, None)?;
                     ensure!(d.to_json()?["title"].is_string(), "document {id} has no title");
                     docs += 1;
                 }

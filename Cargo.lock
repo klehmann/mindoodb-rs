@@ -949,9 +949,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi",
  "rand_core",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1294,6 +1296,7 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "getrandom",
+ "js-sys",
  "pbkdf2",
  "rsa",
  "rusqlite",
@@ -1301,6 +1304,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "ureq",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -1310,6 +1315,17 @@ dependencies = [
  "mindoodb-core",
  "thiserror",
  "uniffi",
+]
+
+[[package]]
+name = "mindoodb-wasm"
+version = "0.0.1"
+dependencies = [
+ "mindoodb-core",
+ "sqlite-wasm-rs",
+ "sqlite-wasm-vfs",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -1857,7 +1873,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96a699020b511fe064f00451f05c8730f19da4d06a1c979e601737569e8ab468"
 dependencies = [
  "cc",
+ "js-sys",
  "rsqlite-vfs",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "sqlite-wasm-vfs"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "245c25c10b4800e40839d2c3b837344ce3461a7352a657310febe5b668a800f2"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "rsqlite-vfs",
+ "thiserror",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

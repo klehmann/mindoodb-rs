@@ -39,7 +39,7 @@ const b64 = (b) => Buffer.from(b).toString("base64");
     }
   }
   say(`wrote ${DOCS} docs in ${(Date.now() - t) / 1000}s`);
-  await tenant.publishToServer(url, { systemAdminUser: sys.user, systemAdminPassword: sys.password, adminUsername: adminUser.username });
+  await tenant.publishToServer(url, { systemAdminUser: sys.user, systemAdminPassword: sys.password, adminUsername: adminUser.username, adminSigningKey: adminUser.userSigningKeyPair.privateKey, adminPassword: PW });
   const push = async (id, auth) => {
     const l = await tenant.openDB(id, id === "directory" ? { adminOnlyDb: true } : undefined);
     await l.pushChangesTo(await tenant.connectToServer(url, id), auth ? { networkAuthOverride: auth } : undefined);

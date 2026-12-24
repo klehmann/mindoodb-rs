@@ -3,16 +3,16 @@ use crate::crypto::{aes_open, b64, challenge_bytes, unb64, Identity};
 use crate::entry::{Entry, EntryMeta};
 use crate::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
 use crate::store::{Cursor, Store};
+use crate::transport::Transport;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const PAGE: usize = 1000;
 const BATCH: usize = 250;
-const MAX_BODY: u64 = 256 << 20;
 
 pub struct HttpClient {
-    agent: ureq::Agent,
+    http: Transport,
     base: String,
     tenant: String,
     db: String,
@@ -30,9 +30,8 @@ pub struct SyncStats {
 impl HttpClient {
     /// Challenge/response login with the device key.
     pub fn login(server: &str, tenant: &str, db: &str, who: &Identity) -> Result<Self> {
-        let agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
         let base = format!("{}/{tenant}", server.trim_end_matches('/'));
-        let mut c = Self { agent, base, tenant: tenant.into(), db: db.into(), token: String::new() };
+        let mut c = Self { http: Transport::default(), base, tenant: tenant.into(), db: db.into(), token: String::new() };
         let r = c.post("auth/challenge", &json!({ "username": who.username, "signingPublicKey": who.signing_public_pem }))?;
         let challenge = r["challenge"].as_str().ok_or_else(|| anyhow!("no challenge"))?;
         let signature = b64(&who.sign(&challenge_bytes(challenge)?));
@@ -42,14 +41,10 @@ impl HttpClient {
     }
 
     fn send(&self, path: &str, content_type: &str, body: &[u8]) -> Result<Vec<u8>> {
-        let mut req = self.agent.post(format!("{}/{path}", self.base)).header("content-type", content_type);
-        if !self.token.is_empty() {
-            req = req.header("authorization", format!("Bearer {}", self.token));
-        }
-        let mut res = req.send(body).with_context(|| path.to_string())?;
-        let status = res.status();
-        let bytes = res.body_mut().with_config().limit(MAX_BODY).read_to_vec()?;
-        if !status.is_success() {
+        let auth = (!self.token.is_empty()).then(|| format!("Bearer {}", self.token));
+        let (status, bytes) =
+            self.http.post(&format!("{}/{path}", self.base), content_type, auth.as_deref(), body).with_context(|| path.to_string())?;
+        if !(200..300).contains(&status) {
             bail!("{path}: HTTP {status}: {}", String::from_utf8_lossy(&bytes[..bytes.len().min(500)]));
         }
         Ok(bytes)

@@ -1,11 +1,12 @@
 //! Documents as Automerge changes in encrypted, signed entries.
 use crate::crypto::{hex, random, sha256_hex, Identity, KeyRing};
 use crate::entry::{Entry, EntryMeta};
+use crate::trust::{Reason, Trust};
 use crate::{now_ms, Store};
 use anyhow::{anyhow, bail, Result};
 use automerge::{transaction::Transactable, AutoCommit, AutoSerde, ObjType, ReadDoc, ScalarValue, ROOT};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 24 hex chars, the leading 4 bytes are the time in seconds.
 pub fn new_doc_id() -> String {
@@ -25,27 +26,37 @@ pub struct Document {
     pub id: String,
     pub deleted: bool,
     pub am: AutoCommit,
+    /// Entries that were left out, with the reason.
+    pub refused: Vec<(String, Reason)>,
     key_id: String,
     /// Automerge hash -> entry id, needed for `dependencyIds`.
     entry_ids: HashMap<String, String>,
 }
 
 impl Document {
-    pub fn load(store: &Store, keys: &KeyRing, doc_id: &str) -> Result<Self> {
-        let entries = store.doc_entries(doc_id)?;
+    /// Replays the entries that `trust` accepts. `None` replays everything and is
+    /// meant for tools; applications always pass the directory.
+    pub fn load(store: &Store, keys: &KeyRing, doc_id: &str, trust: Option<Trust>) -> Result<Self> {
+        let mut entries = store.doc_entries(doc_id)?;
+        // Snapshots and attachment chunks are derived or side data.
+        entries.retain(|e| e.meta.is_replay());
+        entries.sort_by(|a, b| a.meta.replay_order().cmp(&b.meta.replay_order()));
+        let refused = match trust {
+            Some(t) => refuse(&mut entries, t)?,
+            None => vec![],
+        };
         let mut am = AutoCommit::new();
         let mut buf = Vec::new();
         let mut entry_ids = HashMap::new();
         let mut key_id = "default".to_string();
-        let mut lifecycle = (i64::MIN, false);
+        let mut deleted = false;
         for e in &entries {
             let m = &e.meta;
-            if m.entry_type == "attachment_chunk" {
-                continue;
-            }
             key_id.clone_from(&m.decryption_key_id);
-            if m.entry_type != "doc_change" && m.entry_type != "doc_snapshot" && m.created_at >= lifecycle.0 {
-                lifecycle = (m.created_at, m.entry_type == "doc_delete");
+            match m.entry_type.as_str() {
+                "doc_delete" => deleted = true,
+                "doc_undelete" => deleted = false,
+                _ => {}
             }
             if let Some((_, h)) = m.id.rsplit_once('_') {
                 entry_ids.insert(h.to_string(), m.id.clone());
@@ -53,10 +64,10 @@ impl Document {
             buf.extend(keys.decrypt(&m.decryption_key_id, &e.data)?);
         }
         if buf.is_empty() {
-            bail!("document {doc_id} not found");
+            bail!("document {doc_id} not found or without trusted entries ({} refused)", refused.len());
         }
         am.load_incremental(&buf)?;
-        Ok(Self { id: doc_id.into(), deleted: lifecycle.1, am, key_id, entry_ids })
+        Ok(Self { id: doc_id.into(), deleted, am, refused, key_id, entry_ids })
     }
 
     pub fn to_json(&self) -> Result<Value> {
@@ -65,7 +76,7 @@ impl Document {
 
     /// New document; returns it with its `doc_create` entry (not stored yet).
     pub fn create(keys: &KeyRing, who: &Identity, fields: &[(&str, Value)]) -> Result<(Self, Entry)> {
-        let mut d = Self { id: new_doc_id(), deleted: false, am: AutoCommit::new(), key_id: "default".into(), entry_ids: HashMap::new() };
+        let mut d = Self { id: new_doc_id(), deleted: false, am: AutoCommit::new(), refused: vec![], key_id: "default".into(), entry_ids: HashMap::new() };
         d.am.put_object(ROOT, "_attachments", ObjType::List)?;
         let e = d.write("doc_create", keys, who, fields)?;
         Ok((d, e))
@@ -131,11 +142,49 @@ impl Document {
                 attachment_refs: None,
                 provenance: None,
                 recipients: None,
-                extra: Default::default(),
+                extra: [("entryVersion".to_string(), Value::from(2))].into_iter().collect(),
             },
             data,
         };
         e.sign(who)?;
         Ok(e)
     }
+}
+
+/// Removes entries that do not count, together with everything that builds on them.
+fn refuse(entries: &mut Vec<Entry>, trust: Trust) -> Result<Vec<(String, Reason)>> {
+    let mut out: Vec<(String, Reason)> = vec![];
+    let mut bad: HashSet<String> = HashSet::new();
+    let mut created = false;
+    for e in entries.iter() {
+        let second = e.meta.entry_type == "doc_create" && created;
+        let reason = match trust.directory.judge(&e.meta, trust.db_id)? {
+            None if second => Some(Reason::OpTypeMismatch),
+            r => r,
+        };
+        match reason {
+            Some(r) => {
+                bad.insert(e.meta.id.clone());
+                out.push((e.meta.id.clone(), r));
+            }
+            None => created |= e.meta.entry_type == "doc_create",
+        }
+    }
+    // Until nothing changes: clocks can order a change before what it builds on.
+    loop {
+        let more: Vec<String> = entries
+            .iter()
+            .filter(|e| !bad.contains(&e.meta.id) && e.meta.dependency_ids.iter().any(|d| bad.contains(d)))
+            .map(|e| e.meta.id.clone())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        for id in more {
+            bad.insert(id.clone());
+            out.push((id, Reason::CascadeDependent));
+        }
+    }
+    entries.retain(|e| !bad.contains(&e.meta.id));
+    Ok(out)
 }

@@ -1,0 +1,512 @@
+{
+ "tenantId": "trust-on-1a2a7b8bf38",
+ "adminSigningPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAfcIFKBVupQV7EtRibipsJWQcENvt+TD1UqviMTnMJvA=\n-----END PUBLIC KEY-----",
+ "defaultKey": "uP2ajgPSyq7tk8ztFEwLJ+USGwPQcViLzUY6QyIgPsM=",
+ "publicInfosKey": "eTeOUfbIEcTzTwkAZkSZxsmsZzxTsLKXnzK5C1EpUME=",
+ "aclActive": true,
+ "directoryForged": 2,
+ "verdicts": [
+  {
+   "t": "before",
+   "at": 1798110239084,
+   "key": "admin",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAfcIFKBVupQV7EtRibipsJWQcENvt+TD1UqviMTnMJvA=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": true
+  },
+  {
+   "t": "before",
+   "at": 1798110239084,
+   "key": "ann",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAwEnlt7EygVb1LeIRZjt08pcHl1fQbWl98XMuXj1NEtw=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "before",
+   "at": 1798110239084,
+   "key": "alice",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAG0AIXE5zOFaYfvuhIkVPs7K8ASE+NuABxTxYV8lBdYg=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "before",
+   "at": 1798110239084,
+   "key": "bob",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEASzJuee2h8vwV72O/5YALNmECtdrkHQxcfcxMKrk3JgE=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "before",
+   "at": 1798110239084,
+   "key": "bobAdmin",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEALgd3ESeQwEsme1cbWx6HlwmsTGX57qu4biCpBww7GH8=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "before",
+   "at": 1798110239084,
+   "key": "carol",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA/8IspkNeh2lEBHB+Hzlp2Rd4ABcENFxQHJtlCP0UgWY=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "before",
+   "at": 1798110239084,
+   "key": "dave",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuWRP4gEPXSsu88AIKi3GB/ac+M5yyAuyy07zo378ZMM=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "before",
+   "at": 1798110239084,
+   "key": "eve",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAEMWuenDrRXuhTLkaTt6ZQE2pwTexPsFSzfIUVuEyC9k=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "before",
+   "at": 1798110239084,
+   "key": "server",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuXk9WvKSHNnueq9sMSxR37dHnbBichFk4c4sJkmSxSw=\n-----END PUBLIC KEY-----",
+   "witness": false
+  },
+  {
+   "t": "before",
+   "at": 1798110239084,
+   "key": "foreign",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA9Ar4B9urVdHU4c8HMvwy1durzGyYvoH4hueZeHhaJGs=\n-----END PUBLIC KEY-----",
+   "witness": false
+  },
+  {
+   "t": "granted",
+   "at": 1798110240862,
+   "key": "admin",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAfcIFKBVupQV7EtRibipsJWQcENvt+TD1UqviMTnMJvA=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": true
+  },
+  {
+   "t": "granted",
+   "at": 1798110240862,
+   "key": "ann",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAwEnlt7EygVb1LeIRZjt08pcHl1fQbWl98XMuXj1NEtw=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "granted",
+   "at": 1798110240862,
+   "key": "alice",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAG0AIXE5zOFaYfvuhIkVPs7K8ASE+NuABxTxYV8lBdYg=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "granted",
+   "at": 1798110240862,
+   "key": "bob",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEASzJuee2h8vwV72O/5YALNmECtdrkHQxcfcxMKrk3JgE=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "granted",
+   "at": 1798110240862,
+   "key": "bobAdmin",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEALgd3ESeQwEsme1cbWx6HlwmsTGX57qu4biCpBww7GH8=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": true
+  },
+  {
+   "t": "granted",
+   "at": 1798110240862,
+   "key": "carol",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA/8IspkNeh2lEBHB+Hzlp2Rd4ABcENFxQHJtlCP0UgWY=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "granted",
+   "at": 1798110240862,
+   "key": "dave",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuWRP4gEPXSsu88AIKi3GB/ac+M5yyAuyy07zo378ZMM=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "granted",
+   "at": 1798110240862,
+   "key": "eve",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAEMWuenDrRXuhTLkaTt6ZQE2pwTexPsFSzfIUVuEyC9k=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "granted",
+   "at": 1798110240862,
+   "key": "server",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuXk9WvKSHNnueq9sMSxR37dHnbBichFk4c4sJkmSxSw=\n-----END PUBLIC KEY-----",
+   "witness": true
+  },
+  {
+   "t": "granted",
+   "at": 1798110240862,
+   "key": "foreign",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA9Ar4B9urVdHU4c8HMvwy1durzGyYvoH4hueZeHhaJGs=\n-----END PUBLIC KEY-----",
+   "witness": false
+  },
+  {
+   "t": "delegated",
+   "at": 1798110241900,
+   "key": "admin",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAfcIFKBVupQV7EtRibipsJWQcENvt+TD1UqviMTnMJvA=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": true
+  },
+  {
+   "t": "delegated",
+   "at": 1798110241900,
+   "key": "ann",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAwEnlt7EygVb1LeIRZjt08pcHl1fQbWl98XMuXj1NEtw=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "delegated",
+   "at": 1798110241900,
+   "key": "alice",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAG0AIXE5zOFaYfvuhIkVPs7K8ASE+NuABxTxYV8lBdYg=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "delegated",
+   "at": 1798110241900,
+   "key": "bob",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEASzJuee2h8vwV72O/5YALNmECtdrkHQxcfcxMKrk3JgE=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "delegated",
+   "at": 1798110241900,
+   "key": "bobAdmin",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEALgd3ESeQwEsme1cbWx6HlwmsTGX57qu4biCpBww7GH8=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": true
+  },
+  {
+   "t": "delegated",
+   "at": 1798110241900,
+   "key": "carol",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA/8IspkNeh2lEBHB+Hzlp2Rd4ABcENFxQHJtlCP0UgWY=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "delegated",
+   "at": 1798110241900,
+   "key": "dave",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuWRP4gEPXSsu88AIKi3GB/ac+M5yyAuyy07zo378ZMM=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "delegated",
+   "at": 1798110241900,
+   "key": "eve",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAEMWuenDrRXuhTLkaTt6ZQE2pwTexPsFSzfIUVuEyC9k=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "delegated",
+   "at": 1798110241900,
+   "key": "server",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuXk9WvKSHNnueq9sMSxR37dHnbBichFk4c4sJkmSxSw=\n-----END PUBLIC KEY-----",
+   "witness": true
+  },
+  {
+   "t": "delegated",
+   "at": 1798110241900,
+   "key": "foreign",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA9Ar4B9urVdHU4c8HMvwy1durzGyYvoH4hueZeHhaJGs=\n-----END PUBLIC KEY-----",
+   "witness": false
+  },
+  {
+   "t": "revoked",
+   "at": 1798110242410,
+   "key": "admin",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAfcIFKBVupQV7EtRibipsJWQcENvt+TD1UqviMTnMJvA=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": true
+  },
+  {
+   "t": "revoked",
+   "at": 1798110242410,
+   "key": "ann",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAwEnlt7EygVb1LeIRZjt08pcHl1fQbWl98XMuXj1NEtw=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "revoked",
+   "at": 1798110242410,
+   "key": "alice",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAG0AIXE5zOFaYfvuhIkVPs7K8ASE+NuABxTxYV8lBdYg=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "revoked",
+   "at": 1798110242410,
+   "key": "bob",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEASzJuee2h8vwV72O/5YALNmECtdrkHQxcfcxMKrk3JgE=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "revoked",
+   "at": 1798110242410,
+   "key": "bobAdmin",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEALgd3ESeQwEsme1cbWx6HlwmsTGX57qu4biCpBww7GH8=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "revoked",
+   "at": 1798110242410,
+   "key": "carol",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA/8IspkNeh2lEBHB+Hzlp2Rd4ABcENFxQHJtlCP0UgWY=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "revoked",
+   "at": 1798110242410,
+   "key": "dave",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuWRP4gEPXSsu88AIKi3GB/ac+M5yyAuyy07zo378ZMM=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "revoked",
+   "at": 1798110242410,
+   "key": "eve",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAEMWuenDrRXuhTLkaTt6ZQE2pwTexPsFSzfIUVuEyC9k=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "revoked",
+   "at": 1798110242410,
+   "key": "server",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuXk9WvKSHNnueq9sMSxR37dHnbBichFk4c4sJkmSxSw=\n-----END PUBLIC KEY-----",
+   "witness": true
+  },
+  {
+   "t": "revoked",
+   "at": 1798110242410,
+   "key": "foreign",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA9Ar4B9urVdHU4c8HMvwy1durzGyYvoH4hueZeHhaJGs=\n-----END PUBLIC KEY-----",
+   "witness": false
+  },
+  {
+   "t": "now",
+   "at": 1798110242790,
+   "key": "admin",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAfcIFKBVupQV7EtRibipsJWQcENvt+TD1UqviMTnMJvA=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": true
+  },
+  {
+   "t": "now",
+   "at": 1798110242790,
+   "key": "ann",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAwEnlt7EygVb1LeIRZjt08pcHl1fQbWl98XMuXj1NEtw=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "now",
+   "at": 1798110242790,
+   "key": "alice",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAG0AIXE5zOFaYfvuhIkVPs7K8ASE+NuABxTxYV8lBdYg=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "now",
+   "at": 1798110242790,
+   "key": "bob",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEASzJuee2h8vwV72O/5YALNmECtdrkHQxcfcxMKrk3JgE=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "now",
+   "at": 1798110242790,
+   "key": "bobAdmin",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEALgd3ESeQwEsme1cbWx6HlwmsTGX57qu4biCpBww7GH8=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "now",
+   "at": 1798110242790,
+   "key": "carol",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA/8IspkNeh2lEBHB+Hzlp2Rd4ABcENFxQHJtlCP0UgWY=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "now",
+   "at": 1798110242790,
+   "key": "dave",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuWRP4gEPXSsu88AIKi3GB/ac+M5yyAuyy07zo378ZMM=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "now",
+   "at": 1798110242790,
+   "key": "eve",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAEMWuenDrRXuhTLkaTt6ZQE2pwTexPsFSzfIUVuEyC9k=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "now",
+   "at": 1798110242790,
+   "key": "server",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuXk9WvKSHNnueq9sMSxR37dHnbBichFk4c4sJkmSxSw=\n-----END PUBLIC KEY-----",
+   "witness": true
+  },
+  {
+   "t": "now",
+   "at": 1798110242790,
+   "key": "foreign",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA9Ar4B9urVdHU4c8HMvwy1durzGyYvoH4hueZeHhaJGs=\n-----END PUBLIC KEY-----",
+   "witness": false
+  },
+  {
+   "t": "head",
+   "at": 9007199254740991,
+   "key": "admin",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAfcIFKBVupQV7EtRibipsJWQcENvt+TD1UqviMTnMJvA=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": true
+  },
+  {
+   "t": "head",
+   "at": 9007199254740991,
+   "key": "ann",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAwEnlt7EygVb1LeIRZjt08pcHl1fQbWl98XMuXj1NEtw=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "head",
+   "at": 9007199254740991,
+   "key": "alice",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAG0AIXE5zOFaYfvuhIkVPs7K8ASE+NuABxTxYV8lBdYg=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "head",
+   "at": 9007199254740991,
+   "key": "bob",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEASzJuee2h8vwV72O/5YALNmECtdrkHQxcfcxMKrk3JgE=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "head",
+   "at": 9007199254740991,
+   "key": "bobAdmin",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEALgd3ESeQwEsme1cbWx6HlwmsTGX57qu4biCpBww7GH8=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "head",
+   "at": 9007199254740991,
+   "key": "carol",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA/8IspkNeh2lEBHB+Hzlp2Rd4ABcENFxQHJtlCP0UgWY=\n-----END PUBLIC KEY-----",
+   "granted": true,
+   "admin": false
+  },
+  {
+   "t": "head",
+   "at": 9007199254740991,
+   "key": "dave",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuWRP4gEPXSsu88AIKi3GB/ac+M5yyAuyy07zo378ZMM=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "head",
+   "at": 9007199254740991,
+   "key": "eve",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAEMWuenDrRXuhTLkaTt6ZQE2pwTexPsFSzfIUVuEyC9k=\n-----END PUBLIC KEY-----",
+   "granted": false,
+   "admin": false
+  },
+  {
+   "t": "head",
+   "at": 9007199254740991,
+   "key": "server",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuXk9WvKSHNnueq9sMSxR37dHnbBichFk4c4sJkmSxSw=\n-----END PUBLIC KEY-----",
+   "witness": true
+  },
+  {
+   "t": "head",
+   "at": 9007199254740991,
+   "key": "foreign",
+   "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA9Ar4B9urVdHU4c8HMvwy1durzGyYvoH4hueZeHhaJGs=\n-----END PUBLIC KEY-----",
+   "witness": false
+  }
+ ],
+ "docs": {
+  "aliceBefore": {
+   "id": "6b2cfc21467fc3c365f720aa",
+   "title": "alice while granted"
+  },
+  "ann": {
+   "id": "6b2cfc21467fc3c365f720ab",
+   "title": "ann"
+  },
+  "aliceAfter": {
+   "id": "6b2cfc22467fc3c365f720ad",
+   "title": null
+  },
+  "aliceBackdatedNoSignature": {
+   "id": "6b2cfc22467fc3c365f720ae",
+   "title": "backdated without signature"
+  },
+  "aliceBackdatedWithWitnessKey": {
+   "id": "6b2cfc22467fc3c365f720af",
+   "title": "backdated, names the real witness"
+  },
+  "aliceForeignWitness": {
+   "id": "6b2cfc22467fc3c365f720b0",
+   "title": null
+  },
+  "aliceLegacy": {
+   "id": "6b2cfc20467fc3c365f720b1",
+   "title": "backdated, posing as a legacy entry"
+  },
+  "eve": {
+   "id": "6b2cfc22467fc3c365f720b2",
+   "title": null
+  }
+ }
+}

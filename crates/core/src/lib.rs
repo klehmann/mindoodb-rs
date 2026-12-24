@@ -7,12 +7,20 @@ pub mod framing;
 pub mod session;
 pub mod store;
 pub mod sync;
+mod transport;
+pub mod trust;
 
 pub use crypto::{Identity, KeyRing};
 pub use entry::{Entry, EntryMeta};
 pub use store::Store;
 pub use sync::HttpClient;
+pub use trust::{Directory, Trust};
 
+#[cfg(target_family = "wasm")]
+pub fn now_ms() -> i64 {
+    js_sys::Date::now() as i64
+}
+#[cfg(not(target_family = "wasm"))]
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

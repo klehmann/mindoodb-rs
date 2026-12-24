@@ -80,7 +80,7 @@ fn store_deduplicates_and_keeps_order_across_reopen() {
     let (first, cursor) = s.scan(None, 1).unwrap();
     let (rest, _) = s.scan(cursor.as_ref(), 10).unwrap();
     assert_eq!((first.len(), rest.len(), rest[0].receipt_order), (1, 1, Some(2)));
-    assert_eq!(Document::load(&s, &keys(), &d.id).unwrap().to_json().unwrap()["title"], "zwei");
+    assert_eq!(Document::load(&s, &keys(), &d.id, None).unwrap().to_json().unwrap()["title"], "zwei");
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", dir.display()));
     }
@@ -91,12 +91,12 @@ fn concurrent_changes_merge() {
     let mut s = Store::in_memory().unwrap();
     let (d, first) = sample();
     s.put(&[first]).unwrap();
-    let mut x = Document::load(&s, &keys(), &d.id).unwrap();
-    let mut y = Document::load(&s, &keys(), &d.id).unwrap();
+    let mut x = Document::load(&s, &keys(), &d.id, None).unwrap();
+    let mut y = Document::load(&s, &keys(), &d.id, None).unwrap();
     let ex = x.change(&keys(), me(), &[("a", json!(1))]).unwrap();
     let ey = y.change(&keys(), me(), &[("b", json!(2))]).unwrap();
     s.put(&[ex, ey]).unwrap();
-    let mut merged = Document::load(&s, &keys(), &d.id).unwrap();
+    let mut merged = Document::load(&s, &keys(), &d.id, None).unwrap();
     let j = merged.to_json().unwrap();
     assert_eq!((&j["a"], &j["b"]), (&json!(1), &json!(2)));
     assert_eq!(merged.change(&keys(), me(), &[("c", json!(3))]).unwrap().meta.dependency_ids.len(), 2);
