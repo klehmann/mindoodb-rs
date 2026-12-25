@@ -36,6 +36,12 @@ class NoteStore(app: Application) : AndroidViewModel(app) {
         private set
     var syncing by mutableStateOf(false)
         private set
+    /** The code to compare, as long as another device of this person has to approve this one. */
+    var unapproved by mutableStateOf<String?>(null)
+        private set
+    /** Other devices of this person that wait here. */
+    var devices by mutableStateOf<List<OwnDevice>>(emptyList())
+        private set
     var problem by mutableStateOf<String?>(null)
     var search by mutableStateOf("")
         private set
@@ -81,7 +87,7 @@ class NoteStore(app: Application) : AndroidViewModel(app) {
             override fun changed() = refresh()
         })
         screen = Screen.Notes
-        refresh()
+        checkDevices()
     }
 
     fun find(text: String) {
@@ -105,6 +111,19 @@ class NoteStore(app: Application) : AndroidViewModel(app) {
     }
     fun toggle(note: Note) = with { it.updateDoc(DB, note.id, JSONObject(mapOf("done" to !note.done)).toString()) }
     fun delete(note: Note) = with { it.deleteDoc(DB, note.id) }
+    private fun checkDevices() = with { m ->
+        val code = if (m.isApproved()) null else m.deviceCode()
+        val waiting = m.waitingDevices()
+        withContext(Dispatchers.Main) {
+            unapproved = code
+            devices = waiting
+            refresh()
+        }
+    }
+    fun decide(device: OwnDevice, approve: Boolean) = with {
+        it.decideDevice(device.id, approve)
+        withContext(Dispatchers.Main) { checkDevices() }
+    }
     fun pause() = with { it.pause() }
 
     suspend fun sync() {
@@ -114,6 +133,7 @@ class NoteStore(app: Application) : AndroidViewModel(app) {
         try {
             val r = withContext(Dispatchers.IO) { m.sync(listOf(DB)) }
             if (r.received + r.sent > 0u) status = "Received ${r.received}, sent ${r.sent}"
+            checkDevices()
         } catch (e: MindooException) {
             // Everything goes on without the server.
             status = "Not synced"

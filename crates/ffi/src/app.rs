@@ -11,6 +11,14 @@ use std::sync::Arc;
 pub trait ChangeListener: Send + Sync {
     fn changed(&self);
 }
+/// A further device of the person at this one.
+#[derive(uniffi::Record)]
+pub struct OwnDevice {
+    pub id: String,
+    pub label: String,
+    /// What `device_code` says there.
+    pub code: String,
+}
 /// Changes are told as long as this exists.
 #[derive(uniffi::Object)]
 pub struct Subscription(#[allow(dead_code)] mindoodb_core::watch::Watch);
@@ -90,6 +98,24 @@ impl Mindoo {
     pub fn sync(&self, dbs: Vec<String>) -> Result<SyncResult, MindooError> {
         let s = self.0.sync(&dbs.iter().map(String::as_str).collect::<Vec<_>>()).map_err(err)?;
         Ok(SyncResult { received: s.received as u32, sent: s.sent as u32 })
+    }
+    /// Whether this device has the keys of its person. A second device has them once it was
+    /// approved on the first one.
+    pub fn is_approved(&self) -> Result<bool, MindooError> {
+        self.0.is_approved().map_err(err)
+    }
+    /// For comparing before this device is approved on another one.
+    pub fn device_code(&self) -> String {
+        self.0.device_code()
+    }
+    /// Devices of the same person that are not approved yet, after `sync`.
+    pub fn waiting_devices(&self) -> Result<Vec<OwnDevice>, MindooError> {
+        let found = self.0.waiting_devices().map_err(err)?;
+        Ok(found.into_iter().map(|d| OwnDevice { id: d.id, label: d.label, code: d.code }).collect())
+    }
+    /// The other device learns of it after `sync` on both.
+    pub fn decide_device(&self, id: String, approve: bool) -> Result<(), MindooError> {
+        self.0.decide_device(&id, approve).map_err(err)
     }
     /// When the app goes to the background.
     pub fn pause(&self) -> Result<(), MindooError> {

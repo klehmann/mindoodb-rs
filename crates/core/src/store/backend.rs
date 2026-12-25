@@ -1,4 +1,4 @@
-use super::{Cursor, Page, ScanFilter, Stats};
+use super::{Cursor, Page, ScanFilter, Sizes, Stats};
 use crate::entry::{Entry, EntryMeta};
 use crate::time::Until;
 use anyhow::Result;
@@ -160,6 +160,16 @@ pub trait Backend: Send {
             Ok(())
         })?;
         Ok(Stats { entries, contents: contents.len() as i64, docs: docs.len() as i64 })
+    }
+    fn sizes(&self) -> Result<Sizes> {
+        let (mut sizes, mut contents) = (Sizes::default(), HashSet::new());
+        each(self, None, &ScanFilter::default(), &mut |m| {
+            sizes.descriptions += serde_json::to_string(&m)?.len() as u64;
+            sizes.contents += if contents.contains(&m.content_hash) { 0 } else { m.encrypted_size as u64 };
+            contents.insert(m.content_hash);
+            Ok(())
+        })?;
+        Ok(sizes)
     }
 }
 

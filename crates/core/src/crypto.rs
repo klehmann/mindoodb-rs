@@ -363,3 +363,15 @@ impl Witness {
         m.extra.insert("receiptScheme".into(), crate::receipt::SCHEME.into());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // ts: ReactNativeCrypto › should sign and verify with HMAC-SHA256
+    #[test]
+    fn keys_from_keys() {
+        // RFC 5869, A.3, the first 32 bytes. It is made of three HMACs.
+        let key = super::hkdf(&[0x0b; 22], "");
+        assert_eq!(super::hex(&key), "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d");
+        assert_ne!(super::hkdf(&[0x0b; 22], "x"), key);
+    }
+}

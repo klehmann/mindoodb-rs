@@ -99,4 +99,32 @@ fn two_devices() {
     let ben = App::open(&two, "ben-pass").unwrap();
     ben.sync(&[]).unwrap();
     assert_eq!(titles(&ben), ["Oat milk"]);
+
+    // A second device of Ben. The administrator lets it in, but only the first one can give
+    // it the keys.
+    let three = dir.0.join("three");
+    App::ask_to_join(&three, &link, "cn=ben/o=team", "tablet-pass", "Tablet").unwrap();
+    assert_eq!(anna.admit_everyone().unwrap(), ["cn=ben/o=team"]);
+    let tablet = App::enter(&three, "tablet-pass").unwrap().unwrap();
+    tablet.sync(&["notes"]).unwrap();
+    assert_eq!(tablet.device_code().split('-').map(str::len).collect::<Vec<_>>(), [4, 4, 4]);
+    assert!(!tablet.is_approved().unwrap() && tablet.waiting_devices().unwrap().is_empty());
+    assert!(titles(&tablet).is_empty() && tablet.create_doc("notes", "{}").is_err());
+    assert!(ben.is_approved().unwrap() && ben.waiting_devices().unwrap().is_empty());
+    ben.sync(&[]).unwrap();
+    let waiting = ben.waiting_devices().unwrap();
+    assert_eq!(waiting.iter().map(|d| (d.label.as_str(), d.code.clone())).collect::<Vec<_>>(), [("Tablet", tablet.device_code())]);
+    ben.decide_device(&waiting[0].id, false).unwrap();
+    ben.sync(&[]).unwrap();
+    tablet.sync(&[]).unwrap();
+    assert!(ben.waiting_devices().unwrap().is_empty() && !tablet.is_approved().unwrap());
+    ben.decide_device(&waiting[0].id, true).unwrap();
+    ben.sync(&[]).unwrap();
+    tablet.sync(&[]).unwrap();
+    assert!(tablet.is_approved().unwrap());
+    assert_eq!(titles(&tablet), ["Oat milk"]);
+    tablet.create_doc("notes", &json!({ "title": "From the tablet" }).to_string()).unwrap();
+    tablet.sync(&[]).unwrap();
+    ben.sync(&[]).unwrap();
+    assert_eq!(titles(&ben), ["From the tablet", "Oat milk"]);
 }

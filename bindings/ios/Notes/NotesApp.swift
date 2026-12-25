@@ -74,10 +74,24 @@ struct NotesView: View {
         @Bindable var store = store
         NavigationStack {
             List {
+                if let code = store.unapproved {
+                    Label("Approve this device on your other one to see the notes. Its code is \(code).", systemImage: "lock.iphone")
+                }
+                ForEach(store.devices, id: \.id) { device in
+                    VStack(alignment: .leading) {
+                        Text("Is \(device.label) your device?").bold()
+                        Text("Code \(device.code)").font(.caption).monospaced().foregroundStyle(.secondary)
+                        HStack {
+                            Button("Approve") { store.decide(device, approve: true) }.buttonStyle(.borderedProminent)
+                            Button("No", role: .destructive) { store.decide(device, approve: false) }.buttonStyle(.bordered)
+                        }
+                    }
+                }
                 HStack {
                     TextField("New note", text: $new).onSubmit(add).accessibilityIdentifier("new")
                     Button("Add", systemImage: "plus.circle.fill", action: add).labelStyle(.iconOnly).disabled(new.isEmpty)
                 }
+                .disabled(store.unapproved != nil)
                 ForEach(store.notes) { note in
                     Button { store.toggle(note) } label: {
                         HStack {

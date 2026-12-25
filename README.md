@@ -69,6 +69,8 @@ them into `PARITY.md` and fails when TypeScript has no such test (any more).
 Rust keeps entries in SQLite or in memory. Tests of the TypeScript file store count when they describe behaviour (restart,
 cursors, purge) and stay open when they describe its segment files. The browser store tests run in a browser, see below. `Store::open_dir` uses the server's directory layout (`store.db`, `blobs/`);
 `interop/store-file.cjs` checks it in both directions.
+Older Node servers kept a store in single files. The first time it is opened, it is moved into SQLite as the Node server
+does it; the files stay in `legacy-file-store`. If something is wrong with them, opening fails and they stay as they are.
 
 ## Where entries are
 

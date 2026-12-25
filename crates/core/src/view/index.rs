@@ -17,6 +17,7 @@ CREATE TABLE view (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, state TEXT NO
 CREATE TABLE row (
   view INTEGER NOT NULL, cat TEXT NOT NULL, sort TEXT NOT NULL, origin TEXT NOT NULL, doc TEXT NOT NULL,
   key_id TEXT, cols TEXT NOT NULL, PRIMARY KEY (view, cat, sort)) WITHOUT ROWID;
+-- SQLite prefers the primary key, even for a single document.
 CREATE INDEX row_doc ON row(view, origin, doc);
 CREATE TABLE cat (
   view INTEGER NOT NULL, key TEXT NOT NULL, parent TEXT, id TEXT NOT NULL, value TEXT NOT NULL, col TEXT NOT NULL,
@@ -380,7 +381,7 @@ impl Index {
         let added: HashMap<&str, &Added> = c.added.iter().map(|a| (a.doc_id.as_str(), a)).collect();
         let mut gone: BTreeSet<String> = c.removed.iter().cloned().collect();
         if c.reset {
-            let mut q = db.prepare_cached("SELECT DISTINCT doc FROM row WHERE view=? AND origin=?")?;
+            let mut q = db.prepare_cached("SELECT DISTINCT doc FROM row INDEXED BY row_doc WHERE view=? AND origin=?")?;
             for id in q.query_map(params![n, c.origin], |r| r.get(0))? {
                 gone.insert(id?);
             }
@@ -422,7 +423,7 @@ impl Index {
         Ok(stats)
     }
     fn is_there(&self, db: &Connection, origin: &str, a: &Added, rows: &[ViewRow], cols: &str) -> Result<bool> {
-        let mut q = db.prepare_cached("SELECT cat, sort, cols, key_id FROM row WHERE view=? AND origin=? AND doc=?")?;
+        let mut q = db.prepare_cached("SELECT cat, sort, cols, key_id FROM row INDEXED BY row_doc WHERE view=? AND origin=? AND doc=?")?;
         let mut old = q.query(params![self.n, origin, a.doc_id])?;
         let mut count = 0;
         while let Some(r) = old.next()? {
@@ -436,7 +437,7 @@ impl Index {
         Ok(count == rows.len())
     }
     fn remove_doc(&self, db: &Connection, origin: &str, id: &str, d: &mut Deltas) -> Result<usize> {
-        let mut q = db.prepare_cached("SELECT cat, cols FROM row WHERE view=? AND origin=? AND doc=?")?;
+        let mut q = db.prepare_cached("SELECT cat, cols FROM row INDEXED BY row_doc WHERE view=? AND origin=? AND doc=?")?;
         let rows: Vec<(String, String)> =
             q.query_map(params![self.n, origin, id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
         if rows.is_empty() {
@@ -449,7 +450,8 @@ impl Index {
         for (cat, _) in &rows {
             d.document(db, self.n, cat, -1, &totals)?;
         }
-        db.prepare_cached("DELETE FROM row WHERE view=? AND origin=? AND doc=?")?.execute(params![self.n, origin, id])?;
+        db.prepare_cached("DELETE FROM row INDEXED BY row_doc WHERE view=? AND origin=? AND doc=?")?
+            .execute(params![self.n, origin, id])?;
         Ok(rows.len())
     }
     fn add_categories(&self, db: &Connection, row: &ViewRow, known: &mut HashSet<String>, d: &mut Deltas) -> Result<()> {
@@ -572,7 +574,7 @@ impl Index {
     /// Where a document is: the categories, and its place in them.
     pub fn places(&self, origin: &str, doc: &str) -> Result<Vec<(String, String)>> {
         let db = self.db();
-        let mut q = db.prepare_cached("SELECT cat, sort FROM row WHERE view=? AND origin=? AND doc=? ORDER BY cat")?;
+        let mut q = db.prepare_cached("SELECT cat, sort FROM row INDEXED BY row_doc WHERE view=? AND origin=? AND doc=? ORDER BY cat")?;
         let rows = q.query_map(params![self.n, origin, doc], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -583,7 +585,7 @@ impl Index {
     /// The documents of an origin with the keys they are encrypted with.
     pub fn doc_keys(&self, origin: &str) -> Result<Vec<(String, Option<String>)>> {
         let db = self.db();
-        let mut q = db.prepare_cached("SELECT DISTINCT doc, key_id FROM row WHERE view=? AND origin=?")?;
+        let mut q = db.prepare_cached("SELECT DISTINCT doc, key_id FROM row INDEXED BY row_doc WHERE view=? AND origin=?")?;
         let rows = q.query_map(params![self.n, origin], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }

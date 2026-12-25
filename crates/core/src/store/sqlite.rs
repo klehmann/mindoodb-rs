@@ -1,6 +1,8 @@
 //! Entries in SQLite. Same tables as `SqliteDriver.ts` (component "store", schema 1), so both
 //! implementations can open the file.
-use super::{Backend, Cursor, Page, ScanFilter, Stats};
+#[cfg(not(target_family = "wasm"))]
+use super::single_files;
+use super::{Backend, Cursor, Page, ScanFilter, Sizes, Stats};
 use crate::entry::{Entry, EntryMeta};
 use crate::schema::{self, Step};
 use crate::sqlite::{self, Key};
@@ -44,17 +46,17 @@ impl SqliteBackend {
     pub fn open_dir(dir: impl AsRef<Path>, key: Option<&Key>) -> Result<Self> {
         let dir = dir.as_ref();
         std::fs::create_dir_all(dir)?;
-        // Tells the Node server that this directory is no store of single files. One
-        // that is must be moved by the Node server; an empty database beside it would
-        // hide its content, and be deleted by a later move.
-        let marker = dir.join("store-backend.json");
-        let marked = std::fs::read(&marker).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-        if marked.is_none_or(|m| m["backend"] != "sqlite") {
-            if dir.join("entries").exists() {
-                bail!("{} is a store of single files; open it once with the Node server and store type \"sqlite\"", dir.display());
-            }
-            std::fs::write(&marker, "{\n  \"backend\": \"sqlite\"\n}")?;
+        #[cfg(not(target_family = "wasm"))]
+        match (single_files::is_sqlite(dir), single_files::are_in(dir)) {
+            (false, true) => return single_files::move_into(dir, || Self::open_files(dir, key)),
+            // Tells the Node server that this directory is no store of single files.
+            (false, false) => std::fs::write(dir.join(single_files::MARKER), "{\n  \"backend\": \"sqlite\"\n}")?,
+            (true, true) => single_files::put_away(dir)?,
+            (true, false) => {}
         }
+        Self::open_files(dir, key)
+    }
+    fn open_files(dir: &Path, key: Option<&Key>) -> Result<Self> {
         let db = sqlite::open(&dir.join("store.db"), key)?;
         // Only takes effect before the first table exists.
         db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
@@ -332,9 +334,10 @@ impl Backend for SqliteBackend {
             }
             _ => "iif(?3 IS NULL, NULL, created_at)",
         };
+        // Without the hint SQLite goes through all entries by their type, for every query again.
         let mut q = self.db.prepare_cached(&format!(
             "SELECT doc_id, coalesce(max(CASE WHEN entry_type<>'doc_snapshot' THEN receipt_order END), max(receipt_order)) AS place
-             FROM entries e WHERE receipt_order>?1 AND (?2 IS NULL OR {time}<?2)
+             FROM entries e INDEXED BY idx_entries_scan WHERE receipt_order>?1 AND (?2 IS NULL OR {time}<?2)
                AND entry_type IN ('doc_create','doc_change','doc_delete','doc_undelete','doc_snapshot')
              GROUP BY doc_id
              HAVING max(entry_type<>'doc_snapshot') OR NOT EXISTS (SELECT 1 FROM entries r WHERE r.doc_id=e.doc_id
@@ -372,6 +375,19 @@ impl Backend for SqliteBackend {
     fn stats(&self) -> Result<Stats> {
         let sql = "SELECT (SELECT count(*) FROM entries), (SELECT count(*) FROM content), (SELECT count(DISTINCT doc_id) FROM entries)";
         Ok(self.db.query_row(sql, [], |r| Ok(Stats { entries: r.get(0)?, contents: r.get(1)?, docs: r.get(2)? }))?)
+    }
+    fn sizes(&self) -> Result<Sizes> {
+        let sql = "SELECT (SELECT total(length(bytes)) FROM content), (SELECT total(octet_length(metadata_json)) FROM entries)";
+        let mut sizes =
+            self.db.query_row(sql, [], |r| Ok(Sizes { contents: r.get::<_, f64>(0)? as u64, descriptions: r.get::<_, f64>(1)? as u64 }))?;
+        if let Some(root) = &self.blobs {
+            let mut q = self.db.prepare("SELECT content_hash FROM content_external")?;
+            for hash in q.query_map([], |r| r.get::<_, String>(0))? {
+                // Purged a moment ago by another process, it takes up nothing.
+                sizes.contents += std::fs::metadata(blob_path(root, &hash?)?).map_or(0, |m| m.len());
+            }
+        }
+        Ok(sizes)
     }
 }
 

@@ -7,21 +7,21 @@ passes is what `cargo test` says.
 
 | Area | Suites | Tests | Ported |
 |---|---|---|---|
-| 1 entries, signatures, stores, codec | 23 | 205 | 182 |
+| 1 entries, signatures, stores, codec | 23 | 205 | 190 |
 | 2 keys, identity, tenant | 39 | 331 | 328 |
 | 3 documents and attachments | 45 | 414 | 405 |
 | 4 directory, access control, quarantine | 74 | 558 | 553 |
 | 5 sync and transport | 35 | 283 | 267 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 86 | 86 |
-| 7 cache, materialization, history | 20 | 227 | 216 |
+| 7 cache, materialization, history | 20 | 227 | 219 |
 | 8 queries, views, full text | 50 | 449 | 443 |
 | 9 server, join, guests, media | 25 | 267 | 267 |
-| 10 benchmarks, logging, platform adapters | 22 | 101 | 53 |
-| **Total** | 358 | 2921 | 2800 |
+| 10 benchmarks, logging, platform adapters | 22 | 101 | 76 |
+| **Total** | 358 | 2921 | 2834 |
 
 ## 1 entries, signatures, stores, codec
 
-BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddleware 5/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 3/3, ReceiptValidation 20/20, RpcContentAddressedStore 5/5, ServerSqliteStore 2/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 1/1, V2FormatFloor 11/11, V2FormatFloorTenant 4/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 23/23, indexeddb-virtual-view.spec 3/3
+BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddleware 5/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 6/10, LayeredContentAddressedStore 3/3, ReceiptValidation 20/20, RpcContentAddressedStore 5/5, ServerSqliteStore 4/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 1/1, V2FormatFloor 11/11, V2FormatFloorTenant 4/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 23/23, indexeddb-virtual-view.spec 3/3
 
 ## 2 keys, identity, tenant
 
@@ -45,7 +45,7 @@ DocHistoryPurgeLocal 7/7, DocHistoryPurgeServer 2/2, DocHistoryPurgeStores 4/4, 
 
 ## 7 cache, materialization, history
 
-ActivityIndex 14/14, ActivityIndexMindooDB 3/3, CacheManagerFlush 2/2, DBCache 7/10, DocCacheBackgroundWarmer 14/16, DocCacheL2 15/15, DocCacheL2Delta 7/8, HistoryAgentActivity 1/1, HistoryAgentRuns 3/3, HistoryIndex 3/3, HistoryQueries 5/5, IterateChangesSince 21/21, LargeScaleQuickFixes 3/8, LocalCacheStore 39/39, Materialization 34/34, MaterializationPool 7/7, TimeTravel 19/19, TimeTravelAsOf 6/6, TimeTravelSummaryCache 6/6, VirtualViewCache 7/7
+ActivityIndex 14/14, ActivityIndexMindooDB 3/3, CacheManagerFlush 2/2, DBCache 8/10, DocCacheBackgroundWarmer 14/16, DocCacheL2 15/15, DocCacheL2Delta 7/8, HistoryAgentActivity 1/1, HistoryAgentRuns 3/3, HistoryIndex 3/3, HistoryQueries 5/5, IterateChangesSince 21/21, LargeScaleQuickFixes 5/8, LocalCacheStore 39/39, Materialization 34/34, MaterializationPool 7/7, TimeTravel 19/19, TimeTravelAsOf 6/6, TimeTravelSummaryCache 6/6, VirtualViewCache 7/7
 
 ## 8 queries, views, full text
 
@@ -57,4 +57,4 @@ CorsOrigins 4/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 10/1
 
 ## 10 benchmarks, logging, platform adapters
 
-ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.stress 2/3, CloudflareDurableObjectSql 0/7, CloudflareJoinRequests 0/1, CloudflarePeerReplication 0/1, CloudflareWorker 0/2, DocCacheFlushBench 0/1, DraftBench 0/1, DynamicImportInterop 0/3, HistoryIndexBench 0/1, InitialSyncBench 0/1, LargeScaleBench 0/1, Logging 44/46, ReactNativeCrypto 0/20, ServerCoreNeutralBundle 0/1, SqlViewBench 0/0, SummaryStoreMemoryBench 0/1, VirtualViewMemoryBench 1/1, WasmSqliteDriver 1/3, browser-runtime.spec 3/3, indexeddb-scale.profile.spec 0/2
+ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.stress 2/3, CloudflareDurableObjectSql 0/7, CloudflareJoinRequests 0/1, CloudflarePeerReplication 0/1, CloudflareWorker 0/2, DocCacheFlushBench 1/1, DraftBench 1/1, DynamicImportInterop 0/3, HistoryIndexBench 1/1, InitialSyncBench 1/1, LargeScaleBench 1/1, Logging 44/46, ReactNativeCrypto 17/20, ServerCoreNeutralBundle 0/1, SqlViewBench 0/0, SummaryStoreMemoryBench 1/1, VirtualViewMemoryBench 1/1, WasmSqliteDriver 1/3, browser-runtime.spec 3/3, indexeddb-scale.profile.spec 0/2

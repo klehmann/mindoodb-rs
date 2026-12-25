@@ -7,6 +7,7 @@ use crate::invitations::InvitationLink;
 use crate::join::{discover, Delivery, NewTenant};
 use crate::join_inbox::{Admit, Admitted};
 use crate::keys::{KeyBag, WrappingKey};
+use crate::person::State;
 use crate::query::Query;
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::sync::HttpClient;
@@ -52,6 +53,14 @@ pub struct Synced {
     pub sent: usize,
     /// The server did not take them.
     pub refused: usize,
+}
+/// A further device of the person at this one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnDevice {
+    pub id: String,
+    pub label: String,
+    /// What `App::device_code` says there.
+    pub code: String,
 }
 pub struct App {
     tenant: Tenant,
@@ -292,6 +301,32 @@ impl App {
         };
         done.into_iter().map(name).collect()
     }
+    /// Whether this device has the keys of its person. A second device does not when it was let
+    /// in: the first one has to approve it, so that an administrator alone cannot add one.
+    pub fn is_approved(&self) -> Result<bool> {
+        Ok(self.tenant.enrollment()?.state == State::Approved)
+    }
+    /// For comparing before this device is approved on another one.
+    pub fn device_code(&self) -> String {
+        code(&self.tenant.my_fingerprint())
+    }
+    /// Devices of the same person that are not approved yet, after `sync`.
+    pub fn waiting_devices(&self) -> Result<Vec<OwnDevice>> {
+        if !self.is_approved()? {
+            return Ok(vec![]);
+        }
+        let named =
+            |r: crate::person::DeviceRow| OwnDevice { code: code(&r.fingerprint), id: r.fingerprint, label: r.label.unwrap_or_default() };
+        Ok(self.tenant.pending_user_key_devices()?.into_iter().map(named).collect())
+    }
+    /// The other device learns of it after `sync` on both.
+    pub fn decide_device(&self, id: &str, approve: bool) -> Result<()> {
+        if approve {
+            self.tenant.approve_device(id)
+        } else {
+            self.tenant.decline_device(id)
+        }
+    }
     /// When the app goes to the background: the next start is quicker.
     pub fn pause(&self) -> Result<()> {
         self.save_keys()?;
@@ -299,6 +334,10 @@ impl App {
     }
 }
 
+fn code(fingerprint: &str) -> String {
+    let digits: Vec<char> = fingerprint.chars().filter(char::is_ascii_hexdigit).take(12).collect();
+    digits.chunks(4).map(String::from_iter).collect::<Vec<_>>().join("-")
+}
 fn data(dir: &Path) -> PathBuf {
     dir.join("data")
 }

@@ -1,12 +1,16 @@
 // Opens a store file written by Rust with the TypeScript SQLite store and compares it.
 //   node store-file.cjs <store.db copy in its own directory, named store.db>
+//   node store-file.cjs --write-files <new directory>   the same as a store of single files, for MDB_FILES_DIR
 //   node store-file.cjs --write <new directory>   fills it, for the Rust test with MDB_STORE_DIR
 const path = require("path");
 const MDB = process.env.MINDOODB_DIR ?? path.resolve(__dirname, "../../mindoodb");
 const { openNodeSqliteStore } = require(`${MDB}/dist/node/appendonlystores/sqlite/NodeSqliteStore.js`);
 const { createHash } = require("crypto");
-async function write(dir) {
-  const { store, close } = openNodeSqliteStore(dir, "main", "docs");
+async function write(dir, asFiles) {
+  const { BasicOnDiskContentAddressedStore: Files } = require(`${MDB}/dist/node/appendonlystores/BasicOnDiskContentAddressedStore.js`);
+  const quiet = { debug() {}, info() {}, warn() {}, error() {}, createChild() { return quiet; } };
+  const { store, close } = asFiles
+    ? { store: new Files("main", "docs", quiet, { basePath: dir }), close() {} } : openNodeSqliteStore(dir, "main", "docs");
   await store.putEntries(Array.from({ length: 30 }, (_, i) => {
     const encryptedData = Buffer.alloc(i % 10 ? 40 : 100_000, i + 1);
     return { entryType: "doc_change", id: `d_d_${i}`, docId: "d", dependencyIds: [], createdAt: i, createdByPublicKey: "k",
@@ -15,7 +19,7 @@ async function write(dir) {
   }));
   close();
 }
-if (process.argv[2] === "--write") write(process.argv[3]);
+if (process.argv[2]?.startsWith("--write")) write(process.argv[3], process.argv[2] === "--write-files");
 else (async () => {
   const { store, close } = openNodeSqliteStore(path.dirname(process.argv[2]), "main", "docs");
   const head = await store.getStoreHead(), stats = await store.getStats();

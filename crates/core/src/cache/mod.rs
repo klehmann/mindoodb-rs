@@ -31,6 +31,13 @@ pub trait CacheStore: Send + Sync {
     fn delete(&self, kind: &str, id: &str) -> Result<()>;
     /// The ids that start with `prefix`, in no order.
     fn list(&self, kind: &str, prefix: &str) -> Result<Vec<String>>;
+    /// What is kept takes up so many bytes, sorted by id. Encrypted ones are a little larger.
+    fn sizes(&self, kind: &str, prefix: &str) -> Result<Vec<(String, u64)>> {
+        let mut ids = self.list(kind, prefix)?;
+        ids.sort();
+        let size = |id: String| Ok(self.get(kind, &id)?.map(|v| (id, v.len() as u64)));
+        ids.into_iter().filter_map(|id| size(id).transpose()).collect()
+    }
     fn clear(&self) -> Result<()>;
 }
 
@@ -108,6 +115,9 @@ impl<C: CacheStore> CacheStore for EncryptedCache<C> {
     fn list(&self, kind: &str, prefix: &str) -> Result<Vec<String>> {
         self.inner.list(kind, prefix)
     }
+    fn sizes(&self, kind: &str, prefix: &str) -> Result<Vec<(String, u64)>> {
+        self.inner.sizes(kind, prefix)
+    }
     fn clear(&self) -> Result<()> {
         self.inner.clear()
     }
@@ -127,6 +137,9 @@ impl<C: CacheStore + ?Sized> CacheStore for std::sync::Arc<C> {
     }
     fn list(&self, kind: &str, prefix: &str) -> Result<Vec<String>> {
         (**self).list(kind, prefix)
+    }
+    fn sizes(&self, kind: &str, prefix: &str) -> Result<Vec<(String, u64)>> {
+        (**self).sizes(kind, prefix)
     }
     fn clear(&self) -> Result<()> {
         (**self).clear()

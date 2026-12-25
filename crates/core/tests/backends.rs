@@ -45,7 +45,7 @@ fn answers(b: &dyn Backend, r: &mut Numbers) -> Vec<String> {
     say("last_order", b.last_order().to_string());
     say("notes", format!("{:?} {:?}", b.metas_starting("a").unwrap(), b.meta("b1").unwrap()));
     say("all_ids", format!("{:?}", b.all_ids().unwrap()));
-    say("count", format!("{} {:?}", b.count().unwrap(), b.stats().unwrap()));
+    say("count", format!("{} {:?} {:?}", b.count().unwrap(), b.stats().unwrap(), b.sizes().unwrap()));
     let some: Vec<String> = (0..60).step_by(1 + r.below(4)).map(|n| format!("e{n}")).collect();
     let mut present: Vec<String> = b.present(&some).unwrap().into_iter().collect();
     present.sort();

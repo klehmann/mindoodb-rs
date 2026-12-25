@@ -139,6 +139,8 @@ Both examples in `bindings/ios` and `bindings/android` are built the same way:
   changed something.
 - Calls to the database go to a serial queue, a sync goes to another one. Both may use the same `Mindoo` at the same time.
 - The password is random and only in the keychain or the Android keystore. SQLCipher and all keys depend on it.
+- A second device of a person has no keys at first: an administrator can let it in, but only the first device can give it the keys.
+  `waiting_devices` lists it there with a code to compare, `decide_device` answers. Until then `is_approved` is false on the new one.
 - When the app goes to the background it calls `pause`, so the next start is quick.
 
 SQLite and SQLCipher are part of the library, compiled in; the app does not link the SQLite of the system.
@@ -148,6 +150,9 @@ SQLite and SQLCipher are part of the library, compiled in; the app does not link
 Tests for a browser are in `crates/wasm/src/checks.rs` and run there. Unit tests are next to the code, all others in `crates/*/tests`. `ts_*.rs` are ports: the comment `// ts: <File> › <title>` names the
 original, and `PARITY.md` counts them. `tests/common/crew.rs` has people with keys and a tenant, `server/tests/common/net.rs` a server in the
 same process. `interop/` runs both implementations against each other: same directory, same server, same scenarios.
+
+`core/tests/benches.rs` and `server/tests/benches.rs` measure with much data. They are ignored in normal runs; their first lines say how
+to start them.
 
 `clock::fix` sets the time for a test. `each.py` runs each test program by itself and shows where a hanging one waits.
 

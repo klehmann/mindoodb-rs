@@ -2,7 +2,7 @@
 //! mechanism part of SqliteSchema.
 use mindoodb_core::bloom::{Bloom, BloomSummary};
 use mindoodb_core::schema::{add_column, migrate, SchemaTooNew, Step};
-use mindoodb_core::store::{is_missing_dependency, purge, MemoryBackend, MissingDependency, Purged, ScanFilter, Stats};
+use mindoodb_core::store::{is_missing_dependency, purge, MemoryBackend, MissingDependency, Purged, ScanFilter, Sizes, Stats};
 use mindoodb_core::{now_ms, Entry, Store};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -500,6 +500,26 @@ fn content_hash_cannot_leave_the_directory() {
     let d = Dir::new();
     assert!(d.open().put(&[e]).is_err());
     assert_eq!(d.open().count().unwrap(), 0);
+}
+// ts: IndexedDbStoreBytes › tracks content-addressed bytes with deduplicated content payloads
+// ts: IndexedDbStoreBytes › shrinks content-addressed bytes after purging document history
+#[test]
+fn how_much_the_store_takes_up() {
+    let d = Dir::new();
+    let sized = |doc: &str, id: &str, content: &str, bytes: usize| {
+        let mut e = entry(doc, id, content);
+        (e.data, e.meta.encrypted_size) = (vec![7; bytes], bytes as _);
+        e
+    };
+    let all = [sized("doc1", "e1", "alone", 70_000), sized("doc1", "e2", "shared", 3), sized("doc2", "é3", "shared", 3)];
+    let memory = Store::new(Box::new(MemoryBackend::default())).unwrap();
+    for mut s in [d.open(), Store::in_memory().unwrap(), memory] {
+        s.put(&all).unwrap();
+        let described = |s: &Store| s.scan(None, 10).unwrap().0.iter().map(|m| serde_json::to_string(m).unwrap().len() as u64).sum();
+        assert_eq!(s.sizes().unwrap(), Sizes { contents: 70_003, descriptions: described(&s) });
+        s.purge_doc("doc1").unwrap();
+        assert_eq!(s.sizes().unwrap(), Sizes { contents: 3, descriptions: described(&s) });
+    }
 }
 // ts: ServerSqliteStore › resumes an interrupted move from its checkpoint
 #[test]

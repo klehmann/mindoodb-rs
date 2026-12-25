@@ -117,8 +117,23 @@ private fun Notes(store: NoteStore) {
     ) { inner ->
         Column(Modifier.padding(inner).imePadding().padding(horizontal = 16.dp)) {
             OutlinedTextField(store.search, store::find, Modifier.fillMaxWidth(), label = { Text("Search") }, singleLine = true)
+            store.unapproved?.let {
+                Text("Approve this device on your other one to see the notes. Its code is $it.", Modifier.padding(vertical = 12.dp))
+            }
+            store.devices.forEach { device ->
+                Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    Column(Modifier.padding(16.dp), Arrangement.spacedBy(4.dp)) {
+                        Text("Is ${device.label} your device?", style = MaterialTheme.typography.titleMedium)
+                        Text("Code ${device.code}", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button({ store.decide(device, true) }) { Text("Approve") }
+                            OutlinedButton({ store.decide(device, false) }) { Text("No") }
+                        }
+                    }
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(new, { new = it }, Modifier.weight(1f), label = { Text("New note") }, singleLine = true,
+                OutlinedTextField(new, { new = it }, Modifier.weight(1f), label = { Text("New note") }, singleLine = true, enabled = store.unapproved == null,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions { add() })
                 TextButton(add, enabled = new.isNotBlank()) { Text("Add") }
             }

@@ -16,6 +16,8 @@ mod backend;
 mod memory;
 mod places;
 mod remote;
+#[cfg(not(target_family = "wasm"))]
+mod single_files;
 mod sqlite;
 pub use backend::Backend;
 pub use memory::MemoryBackend;
@@ -94,6 +96,13 @@ pub struct Page {
     pub more: bool,
 }
 
+/// Bytes, without what SQLite needs beside them.
+#[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Sizes {
+    /// Each content once, however many entries have it.
+    pub contents: u64,
+    pub descriptions: u64,
+}
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     pub entries: i64,
@@ -511,6 +520,10 @@ impl Store {
     /// In a draft only of its own entries.
     pub fn stats(&self) -> Result<Stats> {
         self.own.stats()
+    }
+    /// What the store takes up, to show it. Reads all descriptions. In a draft only its own.
+    pub fn sizes(&self) -> Result<Sizes> {
+        self.own.sizes()
     }
     pub fn bloom(&self) -> Result<BloomSummary> {
         let mut b = Bloom::new(self.count()? as u64);

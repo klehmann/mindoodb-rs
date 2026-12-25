@@ -30,6 +30,10 @@ final class NoteStore {
     private(set) var status = ""
     private(set) var isSyncing = false
     private(set) var hasServer = false
+    /// The code to compare, as long as another device of this person has to approve this one.
+    private(set) var unapproved: String?
+    /// Other devices of this person that wait here.
+    private(set) var devices: [OwnDevice] = []
     var search = "" { didSet { refresh() } }
     var problem: String?
     var hasProblem: Bool { get { problem != nil } set { if !newValue { problem = nil } } }
@@ -77,6 +81,7 @@ final class NoteStore {
         mindoo = m
         hasServer = m.server() != nil
         state = .ready
+        checkDevices()
         subscription = try? m.watch(db: Self.db, listener: Listener { [weak self] in Task { @MainActor in self?.refresh() } })
         refresh()
     }
@@ -102,6 +107,15 @@ final class NoteStore {
     func delete(_ note: Note) {
         with { try $0.deleteDoc(db: Self.db, id: note.id) } then: { _ in }
     }
+    private func checkDevices() {
+        with { m in (try m.isApproved() ? nil : m.deviceCode(), try m.waitingDevices()) } then: { (code: String?, devices: [OwnDevice]) in
+            (self.unapproved, self.devices) = (code, devices)
+            self.refresh()
+        }
+    }
+    func decide(_ device: OwnDevice, approve: Bool) {
+        with { try $0.decideDevice(id: device.id, approve: approve) } then: { self.checkDevices() }
+    }
     func pause() {
         with { try $0.pause() } then: { _ in }
     }
@@ -115,6 +129,7 @@ final class NoteStore {
         switch result {
         case .success(let r):
             if r.received + r.sent > 0 { status = "Received \(r.received), sent \(r.sent)" }
+            checkDevices()
         // Everything goes on without the server.
         case .failure(let e): status = "Not synced"; print(e)
         }

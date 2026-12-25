@@ -123,6 +123,36 @@ fn in_sqlite() {
     assert!(found.iter().zip(&asked).all(|(f, id)| f.as_deref() == (id != "x").then_some(id.as_bytes())));
 }
 
+// ts: IndexedDbStoreBytes › tracks cache bytes across put overwrite delete and clear
+// ts: IndexedDbStoreBytes › sums payload bytes for one LocalCacheStore type
+// ts: IndexedDbStoreBytes › getMany batches reads in a single transaction and preserves ordering
+// ts: IndexedDbStoreBytes › getMany respects type isolation
+#[test]
+fn how_much_is_kept() {
+    let dir = Dir::new("cache-sizes");
+    let all: [Box<dyn CacheStore>; 3] =
+        [Box::<MemoryCache>::default(), Box::new(SqliteCache::in_memory().unwrap()), Box::new(DirCache::new(&dir.0))];
+    for s in &all {
+        let total = |kind| s.sizes(kind, "").unwrap().iter().map(|(_, n)| n).sum::<u64>();
+        s.put("doc", "b", &[1, 2, 3]).unwrap();
+        assert_eq!(total("doc"), 3);
+        s.put("doc", "b", &[1, 2, 3, 4, 5]).unwrap();
+        s.put("doc", "a", &[9, 9]).unwrap();
+        s.put("text", "acme/main/engine", &[4, 5, 6, 7]).unwrap();
+        s.put("text", "acme/notes/engine", &[8]).unwrap();
+        s.put("text", "b", &[]).unwrap();
+        assert_eq!((total("doc"), total("text"), total("other")), (7, 5, 0));
+        assert_eq!(s.sizes("doc", "").unwrap(), [("a".into(), 2), ("b".into(), 5)]);
+        assert_eq!(s.sizes("text", "acme/main").unwrap(), [("acme/main/engine".into(), 4)]);
+        assert_eq!(s.get_many("doc", &ids(&["b", "x", "a"])).unwrap(), [Some(vec![1, 2, 3, 4, 5]), None, Some(vec![9, 9])]);
+        assert_eq!((s.get_many("text", &ids(&["b", "a"])).unwrap(), s.get_many("doc", &[]).unwrap()), (vec![Some(vec![]), None], vec![]));
+        s.delete("doc", "b").unwrap();
+        assert_eq!(total("doc"), 2);
+        s.clear().unwrap();
+        assert_eq!((total("doc"), total("text")), (0, 0));
+    }
+}
+
 #[test]
 fn a_broken_file_is_started_anew() {
     let dir = Dir::new("cache-file");

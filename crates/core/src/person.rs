@@ -353,7 +353,7 @@ impl Tenant {
         }
         Ok(self.user_of_device(&self.who.signing_public_pem)?.unwrap_or_default())
     }
-    fn my_fingerprint(&self) -> String {
+    pub(crate) fn my_fingerprint(&self) -> String {
         fingerprint(&self.user().user_encryption_public_key)
     }
     /// Makes the keys of the person if this identity has none. Returns the public key.

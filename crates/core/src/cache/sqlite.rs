@@ -85,6 +85,13 @@ impl CacheStore for SqliteCache {
         let ids = q.query_map([kind, prefix], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(ids)
     }
+    fn sizes(&self, kind: &str, prefix: &str) -> Result<Vec<(String, u64)>> {
+        let db = self.db();
+        let mut q = db
+            .prepare_cached("SELECT id, length(value) FROM cache WHERE kind = ?1 AND id >= ?2 AND id <= ?2 || char(1114111) ORDER BY id")?;
+        let sizes = q.query_map([kind, prefix], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(sizes)
+    }
     fn clear(&self) -> Result<()> {
         self.db().execute_batch("DELETE FROM cache; PRAGMA incremental_vacuum;")?;
         Ok(())

@@ -2,7 +2,7 @@
 //! a web page whose files belong to a worker (reference: `RpcContentAddressedStore.ts`,
 //! `StoreRpcServer.ts`). One side has [`RemoteStores`], the other a [`Host`], and an app brings
 //! the [`Link`] between them. The host trusts whoever has the link.
-use super::{Backend, Cursor, Page, ScanFilter, Stats, Stores};
+use super::{Backend, Cursor, Page, ScanFilter, Sizes, Stats, Stores};
 use crate::entry::{Entry, EntryMeta};
 use crate::framing::{put_chunk, put_json, Reader};
 use crate::tenant::Kind;
@@ -62,6 +62,7 @@ enum What {
     ChangedDocs(i64, Option<Until>),
     AllIds,
     Stats,
+    Sizes,
 }
 
 /// What a tenant's stores look like from the other side.
@@ -226,6 +227,9 @@ impl Backend for RemoteBackend {
     fn stats(&self) -> Result<Stats> {
         self.at.ask(What::Stats)
     }
+    fn sizes(&self) -> Result<Sizes> {
+        self.at.ask(What::Sizes)
+    }
 }
 
 type OpenScope = Box<dyn Fn(&str) -> Result<Box<dyn Stores>> + Send + Sync>;
@@ -338,6 +342,7 @@ fn answer(b: &mut dyn Backend, what: What, r: &mut Reader) -> Result<Vec<u8>> {
         What::ChangedDocs(after, until) => json!(b.changed_docs(after, until)?),
         What::AllIds => json!(b.all_ids()?),
         What::Stats => json!(b.stats()?),
+        What::Sizes => json!(b.sizes()?),
         What::Has | What::DbIds | What::Remove | What::AreDurable => bail!("not a question about one store"),
     };
     done(&value, &[])
