@@ -78,6 +78,13 @@ impl Index {
         self.db.execute("INSERT INTO state VALUES (?)", [serde_json::to_string(&self.state)?])?;
         Ok(self.db.serialize(rusqlite::MAIN_DB)?.to_vec())
     }
+    /// For a summary that was copied, too.
+    pub fn copy(&mut self, position: Position) -> Result<Self> {
+        let db = crate::sqlite::copy_memory(&mut self.db)?;
+        db.execute_batch("PRAGMA secure_delete=ON")?;
+        db.execute_batch(VOCABULARY)?;
+        Ok(Self { db, state: State { position: Some(position), ..self.state.clone() }, unsaved: 0 })
+    }
     /// Empty, for this configuration.
     pub fn reset(&mut self, fingerprint: String) -> Result<()> {
         *self = Self { unsaved: 1, ..Self::new()? };

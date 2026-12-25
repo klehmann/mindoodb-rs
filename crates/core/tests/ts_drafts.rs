@@ -11,6 +11,7 @@ use mindoodb_core::expr::v;
 use mindoodb_core::fulltext::{TextConfig, TextSearch};
 use mindoodb_core::query::{Aggregate, Filter, Query, SortKey, Total, TotalOp};
 use mindoodb_core::store::{Cursor, ScanFilter};
+use mindoodb_core::summary::Summary;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::view::{Column, View, ViewSource};
 use mindoodb_core::{Entry, Tenant};
@@ -672,4 +673,70 @@ fn words_in_a_draft() {
 
     draft.commit(Part::All).unwrap();
     assert_eq!((hits(&live, "zebra"), hits(&live, "1")), (expected, vec![]));
+}
+
+/// A draft starts with copies of the live indexes. Whatever happens, they must be what
+/// reading everything gives.
+#[test]
+fn copied_indexes_stay_right() {
+    const WORDS: [&str; 6] = ["apple", "pear", "plum", "cherry", "quince", "lemon"];
+    for seed in 0..15u32 {
+        let dir = Dir::new(&format!("draft-copies-{seed}"));
+        // In a file, and in memory.
+        let t = if seed % 2 == 0 { open_in(Some(dir.0.clone())) } else { open_in(None) };
+        t.register_user(&people().admin_key, &people().me.to_public(), None).unwrap();
+        let mut state = seed * 7919 + 1;
+        let mut roll = |n: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as usize % n
+        };
+        let live = t.open_db("fruit").unwrap();
+        live.set_text_setup(Some(&TextConfig { enabled: true, ..Default::default() })).unwrap();
+        let new = |w: &str| NewDoc { values: json!({ "name": w, "n": 1 }).as_object().cloned().unwrap(), ..Default::default() };
+        let mut ids: Vec<String> = (0..12).map(|i| live.create_doc(new(WORDS[i % 6])).unwrap().id).collect();
+        if seed % 3 == 0 {
+            live.search("apple").unwrap();
+        }
+        let draft = t.start_draft(None).unwrap();
+        let db = draft.open_db("fruit").unwrap();
+        for step in 0..40 {
+            let (w, id) = (WORDS[roll(6)], ids[roll(ids.len())].clone());
+            let at = if roll(2) == 0 { &live } else { &db };
+            match roll(12) {
+                0 | 1 => ids.push(at.create_doc(new(w)).unwrap().id),
+                2..=5 => {
+                    if let Some(mut d) = at.find(&id).unwrap() {
+                        at.edit(&mut d, |d| d.set("name", w)).unwrap();
+                    }
+                }
+                6 => _ = at.delete(&id),
+                7 => _ = live.purge(&id),
+                8 => _ = draft.discard(Part::Docs("fruit", &[&id])),
+                9 => _ = draft.commit(Part::Docs("fruit", &[&id])),
+                _ => {}
+            }
+            // With its last change it ends.
+            if t.draft(draft.id()).unwrap().is_none() {
+                break;
+            }
+            if roll(3) > 0 {
+                continue;
+            }
+            let rows = |s: &Summary| {
+                s.update().unwrap();
+                let all = s.entries().unwrap().into_iter();
+                all.map(|e| (e.doc_id, e.fields, e.last_modified, e.created_at, e.key_id)).collect::<Vec<_>>()
+            };
+            let right = rows(&Summary::new(&db, None).unwrap());
+            assert_eq!(rows(&db.summary().unwrap()), right, "{seed} {step}");
+            for w in WORDS {
+                let mut found: Vec<String> = db.search(w).unwrap().hits.into_iter().map(|h| h.doc_id).collect();
+                found.sort();
+                let mut expected: Vec<String> =
+                    db.doc_ids(&[]).unwrap().into_iter().filter(|id| db.get(id).unwrap().to_json().unwrap()["name"] == w).collect();
+                expected.sort();
+                assert_eq!(found, expected, "{seed} {step} {w}");
+            }
+        }
+    }
 }

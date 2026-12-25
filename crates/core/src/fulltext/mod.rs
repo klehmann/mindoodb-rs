@@ -323,6 +323,9 @@ impl<'a> FullText<'a> {
             if !summary.update_with(o)? {
                 return Ok(false);
             }
+            if !self.take_over(&summary, o)? {
+                return Ok(false);
+            }
             if !self.follow(&summary, &config, o, &mut done)? {
                 return Ok(false);
             }
@@ -332,6 +335,22 @@ impl<'a> FullText<'a> {
             }
         }
         self.save_file(false)?;
+        Ok(true)
+    }
+    /// A draft starts with the live index. What the live database changed since the summary was
+    /// copied has a new place in the summary of the draft, so it is read again.
+    fn take_over(&self, summary: &Summary<'a>, o: &UpdateOptions) -> Result<bool> {
+        let copied_at = summary.copied_at().filter(|_| self.db.draft.is_some());
+        let Some(at) = copied_at.filter(|_| self.index().state.position.is_none()) else { return Ok(true) };
+        let live = self.db.tenant().open_db(self.db.id())?.fulltext()?;
+        if !live.update_with(o)? {
+            return Ok(false);
+        }
+        let mut from = live.index();
+        let mut index = self.index();
+        if from.state.complete && from.state.fingerprint == index.state.fingerprint {
+            *index = from.copy(at)?;
+        }
         Ok(true)
     }
     /// Reads what changed in the summary since the last time.

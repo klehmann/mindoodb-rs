@@ -107,6 +107,11 @@ fn address_behind_proxies() {
     assert_eq!((of("loopback", header), of("true", header)), (ip("10.0.0.1"), ip("6.6.6.6")));
     assert_eq!((of("2", None), of("2", Some("x, y"))), (ip("10.0.0.1"), ip("10.0.0.1")));
     assert!(TrustProxy::new(Some("proxy.example.com")).is_err() && TrustProxy::new(Some(",")).is_err());
+}
+// ts: CloudflareDurableObjectSql › IPv6 clients share a /56 rate-limit bucket
+#[test]
+fn one_ipv6_network_is_one_client() {
+    let ip = |a: &str| a.parse().ok();
     // One IPv6 network is one client.
     let key = |a| ip_key(ip(a));
     assert_eq!(key("2001:db8:1:2200::1"), key("2001:db8:1:22ff:9::9"));

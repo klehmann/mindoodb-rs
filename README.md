@@ -167,7 +167,7 @@ memory.
 
 - `fulltext`: one index per database in memory (SQLite's FTS5), kept encrypted in `<db>/fulltext.cache`. It is built when
   somebody searches for the first time, if the setup document or `fulltext_with` turns it on. Queries, aggregations and views
-  take a `text`. Drafts have an index of their own. Languages without spaces are found by consecutive characters.
+  take a `text`. A draft starts with copies of the live summary and index, in memory, so only its own changes are read. Languages without spaces are found by consecutive characters.
 - `query/at.rs`: `as_of` in a query or an aggregation answers from the state of that time, `compare_at` compares two or more.
   The summaries of the last three times stay open (`Db::kept` keeps one until `forget_past`). `Tenant::open_db_at` opens a
   database as it was before a time. The clock is that of the authors or, with `TimeBasis`, that of the servers' receipts.
@@ -303,5 +303,6 @@ Opening a file cannot wait there, so free files are created beforehand: `use_opf
 
 ## Measurements
 
-See `MEASUREMENTS.md`. `interop/parallel.sh` measures several clients at once, `interop/store-file.cjs` opens a store file
+See `MEASUREMENTS.md`, also for a comparison with the TypeScript variant (`benches.rs` in core and server: `cargo test --release --test
+benches -- --ignored --nocapture`). `interop/parallel.sh` measures several clients at once, `interop/store-file.cjs` opens a store file
 written by Rust with the TypeScript SQLite store.

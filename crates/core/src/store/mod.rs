@@ -469,6 +469,10 @@ impl Store {
     pub(crate) fn removals(&self) -> u64 {
         self.removals + self.behind().map_or(0, |b| b.removals())
     }
+    /// In a draft, of the live store alone.
+    pub(crate) fn live_removals(&self) -> Option<u64> {
+        self.behind().map(|b| b.removals())
+    }
     /// The place of the last entry.
     pub fn max_order(&self) -> i64 {
         self.behind().map_or(self.own.last_order(), |b| self.own.last_order() * DRAFT + b.max_order())

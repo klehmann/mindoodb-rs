@@ -16,8 +16,8 @@ passes is what `cargo test` says.
 | 7 cache, materialization, history | 20 | 227 | 219 |
 | 8 queries, views, full text | 50 | 449 | 443 |
 | 9 server, join, guests, media | 25 | 267 | 267 |
-| 10 benchmarks, logging, platform adapters | 22 | 101 | 76 |
-| **Total** | 358 | 2921 | 2834 |
+| 10 benchmarks, logging, platform adapters | 22 | 101 | 80 |
+| **Total** | 358 | 2921 | 2838 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -57,4 +57,4 @@ CorsOrigins 4/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 10/1
 
 ## 10 benchmarks, logging, platform adapters
 
-ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.stress 2/3, CloudflareDurableObjectSql 0/7, CloudflareJoinRequests 0/1, CloudflarePeerReplication 0/1, CloudflareWorker 0/2, DocCacheFlushBench 1/1, DraftBench 1/1, DynamicImportInterop 0/3, HistoryIndexBench 1/1, InitialSyncBench 1/1, LargeScaleBench 1/1, Logging 44/46, ReactNativeCrypto 17/20, ServerCoreNeutralBundle 0/1, SqlViewBench 0/0, SummaryStoreMemoryBench 1/1, VirtualViewMemoryBench 1/1, WasmSqliteDriver 1/3, browser-runtime.spec 3/3, indexeddb-scale.profile.spec 0/2
+ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.stress 2/3, CloudflareDurableObjectSql 4/7, CloudflareJoinRequests 0/1, CloudflarePeerReplication 0/1, CloudflareWorker 0/2, DocCacheFlushBench 1/1, DraftBench 1/1, DynamicImportInterop 0/3, HistoryIndexBench 1/1, InitialSyncBench 1/1, LargeScaleBench 1/1, Logging 44/46, ReactNativeCrypto 17/20, ServerCoreNeutralBundle 0/1, SqlViewBench 0/0, SummaryStoreMemoryBench 1/1, VirtualViewMemoryBench 1/1, WasmSqliteDriver 1/3, browser-runtime.spec 3/3, indexeddb-scale.profile.spec 0/2

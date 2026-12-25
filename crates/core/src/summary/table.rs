@@ -103,6 +103,8 @@ pub(crate) struct Table {
     /// Of the store when the rows were compared with it. None: they have to be.
     pub removals: Option<u64>,
     pub keys: Option<String>,
+    /// For a draft: where the live rows were taken over.
+    pub copied_at: Option<Position>,
     /// The next number must be far behind the last one in the file.
     loaded: bool,
     /// None in memory.
@@ -171,6 +173,7 @@ impl Table {
             state,
             removals: None,
             keys: None,
+            copied_at: None,
             loaded: false,
             #[cfg(not(target_family = "wasm"))]
             file: None,
@@ -240,13 +243,30 @@ impl Table {
         }
         self.file.take().map_or(Ok(()), sqlite::CacheFile::delete)
     }
+    /// The same rows in memory, to be changed independently.
+    pub fn copy(&mut self) -> Result<Self> {
+        #[cfg(not(target_family = "wasm"))]
+        let from_file = self.file.as_ref().map(sqlite::CacheFile::to_memory).transpose()?;
+        #[cfg(target_family = "wasm")]
+        let from_file = None;
+        let db = match from_file {
+            Some(db) => db,
+            None => sqlite::copy_memory(&mut self.db)?,
+        };
+        // From now on both give out numbers independently.
+        let position = Position { generation: ids::uuid_v4(), ..self.state.position.clone() };
+        let state = State { position: position.clone(), ..self.state.clone() };
+        let t = Self { removals: self.removals, keys: self.keys.clone(), copied_at: Some(position), ..Self::with(db, state) };
+        t.keep()?;
+        Ok(t)
+    }
     /// Empty, and no reader knows where it is.
     pub fn reset(&mut self) -> Result<()> {
         let State { fingerprint, collation, indexes, .. } = std::mem::take(&mut self.state);
         self.db.execute_batch("DELETE FROM row; DELETE FROM removed; DELETE FROM missing; DELETE FROM redo;")?;
         let position = Position { generation: ids::uuid_v4(), seq: 0 };
         self.state = State { version: VERSION, fingerprint, collation, indexes, position, ..Default::default() };
-        (self.removals, self.keys, self.loaded) = (None, None, false);
+        (self.removals, self.keys, self.copied_at, self.loaded) = (None, None, None, false);
         Ok(())
     }
 

@@ -754,3 +754,51 @@ fn several_writers_at_once() {
     drop(store);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// ts: CloudflareDurableObjectSql › batches above the bound-parameter limit are split
+// SQLite here takes 32,766 values in one statement.
+#[test]
+fn more_than_one_statement_takes() {
+    let all: Vec<Entry> = (0..40_000).map(|i| entry(&format!("doc{}", i % 7), &format!("e{i}"), &format!("c{i}"))).collect();
+    let s = store(&all);
+    let ids: Vec<String> = all.iter().map(|e| e.meta.id.clone()).collect();
+    assert_eq!((s.present(&ids).unwrap().len(), s.get(&ids).unwrap().len()), (40_000, 40_000));
+}
+
+// The external storage is the folder with the payload files here.
+// ts: CloudflareDurableObjectSql › large payloads go to the external store and come back
+#[test]
+fn a_large_payload_comes_and_goes() {
+    let d = Dir::new();
+    let mut s = d.open();
+    let big = with_bytes(entry("doc-a", "big", "c0ffee01"), 7);
+    s.put(&[big.clone(), entry("doc-a", "small", "c0ffee02")]).unwrap();
+    assert_eq!(d.blobs(), [d.0.join("blobs/c0/ff/c0ffee01")]);
+    assert_eq!(s.get(&strings(&["big"])).unwrap()[0].data, big.data);
+    assert_eq!(s.get(&strings(&["small"])).unwrap()[0].data, DATA);
+    s.delete(&strings(&["big"])).unwrap();
+    assert!(d.blobs().is_empty());
+    assert_eq!(s.all_ids().unwrap(), ["small"]);
+}
+// ts: CloudflareDurableObjectSql › a batch interrupted by external storage leaves no entry without content
+#[test]
+fn a_payload_file_that_cannot_be_written() {
+    let d = Dir::new();
+    let mut s = d.open();
+    let big = |id: &str, hash: &str, byte| with_bytes(entry(&format!("doc-{id}"), id, hash), byte);
+    s.put(&[big("a", "aa000001", 1)]).unwrap();
+    // The folder of the last one cannot be made.
+    let in_the_way = d.0.join("blobs/cc");
+    std::fs::write(&in_the_way, "").unwrap();
+    let batch = [big("b", "bb000001", 2), big("c", "cc000001", 3)];
+    assert!(s.put(&batch).is_err());
+    let present = there(&s, &["a", "b", "c"]);
+    assert_eq!(s.get(&present).unwrap().len(), present.len());
+    assert!(!present.contains(&"c".to_string()));
+    std::fs::remove_file(&in_the_way).unwrap();
+    s.put(&batch).unwrap();
+    let all = s.get(&strings(&["a", "b", "c"])).unwrap();
+    assert_eq!(all.iter().map(|e| e.data[0]).collect::<Vec<_>>(), [1, 2, 3]);
+    let orders: std::collections::BTreeSet<_> = all.iter().map(|e| e.meta.receipt_order.unwrap()).collect();
+    assert_eq!(orders.len(), 3);
+}

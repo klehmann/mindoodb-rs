@@ -163,6 +163,13 @@ impl CacheFile {
         Ok(db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
     }
 }
+/// Another database in memory with the same content.
+pub(crate) fn copy_memory(from: &mut Connection) -> Result<Connection> {
+    let bytes = from.serialize(rusqlite::MAIN_DB)?;
+    let mut db = Connection::open_in_memory()?;
+    db.deserialize_read_exact(rusqlite::MAIN_DB, &bytes[..], bytes.len(), false)?;
+    Ok(db)
+}
 /// The file is broken, not what was asked of it.
 pub(crate) fn is_damaged(e: &anyhow::Error) -> bool {
     use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};

@@ -3,7 +3,9 @@
 //! the store in IndexedDB.
 use crate::stores::OpfsStores;
 use mindoodb_core::db::Db;
+use mindoodb_core::draft::Part;
 use mindoodb_core::entry::Entry;
+use mindoodb_core::fulltext::TextConfig;
 use mindoodb_core::join::NewTenant;
 use mindoodb_core::keys::{KeyBag, WrappingKey};
 use mindoodb_core::store::{ScanFilter, Store, Stores};
@@ -58,6 +60,7 @@ checks![
     another_password,
     categories_follow,
     a_deleted_document,
+    a_draft,
     with_a_server,
 ];
 
@@ -377,6 +380,28 @@ fn a_deleted_document(_: &Value) {
     db.undelete(&bob).unwrap();
     v.update().unwrap();
     assert_eq!(listing(&v), ["[Sales]", "Alice", "Bob"]);
+}
+
+// It starts with copies of the live indexes, which are made in memory here.
+fn a_draft(_: &Value) {
+    let t = tenant("drafting");
+    let live = t.open_db("employees").unwrap();
+    live.set_text_setup(Some(&TextConfig { enabled: true, ..Default::default() })).unwrap();
+    employee(&live, "Alice", "Sales");
+    let bob = employee(&live, "Bob", "Sales");
+    let found = |db: &Db, word: &str| db.search(word).unwrap().hits.len();
+    assert_eq!(found(&live, "sales"), 2);
+    let draft = t.start_draft(None).unwrap();
+    let db = draft.open_db("employees").unwrap();
+    assert_eq!(found(&db, "sales"), 2);
+    employee(&db, "Carol", "Sales");
+    db.delete(&bob).unwrap();
+    let mut v = staff(&db);
+    v.update().unwrap();
+    assert_eq!(listing(&v), ["[Sales]", "Alice", "Carol"]);
+    assert_eq!((found(&db, "carol"), found(&db, "bob"), found(&live, "carol"), found(&live, "bob")), (1, 0, 0, 1));
+    draft.commit(Part::All).unwrap();
+    assert_eq!((found(&live, "carol"), found(&live, "bob")), (1, 0));
 }
 
 // ts: browser-runtime.spec › syncs entries from browser through real HTTP sync endpoint

@@ -395,6 +395,10 @@ impl<'a> Summary<'a> {
     pub(crate) fn read(&self) -> MutexGuard<'_, Table> {
         self.shared.table()
     }
+    /// Where the live rows were taken over, if this is a draft.
+    pub(crate) fn copied_at(&self) -> Option<Position> {
+        self.shared.table().copied_at.clone()
+    }
     pub(crate) fn figures_kept(&self) -> MutexGuard<'_, Kept> {
         self.shared.figures.lock().unwrap()
     }
@@ -485,6 +489,11 @@ impl<'a> Summary<'a> {
             // The language of the device may have changed.
             self.shared.table().write(|t| t.index(&rules.config, self.db.tenant.collation()))?;
             self.compare_with_store()?;
+            match self.take_over(&rules, o)? {
+                Step::Stopped => return Ok(false),
+                Step::Changed => continue,
+                Step::Done => {}
+            }
             let (cursor, redo) = {
                 let t = self.shared.table();
                 (t.state.cursor, t.strings("SELECT doc_id FROM redo ORDER BY doc_id")?)
@@ -545,6 +554,39 @@ impl<'a> Summary<'a> {
             progress(Progress { processed: done, total: done, origin: &self.db.origin(), what: "summary" });
         }
         Ok(true)
+    }
+    /// A draft starts with the rows of the live database, so that only its own changes are left
+    /// to read. A place in the live feed is the same place in the draft.
+    fn take_over(&self, rules: &Rules, o: &UpdateOptions) -> Result<Step> {
+        if self.db.draft.is_none() || !self.shared.is_main || self.shared.table().state.cursor > 0 {
+            return Ok(Step::Done);
+        }
+        let live = self.db.tenant.open_db(&self.db.id)?.summary()?;
+        if !live.update_with(o)? {
+            return Ok(Step::Stopped);
+        }
+        let mut from = live.read();
+        let (epoch, removals, of_live) = {
+            let s = self.db.store();
+            (s.epoch.clone(), s.removals(), s.live_removals())
+        };
+        // Another configuration, nothing there yet, or something was just removed.
+        if from.state.fingerprint != rules.config.fingerprint()
+            || from.state.cursor == 0
+            || from.state.backfill.is_some()
+            || from.removals != of_live
+        {
+            return Ok(Step::Done);
+        }
+        let mut t = from.copy()?;
+        drop(from);
+        t.write(|t| {
+            t.state.epoch = epoch;
+            t.removals = Some(removals);
+            t.index(&rules.config, self.db.tenant.collation())
+        })?;
+        *self.shared.table() = t;
+        Ok(Step::Changed)
     }
     /// Looks at documents in batches and writes down how far it got.
     fn work(&self, rules: &Rules, work: &[(String, i64)], o: &UpdateOptions, done: &mut usize, mark: Option<Mark>) -> Result<Step> {
@@ -621,17 +663,18 @@ impl<'a> Summary<'a> {
             }
             t.state.epoch = epoch;
         }
-        if t.state.cursor > 0 && t.removals != Some(removals) {
+        if t.state.cursor > 0 && t.removals != Some(removals) && is_draft {
+            // Something was discarded or committed: from the live rows again.
+            t.reset()?;
+            t.state.epoch = self.db.store().epoch.clone();
+        } else if t.state.cursor > 0 && t.removals != Some(removals) {
             let known: HashMap<String, i64> = self.db.store().changed_docs(0, self.db.until)?.into_iter().collect();
             for id in t.strings("SELECT doc_id FROM row UNION SELECT doc_id FROM missing")? {
                 if !known.contains_key(&id) {
                     t.remove(&id)?;
-                } else if !is_draft && t.get(&id)?.is_some_and(|e| e.place != known[&id] && known[&id] <= t.state.cursor) {
+                } else if t.get(&id)?.is_some_and(|e| e.place != known[&id] && known[&id] <= t.state.cursor) {
                     t.db.prepare_cached("INSERT OR IGNORE INTO redo VALUES (?)")?.execute([&id])?;
                 }
-            }
-            if is_draft {
-                t.state.backfill = Some(0);
             }
         }
         t.removals = Some(removals);

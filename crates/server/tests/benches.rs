@@ -3,6 +3,7 @@
 //!   cargo test --release -p mdb-server --test benches -- --ignored --nocapture
 //!
 //! BENCH_DOCS and BENCH_CHANGES set how much there is. Ported from `InitialSyncBench.test.ts`.
+use mindoodb_core::fulltext::TextConfig;
 use mindoodb_core::path;
 use mindoodb_core::query::Query;
 use serde_json::json;
@@ -50,12 +51,13 @@ fn first_sync() {
             }
         }
     });
+    writer.t.open_db("main").unwrap().set_text_setup(Some(&TextConfig { enabled: true, ..Default::default() })).unwrap();
     timed("push", || writer.send("main"));
 
     let db = reader.t.open_db("main").unwrap();
     let from = Instant::now();
     let got = timed("pull", || reader.pull("main").unwrap());
-    assert_eq!(got.transferred, docs * (changes + 1));
+    assert!(got.transferred > docs * (changes + 1));
     let q = Query::from_json(&json!({ "filter": "v.eq(v.field(\"status\"), \"open\")" }), &|n| reader.t.open_db(n)).unwrap();
     let found = timed("summary and first query", || db.query(&q).unwrap());
     assert_eq!(serde_json::to_value(found).unwrap()["rows"].as_array().unwrap().len(), docs);
@@ -63,5 +65,5 @@ fn first_sync() {
     let ids = db.doc_ids(&[]).unwrap();
     timed("read all documents", || ids.iter().for_each(|id| _ = db.get(id).unwrap()));
     println!("all from the start of the pull {:>24.1} ms", from.elapsed().as_secs_f64() * 1e3);
-    assert_eq!(ids.len(), docs);
+    assert_eq!(ids.len(), docs + 1);
 }
