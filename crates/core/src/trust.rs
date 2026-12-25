@@ -406,6 +406,11 @@ impl Directory {
         }
     }
 
+    /// When a witness trusted at that time received the entry.
+    pub(crate) fn proven_time(&self, m: &EntryMeta, db_id: &str) -> Result<Option<i64>> {
+        Ok(if receipt_ok(m, db_id, &self.witnesses)? { m.receipt_time() } else { None })
+    }
+
     /// Judges one entry of a data database. Expects a valid content hash and
     /// author signature (`Entry::verify`), which every pull checks.
     ///
@@ -423,7 +428,10 @@ impl Directory {
         let at = if self.enforced || receipt { m.trusted_time(HEAD) } else { HEAD };
         let by = &m.created_by_public_key;
         // What a device signed before the person withdrew its certificate stays valid.
-        let granted = self.is_granted_at(by, if self.enforced { at } else { HEAD }) || receipt && self.is_certified_at(by, at);
+        let granted = self.is_granted_at(by, if self.enforced { at } else { HEAD }) || receipt && self.is_certified_at(by, at)
+            // Otherwise a replica set up after an administrator revoked the device could
+            // not read the person's key.
+            || receipt && db_id == crate::rights::USER_DIRECTORY_DB && m.doc_id.starts_with("userkey_") && self.is_granted_at(by, at);
         if !granted
             && !self.is_admin_at(&m.created_by_public_key, at)
             && !self.guests.wrote(m, db_id)

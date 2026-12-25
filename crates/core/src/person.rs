@@ -157,6 +157,22 @@ fn is_whole(metas: &[EntryMeta]) -> bool {
     !changes.is_empty() && metas.iter().filter(|m| m.is_replay()).all(|m| m.dependency_ids.iter().all(|d| changes.contains(d.as_str())))
 }
 
+fn builds_on(metas: &[EntryMeta], id: &str, ancestor: &str) -> bool {
+    let by_id: HashMap<&str, &EntryMeta> = metas.iter().map(|m| (m.id.as_str(), m)).collect();
+    let (mut seen, mut open) = (HashSet::new(), vec![id]);
+    while let Some(id) = open.pop() {
+        for d in by_id.get(id).into_iter().flat_map(|m| &m.dependency_ids) {
+            if d == ancestor {
+                return true;
+            }
+            if seen.insert(d.as_str()) {
+                open.push(d);
+            }
+        }
+    }
+    false
+}
+
 impl UserKeys {
     fn read(v: &Value) -> Option<Self> {
         let hash = v["username_hash"].as_str().filter(|h| !h.is_empty() && v["form"] == "userdirectory" && v["type"] == "userkey")?;
@@ -277,7 +293,8 @@ struct Version {
     generation: Generation,
     at: i64,
     in_create: bool,
-    /// No device had a wrap right before.
+    /// No device had a wrap right before, neither in what the change builds on nor in a
+    /// parallel change that came first.
     pending_before: bool,
 }
 type Versions = HashMap<u64, Vec<Version>>;
@@ -545,11 +562,15 @@ impl Tenant {
         };
         Ok(found.into_iter().min_by_key(rank))
     }
-    /// The person themselves or an administrator.
+    /// The person themselves or an administrator. The device may have been revoked since a
+    /// witness received the entry.
     fn may_make_user_key(&self, create: &EntryMeta, hash: &str) -> Result<bool> {
         let d = self.directory()?;
         let by = &create.created_by_public_key;
-        Ok(d.is_signed_by_admin(create, USER_DIRECTORY_DB)? || d.user_hash_at(by, HEAD) == Some(hash))
+        if d.is_signed_by_admin(create, USER_DIRECTORY_DB)? || d.user_hash_at(by, HEAD) == Some(hash) {
+            return Ok(true);
+        }
+        Ok(d.proven_time(create, USER_DIRECTORY_DB)?.is_some_and(|at| d.user_hash_at(by, at) == Some(hash)))
     }
     pub fn own_user_key(&self) -> Result<Option<Published>> {
         self.user_key_doc(&self.my_name()?)
@@ -607,14 +628,29 @@ impl Tenant {
             Ok(keys)
         };
         let (now, mut out) = (clock::now(), Versions::new());
-        for m in &metas {
-            let in_create = m.entry_type == "doc_create";
-            if !in_create && m.entry_type != "doc_change" {
-                continue;
+        // At equal times (no receipts yet) a wrap of the created key goes first; two
+        // adoptions then both count, until receipts tell which was the earlier one.
+        let first_key = |k: &UserKeys| k.generations.values().next().map(|g| norm(g.public_key()));
+        let changes = || metas.iter().filter(|m| m.entry_type == "doc_create" || m.entry_type == "doc_change");
+        let created = match metas.iter().find(|m| m.entry_type == "doc_create") {
+            Some(m) => state(std::slice::from_ref(&m.id))?.as_ref().and_then(first_key),
+            None => None,
+        };
+        let mut with_wraps: Vec<(&str, i64, bool)> = vec![];
+        for m in changes() {
+            if let Some(keys) = state(std::slice::from_ref(&m.id))?.filter(|k| !k.is_pending()) {
+                with_wraps.push((&m.id, m.trusted_time(now), created.is_some() && first_key(&keys) == created));
             }
+        }
+        let is_used = |m: &EntryMeta, at: i64| {
+            let first = |(id, t, of_created): &&(&str, i64, bool)| *id != m.id && (*t < at || *t == at && *of_created);
+            with_wraps.iter().filter(first).any(|(id, ..)| !builds_on(&metas, id, &m.id))
+        };
+        for m in changes() {
+            let in_create = m.entry_type == "doc_create";
             let Some(after) = state(std::slice::from_ref(&m.id))? else { continue };
             let before = if in_create { None } else { state(&m.dependency_ids)? }.unwrap_or_default();
-            let (at, pending_before) = (m.trusted_time(now), before.is_pending());
+            let (at, pending_before) = (m.trusted_time(now), before.is_pending() && !is_used(m, m.trusted_time(now)));
             for (epoch, generation) in after.generations {
                 if before.generations.get(&epoch).is_some_and(|b| b.is_same_key(&generation)) {
                     continue;

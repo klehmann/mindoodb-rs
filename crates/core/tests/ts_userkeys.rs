@@ -956,6 +956,121 @@ fn withdrawn_certificates() {
     assert!(is_known(&f, &phone));
 }
 
+// ---- UserKeyCreatorRevoked.test.ts
+
+/// Alice made the key on the laptop; what is there was received `ago` ms ago.
+fn made_on_the_laptop() -> (Fixture, Rc<Tenant>, Rc<Tenant>) {
+    let mut f = Fixture::new();
+    let laptop = f.person("alice", "laptop");
+    let phone = f.device(&laptop, "phone");
+    let witness = mindoodb_core::crypto::Witness::from_seed(&[7; 32]).unwrap();
+    f.host.trust_witness(&people().admin_key, &witness.public_pem, None).unwrap();
+    f.sync("directory");
+    for t in &f.all {
+        stamp(t, "directory", mindoodb_core::now_ms() - 5000);
+    }
+    settle(&laptop);
+    (f, laptop, phone)
+}
+
+// ts: UserKeyCreatorRevoked › is still found by others and by the person's remaining devices
+// ts: UserKeyCreatorRevoked › is also found by a device that is set up after the revocation
+#[test]
+fn key_of_a_revoked_device_is_found() {
+    let (mut f, laptop, phone) = made_on_the_laptop();
+    f.sync(UD);
+    for t in &f.all {
+        stamp(t, UD, mindoodb_core::now_ms() - 1000);
+    }
+    let made = laptop.local_user_key();
+    assert_eq!(seen_by_host(&f, &laptop), made);
+    f.revoke(&laptop);
+    f.sync("directory");
+    assert_eq!(seen_by_host(&f, &laptop), made);
+    assert_eq!(phone.published_user_key(&laptop.user().username).unwrap().map(|k| k.public_key), made);
+    let bob = f.person("bob", "desk");
+    f.sync_all();
+    assert_eq!(bob.published_user_key(&laptop.user().username).unwrap().map(|k| k.public_key), made);
+}
+
+// ts: UserKeyCreatorRevoked › does not count when the create reached the server after the revocation
+// ts: UserKeyCreatorRevoked › is not found by a new device when the create reached the server after the revocation
+// ts: UserKeyCreatorRevoked › does not count with a receipt of a witness nobody trusts
+#[test]
+fn late_or_worthless_receipts_do_not_help() {
+    let (mut f, laptop, _) = made_on_the_laptop();
+    f.sync(UD);
+    f.revoke(&laptop);
+    stamp(&f.host, "directory", mindoodb_core::now_ms() - 3000);
+    // No receipt at all, one of a stranger, one from after the revocation.
+    assert_eq!(seen_by_host(&f, &laptop), None);
+    let store = f.host.store(UD, mindoodb_core::tenant::Kind::Docs).unwrap();
+    let stranger = mindoodb_core::crypto::Witness::from_seed(&[9; 32]).unwrap();
+    for (witness, at) in [(&stranger, 4000), (&mindoodb_core::crypto::Witness::from_seed(&[7; 32]).unwrap(), 1000)] {
+        let mut metas = store.lock().unwrap().scan(None, usize::MAX >> 1).unwrap().0;
+        metas.iter_mut().for_each(|m| witness.stamp(m, UD, mindoodb_core::now_ms() - at));
+        store.lock().unwrap().apply_receipts(&metas).unwrap();
+        assert_eq!(seen_by_host(&f, &laptop), None, "{at}");
+    }
+    let bob = f.person("bob", "desk");
+    f.sync_all();
+    assert_eq!(bob.published_user_key(&laptop.user().username).unwrap().map(|k| k.public_key), None);
+}
+
+// ---- UserKeyAdoptionOrder.test.ts
+
+// ts: UserKeyAdoptionOrder › compares parallel changes by trusted time
+// ts: UserKeyAdoptionOrder › decides again when receipts arrive
+// ts: UserKeyAdoptionOrder › does not count wraps that build on the change itself
+// ts: UserKeyAdoptionOrder › keeps the person's key when another device only knew the created document
+#[test]
+fn a_document_in_use_is_not_adopted() {
+    // Received when, in ms ago, since signatures are needed: the wraps of the owner's device, and the other change with
+    // what builds on it. None: not at all.
+    let cases = [(None, None, true), (Some(40), None, true), (Some(40), Some(20), true), (Some(20), Some(40), false)];
+    for (wraps, other, stays) in cases {
+        let mut f = Fixture::new();
+        let laptop = f.person("alice", "laptop");
+        let tablet = f.device(&laptop, "tablet");
+        f.host.require_signed_user_keys(&people().admin_key).unwrap();
+        f.sync("directory");
+        settle(&laptop);
+        let id = ids(&laptop)[0].clone();
+        // The tablet knows only the first entry.
+        let (from, db) = (laptop.open_db(UD).unwrap(), tablet.open_db(UD).unwrap());
+        let metas = from.store().doc_metas(&id).unwrap();
+        let first: Vec<String> = metas.iter().filter(|m| m.entry_type == "doc_create").map(|m| m.id.clone()).collect();
+        let first = from.store().get(&first).unwrap();
+        db.store().put(&first).unwrap();
+        let mut doc = db.get(&id).unwrap();
+        let foreign = f.with_keys("").user_key_pair.unwrap();
+        let private = unlock_key(&foreign.private_key, PW, "userkey").unwrap();
+        let hash = doc.to_json().unwrap()["username_hash"].as_str().unwrap().to_string();
+        let mut g = self_signed_generation(&foreign.public_key, &private, &hash, 1).unwrap();
+        db.change(&mut doc, &[("userKeys", json!({ "1": g }))]).unwrap();
+        g["deviceWraps"] = json!({ "x": {} });
+        db.change(&mut doc, &[("userKeys", json!({ "1": g }))]).unwrap();
+        f.sync(UD);
+        let owner = key(&laptop).to_string();
+        let mine = laptop.local_user_key();
+        let expect = |f: &Fixture, stays: bool| {
+            let expected = if stays { mine.clone() } else { Some(foreign.public_key.clone()) };
+            assert_eq!(seen_by_host(f, &laptop), expected, "{wraps:?} {other:?}");
+        };
+        // Looked up before the receipts, too.
+        expect(&f, true);
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let now = mindoodb_core::now_ms();
+        stamp_some(&f.host, UD, |m| match (&m.entry_type[..], m.created_by_public_key == owner) {
+            ("doc_create", _) => Some(now - 60),
+            (_, true) => wraps.map(|t| now - t),
+            _ => other.map(|t| now - t),
+        });
+        // Whoever adopts a pending document first has it.
+        expect(&f, stays);
+    }
+}
+
 // ---- PublishedSelfGrantKey.test.ts
 
 // ts: PublishedSelfGrantKey › publishes on reconcile and lets the admin grant it in one step
