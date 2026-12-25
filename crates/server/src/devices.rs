@@ -8,6 +8,7 @@
 use crate::config::write_file;
 use mindoodb_core::crypto::sha256_hex;
 use mindoodb_core::join::Delivery;
+use mindoodb_core::log;
 use mindoodb_core::login::{signed_by, Challenges, Denied, LegacySignatures};
 use mindoodb_core::now_ms;
 use serde::{Deserialize, Serialize};
@@ -186,7 +187,7 @@ impl Index {
                 _ = tell.send(());
             });
             if told.recv_timeout(self.settings.patience).is_err() {
-                eprintln!("device index: tenant {id} does not answer, it is left out until it does");
+                log!(Warn, "device index: tenant {id} does not answer, it is left out until it does");
                 if let Some(k) = self.state().tenants.get_mut(&id).filter(|k| k.reading && !k.changed_while_reading) {
                     k.silent = true;
                 }
@@ -210,12 +211,12 @@ impl Index {
                 let is_there = file.parent().is_some_and(|d| d.join("config.json").is_file());
                 if k.current && is_there {
                     if let Err(e) = serde_json::to_vec(&stored).map_err(Into::into).and_then(|b| write_file(&file, &b)) {
-                        eprintln!("device index: {e:#}");
+                        log!(Warn, "device index: {e:#}");
                     }
                 }
             }
             Err(e) => {
-                eprintln!("device index: tenant {id}: {e:#}");
+                log!(Warn, "device index: tenant {id}: {e:#}");
                 k.failed = (!k.changed_while_reading).then_some(Instant::now());
             }
         }
@@ -248,7 +249,7 @@ impl Discovery {
         }
         let c = self.index.candidates(&key).map_err(|e| Denied::Failed(e.to_string()))?;
         if !c.silent.is_empty() {
-            eprintln!("device discovery: left out {}", c.silent.join(", "));
+            log!(Warn, "device discovery: left out {}", c.silent.join(", "));
         }
         let mut tenants = [c.indexed, c.pending].concat();
         tenants.sort();
@@ -262,8 +263,8 @@ impl Discovery {
             std::thread::spawn(move || _ = tell.send(ask(&tenant, &key)));
             match told.recv_timeout(self.patience) {
                 Ok(Ok(d)) => found.lock().unwrap().extend(d),
-                Ok(Err(e)) => eprintln!("device discovery: tenant {id}: {e:#}"),
-                Err(_) => eprintln!("device discovery: tenant {id} did not answer"),
+                Ok(Err(e)) => log!(Warn, "device discovery: tenant {id}: {e:#}"),
+                Err(_) => log!(Warn, "device discovery: tenant {id} did not answer"),
             }
         };
         std::thread::scope(|s| {

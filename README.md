@@ -71,6 +71,8 @@ patches of the TypeScript client in their JSON shape (JSON, text, rich text, ste
 `value.rs` holds typed values (atomic strings, counters, dates, bytes). Text positions count UTF-16 units.
 `interop/kinds.json` is one update with every kind of value; `check.sh` compares what both sides read from it.
 
+- `Db::merge` takes changes that another program made to its own Automerge copy (`Document::to_automerge`), `changes_since` gives
+  it what it lacks.
 - `create` for an id that exists returns that document, restored if it was deleted.
 - JavaScript's proxies have no counterpart: a `Node` keeps hold of a list element while the list around it changes.
 - `Db::list` reads the metadata of the whole database each time. Large databases need the index that comes with views.
@@ -172,6 +174,14 @@ stands for still count.
 - `Db::unreadable_docs` counts the documents whose key is not here. No listing shows them.
 - `fields.rs` reads and writes single encrypted fields.
 
+## Threads and log
+
+Summaries, views and the full-text index read many documents at once with up to eight threads (`parallel::set_threads`). Entries
+are fetched in portions of one megabyte, so a long read does not keep others from the store. In browsers there is one thread.
+
+`log.rs` is what the core and the server write to: `MINDOO_LOG_LEVEL` says how much, keys, tokens and passwords are left out, and
+an app puts its own log in place with `Logger::for_process`.
+
 ## Sealed documents
 
 `sealed.rs`. `NewDoc::readers` names the people or devices who can read a document; everybody else, the server included, sees
@@ -207,6 +217,9 @@ and renew it when it expires. At most six requests to a server run at a time (`g
 batches are split by the limit the server states or after a `413`. `HttpClient::subscribe` reports changes as they happen and
 connects again when the connection breaks. In a browser there are no threads: nothing is retried, and a pause is an error.
 
+- `Options::latest_only` fetches only what the present state of each document needs: its newest snapshot and what came after it
+  (`dense.rs`). A later run without it fetches the rest.
+- `Db::payloads` reads the entries of a document that is too large to be opened, one by one, and `Db::delete_by` deletes it.
 - The place reached is kept for each pair of stores, so the next run starts there. When a side starts its order anew, the run
   reads everything again, also in the middle of a sync.
 - An entry the other side refuses does not stop the others. `Class` says whether offering it again can help.

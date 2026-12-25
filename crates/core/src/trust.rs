@@ -389,6 +389,9 @@ impl Directory {
         self.metadata_signature_since.is_some_and(|since| now >= since)
     }
 
+    pub fn metadata_signature_since(&self) -> Option<i64> {
+        self.metadata_signature_since
+    }
     pub(crate) fn generation_signature_since(&self) -> Option<i64> {
         self.generation_signature_since
     }

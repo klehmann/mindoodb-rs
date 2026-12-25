@@ -415,6 +415,11 @@ impl Tenant {
                 for (epoch, g) in own.keys.newest_first() {
                     out.extend(self.generation_bytes(&own.keys, epoch)?.map(|b| (fingerprint(g.public_key()), b)));
                 }
+                // Normal for a device that waits to be approved.
+                let is_given = own.keys.has_wrap(&self.my_fingerprint());
+                if out.is_empty() && is_given {
+                    crate::log!(Warn, "the person's key is published, but this device can open none of its generations");
+                }
             }
         }
         if out.is_empty() {
@@ -1197,16 +1202,25 @@ impl Tenant {
         Ok(verify_ed25519(key, message, &signature).unwrap_or(false))
     }
 
+    /// From when on entries must be signed as a whole in this tenant, for one that was made
+    /// without that. Asking again changes nothing. Returns the time and whether it is new.
+    pub fn require_signed_metadata(&self, admin: &Identity) -> Result<(i64, bool)> {
+        let known = self.directory()?.metadata_signature_since();
+        self.require_since(admin, "requireMetadataSignatureSince", known)
+    }
     /// From when on generations must be signed in this tenant. Asking again changes
     /// nothing. Returns the time and whether it is new.
     pub fn require_signed_user_keys(&self, admin: &Identity) -> Result<(i64, bool)> {
-        let d = self.directory()?;
-        if let Some(since) = d.generation_signature_since() {
+        let known = self.directory()?.generation_signature_since();
+        self.require_since(admin, "requireUserKeyGenerationSignatureSince", known)
+    }
+    fn require_since(&self, admin: &Identity, field: &str, known: Option<i64>) -> Result<(i64, bool)> {
+        if let Some(since) = known {
             return Ok((since, false));
         }
         let now = clock::now();
-        let mut fields = vec![("requireUserKeyGenerationSignatureSince", json!(now))];
-        if d.rules_at(HEAD).default.is_none() {
+        let mut fields = vec![(field, json!(now))];
+        if self.directory()?.rules_at(HEAD).default.is_none() {
             // A first policy must not switch access control on by the way.
             fields.push(("disableAllAccessChecksAndPolicies", json!(true)));
         }

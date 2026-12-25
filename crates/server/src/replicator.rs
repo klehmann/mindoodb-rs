@@ -7,6 +7,7 @@ use crate::peers::{in_order, redact, Direction, Files, Settings, Trouble};
 use anyhow::{Context, Result};
 use mindoodb_core::bloom::Bloom;
 use mindoodb_core::live::{Event, StoreChange};
+use mindoodb_core::log;
 use mindoodb_core::now_ms;
 use mindoodb_core::sync::ServerLink;
 use mindoodb_core::tenant::Kind;
@@ -164,7 +165,7 @@ impl State {
     fn fail(&mut self, e: &anyhow::Error) {
         self.note(&format!("{e:#}"), Trouble::of(e));
         let (text, trouble, _) = self.error.as_ref().expect("just set");
-        eprintln!("replication with {}: {text}", self.peer.info.name);
+        log!(Warn, "replication with {}: {text}", self.peer.info.name);
         if *trouble == Trouble::Network {
             self.session = Session::Unreachable;
         } else if ![Session::Paused, Session::Disabled].contains(&self.session) {
@@ -586,7 +587,7 @@ impl Replicator {
                 match link.databases(tenant) {
                     Ok(there) => all.extend(there.into_iter().filter(|d| mindoodb_core::validate::database_id(d).is_ok())),
                     // What is here can still go there.
-                    Err(e) => eprintln!("replication with {}: {}", self.name, redact(&format!("{e:#}"))),
+                    Err(e) => log!(Warn, "replication with {}: {}", self.name, redact(&format!("{e:#}"))),
                 }
                 in_order(all)
             }
@@ -648,7 +649,7 @@ impl Replicator {
             if m.pulled > 0 {
                 if let Err(e) = host.after_pull(db, kind) {
                     // It is tried again with the next change.
-                    eprintln!("tenant {tenant}: {e:#}");
+                    log!(Warn, "tenant {tenant}: {e:#}");
                 }
                 cluster.changed(&host, db, kind, Some(&self.name))?;
             }
@@ -686,7 +687,7 @@ impl Replicator {
         let mut classes: BTreeMap<&str, usize> = BTreeMap::new();
         lost.iter().for_each(|r| *classes.entry(r.class.name()).or_default() += 1);
         let classes: Vec<String> = classes.iter().map(|(c, n)| format!("{n} {c}")).collect();
-        eprintln!("replication with {}, {db}: refused for good: {} (such as: {})", self.name, classes.join(", "), redact(&first.reason));
+        log!(Warn, "replication with {}, {db}: refused for good: {} (such as: {})", self.name, classes.join(", "), redact(&first.reason));
     }
 }
 

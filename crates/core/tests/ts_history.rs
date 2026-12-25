@@ -694,6 +694,25 @@ fn many_documents_are_marked() {
     assert_eq!(made_by(&db, "settings_main"), [None, None, Some(agent())]);
 }
 
+// ts: ChangeAttribution › reads whatever message raw Automerge changes carry
+#[test]
+fn changes_from_elsewhere_keep_their_message() {
+    use automerge::transaction::{CommitOptions, Transactable};
+    let t = tenant();
+    let db = t.open_db("main").unwrap();
+    let mut doc = new_doc(&db, json!({ "a": "x" }));
+    let mut theirs = automerge::AutoCommit::load(&doc.to_automerge()).unwrap();
+    let base = theirs.get_heads();
+    for (i, message) in ["a plain commit message".to_string(), agent().encode().unwrap()].into_iter().enumerate() {
+        theirs.put(automerge::ROOT, "b", i as i64).unwrap();
+        theirs.commit_with(CommitOptions::default().with_message(message));
+    }
+    let changes: Vec<Vec<u8>> = theirs.get_changes(&base).iter().map(|c| c.raw_bytes().to_vec()).collect();
+    db.merge(&mut doc, &changes).unwrap();
+    let page = db.history_page(&doc.id, 0, 10, true).unwrap();
+    assert_eq!(page.events.iter().map(|e| e.attribution.clone()).collect::<Vec<_>>(), [None, None, Some(agent())]);
+}
+
 // ts: ChangeAttribution › survives snapshots
 #[test]
 fn snapshots_keep_the_marks() {

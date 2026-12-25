@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use mindoodb_core::crypto::unb64;
+use mindoodb_core::log;
 use mindoodb_core::login::{signed_by, Challenges, Secret};
 use mindoodb_core::{now_ms, validate};
 use serde::{Deserialize, Serialize};
@@ -321,7 +322,7 @@ async fn configure(State(app): S, Extension(who): Extension<Who>, body: Body) ->
         let mut config = app.config.write().unwrap();
         let backup = app.config_file.replace(&new)?;
         *config = new;
-        eprintln!("configuration changed by {}", who.sub);
+        log!(Info, "configuration changed by {}", who.sub);
         let mut out = json!({ "success": true });
         if let Some(b) = backup {
             out["backupFile"] = json!(b);

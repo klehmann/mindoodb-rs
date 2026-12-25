@@ -388,7 +388,7 @@ impl<'d> Look<'d> {
         let Some(series) = self.series(&group)? else { return Ok(None) };
         let mut ring = KeyRing::default();
         series.put_in(&mut ring, &key_id(&group));
-        let doc = Sifted::new(metas, |_| Ok(None)).and_then(|s| Document::load_from(&self.db.store(), &ring, &id, s));
+        let doc = Sifted::new(metas, |_| Ok(None)).and_then(|s| Document::load_from(&self.db.store, &ring, &id, s));
         let read = |d: Document| (!d.deleted).then(|| DepositKey::read(&id, &d.to_json().ok()?)).flatten();
         let Some((key, private)) = doc.ok().and_then(read).filter(|(k, _)| k.group == group) else { return Ok(None) };
         // The document must hold the key its id names.

@@ -167,7 +167,7 @@ impl LegacySignatures {
     pub fn new(setting: Option<&str>) -> Self {
         let value = setting.unwrap_or_default().trim().to_lowercase();
         let accept = !["0", "false", "no", "off"].contains(&value.as_str());
-        Self { accept, log: Box::new(|line| eprintln!("{line}")), seen: Mutex::default() }
+        Self { accept, log: Box::new(|line| crate::log!(Warn, "{line}")), seen: Mutex::default() }
     }
     pub fn with_log(self, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
         Self { log: Box::new(log), ..self }

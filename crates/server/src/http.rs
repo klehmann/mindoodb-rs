@@ -23,6 +23,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use mindoodb_core::crypto::{aes_seal, b64, random, rsa_wrap, seal_for, unb64};
 use mindoodb_core::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
+use mindoodb_core::log;
 use mindoodb_core::login::{Denied, Token};
 use mindoodb_core::rights::JOIN_REQUESTS_DB;
 use mindoodb_core::store::{is_missing_dependency, Cursor, ScanFilter};
@@ -149,7 +150,7 @@ impl From<anyhow::Error> for Fail {
         if is_missing_dependency(&e) {
             return Self(StatusCode::CONFLICT, Some("MISSING_DEPENDENCY"), e.to_string());
         }
-        eprintln!("request failed: {e:#}");
+        log!(Warn, "request failed: {e:#}");
         Self(StatusCode::INTERNAL_SERVER_ERROR, None, "Internal server error".into())
     }
 }
@@ -544,7 +545,7 @@ async fn sync_get(
             "capabilities" => Ok(Json(json!({ "capabilities": {
                 "protocolVersion": "sync-v5", "supportsCursorScan": true, "supportsIdBloomSummary": true,
                 "supportsCompactionStatus": true, "supportsMaterializationPlanning": true,
-                "supportsBatchMaterializationPlanning": true, "supportsAttachmentReadPlanning": false,
+                "supportsBatchMaterializationPlanning": true, "supportsAttachmentReadPlanning": true,
                 "serverTime": now_ms(), "supportsAccessControlV1": true, "supportsRemoteWipeV1": true,
                 "supportsStoreHead": true, "supportsSessionKeyWrap": true, "supportsBinaryEntries": true,
                 "supportsPayloadOnlyEntries": true, "supportsChangeEvents": true, "supportsLiveChannel": true,
@@ -665,6 +666,23 @@ async fn sync_post(
             "planDocumentMaterializationBatch" => {
                 let plans: Vec<Value> = ids(&body, "docIds")?.iter().map(|d| plan(&store, &view, d)).collect::<Result<_>>()?;
                 json!({ "plan": { "plans": plans } })
+            }
+            "planAttachmentReadByWalkingMetadata" => {
+                let last = text(&body, "lastChunkId")?;
+                let size = |v: &Value, name: &str| v.as_u64().ok_or_else(|| Fail::invalid(format!("{name} is required")));
+                let (all, o) = (size(&body["attachmentSize"], "attachmentSize")?, &body["options"]);
+                let start = size(&o["startByte"], "options.startByte")?;
+                let end = if o["endByteExclusive"].is_null() { all } else { size(&o["endByteExclusive"], "options.endByteExclusive")? };
+                let s = lock(&store);
+                if !view.is_open() && !s.get_meta(&last)?.map_or(Ok(false), |m| view.shows(&s, &m))? {
+                    return Err(Fail(
+                        StatusCode::FORBIDDEN,
+                        Some("ACCESS_DENIED"),
+                        "Attachment is outside the principal's read scope".into(),
+                    ));
+                }
+                let plan = mindoodb_core::files::read_plan(&s, &last, all, start, end);
+                json!({ "plan": plan.map_err(|e| Fail::invalid(e.to_string()))? })
             }
             _ => return Err(Fail::not_found("Not found")),
         };

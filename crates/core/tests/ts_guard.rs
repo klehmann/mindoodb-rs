@@ -633,3 +633,29 @@ fn what_a_retired_device_wrote_stays() {
     stamp(&lab.t, "directory", 3000);
     assert_eq!(field(&lab.reader().open_db("crm").unwrap(), &doc.id, "v"), 2);
 }
+
+// ts: Tier2Quarantine › does not accept a time before the revocation without a witness signature
+#[test]
+fn a_time_nobody_vouches_for() {
+    let lab = Lab::new();
+    lab.t.set_policy(admin(), None, &[("disableAllAccessChecksAndPolicies", json!(false))]).unwrap();
+    let db = lab.db();
+    let [hers, his] = [lab.alice, lab.bob].map(|who| create(&db, who, json!({ "title": "mine" })).unwrap().id);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let while_granted = mindoodb_core::now_ms();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    lab.t.revoke_user(admin(), &lab.alice_name, None).unwrap();
+    let reader = second_device(&lab.t);
+    let theirs = reader.open_db("crm").unwrap();
+    let mut entries = {
+        let s = db.store();
+        s.get(&s.all_ids().unwrap()).unwrap()
+    };
+    entries.iter_mut().filter(|e| e.meta.doc_id == hers).for_each(|e| e.meta.received_at = Some(while_granted));
+    theirs.store().put(&entries).unwrap();
+    assert_eq!(field(&theirs, &his, "title"), "mine");
+    assert!(theirs.get(&hers).is_err());
+    let log = theirs.quarantine_log().unwrap();
+    let found = log.iter().find(|r| r.doc_id == hers).unwrap();
+    assert_eq!(found.reason, Reason::InvalidWitnessReceipt);
+}

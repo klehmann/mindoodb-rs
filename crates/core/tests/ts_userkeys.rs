@@ -12,7 +12,7 @@ use mindoodb_core::doc::Document;
 use mindoodb_core::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::people::{Device, UserChange};
 use mindoodb_core::person::{doc_id, self_signed_generation, Blocked, DeviceStatus, Published, State};
-use mindoodb_core::{clock, Tenant};
+use mindoodb_core::{clock, path, Tenant};
 use serde_json::{json, Value};
 use std::rc::Rc;
 
@@ -1079,4 +1079,60 @@ fn a_certified_device_waits_for_the_rest() {
     pull(&its, &users);
     assert_eq!(settle(&partly), State::Approved);
     assert_eq!(partly.local_user_key(), alice.local_user_key());
+}
+
+// ts: UserKeyDeviceRemovalRotation › warns only when a published User-Key exists but none of its epochs opens
+#[test]
+fn a_key_that_does_not_open_is_reported() {
+    use mindoodb_core::log::{Level, Logger};
+    static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+    let log = Logger::new(Level::Warn, "").to(|_, l| LINES.lock().unwrap().push(l.into()));
+    assert!(log.for_process(), "nothing else in this file writes to the log before");
+    let warned = || std::mem::take(&mut *LINES.lock().unwrap()).iter().filter(|l| l.contains("can open none")).count();
+
+    let mut f = Fixture::new();
+    let alice = f.enrolled("alice", "laptop");
+    let waiting = f.device(&alice, "phone");
+    f.sync_all();
+    settle(&waiting);
+    let sealed = seal_for(&alice.local_user_key().unwrap(), b"hi").unwrap();
+    assert!(waiting.open_as_person(&sealed).is_err(), "not approved yet, which is normal");
+    let tablet = approved(&mut f, &alice, &alice, "tablet");
+    assert_eq!(tablet.open_as_person(&sealed).unwrap(), b"hi");
+    f.revoke(&tablet);
+    alice.rotate_user_key().unwrap();
+    f.sync(UD);
+    assert_eq!(tablet.open_as_person(&sealed).unwrap(), b"hi", "the first one still opens");
+    assert_eq!(warned(), 0);
+
+    let me = print(&alice);
+    let db = alice.open_db(UD).unwrap();
+    let mut doc = own(&alice).doc;
+    let broken = json!(mindoodb_core::crypto::b64(&[1; 40]));
+    db.edit(&mut doc, |d| {
+        ["1", "2"].iter().try_for_each(|n| d.set(path!["userKeys", *n, "deviceWraps", me.as_str(), "wrappedKey"], broken.clone()))
+    })
+    .unwrap();
+    let user = mindoodb_core::user::PrivateUserId { user_key_pair: None, ..alice.private_user(PW).unwrap() };
+    let again = Tenant::open(T, admin_pem(), &user, PW, bag(), None).unwrap();
+    for name in ["directory", UD] {
+        pull(&again.open_db(name).unwrap(), &alice.open_db(name).unwrap());
+    }
+    again.note_user_directory_fetched();
+    assert!(again.open_as_person(&sealed).is_err());
+    assert_eq!(warned(), 1);
+}
+
+// ts: MultiDeviceHarness › registers two devices of one user with labels in the grant overview
+#[test]
+fn two_devices_of_one_person() {
+    let mut f = Fixture::new();
+    let phone = f.person("alice", "phone");
+    let laptop = f.device(&phone, "laptop");
+    f.sync("directory");
+    let found = f.host.user_devices(&phone.user().username).unwrap();
+    let mut devices: Vec<String> = found.into_iter().filter_map(|d| d.label).collect();
+    devices.sort();
+    assert_eq!(devices, ["laptop", "phone"]);
+    assert_eq!(laptop.user().username, phone.user().username);
 }

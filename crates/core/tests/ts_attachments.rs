@@ -569,3 +569,14 @@ fn an_empty_file_grows() {
     assert_eq!(deps.iter().filter(|d| d.is_empty()).count(), 1);
     assert!(deps.iter().flatten().all(|d| !d.is_empty()));
 }
+
+// ts: Attachments › carries the live set onto a doc_snapshot
+#[test]
+fn a_snapshot_names_the_files() {
+    let t = tenant();
+    let db = main_db(&t).with_snapshots(mindoodb_core::doc::Snapshots { min_changes: 1, cooldown_ms: 0 });
+    let (doc, file) = with_file(&db, &[1, 2, 3, 4]);
+    let metas = db.store().doc_metas(&doc.id).unwrap();
+    let snapshot = metas.iter().rfind(|m| m.entry_type == "doc_snapshot").unwrap();
+    assert_eq!(refs(snapshot).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), [file.attachment_id]);
+}

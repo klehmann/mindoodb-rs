@@ -11,6 +11,7 @@
 use anyhow::{bail, Context, Result};
 use mdb_server::limits::{AllowList, TrustProxy};
 use mdb_server::{http, hub::Hub, timestamps};
+use mindoodb_core::log;
 use mindoodb_core::login::LegacySignatures;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -33,7 +34,7 @@ fn idle_ms(minutes: Option<String>) -> Option<i64> {
     let minutes = match given {
         Some(Ok(m)) => m,
         Some(Err(m)) => {
-            eprintln!("MINDOODB_TENANT_IDLE_MINUTES={m} is ignored");
+            log!(Warn, "MINDOODB_TENANT_IDLE_MINUTES={m} is ignored");
             30.0
         }
         None => 30.0,
@@ -70,7 +71,7 @@ fn main() -> Result<()> {
             std::thread::sleep(Duration::from_millis(ms.clamp(1000, 60_000) as u64));
             let closed = hub.unload_idle(ms);
             if !closed.is_empty() {
-                eprintln!("unloaded {} idle tenants: {}", closed.len(), closed.join(", "));
+                log!(Info, "unloaded {} idle tenants: {}", closed.len(), closed.join(", "));
             }
         })?;
     }

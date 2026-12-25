@@ -21,6 +21,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use mindoodb_core::log;
 use mindoodb_core::rights::USER_DIRECTORY_DB;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::trust::DIRECTORY_DB;
@@ -333,7 +334,7 @@ impl Audit {
             std::fs::OpenOptions::new().create(true).append(true).open(&*file)?.write_all(format!("{record}\n").as_bytes())
         })();
         if let Err(e) = written {
-            eprintln!("{}: {e}", file.display());
+            log!(Warn, "{}: {e}", file.display());
         }
     }
     /// Newest first, and where the next page starts. Older files are for people.

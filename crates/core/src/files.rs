@@ -335,34 +335,59 @@ impl Files<'_> {
 
 // ---- reading
 
-/// The chunks that hold `start..end`, oldest first, and how many bytes to skip in the
-/// first. Goes back from the last chunk and reads metadata only; the size of the chunks
-/// does not matter.
-fn walk(store: &Store, file: &Attachment, start: u64, end: u64) -> Result<(VecDeque<String>, usize)> {
-    let (mut out, mut skip) = (VecDeque::new(), 0);
-    let (mut at, mut next, mut from, mut depth) = (file.size, Some(file.last_chunk_id.clone()), None, 0);
+/// Which chunks hold a part of a file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadPlan {
+    pub attachment_size: u64,
+    pub start_byte: u64,
+    pub end_byte_exclusive: u64,
+    /// Oldest first.
+    pub chunk_plans: VecDeque<PlannedChunk>,
+    /// What to skip there.
+    pub offset_in_first_chunk: u64,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannedChunk {
+    pub id: String,
+    pub start_byte: u64,
+    pub end_byte_exclusive: u64,
+    pub original_size: u64,
+}
+/// Goes back from the last chunk and reads metadata only; the size of the chunks does not
+/// matter.
+pub fn read_plan(store: &Store, last_chunk: &str, size: u64, start: u64, end: u64) -> Result<ReadPlan> {
+    ensure!(start <= end, "Invalid byte range: [{start}, {end})");
+    ensure!(end <= size, "End byte {end} exceeds attachment size {size}");
+    let mut chunks = VecDeque::new();
+    let (mut at, mut next, mut from, mut depth) = (size, Some(last_chunk.to_string()), None, 0);
     while start < end && at > start {
-        let id = next.with_context(|| format!("Attachment chunk chain ended before covering declared attachment size {}", file.size))?;
+        let id = next.with_context(|| format!("Attachment chunk chain ended before covering declared attachment size {size}"))?;
         let Some(m) = store.get_meta(&id)? else {
             let text = format!(
                 "Attachment chunk {id} not found in store. The document metadata exists, but the attachment payload may not be synced locally yet."
             );
-            let gap = MissingDependency { start: file.last_chunk_id.clone(), missing: id, referenced_by: from, depth, resolved: depth };
+            let gap = MissingDependency { start: last_chunk.into(), missing: id, referenced_by: from, depth, resolved: depth };
             return Err(anyhow::Error::new(gap).context(text));
         };
         ensure!(m.entry_type == "attachment_chunk", "Entry {id} is not an attachment chunk");
         ensure!(m.dependency_ids.len() <= 1, "Attachment chunk {id} has unexpected dependency fanout");
         ensure!(m.original_size > 0, "Attachment chunk {id} has invalid originalSize {}", m.original_size);
         let begin = at.checked_sub(m.original_size as u64);
-        let begin = begin.with_context(|| format!("Attachment chunk {id} exceeds declared attachment size {}", file.size))?;
+        let begin = begin.with_context(|| format!("Attachment chunk {id} exceeds declared attachment size {size}"))?;
         if begin < end {
-            skip = start.saturating_sub(begin) as usize;
-            out.push_front(id.clone());
+            chunks.push_front(PlannedChunk { id: id.clone(), start_byte: begin, end_byte_exclusive: at, original_size: at - begin });
         }
         (at, next, from) = (begin, m.dependency_ids.into_iter().next(), Some(id));
         depth += 1;
     }
-    Ok((out, skip))
+    let offset_in_first_chunk = chunks.front().map_or(0, |c| start.saturating_sub(c.start_byte));
+    Ok(ReadPlan { attachment_size: size, start_byte: start, end_byte_exclusive: end, chunk_plans: chunks, offset_in_first_chunk })
+}
+fn walk(store: &Store, file: &Attachment, start: u64, end: u64) -> Result<(VecDeque<String>, usize)> {
+    let p = read_plan(store, &file.last_chunk_id, file.size, start, end)?;
+    Ok((p.chunk_plans.into_iter().map(|c| c.id).collect(), p.offset_in_first_chunk as usize))
 }
 
 /// Yields a file piece by piece and holds a few chunks at most.
@@ -489,7 +514,6 @@ impl Db<'_> {
         Ok(out)
     }
     fn reader(&self, file: Attachment, start: u64, end: u64) -> Result<AttachmentReader> {
-        ensure!(end <= file.size, "End byte {end} exceeds attachment size {}", file.size);
         let directory = self.tenant.directory()?;
         let store = self.files_store()?;
         let (chunks, skip) = walk(&store.lock().unwrap(), &file, start, end)?;

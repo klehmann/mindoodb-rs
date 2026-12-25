@@ -21,6 +21,7 @@ use mindoodb_core::doc::Gone;
 use mindoodb_core::invitations::{is_invitation_id, new_request_id, Invitation, LinkKind};
 use mindoodb_core::join_inbox::{is_signed, summary_bytes, withdrawal_bytes, PublicInvitation, Submission, REQUEST_FORM};
 use mindoodb_core::keys::PUBLIC_INFOS_KEY;
+use mindoodb_core::log;
 use mindoodb_core::login::same_key;
 use mindoodb_core::rights::JOIN_REQUESTS_DB;
 use mindoodb_core::{now_ms, validate};
@@ -67,7 +68,7 @@ fn no<T>(status: u16, code: &'static str, why: &str) -> Result<T, No> {
 }
 impl From<anyhow::Error> for No {
     fn from(e: anyhow::Error) -> Self {
-        eprintln!("join request failed: {e:#}");
+        log!(Warn, "join request failed: {e:#}");
         Self(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Internal server error".into())
     }
 }
@@ -130,7 +131,7 @@ impl Inbox {
         // Without the file, used links work once more. An administrator still decides.
         let data = std::fs::read(&file).ok().and_then(|b| {
             let read = serde_json::from_slice(&b);
-            read.inspect_err(|e| eprintln!("{} is damaged ({e}); join requests start over", file.display())).ok()
+            read.inspect_err(|e| log!(Warn, "{} is damaged ({e}); join requests start over", file.display())).ok()
         });
         let inbox = Self {
             file: Some(file),
@@ -411,7 +412,7 @@ impl Host {
     /// A failure must not hold up what the caller is there for.
     pub fn sweep_requests_now(&self) {
         if let Err(e) = self.sweep_requests() {
-            eprintln!("join requests of {}: {e:#}", self.tenant.id());
+            log!(Warn, "join requests of {}: {e:#}", self.tenant.id());
         }
     }
     pub fn sweep_requests_if_due(&self, every_ms: i64) {

@@ -1,6 +1,7 @@
 //! Requests per time and client addresses (reference: `rateLimits.ts`,
 //! `SystemIpAllowlist.ts` and the packages express-rate-limit and proxy-addr).
 use anyhow::{bail, Context, Result};
+use mindoodb_core::log;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
@@ -142,7 +143,7 @@ impl Limits {
         let (auth, sync) = (Limit::of(s.auth, 120), Limit::of(s.sync, 3000));
         let (global, shadows) = global(s.global, sync, auth);
         if shadows {
-            eprintln!("rateLimits.global.max={} is less than the sync and auth limits allow, they have no effect", global.max);
+            log!(Warn, "rateLimits.global.max={} is less than the sync and auth limits allow, they have no effect", global.max);
         }
         Self {
             global: Limiter::new(global),
@@ -212,7 +213,7 @@ impl AllowList {
         let list = configured.map(str::trim).filter(|l| !l.is_empty() && *l != "*");
         Self(list.map(|l| {
             let each = l.split(',').map(str::trim).filter(|e| !e.is_empty());
-            each.filter_map(|e| Net::parse(e).or_else(|| (eprintln!("MINDOODB_ADMIN_ALLOWED_IPS: cannot read {e}"), None).1)).collect()
+            each.filter_map(|e| Net::parse(e).or_else(|| (log!(Warn, "MINDOODB_ADMIN_ALLOWED_IPS: cannot read {e}"), None).1)).collect()
         }))
     }
     pub fn is_open(&self) -> bool {
@@ -244,7 +245,8 @@ impl TrustProxy {
             return Ok(if hops == 0 { Self::None } else { Self::Hops(hops) });
         }
         if raw.eq_ignore_ascii_case("true") {
-            eprintln!(
+            log!(
+                Warn,
                 "MINDOODB_TRUST_PROXY=true: clients can choose their address and get around the limits, better give a number of hops"
             );
             return Ok(Self::All);

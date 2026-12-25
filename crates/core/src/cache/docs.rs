@@ -200,7 +200,7 @@ impl DocCache {
         };
         if let Some((doc, known)) = kept {
             let before = known.used.len();
-            if let Some((mut doc, known)) = doc.catch_up(&db.store(), keys, &sifted, known)? {
+            if let Some((mut doc, known)) = doc.catch_up(&self.of, keys, &sifted, known)? {
                 self.count(origin);
                 let is_new = known.used.len() != before;
                 if is_new {
@@ -222,7 +222,7 @@ impl DocCache {
         }
         self.count(Count::Replayed);
         self.drop_doc(doc_id);
-        let read = Document::load_known(&db.store(), keys, doc_id, sifted);
+        let read = Document::load_known(&self.of, keys, doc_id, sifted);
         let (mut doc, known) = match read {
             Err(e) => {
                 // What nobody can read now, for want of a key, must not stay here.
@@ -511,7 +511,7 @@ impl Db<'_> {
     pub(crate) fn read_doc(&self, keys: &KeyRing, doc_id: &str, sifted: Sifted, keep: bool) -> Result<Document> {
         match self.doc_cache() {
             Some(cache) => cache.load(self, keys, doc_id, sifted, keep),
-            None => Document::load_from(&self.store(), keys, doc_id, sifted),
+            None => Document::load_from(&self.store, keys, doc_id, sifted),
         }
     }
     /// These documents are read next, one after the other.

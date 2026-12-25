@@ -21,6 +21,7 @@ use index::Index;
 use crate::db::Db;
 use crate::doc::Document;
 use crate::draft::SETUP_DOC;
+use crate::parallel;
 use crate::query::QueryError;
 use crate::store::SharedStore;
 use crate::summary::sql::Condition;
@@ -358,10 +359,7 @@ impl<'a> FullText<'a> {
         loop {
             let select = Select { order: Some("seq".into()), limit: Some(batch), offset: 0 };
             let page = summary.read().all(&Condition::since(at), &select)?;
-            let mut read = vec![];
-            for e in &page {
-                read.push(self.text_of(&e.doc_id, config)?);
-            }
+            let read = parallel::map(&page, |e| self.text_of(&e.doc_id, config)).into_iter().collect::<Result<Vec<_>>>()?;
             let is_last = page.len() < batch;
             {
                 let mut index = self.index();

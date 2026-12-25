@@ -552,3 +552,72 @@ fn a_server_without_streams() {
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!((ear.all(), f.count("events")), (vec![News::Unavailable], 0));
 }
+
+// ---- what only newer servers can do
+
+// ts: Materialization › v3 client → old server (no materialization support) → clear error
+// ts: Materialization › client attachment planner delegates to transport when remote support exists
+#[test]
+fn servers_without_plans() {
+    let old = Fake::new(can(json!({ "protocolVersion": "sync-v3" })));
+    let c = at(&old, "main");
+    let e = c.needed().err().unwrap().to_string();
+    assert!(e.contains("does not support required batch materialization planning protocol"), "{e}");
+    let e = c.plan_attachment("chunk-1", 1000, 100, 200).err().unwrap().to_string();
+    assert!(e.contains("does not support required attachment read planning protocol"), "{e}");
+    assert_eq!(old.count("findEntries") + old.count("plan"), 0);
+
+    let plan = json!({ "attachmentSize": 1000, "startByte": 100, "endByteExclusive": 200, "offsetInFirstChunk": 100,
+        "chunkPlans": [{ "id": "chunk-1", "startByte": 0, "endByteExclusive": 256, "originalSize": 256 }] });
+    let answer = plan.clone();
+    let new = Fake::new(move |a| {
+        if a.is("planAttachmentReadByWalkingMetadata") {
+            return Some(reply(200, json!({ "plan": answer })));
+        }
+        a.is("capabilities").then(|| reply(200, json!({ "capabilities": { "supportsAttachmentReadPlanning": true } })))
+    });
+    let found = at(&new, "main").plan_attachment("chunk-1", 1000, 100, 200).unwrap();
+    assert_eq!(serde_json::to_value(found).unwrap(), plan);
+}
+
+// ts: Materialization › capabilities correctly report v3 protocol with materialization support
+#[test]
+fn plans_of_a_server() {
+    use mindoodb_core::transfer::Options;
+    let net = Net::new();
+    let jane = net.join("jane");
+    let c = jane.at("main");
+    let can = c.capabilities().unwrap();
+    assert!(can.supports_batch_materialization_planning && can.supports_attachment_read_planning);
+    assert_eq!(can.protocol_version, "sync-v5");
+
+    let db = jane.db("main").with_chunk_bytes(128).with_snapshots(mindoodb_core::doc::Snapshots { min_changes: 5, cooldown_ms: 0 });
+    let mut doc = db.create(None, &[("n", json!(0))]).unwrap();
+    for n in 1..12 {
+        db.change(&mut doc, &[("n", json!(n))]).unwrap();
+    }
+    db.edit(&mut doc, |d| d.add_attachment("a.bin", "application/octet-stream", &[7u8; 1000][..]).map(|_| ())).unwrap();
+    let gone = db.create(None, &[]).unwrap().id;
+    db.delete(&gone).unwrap();
+    jane.push("main");
+    jane.push_files("main");
+    let files = jane.files_at("main");
+    let file = doc.attachments().unwrap().pop().unwrap();
+    let p = files.plan_attachment(&file.last_chunk_id, 1000, 200, 300).unwrap();
+    assert_eq!(p.chunk_plans.iter().map(|c| (c.start_byte, c.end_byte_exclusive)).collect::<Vec<_>>(), [(128, 256), (256, 384)]);
+    assert_eq!(p.offset_in_first_chunk, 72);
+    assert!(files.plan_attachment(&file.last_chunk_id, 1000, 200, 1001).is_err());
+    assert!(files.plan_attachment("nothing", 1000, 0, 10).is_err());
+
+    // Only what the present state needs.
+    let bob = net.join("bob");
+    let (c, copy) = (bob.at("main"), bob.db("main"));
+    let o = Options { latest_only: true, ..Default::default() };
+    let out = copy.pull_from(&c, &o).unwrap();
+    let (few, many) = (copy.store().count().unwrap(), db.store().count().unwrap());
+    assert!(few < many && out.transferred == few as usize, "{few} of {many}");
+    assert_eq!(copy.get(&doc.id).unwrap().to_json().unwrap(), db.get(&doc.id).unwrap().to_json().unwrap());
+    assert!(copy.get(&gone).is_err());
+    copy.pull_from(&c, &Default::default()).unwrap();
+    assert_eq!(copy.store().count().unwrap(), many);
+}

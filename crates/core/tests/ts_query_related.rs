@@ -978,3 +978,44 @@ fn sources_have_names() {
     query_across(&[(&dbs[2]).into()], &Query::default(), &UpdateOptions { batch: 100, progress: Some(&count) }).unwrap();
     assert!(asked.get() >= 3, "it is told how far the summary is");
 }
+
+// ts: IncludeSqlLookup › answers includes like the scan, with lookups instead of reading every child
+// ts: IncludeSqlLookup › does not read every child row after a restart
+#[test]
+fn includes_with_and_without_sql() {
+    let dir = Dir::new("include-lookup");
+    let open = || {
+        let t = open_in(Some(dir.0.clone()));
+        t.register_user(&people().admin_key, &people().me.to_public(), None).unwrap();
+        t
+    };
+    let ask = |s: &Shop, scan: bool| {
+        without_sql(scan);
+        let sorted = Include { sort_by: vec![SortKey::down("amount")], limit: Some(1), ..lines() };
+        let queries = [
+            invoices().sorted([SortKey::up("total")]).with("lines", lines().fields(&["amount"])),
+            invoices().sorted([SortKey::down("total")]).limit(2).with("lines", sorted).with("customer", customer(s)),
+            Query::of(is("type", "order"))
+                .with("members", Include { db: Some(s.customers.clone()), many: true, ..Include::one("memberIds") }),
+        ];
+        let found: Vec<QueryResult> = queries.iter().map(|q| s.invoices.query(q).unwrap()).collect();
+        without_sql(false);
+        found
+    };
+    let first = {
+        let t = open();
+        let s = shop(&t);
+        let found = ask(&s, false);
+        assert_eq!(found, ask(&s, true));
+        assert_eq!(ids(many(row(&found[0], "inv_1"), "lines")).len(), 2);
+        assert_eq!(one(row(&found[1], "inv_1"), "customer").unwrap().fields["name"], "Acme");
+        t.save_caches().unwrap();
+        found
+    };
+    let t = open();
+    let [invoices, customers, catalog] = ["invoices-db", "customers-db", "catalog-db"].map(|n| t.open_db(n).unwrap());
+    let s = Shop { invoices, customers, catalog };
+    assert_eq!(ask(&s, false), first);
+    // Everything came from the summaries.
+    assert_eq!((s.invoices.store().payloads_read(), s.customers.store().payloads_read()), (0, 0));
+}

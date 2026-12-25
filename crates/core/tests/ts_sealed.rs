@@ -555,3 +555,126 @@ fn sealed_from_typescript() {
     assert_eq!((text(&a, &id(&ts, "left")).as_deref(), text(&b, &id(&ts, "left"))), (Some("left"), None));
     assert_eq!(alice.open_value(&ts["value"]).unwrap().unwrap(), b"value 2");
 }
+
+// ts: SealedAttachments › refuses attachments on a convergent custom id and in createDocuments()
+#[test]
+fn no_files_for_a_document_that_everyone_creates() {
+    let t = tenant();
+    let file = || vec![NewFile { name: "a.bin", mime_type: "application/octet-stream", data: &[1] }];
+    let new = || NewDoc { id: Some("settings_singleton"), attachments: file(), ..Default::default() };
+    let db = t.open_db("guard").unwrap();
+    assert!(why(db.create_doc(new())).contains("not supported together with a custom id"));
+    assert!(why(db.create_docs(&[new()])).contains("not supported together with a custom id"));
+    // Unlike TypeScript this takes files for several new documents at once.
+    let docs =
+        db.create_docs(&[NewDoc { attachments: file(), ..Default::default() }, NewDoc { attachments: file(), ..Default::default() }]);
+    for d in docs.unwrap() {
+        assert_eq!(db.get(&d.id).unwrap().attachments().unwrap().len(), 1);
+    }
+}
+
+// ts: SealedRecipientMutation › projects real _encryptFor entries into the summary buffer without signing keys
+#[test]
+fn the_summary_tells_who_may_read() {
+    let (_f, t) = crew(&["alice", "bob"]);
+    let [alice, bob] = &t[..] else { unreachable!() };
+    let db = alice.open_db("summaryrecipients").unwrap();
+    let doc = sealed(&db, &[bob], json!({ "subject": "Quarterly review" }));
+    let summary = db.summary().unwrap();
+    let projected = || {
+        summary.update().unwrap();
+        summary.get(&doc.id).unwrap().unwrap().fields["_encryptFor"].clone()
+    };
+    let name = |t: &Tenant| names::canonicalize(&t.user().username).unwrap();
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>();
+    let first = projected();
+    assert_eq!(keys(&first), [name(alice), name(bob)].into());
+    assert_eq!(keys(&first[name(bob)]), ["addedAt", "kind", "label"].map(String::from).into());
+    assert!(first[name(bob)]["kind"] == "user" && first[name(bob)]["addedAt"].is_number());
+
+    remove(&db, &doc.id, &[bob]);
+    let then = projected();
+    assert!(then[name(bob)]["removedAt"].is_number() && then[name(bob)]["removedBy"].is_null());
+    assert!(then[name(alice)]["removedAt"].is_null());
+}
+
+// ts: SealedRecipientVisibility › hides from the index, changefeed, and virtual views on remove, and reappears on add
+#[test]
+fn lists_and_views_follow_the_readers() {
+    use mindoodb_core::view::{Column, Order, View};
+    let (f, t) = crew(&["alice", "bob"]);
+    let [alice, bob] = &t[..] else { unreachable!() };
+    let (a, b) = (alice.open_db("views").unwrap(), bob.open_db("views").unwrap());
+    let doc = sealed(&a, &[], json!({ "title": "Project Alpha", "department": "Restricted", "rank": 1 })).id;
+    f.sync("views");
+    let mut view = View::of([Column::category("department"), Column::sorted("rank", Order::Ascending)]).from(&b).build().unwrap();
+    let mut shown = || {
+        view.update().unwrap();
+        let mut nav = view.nav();
+        nav.expand_all();
+        nav.forward().map(|e| e.unwrap().id.clone()).collect::<Vec<_>>()
+    };
+    assert!(seen(&b).is_empty() && shown().is_empty());
+
+    for _ in 0..2 {
+        add(&a, &doc, &[bob], &Default::default());
+        f.sync("views");
+        assert_eq!(seen(&b), [doc.as_str()]);
+        assert_eq!(b.get(&doc).unwrap().get("title").unwrap(), Some(json!("Project Alpha")));
+        let rows = shown();
+        assert!(rows.len() == 2 && rows.contains(&doc), "a category and the document: {rows:?}");
+
+        let cursor = b.latest_change();
+        remove(&a, &doc, &[bob]);
+        f.sync("views");
+        is_hidden(&b, &doc);
+        assert!(seen(&b).is_empty() && shown().is_empty());
+        let news: Vec<_> = b.changes_since(cursor).unwrap().map(Result::unwrap).collect();
+        assert!(news.iter().any(|c| c.doc_id == doc && !c.readable));
+    }
+}
+
+// ts: SealedWarmOpenReconcile › unwraps only the documents of the delta, and they all stay readable
+#[test]
+fn a_restart_reads_only_what_is_new() {
+    let (f, t) = crew(&["alice", "bob"]);
+    let [alice, bob] = &t[..] else { unreachable!() };
+    let a = alice.open_db("mail").unwrap();
+    let mut ids: Vec<String> = (0..12).map(|n| sealed(&a, &[bob], json!({ "n": n })).id).collect();
+    f.sync("mail");
+    let dir = Dir::new("sealed-restart");
+    let open = || {
+        let b = Tenant::open(T, admin_pem(), &bob.private_user(PW).unwrap(), PW, bag(), Some(dir.0.clone())).unwrap();
+        for db in ["directory", "userdirectory", "mail"] {
+            pull(&b.open_db(db).unwrap(), &bob.open_db(db).unwrap());
+        }
+        settle(&b);
+        b
+    };
+    let rows = |b: &Tenant| {
+        let db = b.open_db("mail").unwrap();
+        let before = db.store().payloads_read();
+        db.summary().unwrap().update().unwrap();
+        let mut found: Vec<String> = db.summary().unwrap().entries().unwrap().into_iter().map(|e| e.doc_id).collect();
+        found.sort();
+        let read = db.store().payloads_read() - before;
+        (found, read)
+    };
+    ids.sort();
+    let first = open();
+    assert_eq!(rows(&first).0, ids);
+    first.save_caches().unwrap();
+    drop(first);
+
+    let late = sealed(&a, &[bob], json!({ "n": 12 })).id;
+    ids.push(late.clone());
+    ids.sort();
+    f.sync("mail");
+    let second = open();
+    let (found, read) = rows(&second);
+    assert_eq!(found, ids);
+    assert!(read < 5, "{read} entries were read");
+    let db = second.open_db("mail").unwrap();
+    assert_eq!(db.get(&late).unwrap().get("n").unwrap(), Some(json!(12)));
+    assert!(ids.iter().all(|id| db.get(id).is_ok()));
+}

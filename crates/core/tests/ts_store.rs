@@ -701,3 +701,35 @@ fn directory_shared_with_typescript() {
     new.iter_mut().for_each(|e| e.meta.content_hash = hash(&e.data));
     s.put(&new).unwrap();
 }
+
+// ts: BasicOnDiskContentAddressedStore.stress › high-volume append + restart + cursor scan remains consistent
+// ts: BasicOnDiskContentAddressedStore.stress › concurrent writer instances preserve visibility and completeness
+#[test]
+fn several_writers_at_once() {
+    let dir = std::env::temp_dir().join(format!("mdbrs-writers-{}", mindoodb_core::ids::uuid_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    const EACH: usize = 400;
+    std::thread::scope(|s| {
+        for w in 0..4 {
+            let dir = &dir;
+            s.spawn(move || {
+                let mut store = Store::open_dir(dir).unwrap();
+                (0..EACH).for_each(|i| _ = store.put(&[entry(&format!("doc-{w}"), &format!("w{w}-{i}"), &format!("c-{w}-{i}"))]).unwrap());
+            });
+        }
+    });
+    let store = Store::open_dir(&dir).unwrap();
+    let (mut seen, mut cursor) = (std::collections::HashSet::new(), None);
+    loop {
+        let page = store.scan(cursor.as_ref(), 256).unwrap();
+        if page.0.is_empty() {
+            break;
+        }
+        let last = page.0.last().unwrap();
+        cursor = Some(mindoodb_core::store::Cursor { receipt_order: last.receipt_order.unwrap(), id: last.id.clone() });
+        seen.extend(page.0.into_iter().map(|m| m.id));
+    }
+    assert_eq!((seen.len(), store.all_ids().unwrap().len()), (4 * EACH, 4 * EACH));
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -234,7 +234,7 @@ impl Db<'_> {
         let sifted = self.sift(Some(&keys), metas, until.is_none())?;
         let doc = match until {
             None => self.read_doc(&keys, doc_id, sifted, keep),
-            Some(_) => Document::load_from(&self.store(), &keys, doc_id, sifted),
+            Some(_) => Document::load_from(&self.store, &keys, doc_id, sifted),
         };
         doc.or_else(|e| {
             let metas = plan::grounded(self.valid_metas(doc_id)?);
@@ -252,7 +252,7 @@ impl Db<'_> {
         let keys = self.ring_for(&metas)?;
         let sifted = self.sift(Some(&keys), pick(metas), false)?;
         let store = self.store();
-        none_if_gone(Document::load_from(&store, &keys, doc_id, sifted))
+        none_if_gone(Document::load_from(&*store, &keys, doc_id, sifted))
     }
     pub(crate) fn metas(&self, store: &Store, doc_id: &str) -> Result<Vec<EntryMeta>> {
         let mut metas = store.doc_metas(doc_id)?;
@@ -464,6 +464,11 @@ impl Db<'_> {
     /// # use mindoodb_core::doc::Document;
     /// fn f(doc: &mut Document) { doc.append_to_attachment("a", &[1u8][..]); }
     /// ```
+    // ts: Counter › throws when incrementCounter is used outside changeDoc
+    /// ```compile_fail,E0599
+    /// # use mindoodb_core::doc::Document;
+    /// fn f(doc: &mut Document) { doc.increment("count", 1); }
+    /// ```
     // ts: Attachments › should throw error when captured doc reference is used after callback completes
     /// ```compile_fail,E0521
     /// # use mindoodb_core::{db::Db, doc::Document};
@@ -479,6 +484,7 @@ impl Db<'_> {
     ///     db.edit(doc, |d| {
     ///         let file = d.add_attachment("a", "b", &[1u8][..])?;
     ///         d.append_to_attachment(&file.attachment_id, &[2u8][..])?;
+    ///         d.increment("count", 1)?;
     ///         d.remove_attachment(&file.attachment_id)
     ///     })
     /// }
@@ -515,10 +521,14 @@ impl Db<'_> {
         base: Option<&[ChangeHash]>,
         f: impl FnOnce(&mut Draft) -> Result<()>,
     ) -> Result<()> {
+        self.open_for_writing(who, doc)?;
+        self.write(who, doc, "doc_change", base, f)
+    }
+    pub(crate) fn open_for_writing(&self, who: &Identity, doc: &mut Document) -> Result<()> {
         self.check_writable(who)?;
         self.catch_up(doc)?;
         ensure!(!doc.deleted, Gone::Deleted(doc.id.clone()));
-        self.write(who, doc, "doc_change", base, f)
+        Ok(())
     }
     pub(crate) fn write(
         &self,
@@ -567,11 +577,14 @@ impl Db<'_> {
         if let Some((block, _)) = seal {
             doc.block = Some(block);
         }
-        // The change is safe; a snapshot only makes reading faster.
+        self.snapshot_if_due(keys, who, doc);
+        Ok(())
+    }
+    /// The change is safe; a snapshot only makes reading faster.
+    pub(crate) fn snapshot_if_due(&self, keys: &KeyRing, who: &Identity, doc: &mut Document) {
         if doc.needs_snapshot(self.snapshots) {
             let _ = self.snapshot(self.by(keys, who), doc);
         }
-        Ok(())
     }
     fn snapshot(&self, by: Author, doc: &mut Document) -> Result<()> {
         let e = doc.take_snapshot(by)?;
@@ -676,7 +689,7 @@ impl Db<'_> {
         self.write(who, doc, kind, None, keep_attachments)
     }
 
-    fn put(&self, entries: &[Entry]) -> Result<()> {
+    pub(crate) fn put(&self, entries: &[Entry]) -> Result<()> {
         if self.draft.is_some() && entries.iter().any(|e| e.meta.doc_id == crate::draft::SETUP_DOC) {
             return Err(DraftNotAllowed("Changing the setup document (dbsetup)").into());
         }

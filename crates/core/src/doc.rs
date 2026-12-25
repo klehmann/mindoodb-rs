@@ -1,4 +1,5 @@
 //! Documents as Automerge changes in encrypted, signed entries.
+use crate::contents::Contents;
 use crate::crypto::{sha256_hex, unb64, Identity, KeyRing};
 use crate::edit::{self, At, DocumentUpdate, Draft, FieldType, Move, Path, RichSpan};
 use crate::entry::{AttachmentRef, Entry, EntryMeta};
@@ -114,10 +115,10 @@ impl Document {
     }
 
     /// The state that these entries of the document make up.
-    pub(crate) fn load_from(store: &Store, keys: &KeyRing, doc_id: &str, sifted: Sifted) -> Result<Self> {
+    pub(crate) fn load_from(store: &dyn Contents, keys: &KeyRing, doc_id: &str, sifted: Sifted) -> Result<Self> {
         Self::load_known(store, keys, doc_id, sifted).map(|(doc, _)| doc)
     }
-    pub(crate) fn load_known(store: &Store, keys: &KeyRing, doc_id: &str, sifted: Sifted) -> Result<(Self, Known)> {
+    pub(crate) fn load_known(store: &dyn Contents, keys: &KeyRing, doc_id: &str, sifted: Sifted) -> Result<(Self, Known)> {
         let Sifted { mut metas, mut refused, seen, strict } = sifted;
         let (am, snapshot, load) = loop {
             let mut load = Load::default();
@@ -136,8 +137,8 @@ impl Document {
                 None => (AutoCommit::new(), None),
             };
             let (mut steps, mut forged) = (Steps::new(&mut am, load), HashSet::new());
-            store.for_each(&plan.apply, |e| {
-                if !store.is_genuine(&e) {
+            store.each(&plan.apply, &mut |e, is_genuine| {
+                if !is_genuine {
                     forged.insert(e.meta.id.clone());
                 }
                 // Once one is out, the rest is only looked at to find all of them.
@@ -158,7 +159,7 @@ impl Document {
         Ok((Self::assemble(doc_id, am, load, &metas, snapshot.as_ref(), refused, seen), known))
     }
     /// All but the content comes from the entries that count.
-    fn assemble(
+    pub(crate) fn assemble(
         doc_id: &str,
         am: AutoCommit,
         load: Load,
@@ -229,7 +230,7 @@ impl Document {
     }
     /// Applies what is new. None if entries it stands for do not count any more, or if
     /// for another reason it has to be read again from the beginning.
-    pub(crate) fn catch_up(mut self, store: &Store, keys: &KeyRing, sifted: &Sifted, known: Known) -> Result<Option<(Self, Known)>> {
+    pub(crate) fn catch_up(mut self, store: &dyn Contents, keys: &KeyRing, sifted: &Sifted, known: Known) -> Result<Option<(Self, Known)>> {
         let metas = plan::grounded(sifted.metas.clone());
         let now = Known::new(&metas, &sifted.refused, known.snapshot.as_ref(), sifted.strict);
         let can_read = metas.iter().all(|m| keys.has(&m.decryption_key_id));
@@ -250,8 +251,8 @@ impl Document {
         self.load.check(&self.id)?;
         let (id, mut is_genuine) = (self.id.clone(), true);
         let mut steps = Steps::new(&mut self.am, self.load.clone());
-        store.for_each(&new, |e| {
-            is_genuine &= store.is_genuine(&e);
+        store.each(&new, &mut |e, genuine| {
+            is_genuine &= genuine;
             if is_genuine {
                 steps.add(&id, &keys.decrypt(&e.meta.decryption_key_id, &e.data)?)?;
             }
@@ -471,7 +472,7 @@ impl Document {
     }
 
     /// The signed entry for a change of this document.
-    fn entry(&mut self, kind: &str, by: Author, change: Change, now: i64) -> Result<Entry> {
+    pub(crate) fn entry(&mut self, kind: &str, by: Author, change: Change, now: i64) -> Result<Entry> {
         let hash = change.hash().to_string();
         let deps: Vec<String> = change.deps().iter().map(|h| h.to_string()).collect();
         let id = ids::doc_entry_id(&self.id, &hash, &deps);
@@ -602,7 +603,7 @@ impl Sifted {
 /// must also hold every entry that is not replayed because of it.
 /// Fails only if it is too large.
 fn from_snapshot(
-    store: &Store,
+    store: &dyn Contents,
     keys: &KeyRing,
     id: &str,
     metas: &[EntryMeta],
@@ -610,10 +611,12 @@ fn from_snapshot(
     strict: bool,
     load: &mut Load,
 ) -> Result<Option<AutoCommit>> {
-    let Some(e) = store.get(&[id.to_string()]).ok().and_then(|mut found| found.pop()) else { return Ok(None) };
-    if !store.is_genuine(&e) {
-        return Ok(None);
-    }
+    let mut found = None;
+    let read = store.each(&[id.to_string()], &mut |e, is_genuine| {
+        found = is_genuine.then_some(e);
+        Ok(())
+    });
+    let Some(e) = read.ok().and(found) else { return Ok(None) };
     let Ok(plain) = keys.decrypt(&e.meta.decryption_key_id, &e.data) else { return Ok(None) };
     load.snapshot(&plain);
     load.check(&e.meta.doc_id)?;

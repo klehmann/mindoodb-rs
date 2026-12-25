@@ -156,6 +156,14 @@ pub trait Peer: Sync {
     fn has(&self, ids: &[String]) -> Result<HashSet<String>>;
     fn get(&self, metas: &[EntryMeta]) -> Result<Vec<Entry>>;
     fn put(&self, entries: Vec<Entry>) -> Result<Ack>;
+    /// The ids of the entries that make up the present state of all documents.
+    fn needed(&self) -> Result<Vec<String>> {
+        bail!("this side cannot tell which entries the present state needs")
+    }
+    /// Entries of which only the ids are known.
+    fn by_id(&self, _ids: &[String]) -> Result<Vec<Entry>> {
+        bail!("this side cannot look up entries by their ids alone")
+    }
     /// Keeps the receipts of a server for entries that were here before.
     fn receipts(&self, _receipts: &[EntryMeta]) -> Result<()> {
         Ok(())
@@ -205,6 +213,12 @@ impl Peer for Mutex<Store> {
         open(self)?.put(&entries)?;
         Ok(Ack { receipts: vec![], rejected })
     }
+    fn needed(&self) -> Result<Vec<String>> {
+        crate::dense::needed(&*open(self)?)
+    }
+    fn by_id(&self, ids: &[String]) -> Result<Vec<Entry>> {
+        open(self)?.get(ids)
+    }
     fn receipts(&self, receipts: &[EntryMeta]) -> Result<()> {
         open(self)?.apply_receipts(receipts)
     }
@@ -248,6 +262,12 @@ impl Peer for WithoutPurged<'_> {
         }));
         Ok(ack)
     }
+    fn needed(&self) -> Result<Vec<String>> {
+        self.to.needed()
+    }
+    fn by_id(&self, ids: &[String]) -> Result<Vec<Entry>> {
+        self.to.by_id(ids)
+    }
     fn receipts(&self, receipts: &[EntryMeta]) -> Result<()> {
         self.to.receipts(receipts)
     }
@@ -288,6 +308,8 @@ pub fn place_key(source: &dyn Peer, target: &dyn Peer) -> Result<String> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
+    /// Finding out what is needed, with `latest_only`.
+    Planning,
     Preparing,
     Transferring,
     Complete,
@@ -314,6 +336,10 @@ pub struct Options<'a> {
     pub batch_bytes: i64,
     /// How many requests at the same time. Each keeps a batch in memory.
     pub parallel: usize,
+    /// Only what the present state of the documents needs, without attachments and what
+    /// snapshots stand for. For a new device with a slow connection; a sync without this
+    /// brings the rest later.
+    pub latest_only: bool,
     /// Looks at all entries again.
     pub everything: bool,
     /// What to do about refusals that resolve themselves: None goes on, as a client
@@ -331,6 +357,7 @@ impl Default for Options<'_> {
             batch: 250,
             batch_bytes: 4 * 1024 * 1024,
             parallel: 3,
+            latest_only: false,
             everything: false,
             hold: None,
             cancel: None,
@@ -387,6 +414,9 @@ pub fn phases(metas: Vec<EntryMeta>) -> Vec<Vec<EntryMeta>> {
 
 /// Brings everything to `target` that `source` has and `target` does not.
 pub fn sync(source: &dyn Peer, target: &dyn Peer, places: &dyn Places, o: &Options) -> Result<Outcome> {
+    if o.latest_only {
+        return crate::dense::sync(source, target, o);
+    }
     let key = place_key(source, target)?;
     let run = |everything| Run { source, target, places, o, key: &key, out: Mutex::default(), total: None }.run(everything);
     let (mut out, moved) = run(o.everything)?;

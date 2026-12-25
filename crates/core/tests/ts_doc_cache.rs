@@ -758,3 +758,16 @@ fn the_same_keys_as_before() {
     assert_eq!((summary.len().unwrap(), db.doc_ids(&[]).unwrap()), (0, vec![]));
     assert!(db.get(&id).is_err());
 }
+
+// ts: IterateChangesSince › evicts cold documents when the cache budget is exceeded
+#[test]
+fn the_oldest_makes_room() {
+    let t = tenant();
+    t.set_doc_cache(DocCacheConfig { max_docs: 2, is_stored: false, ..Default::default() });
+    let db = t.open_db("bounded").unwrap();
+    let ids = create(&db, 3);
+    t.set_doc_cache(DocCacheConfig { max_docs: 2, is_stored: false, ..Default::default() });
+    [0, 1, 2, 0].iter().for_each(|i| _ = db.get(&ids[*i]).unwrap());
+    let s = db.doc_cache_stats();
+    assert_eq!((s.replayed, s.hits, s.docs), (4, 0, 2));
+}

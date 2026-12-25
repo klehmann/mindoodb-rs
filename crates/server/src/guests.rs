@@ -5,6 +5,7 @@ use crate::config::write_file;
 use anyhow::Result;
 use mindoodb_core::crypto::unb64;
 use mindoodb_core::guests::{Limits, TicketCheck, TicketInfo, TicketMode, MAX_REMEMBERED_DEVICES, MAX_WRONG_PINS};
+use mindoodb_core::log;
 use mindoodb_core::login::{device_signed, signed_by, Challenges, Denied, Logins, Token, ADMITTED, GUEST};
 use mindoodb_core::pin::PinHash;
 use mindoodb_core::{now_ms, Tenant};
@@ -117,7 +118,7 @@ impl From<String> for NoEntry {
 }
 impl From<anyhow::Error> for NoEntry {
     fn from(e: anyhow::Error) -> Self {
-        eprintln!("guest sign-in: {e:#}");
+        log!(Warn, "guest sign-in: {e:#}");
         "the guest ticket could not be checked".into()
     }
 }
@@ -137,7 +138,7 @@ impl Desk {
         // Without the file guests start over. Refusing all of them would be worse.
         let data = std::fs::read(&file).ok().and_then(|b| {
             let read = serde_json::from_slice(&b);
-            read.inspect_err(|e| eprintln!("{} is damaged ({e}); guest tickets start over", file.display())).ok()
+            read.inspect_err(|e| log!(Warn, "{} is damaged ({e}); guest tickets start over", file.display())).ok()
         });
         Self { file: Some(file), data: Mutex::new(data.unwrap_or_default()), ..Default::default() }
     }

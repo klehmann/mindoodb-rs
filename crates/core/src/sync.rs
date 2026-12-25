@@ -2,7 +2,9 @@
 use crate::bloom::BloomSummary;
 use crate::clock::now;
 use crate::crypto::{aes_open, b64, challenge_bytes, unb64, Identity};
+use crate::dense::{Needed, LIFECYCLE};
 use crate::entry::{Entry, EntryMeta};
+use crate::files::ReadPlan;
 use crate::framing::{put_chunk, put_json, size, Reader, GET_FORMAT, PUT_FORMAT};
 use crate::gate::{Gate, Paused};
 use crate::guest::GuestRefused;
@@ -12,7 +14,7 @@ use crate::store::{Cursor, Store};
 use crate::tenant::Kind;
 use crate::transfer::{self, AccessDenied, Ack, Head, InvalidToken, Options, Outcome, Peer, RateLimited, Scan, SignInRefused, TooLarge};
 use crate::transport::{origin, Answer, Transport};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -38,6 +40,8 @@ pub struct Capabilities {
     pub supports_change_events: bool,
     pub supports_live_channel: bool,
     pub supports_compaction_status: bool,
+    pub supports_batch_materialization_planning: bool,
+    pub supports_attachment_read_planning: bool,
 }
 /// How a server packs small files into larger ones, if it stores entries in files.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -315,6 +319,14 @@ impl HttpClient {
         }
         Ok(serde_json::from_value(self.sync("getCompactionStatus", json!({}))?["status"].take())?)
     }
+    /// Which chunks of a file hold a part of it.
+    pub fn plan_attachment(&self, last_chunk: &str, size: u64, start: u64, end: u64) -> Result<ReadPlan> {
+        let can = self.capabilities()?.supports_attachment_read_planning;
+        ensure!(can, "Remote server does not support required attachment read planning protocol");
+        let options = json!({ "startByte": start, "endByteExclusive": end });
+        let body = json!({ "lastChunkId": last_chunk, "attachmentSize": size, "options": options });
+        Ok(serde_json::from_value(self.sync("planAttachmentReadByWalkingMetadata", body)?["plan"].take())?)
+    }
     /// The largest request the server takes, if it says so.
     fn limit(&self) -> Option<usize> {
         *self.shared.limit.get_or_init(|| {
@@ -542,6 +554,40 @@ impl Peer for HttpClient {
             bail!("server left out {} entries", by_id.len());
         }
         Ok(out)
+    }
+
+    fn needed(&self) -> Result<Vec<String>> {
+        const DOCS: usize = 500;
+        let can = self.capabilities()?.supports_batch_materialization_planning;
+        ensure!(can, "Remote server does not support required batch materialization planning protocol");
+        let (mut out, mut docs, mut last) = (Needed::default(), vec![], vec![]);
+        for kind in LIFECYCLE {
+            let found: Vec<EntryMeta> = serde_json::from_value(self.sync("findEntries", json!({ "type": kind }))?["entries"].take())?;
+            if kind == "doc_create" {
+                docs.extend(found.iter().map(|m| m.doc_id.clone()));
+                out.add(found.into_iter().map(|m| m.id));
+            } else {
+                last.extend(found.into_iter().map(|m| m.id));
+            }
+        }
+        docs.sort();
+        docs.dedup();
+        for some in docs.chunks(DOCS) {
+            let answer = self.sync("planDocumentMaterializationBatch", json!({ "docIds": some }));
+            for p in answer.context("the server cannot tell which entries the present state needs")?["plan"]["plans"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let applied = p["entryIdsToApply"].as_array().into_iter().flatten();
+                out.add([&p["snapshotEntryId"]].into_iter().chain(applied).filter_map(|id| id.as_str().map(String::from)));
+            }
+        }
+        out.add(last);
+        Ok(out.done())
+    }
+    fn by_id(&self, ids: &[String]) -> Result<Vec<Entry>> {
+        self.entries(&ids.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     /// In several requests if the server does not take that much in one.

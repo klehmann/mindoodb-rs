@@ -118,7 +118,8 @@ fn trusted_time_prefers_the_receipt() {
 fn entry_without_receipt() {
     assert_eq!(validate(&entry(json!({})), NOW), Receipt::Absent);
 }
-// Rust only: TypeScript 0.5.2 takes these for entries without a receipt.
+// ts: ReceiptValidation › rejects a receipt without %s
+// ts: ReceiptValidation › rejects a bare receivedAt
 #[test]
 fn incomplete_receipts_are_invalid() {
     let m = stamped(DB, AT);

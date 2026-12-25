@@ -21,6 +21,7 @@ use crate::collate::Collation;
 use crate::db::Db;
 use crate::doc::{Document, Gone};
 pub(crate) use crate::draft::SETUP_DOC;
+use crate::parallel;
 use crate::query::related::Kept;
 use crate::store::SharedStore;
 use crate::time::{TimeBasis, Until};
@@ -539,11 +540,9 @@ impl<'a> Summary<'a> {
     fn work(&self, rules: &Rules, work: &[(String, i64)], o: &UpdateOptions, done: &mut usize, mark: Option<Mark>) -> Result<Step> {
         let (origin, total) = (self.db.origin(), *done + work.len());
         for batch in work.chunks(o.batch.max(1)) {
-            let mut read = vec![];
             self.db.read_ahead(&batch.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
-            for (id, place) in batch {
-                read.push((id, *place, self.look(id, *place, rules)?));
-            }
+            let read = parallel::map(batch, |(id, place)| Ok((id, *place, self.look(id, *place, rules)?)));
+            let read = read.into_iter().collect::<Result<Vec<_>>>()?;
             {
                 let mut t = self.shared.table();
                 if self.shared.rules.lock().unwrap().as_ref().is_none_or(|r| r.serial != rules.serial) {

@@ -222,6 +222,55 @@ fn documents_beyond_the_budget() {
     assert_eq!(db.get(&doc.id).unwrap().get("body").unwrap(), Some(json!(big)));
 }
 
+/// What somebody elsewhere makes of the changes, and what they write on top.
+fn elsewhere(changes: &[Vec<u8>]) -> AutoCommit {
+    let mut am = AutoCommit::new();
+    changes.iter().for_each(|c| _ = am.load_incremental(c).unwrap());
+    am
+}
+fn delete_change(am: &AutoCommit, edit: impl FnOnce(&mut AutoCommit)) -> Vec<u8> {
+    let mut am = am.clone().fork();
+    am.put(ROOT, "_lastModified", ScalarValue::Timestamp(mindoodb_core::now_ms())).unwrap();
+    edit(&mut am);
+    am.commit();
+    am.get_last_local_change().unwrap().raw_bytes().to_vec()
+}
+
+// ts: DocumentPayloads › reads the signed changes of a refused document and deletes it from a prepared change
+// ts: DocumentPayloads › returns null for an unknown document
+#[test]
+fn deleted_without_reading_it() {
+    let _one = alone();
+    let t = tenant();
+    let db = t.open_db("test-db").unwrap();
+    let mut doc = db.create(None, &[("title", json!("big"))]).unwrap();
+    db.edit(&mut doc, |d| d.set("body", value::text("y".repeat(200_000)))).unwrap();
+    db.change(&mut doc, &[("title", json!("bigger"))]).unwrap();
+    set_budget(Some(20 * 1024 * 1024)).unwrap();
+    assert!(db.get(&doc.id).map(|_| ()).unwrap_err().is::<TooLarge>());
+    let p = db.payloads(&doc.id).unwrap().unwrap();
+    assert_eq!((p.changes.len(), p.key_id.as_str()), (3, "default"));
+    assert!(p.load.ops() > 200_000);
+    let mut am = elsewhere(&p.changes);
+    let title = am.get(ROOT, "title").unwrap().unwrap().1;
+    assert_eq!(am.text(title).unwrap(), "bigger");
+    let mut heads: Vec<String> = am.get_heads().iter().map(ToString::to_string).collect();
+    heads.sort();
+    assert_eq!(heads, p.heads);
+    let why = |change: Vec<u8>| db.delete_by(&doc.id, &change, None).unwrap_err().to_string();
+    let more = why(delete_change(&am, |am| am.put(ROOT, "title", "x").unwrap()));
+    assert!(more.contains("touches more"), "{more}");
+    let stale = why(delete_change(&elsewhere(&p.changes[..2]), |_| ()));
+    assert!(stale.contains("current heads"), "{stale}");
+    db.delete_by(&doc.id, &delete_change(&am, |_| ()), None).unwrap();
+    set_budget(None).unwrap();
+    assert_eq!(db.get(&doc.id).map(|_| ()).unwrap_err().to_string(), format!("document {} is deleted", doc.id));
+    assert!(db.doc_ids(&[]).unwrap().is_empty());
+    // Once more changes nothing.
+    db.delete_by(&doc.id, &delete_change(&am, |_| ()), None).unwrap();
+    assert!(db.payloads("nope").unwrap().is_none());
+}
+
 /// More than one step, read piece by piece, is the same document.
 #[test]
 fn reading_in_steps() {

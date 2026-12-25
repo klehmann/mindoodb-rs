@@ -37,10 +37,14 @@ fn admin() -> &'static Identity {
     A.get_or_init(|| id(0, ADMIN).unlock(PW).unwrap())
 }
 fn create_with(id_: &str, user: &PrivateUserId, keys: KeyBag) -> anyhow::Result<Tenant> {
-    Tenant::create(NewTenant {
+    Tenant::create(new_tenant(id_, user, keys))
+}
+fn new_tenant<'a>(id_: &'a str, user: &'a PrivateUserId, keys: KeyBag) -> NewTenant<'a> {
+    static ROOT: std::sync::OnceLock<PrivateUserId> = std::sync::OnceLock::new();
+    NewTenant {
         id: id_,
         label: Some(" Join Lab "),
-        admin: &id(0, ADMIN),
+        admin: ROOT.get_or_init(|| id(0, ADMIN)),
         admin_password: PW,
         user,
         password: PW,
@@ -48,7 +52,7 @@ fn create_with(id_: &str, user: &PrivateUserId, keys: KeyBag) -> anyhow::Result<
         dir: None,
         admin_adds_devices: false,
         accept_old_entries: false,
-    })
+    }
 }
 fn create() -> Tenant {
     let user = full(1, ALICE);
@@ -577,4 +581,36 @@ fn who_gives_the_key_to_a_new_device() {
     settle(&t, &b);
     let waiting = b.pending_user_key_devices().unwrap();
     assert_eq!(waiting.iter().map(|d| d.label.as_deref()).collect::<Vec<_>>(), [Some("phone")]);
+}
+
+// ts: V2FormatFloorTenant › sets requireMetadataSignatureSince=now by default without activating ACL
+// ts: V2FormatFloorTenant › leaves a tenant that already has a floor alone
+// ts: V2FormatFloorTenant › writes no floor when requireV2Entries is false
+// ts: V2FormatFloorTenant › lets an admin turn the floor on for a tenant created without it
+#[test]
+fn entries_must_be_signed_as_a_whole() {
+    let before = mindoodb_core::now_ms();
+    let t = create();
+    let since = t.directory().unwrap().metadata_signature_since().unwrap();
+    assert!((before..=mindoodb_core::now_ms()).contains(&since));
+    let works = |t: &Tenant| {
+        assert!(!t.directory().unwrap().is_enforced());
+        let db = t.open_db("main").unwrap();
+        let id = db.create(None, &[("title", serde_json::json!("hello"))]).unwrap().id;
+        assert_eq!(db.get(&id).unwrap().get("title").unwrap(), Some("hello".into()));
+    };
+    works(&t);
+    assert_eq!(t.require_signed_metadata(admin()).unwrap(), (since, false));
+
+    let user = full(1, ALICE);
+    let keys = user.new_key_bag(PW).unwrap();
+    let t = Tenant::create(NewTenant { accept_old_entries: true, ..new_tenant("later", &user, keys) }).unwrap();
+    assert_eq!(t.directory().unwrap().metadata_signature_since(), None);
+    works(&t);
+    let before = mindoodb_core::now_ms();
+    let (since, is_new) = t.require_signed_metadata(admin()).unwrap();
+    assert!(is_new && since >= before);
+    assert_eq!(t.directory().unwrap().metadata_signature_since(), Some(since));
+    works(&t);
+    assert_eq!(t.require_signed_metadata(admin()).unwrap(), (since, false));
 }

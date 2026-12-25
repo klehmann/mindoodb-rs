@@ -8,6 +8,7 @@ use crate::purges::Purges;
 use anyhow::{ensure, Context, Result};
 use mindoodb_core::crypto::{sha256_hex, Witness};
 use mindoodb_core::keys::{KeyBag, WrappingKey, PUBLIC_INFOS_KEY};
+use mindoodb_core::log;
 use mindoodb_core::login::{admin_key_user, same_key, Known, LegacySignatures, Logins};
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{now_ms, validate, Identity, Tenant};
@@ -308,7 +309,7 @@ impl Hub {
         })?;
         std::fs::create_dir_all(self.tenant_dir(id))?;
         self.save(id, config)?;
-        eprintln!("registered tenant {id}");
+        log!(Info, "registered tenant {id}");
         Ok(Registered::New)
     }
     fn save(&self, id: &str, config: &TenantConfig) -> Result<()> {
@@ -338,7 +339,7 @@ impl Hub {
             bag.delete(id, PUBLIC_INFOS_KEY);
             Ok(())
         })?;
-        eprintln!("removed tenant {id}");
+        log!(Info, "removed tenant {id}");
         Ok(())
     }
     /// Does something while nobody can open the tenant.

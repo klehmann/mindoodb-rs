@@ -1024,3 +1024,110 @@ fn drafts_apply_in_call_order() {
     assert_eq!(entries(&db, &doc.id), 1);
     assert_eq!(read(&db, &doc.id), json!({ "title": "start", "count": 1 }));
 }
+
+// ---- changes of other Automerge programs
+
+fn replica(bytes: &[u8]) -> automerge::AutoCommit {
+    automerge::AutoCommit::load(bytes).unwrap()
+}
+fn heads_of(am: &mut automerge::AutoCommit) -> Vec<String> {
+    am.get_heads().iter().map(ToString::to_string).collect()
+}
+fn set_text(am: &mut automerge::AutoCommit, key: &str, s: &str) {
+    use automerge::transaction::Transactable;
+    let id = am.get(automerge::ROOT, key).unwrap().unwrap().1;
+    am.update_text(&id, s).unwrap();
+}
+fn raw(am: &mut automerge::AutoCommit, since: &[automerge::ChangeHash]) -> Vec<Vec<u8>> {
+    am.get_changes(since).iter().map(|c| c.raw_bytes().to_vec()).collect()
+}
+
+// ts: AutomergeBinary › exports a binary snapshot and merges concurrent local changes
+// ts: AutomergeBinary › returns empty changesSince when the replica is already up to date
+#[test]
+fn a_copy_in_another_program() {
+    let t = tenant();
+    let db = main_db(&t);
+    let mut doc = new_doc(&db, json!({ "body": "Hello" }));
+    let mut theirs = replica(&doc.to_automerge());
+    assert_eq!(heads_of(&mut theirs), doc.heads());
+    let base = theirs.get_heads();
+    set_text(&mut theirs, "body", "Hello world");
+    let changes = raw(&mut theirs, &base);
+
+    db.merge(&mut doc, &changes).unwrap();
+    assert_eq!(doc.heads(), heads_of(&mut theirs));
+    assert!(doc.changes_since(&heads_of(&mut theirs)).unwrap().is_empty());
+    let n = db.store().doc_metas(&doc.id).unwrap().len();
+    db.merge(&mut doc, &changes).unwrap();
+    assert_eq!(db.store().doc_metas(&doc.id).unwrap().len(), n, "it is there already");
+
+    // Both go on.
+    let base = theirs.get_heads();
+    set_text(&mut theirs, "body", "Hello wide world");
+    db.edit(&mut doc, |d| d.set("subject", json!("Concurrent metadata"))).unwrap();
+    db.merge(&mut doc, &raw(&mut theirs, &base)).unwrap();
+    assert_eq!(read(&db, &doc.id)["body"], "Hello wide world");
+    assert_eq!(read(&db, &doc.id)["subject"], "Concurrent metadata");
+    let missing = doc.changes_since(&heads_of(&mut theirs)).unwrap();
+    assert_eq!(missing.len(), 1);
+    missing.iter().for_each(|c| _ = theirs.load_incremental(c).unwrap());
+    assert_eq!(heads_of(&mut theirs), doc.heads());
+}
+
+#[test]
+fn changes_that_cannot_be_merged() {
+    let t = tenant();
+    let db = main_db(&t);
+    let mut doc = new_doc(&db, json!({ "body": "Hello" }));
+    let (before, n) = (doc.heads(), db.store().count().unwrap());
+    let mut theirs = replica(&doc.to_automerge());
+    let base = theirs.get_heads();
+    for s in ["Hello you", "Hello you two"] {
+        set_text(&mut theirs, "body", s);
+        theirs.commit();
+    }
+    let mut changes = raw(&mut theirs, &base);
+    let none: [Vec<u8>; 0] = [];
+    assert!(why(db.merge(&mut doc, &none)).contains("at least one change"));
+    assert!(why(db.merge(&mut doc, &[vec![1, 2, 3]])).contains("not an Automerge change"));
+    assert!(why(db.merge(&mut doc, &changes[1..])).contains("builds on changes that are not here"));
+    changes.push(vec![0]);
+    assert!(db.merge(&mut doc, &changes).is_err());
+    assert_eq!((doc.heads(), db.store().count().unwrap()), (before, n), "nothing of it stays");
+    assert_eq!(doc.get("body").unwrap(), Some(json!("Hello")));
+    changes.pop();
+    db.merge(&mut doc, &changes).unwrap();
+    assert_eq!(read(&db, &doc.id)["body"], "Hello you two");
+    assert_eq!(db.store().count().unwrap(), n + 2);
+    assert!(why(doc.changes_since(&["00".repeat(32)])).contains("never been"));
+    db.delete(&doc.id).unwrap();
+    assert!(db.merge(&mut doc, &changes).is_err());
+}
+
+// ts: TypedValues › keeps atomic strings queryable as plain strings
+// ts: TypedValues › filters and sorts by timestamps through the summary buffer
+#[test]
+fn queries_see_plain_values() {
+    use mindoodb_core::expr::v;
+    use mindoodb_core::query::{Query, SortKey};
+    use mindoodb_core::summary::Coverage;
+    let t = tenant();
+    let db = main_db(&t);
+    for (name, status, due) in [("late", "open", "2026-12-01T00:00:00Z"), ("early", "closed", "2026-02-01T00:00:00Z")] {
+        new_doc(
+            &db,
+            json!({ "name": name, "status": atomic(status), "dueAt": iso(parse_iso(due).unwrap()), "at": timestamp(parse_iso(due).unwrap()) }),
+        );
+    }
+    new_doc(&db, json!({ "name": "mid", "status": atomic("closed"), "at": timestamp(parse_iso("2026-06-01T00:00:00Z").unwrap()) }));
+    let names = |q: &Query| {
+        let r = db.query(q).unwrap();
+        assert_eq!(r.coverage, Coverage::Full);
+        r.rows.iter().map(|r| r.fields["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&Query::of(v::eq(v::field("status"), "open"))), ["late"]);
+    let after = Query::of(v::gte(v::field("at"), "2026-03-01T00:00:00.000Z")).sorted([SortKey::up("at")]);
+    assert_eq!(names(&after), ["mid", "late"]);
+    assert_eq!(db.query(&after).unwrap().rows[0].fields["at"], "2026-06-01T00:00:00.000Z");
+}

@@ -12,6 +12,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
+use mindoodb_core::log;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -56,9 +57,9 @@ pub fn providers(text: &str, insecure: bool) -> Vec<Provider> {
     let mut all: Vec<Provider> = vec![];
     for entry in text.split(',').map(str::trim).filter(|e| !e.is_empty()) {
         match provider(entry, insecure) {
-            Ok(p) if all.iter().any(|a| a.id == p.id) => eprintln!("time stamp service {} is there twice", p.id),
+            Ok(p) if all.iter().any(|a| a.id == p.id) => log!(Warn, "time stamp service {} is there twice", p.id),
             Ok(p) => all.push(p),
-            Err(why) => eprintln!("time stamp service \"{entry}\" is ignored: {why}"),
+            Err(why) => log!(Warn, "time stamp service \"{entry}\" is ignored: {why}"),
         }
     }
     all
@@ -182,7 +183,7 @@ async fn request(
     blocking(move || {
         let first = q.get("provider").map(|p| p.to_lowercase()).filter(|p| !p.is_empty());
         let s = stamp(&app.stamps, first.as_deref(), &query, PATIENCE).map_err(|e| {
-            e.attempts.iter().for_each(|a| eprintln!("time stamp service {}: {}", a.id, a.error.as_deref().unwrap_or("ok")));
+            e.attempts.iter().for_each(|a| log!(Warn, "time stamp service {}: {}", a.id, a.error.as_deref().unwrap_or("ok")));
             Fail(StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY), None, e.message)
         })?;
         Ok(([(header::CONTENT_TYPE.as_str(), REPLY), ("x-mindoodb-tsa-provider", s.by.as_str())], s.answer).into_response())

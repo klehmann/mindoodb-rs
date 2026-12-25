@@ -1,6 +1,7 @@
 //! Which documents were erased for good, and which requests are done
 //! (`purged-docs.json`, same format as the Node server's).
 use anyhow::{Context, Result};
+use mindoodb_core::log;
 use mindoodb_core::trust::DIRECTORY_DB;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -29,7 +30,7 @@ impl Purges {
                 // `Host::new` makes the list again from the directory.
                 Err(e) => {
                     let aside = file.with_extension("json.damaged");
-                    eprintln!("{} is damaged ({e}); keeping it as {}", file.display(), aside.display());
+                    log!(Warn, "{} is damaged ({e}); keeping it as {}", file.display(), aside.display());
                     std::fs::rename(&file, &aside).with_context(|| aside.display().to_string())?;
                     Data::default()
                 }

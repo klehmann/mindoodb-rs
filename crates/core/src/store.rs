@@ -299,25 +299,31 @@ impl Store {
         Ok(added)
     }
 
-    /// How many contents were read since it was opened. The metadata does not count.
     /// Whether the author signed this. What arrives from others is checked before it is
     /// stored; this is for a file that somebody changed. Remembered, as checking takes
     /// longer than decrypting.
     pub(crate) fn is_genuine(&self, e: &Entry) -> bool {
-        let m = &e.meta;
-        let print = self.hasher.hash_one((&m.id, &m.content_hash, &m.signature, &m.metadata_signature, &m.created_by_public_key));
+        let is_genuine = self.knows_genuine(e) || e.verify().is_ok();
+        if is_genuine {
+            self.note_genuine(&e.meta);
+        }
+        is_genuine
+    }
+    fn print(&self, m: &EntryMeta) -> u64 {
+        self.hasher.hash_one((&m.id, &m.content_hash, &m.signature, &m.metadata_signature, &m.created_by_public_key))
+    }
+    /// Whether it was checked before.
+    pub(crate) fn knows_genuine(&self, e: &Entry) -> bool {
+        self.genuine.borrow().contains(&self.print(&e.meta))
+    }
+    pub(crate) fn note_genuine(&self, m: &EntryMeta) {
         let mut known = self.genuine.borrow_mut();
-        if known.contains(&print) {
-            return true;
-        }
-        if e.verify().is_err() {
-            return false;
-        }
         if known.len() >= GENUINE {
             known.clear();
         }
-        known.insert(print)
+        known.insert(self.print(m));
     }
+    /// How many contents were read since it was opened. The metadata does not count.
     pub fn payloads_read(&self) -> u64 {
         self.payloads_read.get()
     }
@@ -658,6 +664,22 @@ impl Store {
             found.into_iter().try_for_each(&mut f)?;
         }
         Ok(())
+    }
+    /// The first of these entries until they are about so many bytes, and how many ids that
+    /// took.
+    pub(crate) fn portion(&self, ids: &[String], bytes: usize) -> Result<(usize, Vec<Entry>)> {
+        let (mut out, mut size) = (vec![], 0);
+        for (i, id) in ids.iter().enumerate() {
+            self.for_each(std::slice::from_ref(id), |e| {
+                size += e.data.len();
+                out.push(e);
+                Ok(())
+            })?;
+            if size >= bytes {
+                return Ok((i + 1, out));
+            }
+        }
+        Ok((ids.len(), out))
     }
     pub fn get_meta(&self, id: &str) -> Result<Option<EntryMeta>> {
         match self.behind().map(|b| b.get_meta(id)).transpose()?.flatten() {
