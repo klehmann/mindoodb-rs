@@ -48,6 +48,10 @@ pub struct Token {
     /// The device gets nothing but the request to erase the tenant.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wipe: bool,
+    /// Another server that signed in for all tenants. It gets everything: a copy with
+    /// gaps would be none. No token of a tenant can say so.
+    #[serde(skip)]
+    pub is_server: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_ticket_id: Option<String>,
     /// A guest with a ticket has no grant that names one.
@@ -66,6 +70,7 @@ impl Token {
             tenant_id: tenant.into(),
             device_signing_key: key.into(),
             wipe: false,
+            is_server: false,
             guest_ticket_id: None,
             guest_encryption_public_key: None,
             guest_admission_id: None,

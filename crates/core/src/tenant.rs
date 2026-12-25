@@ -11,7 +11,7 @@ use crate::trust::{norm, Directory, Docs, DIRECTORY_DB, HEAD};
 use crate::user::{KeyPair, PrivateUserId, PublicUserId, SELF_GRANT, USER_KEY};
 use crate::{validate, Store};
 use anyhow::{anyhow, bail, ensure, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -57,6 +57,9 @@ impl Kind {
             Kind::Docs => "docs",
             Kind::Attachments => "attachments",
         }
+    }
+    pub fn named(name: &str) -> Option<Self> {
+        [Kind::Docs, Kind::Attachments].into_iter().find(|k| k.name() == name)
     }
 }
 
@@ -211,10 +214,9 @@ impl Tenant {
         stores.insert(key, store.clone());
         Ok(store)
     }
-    /// Deletes everything of the tenant on this device, also its keys. Save the key bag
-    /// afterwards; it may have the keys of other tenants.
-    pub fn wipe(&self) -> Result<()> {
-        let mut dbs: HashSet<String> = self.stores.lock().unwrap().keys().map(|(db, _)| db.clone()).collect();
+    /// All databases that are on this device.
+    pub fn db_ids(&self) -> Result<BTreeSet<String>> {
+        let mut dbs: BTreeSet<String> = self.stores.lock().unwrap().keys().map(|(db, _)| db.clone()).collect();
         for d in self.dir.iter().filter(|d| d.exists()).map(std::fs::read_dir) {
             for e in d? {
                 let e = e?;
@@ -222,7 +224,12 @@ impl Tenant {
                 dbs.extend(e.file_name().into_string().ok().filter(|_| is_db));
             }
         }
-        for db in dbs {
+        Ok(dbs)
+    }
+    /// Deletes everything of the tenant on this device, also its keys. Save the key bag
+    /// afterwards; it may have the keys of other tenants.
+    pub fn wipe(&self) -> Result<()> {
+        for db in self.db_ids()? {
             for kind in [Kind::Docs, Kind::Attachments] {
                 self.store(&db, kind)?.lock().unwrap().clear()?;
             }

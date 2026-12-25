@@ -85,6 +85,17 @@ impl Transport {
     pub fn get(&self, url: &str, auth: Option<&str>) -> Result<Answer> {
         self.request(url, |url| auth.iter().fold(self.0.get(url), |r, a| r.header("authorization", *a)).call())
     }
+    /// Any method, with JSON.
+    pub fn call(&self, method: &str, url: &str, auth: Option<&str>, body: Option<&[u8]>) -> Result<Answer> {
+        self.request(url, |url| {
+            let req = ureq::http::Request::builder().method(method).uri(url).header("content-type", "application/json");
+            let req = auth.iter().fold(req, |r, a| r.header("authorization", *a));
+            match body {
+                Some(b) => self.0.run(req.body(b)?),
+                None => self.0.run(req.body(())?),
+            }
+        })
+    }
     fn request(&self, url: &str, ask: impl Fn(&str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Answer> {
         const MAX_BODY: u64 = 256 << 20;
         let mut url = url.to_string();
@@ -131,6 +142,11 @@ impl Transport {
         let auth = auth.map(|a| ("authorization", a));
         let headers: Vec<(&str, &str)> = [("content-type", content_type)].into_iter().chain(auth).collect();
         self.request("POST", url, &headers, Some(body))
+    }
+    pub fn call(&self, method: &str, url: &str, auth: Option<&str>, body: Option<&[u8]>) -> Result<Answer> {
+        let auth = auth.map(|a| ("authorization", a));
+        let headers: Vec<(&str, &str)> = [("content-type", "application/json")].into_iter().chain(auth).collect();
+        self.request(method, url, &headers, body)
     }
     fn request(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<Answer> {
         use web_sys::{XmlHttpRequest, XmlHttpRequestResponseType::Arraybuffer};

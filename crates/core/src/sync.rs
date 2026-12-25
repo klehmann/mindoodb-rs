@@ -78,6 +78,17 @@ impl Shared {
     }
 }
 
+#[derive(Clone)]
+enum Login {
+    /// With the device key, and a name unless the server should find it out.
+    Device(Option<String>),
+    /// The token of a guest, who has to sign in in another way.
+    Guest(String),
+    /// A server at another one with this address, for all tenants at once.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    Server(String),
+}
+
 /// Talks to one store of a database on a server. Requests to a server wait for each other
 /// when there are many, or when it asks for a pause. Signs in again when needed.
 #[derive(Clone)]
@@ -88,9 +99,7 @@ pub struct HttpClient {
     db: String,
     kind: Kind,
     who: Identity,
-    username: Option<String>,
-    /// Of a guest, who has to sign in in another way.
-    guest: Option<String>,
+    login: Login,
     shared: Arc<Shared>,
     attempts: u32,
 }
@@ -124,8 +133,8 @@ impl HttpClient {
         // encrypted for one of them.
         let device: String = who.signing_public_pem.split_whitespace().collect();
         let shared = Shared::of(server, format!("{base}\n{}\n{device}", username.unwrap_or_default()));
-        let (tenant, db, who, username) = (tenant.into(), db.into(), who.clone(), username.map(String::from));
-        Self { http: Transport::default(), base, tenant, db, kind: Kind::Docs, who, username, guest: None, shared, attempts: ATTEMPTS }
+        let (tenant, db, who, login) = (tenant.into(), db.into(), who.clone(), Login::Device(username.map(String::from)));
+        Self { http: Transport::default(), base, tenant, db, kind: Kind::Docs, who, login, shared, attempts: ATTEMPTS }
     }
     /// Guests have no name there. `more`: what goes with the signature.
     pub(crate) fn sign_in_as_guest(server: &str, tenant: &str, who: &Identity, more: impl FnOnce(&str) -> Value) -> Result<SignedIn> {
@@ -153,7 +162,7 @@ impl HttpClient {
         Ok(SignedIn { token, remembered_until: r["guestRememberedUntil"].as_i64(), until: r["guestAdmissionExpiresAt"].as_i64() })
     }
     pub(crate) fn with_token(server: &str, tenant: &str, db: &str, who: &Identity, token: &str) -> Self {
-        Self { guest: Some(token.into()), shared: Shared::new(server), ..Self::to(server, tenant, db, who, None) }
+        Self { login: Login::Guest(token.into()), shared: Shared::new(server), ..Self::to(server, tenant, db, who, None) }
     }
     /// The same login for the other store of the database.
     pub fn of(self, kind: Kind) -> Self {
@@ -179,7 +188,7 @@ impl HttpClient {
     }
     /// `refused`: one that the server does not take any more.
     fn token(&self, refused: Option<&str>) -> Result<String> {
-        if let Some(t) = &self.guest {
+        if let Login::Guest(t) = &self.login {
             return Ok(t.clone());
         }
         let mut known = self.shared.token.lock().unwrap();
@@ -190,14 +199,21 @@ impl HttpClient {
             // Another version of the server may run by now.
             self.shared.capabilities.lock().unwrap().clear();
         }
+        let key = &self.who.signing_public_pem;
+        let (base, at, who) = match &self.login {
+            Login::Server(url) => (url, "system/peer", json!({ "publicsignkey": key })),
+            Login::Device(name) => (&self.base, "auth", json!({ "username": name, "signingPublicKey": key })),
+            Login::Guest(_) => unreachable!("has a token"),
+        };
         let post = |path: &str, body: Value| -> Result<Value> {
-            let answer = self.request(None, path, "application/json", body.to_string().as_bytes(), self.attempts)?;
+            let path = format!("{at}/{path}");
+            let answer = self.request_at(base, None, &path, "application/json", body.to_string().as_bytes(), self.attempts)?;
             Ok(serde_json::from_slice(&answer)?)
         };
-        let r = post("auth/challenge", json!({ "username": self.username, "signingPublicKey": self.who.signing_public_pem }))?;
+        let r = post("challenge", who)?;
         let challenge = r["challenge"].as_str().ok_or_else(|| anyhow!("no challenge"))?;
         let signature = b64(&self.who.sign(&challenge_bytes(challenge)?));
-        let r = post("auth/authenticate", json!({ "challenge": challenge, "signature": signature }))?;
+        let r = post("authenticate", json!({ "challenge": challenge, "signature": signature }))?;
         let token = r["token"].as_str().ok_or_else(|| anyhow!("login failed: {r}"))?;
         let until = Token::peek(token).map_or_else(|_| now() + 60 * 60_000, |t| t.exp * 1000);
         Ok(known.insert((token.into(), until)).0.clone())
@@ -206,13 +222,16 @@ impl HttpClient {
     fn signed_in<T>(&self, f: impl Fn(&str) -> Result<T>) -> Result<T> {
         let token = self.token(None)?;
         match f(&token) {
-            Err(e) if e.is::<InvalidToken>() && self.guest.is_none() => f(&self.token(Some(&token))?),
+            Err(e) if e.is::<InvalidToken>() && !matches!(self.login, Login::Guest(_)) => f(&self.token(Some(&token))?),
             r => r,
         }
     }
 
     fn request(&self, token: Option<&str>, path: &str, content_type: &str, body: &[u8], attempts: u32) -> Result<Vec<u8>> {
-        let (url, auth) = (format!("{}/{path}", self.base), token.map(|t| format!("Bearer {t}")));
+        self.request_at(&self.base, token, path, content_type, body, attempts)
+    }
+    fn request_at(&self, base: &str, token: Option<&str>, path: &str, content_type: &str, body: &[u8], attempts: u32) -> Result<Vec<u8>> {
+        let (url, auth) = (format!("{base}/{path}"), token.map(|t| format!("Bearer {t}")));
         let ask = || self.http.post(&url, content_type, auth.as_deref(), body);
         let a = self.patiently(attempts, ask).with_context(|| path.to_string())?;
         check(path, token.is_some(), &a)?;
@@ -272,20 +291,22 @@ impl HttpClient {
         })
     }
 
+    fn get_json(&self, path: &str) -> Result<Value> {
+        let url = format!("{}/{path}", self.base);
+        self.signed_in(|t| {
+            let auth = format!("Bearer {t}");
+            let a = self.patiently(self.attempts, || self.http.get(&url, Some(&auth))).with_context(|| path.to_string())?;
+            check(path, true, &a)?;
+            Ok(serde_json::from_slice(&a.body)?)
+        })
+    }
     pub fn capabilities(&self) -> Result<Arc<Capabilities>> {
         let asked = self.shared.capabilities.lock().unwrap().entry((self.db.clone(), self.kind)).or_default().clone();
         let mut known = asked.lock().unwrap();
         if let Some(c) = &*known {
             return Ok(c.clone());
         }
-        let path = format!("sync/{}/capabilities", self.kind.name());
-        let url = format!("{}/{path}?dbId={}", self.base, escape(&self.db));
-        let mut v: Value = self.signed_in(|t| {
-            let auth = format!("Bearer {t}");
-            let a = self.patiently(self.attempts, || self.http.get(&url, Some(&auth))).with_context(|| path.clone())?;
-            check(&path, true, &a)?;
-            Ok(serde_json::from_slice(&a.body)?)
-        })?;
+        let mut v = self.get_json(&format!("sync/{}/capabilities?dbId={}", self.kind.name(), escape(&self.db)))?;
         Ok(known.insert(Arc::new(serde_json::from_value(v["capabilities"].take())?)).clone())
     }
     pub fn compaction_status(&self) -> Result<CompactionStatus> {
@@ -349,8 +370,61 @@ fn check(path: &str, signed_in: bool, a: &Answer) -> Result<()> {
         (403, Some("INVALID_SIGNATURE" | "CHALLENGE_EXPIRED" | "CLOCK_SKEW" | "INVALID_TOKEN")) => anyhow!(why),
         // Older servers say no more, and mean this.
         (403, _) => SignInRefused(why).into(),
-        _ => anyhow!(why),
+        (status, _) => Failed { status, message: why }.into(),
     })
+}
+
+/// The server says no, without a reason that has a type of its own.
+#[derive(Debug)]
+pub struct Failed {
+    pub status: u16,
+    pub message: String,
+}
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Failed {}
+
+/// Whether the server could not be reached or the connection broke.
+#[cfg(not(target_family = "wasm"))]
+pub fn is_network_error(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<std::io::Error>() || c.is::<ureq::Error>())
+}
+
+/// How a server talks to another one that trusts it. One sign-in is good for all tenants
+/// that both have.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone)]
+pub struct ServerLink(HttpClient);
+#[cfg(not(target_family = "wasm"))]
+impl ServerLink {
+    pub fn new(url: &str, who: &Identity) -> Self {
+        let url = url.trim_end_matches('/');
+        let login = Login::Server(url.into());
+        Self(HttpClient { base: url.into(), login, shared: Shared::new(url), attempts: 1, ..HttpClient::to(url, "", "", who, None) })
+    }
+    pub fn store(&self, tenant: &str, db: &str, kind: Kind) -> HttpClient {
+        let base = format!("{}/{}", self.0.base, escape(tenant));
+        HttpClient { base, tenant: tenant.into(), db: db.into(), kind, attempts: ATTEMPTS, ..self.0.clone() }
+    }
+    /// The tenants of the other server that might be among these.
+    pub fn shared_tenants(&self, bloom: &BloomSummary) -> Result<Vec<String>> {
+        Ok(serde_json::from_value(self.0.post("system/peer/tenant-bloom", &json!({ "bloom": bloom }))?["tenantIds"].take())?)
+    }
+    pub fn databases(&self, tenant: &str) -> Result<Vec<String>> {
+        let path = format!("system/peer/databases?tenantId={}", escape(tenant));
+        Ok(serde_json::from_value(self.0.get_json(&path)?["databases"].take())?)
+    }
+    /// Asks the other server to come and get what is new.
+    pub fn ask_to_sync(&self, tenant: Option<&str>, db: Option<&str>) -> Result<()> {
+        self.0.post("system/peer/sync", &json!({ "tenantId": tenant, "dbId": db })).map(|_| ())
+    }
+    /// Changes in the tenants of the last `shared_tenants`.
+    pub fn events(&self) -> Result<crate::live::Events> {
+        self.0.open_stream("system/peer/events", &[]).map(|r| crate::live::Events(std::io::BufReader::new(r)))
+    }
 }
 
 /// Entries one after the other, and where each of them ends.

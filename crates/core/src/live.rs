@@ -82,6 +82,9 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreChange {
+    /// Only another server is told, it asks about several.
+    #[serde(default)]
+    pub tenant_id: Option<String>,
     pub db_id: String,
     pub store_kind: String,
     pub epoch: Option<String>,
@@ -91,7 +94,7 @@ pub struct StoreChange {
 /// What a server reports. `next` waits, but at most until the server sends a sign of life,
 /// twice a minute. Ends when the connection breaks or the server is silent for too long.
 #[cfg(not(target_family = "wasm"))]
-pub struct Events(std::io::BufReader<ureq::BodyReader<'static>>);
+pub struct Events(pub(crate) std::io::BufReader<ureq::BodyReader<'static>>);
 #[cfg(not(target_family = "wasm"))]
 impl Iterator for Events {
     type Item = Event;

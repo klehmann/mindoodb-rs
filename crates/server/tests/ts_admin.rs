@@ -683,3 +683,85 @@ fn other_servers_must_be_public() {
         !same("https://a.com", "https://b.com") && !same("https://a.com", "http://a.com") && !same("https://a.com:8443", "https://a.com")
     );
 }
+
+// ts: SystemAdmin › allows requests from configured CORS origins and rejects others
+// ts: SystemAdmin › without MINDOODB_CORS_ORIGIN the built-in Haven origins are allowed, others are not
+#[test]
+fn web_pages_from_known_places_only() {
+    let allowed = |lab: &Lab, origin: &str| {
+        let r = Request::builder().uri("/health").header("origin", origin).body(Body::empty()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let r = rt.block_on(lab.app.clone().oneshot(r)).unwrap();
+        assert_eq!(r.status(), 200);
+        r.headers().get("access-control-allow-origin").is_some_and(|v| v == origin)
+    };
+    let own = http::Options { origins: http::origins(Some("https://mindoodb-haven.pages.dev")), ..Default::default() };
+    let lab = Lab::with(None, own);
+    assert!(allowed(&lab, "https://mindoodb-haven.pages.dev"));
+    assert!(!allowed(&lab, "https://evil.example.com"));
+    let lab = Lab::with(None, Default::default());
+    for origin in ["https://haven.mindoodb.com", "https://haven-ext.mindoodb.com", "https://mindoodb-haven-develop.pages.dev"] {
+        assert!(allowed(&lab, origin), "{origin}");
+    }
+    assert!(!allowed(&lab, "https://evil.example.com"));
+}
+
+// ts: ExampleServer › GET /system/cluster/topology reports this node and its peers
+// ts: ExampleServer › GET /system/cluster/status is healthy with no peers configured
+// ts: ExampleServer › PATCH /system/cluster/peers rejects an unknown peer
+// ts: ExampleServer › POST /system/cluster/peers stores url and role, and shows up in topology
+// ts: ExampleServer › POST /system/cluster/peers rejects an invalid role
+// ts: ExampleServer › a cluster action returns a job id and is written to the audit log
+// ts: ExampleServer › an action against an unknown peer is rejected and audited as such
+// ts: ExampleServer › DELETE /system/cluster/peers removes the peer
+// ts: ExampleServer › an unknown signing key gets no challenge
+// ts: ExampleServer › peer routes reject a system-admin token
+#[test]
+fn the_cluster_is_administered() {
+    let lab = Lab::new(rules(json!({})));
+    let token = lab.admin();
+    let topology = || lab.get("/system/cluster/topology", &token).1;
+    let name = &people().other.username;
+    assert_eq!(topology(), json!({ "server": { "name": name, "role": "peer" }, "peers": [] }));
+    let (status, v) = lab.get("/system/cluster/status", &token);
+    assert_eq!((status, &v["health"], &v["peers"]), (200, &json!("ok"), &json!([])));
+    assert_eq!(lab.get("/system/cluster/status", "").0, 401);
+    let peer = "/system/cluster/peers/peer-1";
+    assert_eq!(lab.call("PATCH", peer, &token, Some(json!({ "role": "hub" }))).0, 404);
+
+    let body = json!({ "signingPublicKey": "s", "encryptionPublicKey": "e", "url": "https://peer1.example.com", "role": "hub", "attachments": "lazy" });
+    assert_eq!(lab.call("POST", peer, &token, Some(body.clone())).0, 201);
+    let expected = json!([{ "name": "peer-1", "url": "https://peer1.example.com", "role": "hub", "attachments": "lazy",
+        "direction": "bidirectional", "sessionActive": false }]);
+    assert_eq!(topology()["peers"], expected);
+    assert_eq!(lab.get("/system/cluster/peers", &token).1["peers"], expected);
+    for (field, bad) in [("role", "overlord"), ("direction", "up"), ("attachments", "some"), ("url", "http://localhost")] {
+        let mut b = body.clone();
+        b[field] = json!(bad);
+        let r = lab.call("POST", "/system/cluster/peers/peer-2", &token, Some(b));
+        assert_eq!(r.0, 400, "{field}");
+        assert!(field == "url" || error(&r).contains(field), "{}", error(&r));
+    }
+    assert_eq!(lab.call("POST", "/system/cluster/peers/peer-2", &token, Some(json!({}))).0, 400);
+
+    let act =
+        |action: &str, peer: &str| lab.call("POST", &format!("/system/cluster/actions/{action}"), &token, Some(json!({ "peer": peer })));
+    let last = || lab.get("/system/cluster/audit?limit=1", &token).1["records"][0].clone();
+    let (status, v) = act("refresh-intersection", "peer-1");
+    assert_eq!(status, 202);
+    let r = last();
+    assert_eq!([&r["action"], &r["jobId"], &r["outcome"]], [&json!("refresh-intersection"), &v["jobId"], &json!("accepted")]);
+    assert_eq!(r["scope"], json!({ "peer": "peer-1" }));
+    assert!(v["jobId"].is_string() && !r.to_string().contains("docId"));
+    assert_eq!(act("sync", "nobody").0, 400);
+    let r = last();
+    assert_eq!([&r["action"], &r["outcome"], &r["jobId"]], [&json!("sync"), &json!("rejected"), &Value::Null]);
+    assert_eq!(act("explode", "peer-1").0, 404);
+
+    assert_eq!(lab.call("DELETE", peer, &token, None).0, 200);
+    assert_eq!(lab.call("DELETE", peer, &token, None).0, 404);
+    assert_eq!(topology()["peers"], json!([]));
+
+    assert_eq!(lab.call("POST", "/system/peer/challenge", "", Some(json!({ "publicsignkey": "unknown" }))).0, 401);
+    assert_eq!(lab.get("/system/peer/databases?tenantId=x", &token).0, 401);
+}

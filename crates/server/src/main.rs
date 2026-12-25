@@ -43,6 +43,9 @@ fn main() -> Result<()> {
     };
     let server = Arc::new(http::Server::new(hub, options)?);
     server.devices.index.start()?;
+    if server.wants_auto_sync() {
+        server.cluster.start();
+    }
     let bind = format!("{}:{}", a.get(3).map_or("127.0.0.1", String::as_str), a[2]);
     // One thread for the network, few for the stores: memory stays predictable.
     tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(4).build()?.block_on(async {

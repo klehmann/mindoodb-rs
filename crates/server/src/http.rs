@@ -1,6 +1,7 @@
 //! sync-v5 over HTTP (reference: `MindooDBServerCore.ts`, `MindooDBServer.ts`).
-//! Missing so far: peers, time stamps.
+//! Missing so far: time stamps.
 use crate::admin::{self, Admins};
+use crate::cluster::{self, Cluster};
 use crate::config::{Config, ConfigFile};
 use crate::devices::{Discovery, Index};
 use crate::guests::Credentials;
@@ -9,6 +10,7 @@ use crate::hub::Hub;
 use crate::join_requests::{self, JoinLimits};
 use crate::limits::{challenge_key, ip_key, sync_key, AllowList, Count, Limiter, Limits, TrustProxy};
 use crate::live::{self, Listener, News, Pace, What};
+use crate::peers;
 use anyhow::{Context, Result};
 use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{ConnectInfo, Extension, Path, Query, Request, State};
@@ -20,10 +22,9 @@ use axum::{Json, Router};
 use mindoodb_core::crypto::{aes_seal, b64, random, rsa_wrap, seal_for, unb64};
 use mindoodb_core::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
 use mindoodb_core::login::{Denied, Token};
-use mindoodb_core::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
+use mindoodb_core::rights::JOIN_REQUESTS_DB;
 use mindoodb_core::store::{is_missing_dependency, Cursor, ScanFilter};
 use mindoodb_core::tenant::Kind;
-use mindoodb_core::trust::DIRECTORY_DB;
 use mindoodb_core::{now_ms, validate, Entry, EntryMeta, Store};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -39,7 +40,7 @@ const MAX_PUT_ENTRIES: usize = 10_000;
 const MAX_LOGIN_FIELD: usize = 4096;
 const MAX_SCAN_PAGE: usize = 1000;
 const GET_BATCH: usize = 50;
-const HEARTBEAT: Duration = Duration::from_secs(30);
+pub(crate) const HEARTBEAT: Duration = Duration::from_secs(30);
 
 const TOO_MANY_LOGINS: &str = "Too many authentication attempts, please try again later";
 
@@ -98,6 +99,7 @@ impl Default for Options {
 pub struct Server {
     pub hub: Arc<Hub>,
     pub devices: Discovery,
+    pub cluster: Arc<Cluster>,
     max_body: usize,
     max_body_text: String,
     origins: Vec<String>,
@@ -108,7 +110,7 @@ pub struct Server {
     pub(crate) join_limits: JoinLimits,
     pub(crate) admins: Admins,
     pub(crate) admin_ips: AllowList,
-    pub(crate) config: RwLock<Config>,
+    pub(crate) config: Arc<RwLock<Config>>,
     pub(crate) config_file: ConfigFile,
     pub(crate) insecure_peers: bool,
 }
@@ -175,18 +177,21 @@ impl Server {
         let keys = move |id: &str| read.host(id)?.tenant.signing_keys();
         let index = Index::new(hub.dir().into(), Box::new(move || all.tenants()), Box::new(keys), Default::default());
         let ask = move |id: &str, key: &str| ask.host(id)?.deliver(key);
+        let limits = Limits::new(&config.limits, o.device_requests, join_limits.per_ip_and_hour);
+        let (news, config) = (broadcast::channel(256).0, Arc::new(RwLock::new(config)));
         Ok(Self {
+            cluster: Cluster::new(hub.clone(), index.clone(), news.clone(), config.clone()),
             max_body: mindoodb_core::framing::size(&o.max_body).with_context(|| format!("{} is not a size", o.max_body))?,
             max_body_text: o.max_body,
             origins: o.origins,
             proxies: o.proxies,
-            news: broadcast::channel(256).0,
+            news,
             pace: Pace::default(),
-            limits: Limits::new(&config.limits, o.device_requests, join_limits.per_ip_and_hour),
+            limits,
             join_limits,
             admins: Admins::default(),
             admin_ips: o.admin_ips,
-            config: RwLock::new(config),
+            config,
             config_file,
             insecure_peers: o.insecure_peers,
             devices: Discovery::new(index, Arc::new(ask), Duration::from_secs(10)),
@@ -195,13 +200,17 @@ impl Server {
     }
     fn tell(&self, host: &Host, what: What) {
         // An error only means that nobody listens.
-        let _ = self.news.send(News { tenant: host.tenant.id().into(), what });
+        let _ = self.news.send(News { tenant: host.tenant.id().into(), origin: None, what });
+    }
+    /// Whether the configuration says to sync with other servers.
+    pub fn wants_auto_sync(&self) -> bool {
+        self.config.read().unwrap().json()["cluster"]["autoSync"] == true
     }
     /// Streams that are open now.
     pub fn listeners(&self) -> usize {
         self.news.receiver_count()
     }
-    fn host(&self, tenant: &str) -> R<Arc<Host>> {
+    pub(crate) fn host(&self, tenant: &str) -> R<Arc<Host>> {
         let id = tenant.to_lowercase();
         validate::tenant_id(&id).map_err(|_| Fail::invalid("Invalid tenant ID format"))?;
         if !self.hub.has(&id) {
@@ -289,6 +298,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/{tenant}/sync/{kind}/{op}", get(sync_get).post(sync_post))
         .merge(join_requests::router())
         .merge(admin::router(&server))
+        .merge(peers::router(&server))
+        .route("/.well-known/mindoodb-cluster", get(cluster::mirrors))
         .fallback(|| async { Fail::not_found("Not found") })
         .layer(middleware::from_fn_with_state(server.clone(), guard))
         .with_state(server)
@@ -322,7 +333,7 @@ async fn guard(State(app): S, mut req: Request, next: Next) -> Response {
     if let Some(o) = allowed {
         h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
         if preflight {
-            h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET,POST,PUT,DELETE"));
+            h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET,POST,PUT,PATCH,DELETE"));
             h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("Content-Type,Authorization"));
         }
     }
@@ -331,7 +342,7 @@ async fn guard(State(app): S, mut req: Request, next: Next) -> Response {
 
 async fn info(State(app): S) -> R<Json<Value>> {
     let mut v = serde_json::to_value(app.hub.info()).map_err(anyhow::Error::from)?;
-    v["clusterRole"] = json!("peer");
+    v["clusterRole"] = json!(app.cluster.role());
     v["maxJsonRequestBodyLimit"] = json!(app.max_body_text);
     v["maxJsonRequestBodyBytes"] = json!(app.max_body);
     v["timestamping"] = json!({ "enabled": false, "providers": [] });
@@ -484,10 +495,19 @@ async fn caller(app: &Arc<Server>, tenant: String, kind: &str, headers: &HeaderM
     let app = app.clone();
     blocking(move || {
         let host = app.host(&tenant)?;
+        // Another server has one token for all tenants.
+        let server = token.as_ref().ok().and_then(|t| app.cluster.server_of(t)).map(|s| {
+            let who = Token::new(s.info.name, host.tenant.id(), &s.info.signing_public_key, 0);
+            Token { is_server: true, ..who }
+        });
         let device = token.as_ref().ok().and_then(|t| host.logins.read(&host.tenant, t)).map(|t| t.device_signing_key);
+        let device = device.or_else(|| server.as_ref().map(|s| s.device_signing_key.clone()));
         let key = sync_key(host.tenant.id(), device.as_deref(), &meter.key());
         meter.spend(&app.limits.sync, &key, "Too many sync requests, please try again later")?;
-        let who = host.validate(&token?).ok_or_else(|| Fail::token("Invalid or expired token"))?;
+        let who = match server {
+            Some(s) => s,
+            None => host.validate(&token?).ok_or_else(|| Fail::token("Invalid or expired token"))?,
+        };
         Ok(Caller { app, host, who, kind })
     })
     .await
@@ -855,15 +875,7 @@ fn put_json_entries(c: &Caller, db: &str, body: &Value) -> R<Response> {
 fn put(c: &Caller, db: &str, entries: Vec<Entry>) -> R<Response> {
     let ack = c.host.put(&c.who, db, c.kind, entries, now_ms())?;
     if !ack.receipts.is_empty() {
-        let store = c.host.store(db, c.kind)?;
-        let data = {
-            let s = lock(&store);
-            json!({ "dbId": db, "storeKind": c.kind.name(), "epoch": s.epoch, "maxReceiptOrder": s.max_order() })
-        };
-        if c.kind == Kind::Docs && [DIRECTORY_DB, USER_DIRECTORY_DB].contains(&db) {
-            c.app.devices.index.changed(c.host.tenant.id());
-        }
-        c.app.tell(&c.host, What::Change(c.kind, data));
+        c.app.cluster.changed(&c.host, db, c.kind, c.who.is_server.then_some(c.who.sub.as_str()))?;
         if c.kind == Kind::Docs && db == JOIN_REQUESTS_DB {
             // An administrator may have decided.
             c.host.sweep_requests_now();

@@ -1,0 +1,150 @@
+/** A TypeScript server and a Rust server that keep the same tenant (see peers.sh). */
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { spawn } from "child_process";
+import type { AddressInfo } from "net";
+import { NodeCryptoAdapter } from "../node/crypto/NodeCryptoAdapter";
+import { BaseMindooTenantFactory } from "../core/BaseMindooTenantFactory";
+import { InMemoryContentAddressedStoreFactory } from "../appendonlystores/InMemoryContentAddressedStoreFactory";
+import { MindooDBServer } from "../node/server/MindooDBServer";
+import { StoreKind } from "../core/types";
+
+const crypto = new NodeCryptoAdapter();
+const T = "mixed";
+
+async function until(what: string, ok: () => Promise<boolean> | boolean) {
+  for (let i = 0; !(await ok()); i++) {
+    if (i > 200) throw new Error(`waited too long: ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+test("servers of both kinds", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mdbrs-peers-"));
+  const factory = new BaseMindooTenantFactory(new InMemoryContentAddressedStoreFactory(), crypto);
+  const boss = await factory.createUserId("cn=sysadmin/o=peers", "boss");
+  const config = (more: object) => ({
+    capabilities: { "ALL:/system/*": [{ username: boss.username, publicsignkey: boss.userSigningKeyPair.publicKey }] },
+    rateLimits: { system: { windowMs: 60_000, max: 10_000 } },
+    ...more,
+  });
+  const prepare = async (name: string, c: object) => {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    const id = await factory.createUserId(`CN=${name}`, "pw");
+    const write = (file: string, v: unknown) => fs.writeFileSync(path.join(dir, file), JSON.stringify(v));
+    write("server.identity.json", id);
+    write("trusted-servers.json", []);
+    write("config.json", c);
+    const peer = (url: string) => ({
+      name: id.username,
+      signingPublicKey: id.userSigningKeyPair.publicKey as string,
+      encryptionPublicKey: id.userEncryptionKeyPair.publicKey as string,
+      url,
+    });
+    return { dir, write, peer };
+  };
+
+  const ts = await prepare("node", config({}));
+  const node = new MindooDBServer(ts.dir, "pw", undefined, config({}) as any);
+  const http = await new Promise<any>((resolve) => {
+    const s = node.getApp().listen(0, "127.0.0.1", () => resolve(s));
+  });
+  const nodeUrl = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+
+  // The Rust server syncs by itself, the other one when asked.
+  const port = Number(process.env.RUST_PORT ?? 1896);
+  const rustUrl = `http://127.0.0.1:${port}`;
+  const rs = await prepare("rust", config({ cluster: { autoSync: true } }));
+  rs.write("trusted-servers.json", [ts.peer(nodeUrl)]);
+  node.getTenantManager().saveTrustedServer(rs.peer(rustUrl));
+  node.getClusterManager().syncReplicators();
+  const env = { ...process.env, MINDOODB_SERVER_PASSWORD: "pw" };
+  const rust = spawn(process.env.MDB_SERVER_BIN!, [rs.dir, String(port)], { env, stdio: "inherit" });
+  try {
+    await until("start", () => fetch(`${rustUrl}/health`).then((r) => r.ok, () => false));
+    const { tenant, adminUser } = await factory.createTenant({
+      tenantId: T, adminName: `cn=admin/o=${T}`, adminPassword: "admin", userName: `cn=user/o=${T}`, userPassword: "user",
+    });
+    for (const url of [nodeUrl, rustUrl]) {
+      await tenant.publishToServer(url, { systemAdminUser: boss, systemAdminPassword: "boss", adminUsername: adminUser.username });
+    }
+    const send = async (url: string, id: string, asAdmin = false) => {
+      const auth = asAdmin ? { networkAuthOverride: { user: adminUser, password: "admin" } } : undefined;
+      await (await tenant.openDB(id)).pushChangesTo(await tenant.connectToServer(url, id), auth);
+      if (asAdmin) return;
+      const files = StoreKind.attachments;
+      await (await tenant.openDB(id)).pushChangesTo(await tenant.connectToServer(url, id, files), { storeKind: files });
+    };
+    const all = async (id: string, kind = StoreKind.docs) => {
+      const there = async (url: string) => {
+        const db = await tenant.connectToServer(url, id, kind as any);
+        return (await db.getAllIds()).sort();
+      };
+      const [a, b] = [await there(nodeUrl), await there(rustUrl)];
+      return { a, same: a.length > 0 && JSON.stringify(a) === JSON.stringify(b) };
+    };
+    const note = async (title: string, file = false) => {
+      const db = await tenant.openDB("notes");
+      const doc = await db.createDocument();
+      await db.changeDoc(doc, async (d: any) => {
+        d.getData().title = title;
+        if (file) await d.addAttachment(new Uint8Array(300_000).fill(7), "a.bin", "application/octet-stream");
+      });
+    };
+
+    await send(nodeUrl, "directory", true);
+    const replicator = node.getClusterManager().getReplicator("CN=rust")!;
+    expect(await replicator.refreshIntersection()).toEqual([T]);
+    let run = await replicator.syncNow({ tenantId: T });
+    expect(run.errors).toEqual([]);
+    expect(run.pushed).toBeGreaterThan(0);
+    expect((await all("directory")).same).toBe(true);
+
+    // To the Rust server, and fetched from there.
+    await note("one", true);
+    await send(rustUrl, "notes");
+    run = await replicator.syncNow({ tenantId: T });
+    expect([run.errors, run.held, run.rejected]).toEqual([[], 0, 0]);
+    expect((await all("notes")).same).toBe(true);
+    run = await replicator.syncNow({ tenantId: T });
+    expect([run.pushed, run.pulled]).toEqual([0, 0]);
+
+    // By itself, after the Rust server heard of it. It first has to find out that it shares
+    // the tenant, which was made after it had asked.
+    const admin = async (method: string, at: string, body?: object) => {
+      const { MindooDBServerAdmin } = await import("../core/MindooDBServerAdmin");
+      const a: any = new MindooDBServerAdmin({ serverUrl: rustUrl, systemAdminUser: boss, systemAdminPassword: "boss", cryptoAdapter: crypto });
+      return a[method](at, body);
+    };
+    const { jobId } = await admin("runClusterAction", "refresh-intersection");
+    await until("the job", async () => (await admin("getClusterJob", jobId)).state === "succeeded");
+    const status = async () => (await admin("getClusterStatus", "")).peers[0];
+    await until("the stream", async () => (await status()).eventsConnected);
+    await note("two", true);
+    await send(nodeUrl, "notes");
+    await until("the note", async () => (await all("notes")).same && (await all("notes")).a.length >= 4);
+    await until("the files", async () => (await all("notes", StoreKind.attachments)).same);
+    expect((await all("notes", StoreKind.attachments)).a.length).toBeGreaterThanOrEqual(4);
+    const s = await status();
+    expect([s.state, s.health, s.lastError ?? null]).toEqual(["connected", "ok", null]);
+    expect(s.transferredEntries).toBeGreaterThan(0);
+
+    // Whoever got it first signed for it, on both.
+    const receipts = async (url: string) => {
+      const db = await tenant.connectToServer(url, "notes");
+      const entries = await db.getEntries((await all("notes")).a);
+      return entries.map((e: any) => [e.id, e.receivedAt, e.receivedByPublicKey]).sort();
+    };
+    const [a, b] = [await receipts(nodeUrl), await receipts(rustUrl)];
+    expect(a).toEqual(b);
+    expect(new Set(a.map((r: any) => r[2])).size).toBe(2);
+  } finally {
+    rust.kill();
+    await node.stopCluster();
+    http.closeAllConnections();
+    http.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 120_000);

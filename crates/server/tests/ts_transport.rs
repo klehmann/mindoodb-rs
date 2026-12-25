@@ -436,7 +436,13 @@ fn a_key_that_was_taken_away() {
 // ---- live changes
 
 fn change(db: &str, kind: &str, epoch: Option<&str>, max_receipt_order: Option<i64>) -> Event {
-    Event::Change(StoreChange { db_id: db.into(), store_kind: kind.into(), epoch: epoch.map(String::from), max_receipt_order })
+    Event::Change(StoreChange {
+        tenant_id: None,
+        db_id: db.into(),
+        store_kind: kind.into(),
+        epoch: epoch.map(String::from),
+        max_receipt_order,
+    })
 }
 fn streaming(parts: &'static [&'static str]) -> Fake {
     Fake::new(move |a| a.is("events").then(|| events(parts)))

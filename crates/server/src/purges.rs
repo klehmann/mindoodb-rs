@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use mindoodb_core::trust::DIRECTORY_DB;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -45,6 +45,10 @@ impl Purges {
     }
     pub fn has(&self, db: &str, doc: &str) -> bool {
         self.data.purged_doc_ids.get(db).is_some_and(|d| d.contains(doc)) && !Self::is_request(db, doc)
+    }
+    pub fn of(&self, db: &str) -> HashSet<String> {
+        let all = self.data.purged_doc_ids.get(db).into_iter().flatten();
+        all.filter(|doc| !Self::is_request(db, doc)).cloned().collect()
     }
     pub fn is_done(&self, request: &str) -> bool {
         self.data.processed_request_doc_ids.contains(request)

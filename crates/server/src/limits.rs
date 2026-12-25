@@ -130,6 +130,8 @@ pub struct Limits {
     pub system: Limiter,
     pub device: Limiter,
     pub join: Limiter,
+    /// Other servers.
+    pub peer: Limiter,
 }
 impl Limits {
     /// `device`: device discovery within a minute, `join`: requests to join within an hour.
@@ -147,6 +149,7 @@ impl Limits {
             system: Limiter::new(Limit::of(s.system, 30)),
             device: Limiter::new(Limit { window_ms: MINUTE, max: device }),
             join: Limiter::new(Limit { window_ms: 60 * MINUTE, max: join }),
+            peer: Limiter::new(Limit { window_ms: MINUTE, max: 600 }),
         }
     }
 }

@@ -23,6 +23,8 @@ const WINDOW: i64 = 10_000;
 #[derive(Clone)]
 pub struct News {
     pub tenant: String,
+    /// The server it came from.
+    pub origin: Option<String>,
     pub what: What,
 }
 #[derive(Clone)]

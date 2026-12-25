@@ -343,6 +343,10 @@ impl Host {
             let doc = if db == DIRECTORY_DB { self.tenant.wipe_doc(key)? } else { None };
             return Ok(View { only: Some(doc), ..Default::default() });
         }
+        if who.is_server {
+            // A copy with gaps would not be one, and it cannot read anything.
+            return Ok(View::default());
+        }
         let access = self.tenant.db_access(key, db)?;
         if let Some(why) = access.refusal(db) {
             return Err(Refused::Denied(why));
@@ -458,6 +462,24 @@ impl Host {
             self.purge_personal(&mut purges, db)?;
         }
         Ok(ack)
+    }
+
+    /// Documents that must not come back.
+    pub(crate) fn purged_docs(&self, db: &str) -> HashSet<String> {
+        self.purges.lock().unwrap().of(db)
+    }
+    /// Another server's entries are in a store. They may ask to erase something.
+    pub(crate) fn after_pull(&self, db: &str, kind: Kind) -> Result<()> {
+        if kind != Kind::Docs {
+            return Ok(());
+        }
+        let mut purges = self.purges.lock().unwrap();
+        if db == DIRECTORY_DB {
+            self.purge(&mut purges)?;
+        } else if self.tenant.owner_of(db)?.is_some() {
+            self.purge_personal(&mut purges, db)?;
+        }
+        Ok(())
     }
 
     /// Another server that this one trusts; its receipts count here.

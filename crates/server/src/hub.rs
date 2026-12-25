@@ -10,7 +10,7 @@ use mindoodb_core::crypto::{sha256_hex, Witness};
 use mindoodb_core::keys::{KeyBag, WrappingKey, PUBLIC_INFOS_KEY};
 use mindoodb_core::login::{admin_key_user, same_key, Known, LegacySignatures, Logins};
 use mindoodb_core::user::PrivateUserId;
-use mindoodb_core::{now_ms, validate, Tenant};
+use mindoodb_core::{now_ms, validate, Identity, Tenant};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -19,7 +19,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, RwLock};
 
 /// What a server tells about itself, and how it remembers others.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerInfo {
     pub name: String,
@@ -27,7 +27,7 @@ pub struct ServerInfo {
     pub encryption_public_key: String,
 }
 /// Another server that may log in here, with the settings for replication.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrustedServer {
     #[serde(flatten)]
     pub info: ServerInfo,
@@ -39,7 +39,11 @@ impl TrustedServer {
         let i = self.info.clone();
         Known { name: i.name, signing_key: i.signing_public_key, encryption_key: i.encryption_public_key }
     }
-    fn is(&self, name: &str) -> bool {
+    /// Without one it may come here, but this server does not go there.
+    pub fn url(&self) -> Option<&str> {
+        self.settings.get("url").and_then(Value::as_str).filter(|u| !u.is_empty())
+    }
+    pub(crate) fn is(&self, name: &str) -> bool {
         self.info.name.to_lowercase() == name.to_lowercase()
     }
 }
@@ -139,6 +143,9 @@ impl Hub {
         let p = self.identity.to_public();
         ServerInfo { name: p.username, signing_public_key: p.user_signing_public_key, encryption_public_key: p.user_encryption_public_key }
     }
+    pub(crate) fn unlock(&self) -> Result<Identity> {
+        self.identity.unlock(&self.password)
+    }
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -203,7 +210,7 @@ impl Hub {
         };
         logins.servers = self.known_servers.clone();
         logins.legacy = self.legacy.clone();
-        let witness = Witness::of(&self.identity.unlock(&self.password)?);
+        let witness = Witness::of(&self.unlock()?);
         let host = Host::new(tenant, logins, witness, Purges::open(dir.join("purged-docs.json"))?)?;
         let inbox = Inbox::open(dir.join("join-requests.json"), self.join_requests.clone());
         Ok(host.with_desk(Desk::open(dir.join("guest-tickets.json"))).with_inbox(inbox))
@@ -234,7 +241,7 @@ impl Hub {
 
     /// The key for `$publicinfos` as clients send it, encrypted for this server.
     pub fn open_key(&self, sealed: &[u8]) -> Result<Vec<u8>> {
-        self.identity.unlock(&self.password)?.open_sealed(sealed)
+        self.unlock()?.open_sealed(sealed)
     }
     fn change_keys(&self, change: impl FnOnce(&mut KeyBag) -> Result<()>) -> Result<()> {
         let mut bag = self.keys()?;
@@ -308,6 +315,16 @@ impl Hub {
                 all.push(server);
             }
             is_new
+        })
+    }
+    /// Adds one, or replaces the one with that name. False if it is there, or not.
+    pub fn save_trusted(&self, server: TrustedServer, is_new: bool) -> Result<bool> {
+        if is_new {
+            return self.trust(server);
+        }
+        self.change_servers(|all| {
+            let old = all.iter_mut().find(|s| s.is(&server.info.name));
+            old.map(|s| *s = server.clone()).is_some()
         })
     }
     /// False if there is none with that name.

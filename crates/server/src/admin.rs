@@ -1,9 +1,10 @@
 //! `/system/*`: tenants, trusted servers and the configuration of a running server
-//! (reference: `SystemAdminAuth.ts`, `MindooDBServerCore.ts`). Missing: cluster.
+//! (reference: `SystemAdminAuth.ts`, `MindooDBServerCore.ts`).
 use crate::config::{backup_time, tenant_in, Config};
 use crate::http::{at_most_chars, blocking, login_field, Fail, Meter, Server, R, S};
 use crate::hub::{Registered, ServerInfo, TenantConfig, TrustedServer};
 use crate::peer_url;
+use crate::peers::Settings;
 use axum::body::Body;
 use axum::extract::{Extension, Path, Request, State};
 use axum::http::{header, StatusCode};
@@ -30,8 +31,8 @@ pub struct Admins {
 }
 /// Who is logged in. What they may do is looked up for each request.
 #[derive(Clone, Serialize, Deserialize)]
-struct Token {
-    sub: String,
+pub(crate) struct Who {
+    pub sub: String,
     #[serde(rename = "publicsignkey")]
     key: String,
     iat: i64,
@@ -47,6 +48,7 @@ pub fn router(server: &Arc<Server>) -> Router<Arc<Server>> {
         .route("/system/config", get(config).put(configure))
         .route("/system/config/backups", get(backups))
         .route("/system/config/backups/{file}", get(backup))
+        .merge(crate::cluster::admin_router())
         .route_layer(middleware::from_fn_with_state(server.clone(), authorize));
     Router::new()
         .route("/system/auth/challenge", post(challenge))
@@ -69,7 +71,7 @@ async fn gate(State(app): S, Extension(meter): Extension<Meter>, req: Request, n
 async fn authorize(State(app): S, mut req: Request, next: Next) -> Response {
     let (method, path) = (req.method().to_string(), req.uri().path().to_string());
     let token = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
-    let who = token.map(|t| app.admins.secret.read::<Token>(t).filter(|t| t.exp > now_ms() / 1000));
+    let who = token.map(|t| app.admins.secret.read::<Who>(t).filter(|t| t.exp > now_ms() / 1000));
     let who = match who {
         None => return unauthorized("Missing or invalid Authorization header"),
         Some(None) => return unauthorized("Invalid or expired token"),
@@ -131,7 +133,7 @@ async fn authenticate(State(app): S, Extension(meter): Extension<Meter>, body: B
             return Ok(no("Invalid signature".into()));
         }
         let iat = now_ms() / 1000;
-        let token = app.admins.secret.sign(&Token { sub, key, iat, exp: iat + TOKEN_SECONDS })?;
+        let token = app.admins.secret.sign(&Who { sub, key, iat, exp: iat + TOKEN_SECONDS })?;
         Ok(Json(json!({ "success": true, "token": token })).into_response())
     })
     .await
@@ -141,7 +143,7 @@ async fn authenticate(State(app): S, Extension(meter): Extension<Meter>, body: B
 fn required(body: &Value, name: &str) -> R<String> {
     optional(body, name)?.filter(|s| !s.is_empty()).ok_or_else(|| Fail::invalid(format!("{name} is required")))
 }
-fn optional(body: &Value, name: &str) -> R<Option<String>> {
+pub(crate) fn optional(body: &Value, name: &str) -> R<Option<String>> {
     match &body[name] {
         Value::Null => Ok(None),
         Value::String(s) => Ok(Some(s.clone())),
@@ -274,21 +276,19 @@ async fn trust(State(app): S, body: Body) -> R<Response> {
             peer_url::check(&url, app.insecure_peers).map_err(|e| Fail::invalid(e.to_string()))?;
             settings.insert("url".into(), json!(url));
         }
-        for (name, allowed) in [
-            ("direction", &["bidirectional", "push", "pull", "disabled"][..]),
-            ("role", &["peer", "hub", "spoke"]),
-            ("attachments", &["eager", "lazy", "never"]),
-        ] {
-            match &body[name] {
-                Value::Null => {}
-                Value::String(v) if allowed.contains(&v.as_str()) => drop(settings.insert(name.into(), json!(v))),
-                v => return Err(Fail::invalid(format!("Invalid {name}: {}", v.as_str().map_or(v.to_string(), String::from)))),
+        if let Some(bad) = Settings::invalid(&body) {
+            return Err(Fail::invalid(format!("Invalid {bad}: {}", body[bad].as_str().map_or(body[bad].to_string(), String::from))));
+        }
+        for name in ["direction", "role", "attachments"] {
+            if !body[name].is_null() {
+                settings.insert(name.into(), body[name].clone());
             }
         }
         let name = info.name.clone();
         if !app.hub.trust(TrustedServer { info, settings })? {
             return Err(Fail(StatusCode::CONFLICT, None, format!("Trusted server \"{name}\" already exists")));
         }
+        app.cluster.reload();
         Ok((StatusCode::CREATED, done(format!("Trusted server \"{name}\" added"))).into_response())
     })
     .await
@@ -300,6 +300,7 @@ async fn distrust(State(app): S, Path(name): Path<String>) -> R<Json<Value>> {
         if !app.hub.distrust(&name)? {
             return Err(Fail::not_found("Trusted server not found"));
         }
+        app.cluster.reload();
         Ok(done(format!("Trusted server \"{name}\" removed")))
     })
     .await
@@ -310,7 +311,7 @@ async fn config(State(app): S) -> Json<Value> {
 }
 
 /// Takes effect at once, except for limits: those hold until the next start.
-async fn configure(State(app): S, Extension(who): Extension<Token>, body: Body) -> R<Json<Value>> {
+async fn configure(State(app): S, Extension(who): Extension<Who>, body: Body) -> R<Json<Value>> {
     let body = app.json(body).await?;
     blocking(move || {
         let new = Config::parse(&body, "config.json").map_err(|e| Fail::invalid(e.to_string()))?;

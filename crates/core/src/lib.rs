@@ -55,6 +55,7 @@ pub mod rescue;
 pub mod rights;
 pub mod schema;
 pub mod sealed;
+pub mod server_admin;
 pub mod session;
 pub mod settings;
 pub mod shamir;
