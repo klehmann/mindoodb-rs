@@ -1,4 +1,5 @@
 //! Tools for identity files and servers, and a client for tests and measurements.
+//!   mdb init --name <server1/acme> --data-dir <directory> [--force] [--skip-admin]
 //!   mdb identity info|change-password|export-public <file>
 //!   mdb add-to-network --new-server <url> --servers <url,url> --identity <file>
 //!   mdb pull|push|verify|create|edit|files <fixture.json> <store.db> [arg] ; MDB_SERVER overrides the URL
@@ -18,6 +19,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 mod identity;
+mod init;
 mod network;
 
 /// `--name value` for the names in `known`, and everything else.
@@ -52,6 +54,7 @@ fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let tool: Option<Tool> = match a.get(1).map(String::as_str) {
         Some("identity") => Some(identity::run),
+        Some("init") => Some(init::run),
         Some("add-to-network") => Some(network::run),
         _ => None,
     };

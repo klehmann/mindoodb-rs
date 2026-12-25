@@ -20,3 +20,8 @@ bindings/android/local.properties
 bindings/android/app/src/main/jniLibs
 bindings/android/app/src/main/java/uniffi
 !crates/core/src/sqlite/commoncrypto.db
+.env
+server.env
+bindings/swift/MindooDBCore.xcframework
+bindings/swift/Sources/MindooDB/Core.swift
+bindings/swift/.build

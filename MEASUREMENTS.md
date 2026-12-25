@@ -4,6 +4,42 @@ Test data: 10,000 documents, 40,000 entries, 21.5 MB encrypted payload, one data
 Server process RAM in a Linux aarch64 container on a Mac (4 CPUs, limit 1 GB unless noted), MB = kB/1024.
 Reproduce with `interop/seed.cjs`, `interop/measure.sh`, `interop/parallel.sh`.
 
+## Many documents (2026-12-25, MacBook, release build)
+
+`crates/core/tests/benches.rs`: `BENCH_DOCS=1000000 cargo test --release .. a_large_database views_and_joins -- --ignored --nocapture`.
+Encrypted stores, one process, everything in SQLite files. The memory is the resident size of the whole process at that moment.
+Other builds ran on the machine during the run with 1 million, so its times are rather too high.
+
+| mails | 100,000 | 1 million |
+|---|---|---|
+| build the summary, once | 28 s, 32 MB | 486 s, 58 MB |
+| Inbox, newest first, 50 rows | 150 ms | 1.1 s |
+| all, by subject, 50 rows | 0.5 ms | 1 ms |
+| subject contains a word, newest first | 460 ms | 5.5 s |
+| count by folder | 210 ms | 3.2 s |
+| build the full-text index, once | 11 s, 58 MB | 237 s, 56 MB |
+| search for a word | 63 to 90 ms | 0.8 to 1 s |
+| search after a change | 2 ms | 49 ms |
+| open the tenant again | 52 ms | 52 ms |
+| first query after opening | 84 ms | 3.7 s |
+| largest at any of these points | 84 MB | 204 MB |
+| stores and caches on disk | 0.5 GB | 5 GB |
+
+| invoices, with 5% as many customers | 1 million |
+|---|---|
+| build a view by country and month, once | 121 s, 72 MB |
+| open two categories, 50 rows from the middle | 0.5 ms |
+| change one and update the view | 10 ms |
+| 50 invoices, each with its customer | 1.4 ms |
+| 50 customers, each with its last 5 invoices | 1.7 s |
+| customers with the sum of what is open, first and later | 1.6 s, 20 ms |
+| only those with open invoices, highest sum first | 183 ms |
+| invoices of customers in Spain | 4.2 s |
+| highest amount first, without an index | 4.8 s |
+
+Before the indexes were on disk, 100,000 mails took 595 MB. What still grows with the number of documents is the time to look at all of
+them, for a condition that no index answers.
+
 ## The library, Rust and TypeScript with the same data (2026-12-25, MacBook, macOS)
 
 One process each, the same documents from the same random numbers. Rust: `core/tests/benches.rs` and `server/tests/benches.rs`, everything on

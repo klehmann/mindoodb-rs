@@ -61,6 +61,21 @@ cargo run --release -p mdb-server --example team -- DIR   # a server for both ap
 The Linux binary (aarch64, musl, static) is built in `rust:1.97-alpine`; the Node
 server for the comparison is the image from `../mindoodb/src/node/server/Dockerfile`.
 
+## A server on the internet
+
+The same two scripts as for MindooDB for Node.js and the Mindoo gateways, on a fresh Debian or Ubuntu server, as root in a checkout:
+
+```sh
+./serversetup.sh           # WireGuard (10.12.0.0/24), SSH only over the tunnel, firewall, updates, Docker
+./install.sh               # the server and Caddy with a certificate; --dry-run shows what it would do
+./install.sh update        # pull, build, restart; back to the old image if the new one does not get healthy
+./install.sh backup        # everything into <data>/backups
+```
+
+`DATA_DIR=<directory>` goes on with the data of a Node server, which must be stopped. Its password file `.server_unlock` is expected beside
+`server/`. `mdb init` creates the identity of a new server. The image is built from `Dockerfile` (static, on Alpine).
+`test/serversetup/renumber.sh` and `MINDOODB_DIR=DIR test/deploy/run.sh` test the scripts in containers.
+
 ## Porting tests
 
 A Rust test names its original in a comment, `// ts: <File> › <title>`. `node interop/parity.cjs` counts

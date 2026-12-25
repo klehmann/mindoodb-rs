@@ -24,6 +24,24 @@ pub struct OwnDevice {
 #[derive(uniffi::Object)]
 pub struct Subscription(#[allow(dead_code)] mindoodb_core::watch::Watch);
 
+/// The same for a server.
+#[derive(uniffi::Object)]
+pub struct ServerSubscription(#[allow(dead_code)] mindoodb_core::live::Subscription);
+
+/// Somebody who asks to join.
+#[derive(uniffi::Record)]
+pub struct JoinRequest {
+    pub id: String,
+    pub name: String,
+    pub device: String,
+    /// To compare with what their device shows, unless `is_proven`.
+    pub code: String,
+    /// It came through the link of this very person.
+    pub is_proven: bool,
+    /// Why it cannot be accepted. Empty if it can.
+    pub problems: Vec<String>,
+}
+
 #[derive(uniffi::Object)]
 pub struct Mindoo(App);
 
@@ -138,6 +156,91 @@ impl Mindoo {
     /// The other device learns of it after `sync` on both.
     pub fn decide_device(&self, id: String, approve: bool) -> Result<(), MindooError> {
         self.0.decide_device(&id, approve).map_err(err)
+    }
+    /// More than `update_doc` can: inside of fields, parts of texts and lists. As
+    /// `applyDocumentUpdate` in TypeScript has it.
+    pub fn change_doc(&self, db: String, id: String, update: String) -> Result<(), MindooError> {
+        self.0.change_doc(&db, &id, &update).map_err(err)
+    }
+    pub fn undelete_doc(&self, db: String, id: String) -> Result<(), MindooError> {
+        self.0.undelete_doc(&db, &id).map_err(err)
+    }
+    /// Totals by groups.
+    pub fn aggregate(&self, db: String, query: String) -> Result<String, MindooError> {
+        self.0.aggregate(&db, &query).map_err(err)
+    }
+    /// A page of documents below categories, with totals. The rows stay on this device under
+    /// `name`. `{ "rows": [..], "next": place or null }`
+    pub fn view(&self, db: String, name: Option<String>, design: String, page: String) -> Result<String, MindooError> {
+        self.0.view(&db, name.as_deref(), &design, &page).map_err(err)
+    }
+    /// Which fields can be searched on this device, `{}` for all. To be said at each start.
+    pub fn set_search(&self, db: String, config: String) -> Result<(), MindooError> {
+        self.0.set_search(&db, &config).map_err(err)
+    }
+    /// The best documents first.
+    pub fn search(&self, db: String, words: String, limit: u32) -> Result<String, MindooError> {
+        self.0.search(&db, &words, limit as usize).map_err(err)
+    }
+    /// The changes of a document, the oldest first. `{ "changes": [..], "next": number or null }`
+    pub fn history(&self, db: String, id: String, from: u32, limit: u32) -> Result<String, MindooError> {
+        self.0.history(&db, &id, from as usize, limit as usize).map_err(err)
+    }
+    /// The document as it was after a change.
+    pub fn doc_after(&self, db: String, id: String, change: String) -> Result<Option<String>, MindooError> {
+        self.0.doc_after(&db, &id, &change).map_err(err)
+    }
+    pub fn restore_doc(&self, db: String, id: String, change: String) -> Result<(), MindooError> {
+        self.0.restore_doc(&db, &id, &change).map_err(err)
+    }
+    pub fn files(&self, db: String, id: String) -> Result<String, MindooError> {
+        self.0.files(&db, &id).map_err(err)
+    }
+    /// For files of any size. Returns the id of the file.
+    pub fn add_file_from(&self, db: String, id: String, name: String, mime_type: String, path: String) -> Result<String, MindooError> {
+        self.0.add_file_from(&db, &id, &name, &mime_type, Path::new(&path)).map_err(err)
+    }
+    /// Writes a file of a document to `path`.
+    pub fn save_file(&self, db: String, id: String, file: String, path: String) -> Result<(), MindooError> {
+        self.0.save_file(&db, &id, &file, Path::new(&path)).map_err(err)
+    }
+    /// Bytes `start..end`.
+    pub fn file_range(&self, db: String, id: String, file: String, start: u64, end: u64) -> Result<Vec<u8>, MindooError> {
+        self.0.file_range(&db, &id, &file, start, end).map_err(err)
+    }
+    pub fn remove_file(&self, db: String, id: String, file: String) -> Result<(), MindooError> {
+        self.0.remove_file(&db, &id, &file).map_err(err)
+    }
+    pub fn is_admin(&self) -> bool {
+        self.0.admin().is_some()
+    }
+    /// Puts the tenant on a server. `user` is the identity file of somebody who may create tenants
+    /// there, with its password.
+    pub fn publish(&self, url: String, user: Option<String>, password: Option<String>) -> Result<(), MindooError> {
+        let user = user.as_deref().map(|u| (u, password.as_deref().unwrap_or_default()));
+        self.0.publish(&url, user).map_err(err)
+    }
+    /// A link with which people can ask to join.
+    pub fn invite(&self, label: Option<String>, days: u32) -> Result<String, MindooError> {
+        self.0.invite(label.as_deref(), days).map_err(err)
+    }
+    pub fn join_requests(&self) -> Result<Vec<JoinRequest>, MindooError> {
+        let one = |r: mindoodb_core::app::JoinRequest| JoinRequest {
+            id: r.id,
+            name: r.name,
+            device: r.device,
+            code: r.code,
+            is_proven: r.is_proven,
+            problems: r.problems,
+        };
+        Ok(self.0.join_requests().map_err(err)?.into_iter().map(one).collect())
+    }
+    pub fn decide_join_request(&self, id: String, accept: bool) -> Result<(), MindooError> {
+        self.0.decide_join_request(&id, accept).map_err(err)
+    }
+    /// Tells when it is time for `sync`: something is new on the server, or the connection is back.
+    pub fn follow_server(&self, listener: Arc<dyn ChangeListener>) -> Result<Arc<ServerSubscription>, MindooError> {
+        Ok(Arc::new(ServerSubscription(self.0.follow_server(move || listener.changed()).map_err(err)?)))
     }
     /// When the app goes to the background.
     pub fn pause(&self) -> Result<(), MindooError> {

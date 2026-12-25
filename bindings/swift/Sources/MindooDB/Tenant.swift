@@ -1,0 +1,112 @@
+import Foundation
+
+private let queue = DispatchQueue(label: "mindoodb", qos: .userInitiated, attributes: .concurrent)
+
+/// The library waits for the disk and the network, so its calls run on threads of their own.
+func inBackground<T>(_ work: @escaping () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { done in
+        queue.async { done.resume(with: Result(catching: work)) }
+    }
+}
+/// `changed` comes on any thread and must not wait.
+private final class Listener: ChangeListener, @unchecked Sendable {
+    let tell: @Sendable () -> Void
+    init(_ tell: @escaping @Sendable () -> Void) { self.tell = tell }
+    func changed() { tell() }
+}
+/// Changes that come faster than they are looked at count as one.
+func changes(_ start: @escaping (ChangeListener) throws -> AnyObject) -> AsyncThrowingStream<Void, Error> {
+    AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { stream in
+        queue.async {
+            do {
+                let subscription = try start(Listener { stream.yield() })
+                stream.onTermination = { _ in withExtendedLifetime(subscription) {} }
+            } catch {
+                stream.finish(throwing: error)
+            }
+        }
+    }
+}
+
+/// A tenant on this device: the databases that some people share, with the keys of one of them.
+/// Everything is in one directory.
+///
+/// ```swift
+/// let team = try await Tenant.create(at: directory, id: "team", name: "cn=anna/o=team", password: password)
+/// let notes = team["notes"]
+/// let id = try await notes.create(["title": "Milk"])
+/// ```
+public struct Tenant: @unchecked Sendable {
+    /// The generated interface, whose calls wait.
+    public let core: Mindoo
+
+    // MARK: Getting in
+
+    public static func exists(at directory: URL) -> Bool { hasTenant(dir: directory.path) }
+    /// Founds a tenant, of which this device is the administrator. `storage` cannot be changed later.
+    public static func create(at directory: URL, id: String, name: String, password: String, storage: Storage = .encrypted) async throws -> Tenant {
+        try await inBackground {
+            try setStorage(dir: directory.path, storage: storage)
+            return Tenant(core: try Mindoo.create(dir: directory.path, tenant: id, name: name, password: password))
+        }
+    }
+    public static func open(at directory: URL, password: String) async throws -> Tenant {
+        try await inBackground { Tenant(core: try Mindoo.open(dir: directory.path, password: password)) }
+    }
+    /// Asks to be let into a tenant. Returns a code to compare with the administrator. Then
+    /// `enter` until it returns something.
+    public static func askToJoin(at directory: URL, link: String, name: String, password: String, device: String,
+                                 storage: Storage = .encrypted) async throws -> String {
+        try await inBackground {
+            try setStorage(dir: directory.path, storage: storage)
+            return try MindooDB.askToJoin(dir: directory.path, link: link, name: name, password: password, device: device)
+        }
+    }
+    /// The code of a request that is still waiting.
+    public static func waitingCode(at directory: URL) throws -> String? { try MindooDB.waitingCode(dir: directory.path) }
+    /// Nil as long as nobody let this device in.
+    public static func enter(at directory: URL, password: String) async throws -> Tenant? {
+        try await inBackground { try MindooDB.enter(dir: directory.path, password: password).map(Tenant.init) }
+    }
+
+    public var id: String { core.tenantId() }
+    public subscript(database: String) -> Database { Database(core: core, name: database) }
+    /// When the app goes to the background: the next start is quicker.
+    public func pause() async throws { try await inBackground { try core.pause() } }
+
+    // MARK: The server
+
+    public var server: String? { core.server() }
+    public var isAdmin: Bool { core.isAdmin() }
+    /// Puts the tenant on a server. `user` is the identity file of somebody who may create
+    /// tenants there.
+    public func publish(to url: URL, user: String? = nil, password: String? = nil) async throws {
+        try await inBackground { try core.publish(url: url.absoluteString, user: user, password: password) }
+    }
+    /// With the server: the databases that are here, and these.
+    @discardableResult
+    public func sync(_ databases: String...) async throws -> SyncResult {
+        try await inBackground { try core.sync(dbs: databases) }
+    }
+    /// Something is new on the server, or the connection is back: time for `sync`.
+    public var serverChanges: AsyncThrowingStream<Void, Error> { changes { try core.followServer(listener: $0) } }
+
+    // MARK: People and devices
+
+    /// A link with which people can ask to join.
+    public func invite(label: String? = nil, days: Int = 7) async throws -> String {
+        try await inBackground { try core.invite(label: label, days: UInt32(clamping: days)) }
+    }
+    public func joinRequests() async throws -> [JoinRequest] { try await inBackground { try core.joinRequests() } }
+    public func decide(_ request: JoinRequest, accept: Bool) async throws {
+        try await inBackground { try core.decideJoinRequest(id: request.id, accept: accept) }
+    }
+    /// Whether this device has the keys of its person. A second device gets them from the first.
+    public func isApproved() async throws -> Bool { try await inBackground { try core.isApproved() } }
+    /// For comparing before another device approves this one.
+    public var deviceCode: String { core.deviceCode() }
+    public func waitingDevices() async throws -> [OwnDevice] { try await inBackground { try core.waitingDevices() } }
+    public func decide(_ device: OwnDevice, approve: Bool) async throws {
+        try await inBackground { try core.decideDevice(id: device.id, approve: approve) }
+    }
+}

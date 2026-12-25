@@ -1,0 +1,19 @@
+# The server. ./install.sh adds compose.prod.yml and compose.https.yml.
+services:
+  mindoodb:
+    image: mindoodb-rs-server
+    build:
+      context: .
+      network: host
+    restart: unless-stopped
+    # The program needs nothing but /data: no writing elsewhere, no capabilities.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    environment:
+      MINDOODB_SERVER_PASSWORD_FILE: /run/secrets/server_unlock

@@ -252,6 +252,12 @@ impl<'a> Query<'a> {
         })
     }
 }
+impl TextSearch {
+    /// The `text` of a query.
+    pub fn from_json(v: &Value) -> Result<Self> {
+        parsed::<RawText>(v).map(Self::from)
+    }
+}
 impl Aggregate {
     pub fn from_json(v: &Value) -> Result<Self> {
         let r: RawAggregate = parsed(v)?;

@@ -1,6 +1,13 @@
 //! What a native app needs, in one place: a tenant whose keys and data are in one directory
 //! of this device, with documents and queries as JSON. Everything waits until it is done, so
 //! an app calls it from a thread of its own.
+#[cfg(not(target_family = "wasm"))]
+mod show;
+#[cfg(not(target_family = "wasm"))]
+mod team;
+#[cfg(not(target_family = "wasm"))]
+pub use team::JoinRequest;
+
 use crate::crypto::Identity;
 use crate::db::{Db, NewDoc};
 use crate::invitations::InvitationLink;
@@ -238,11 +245,14 @@ impl App {
         Ok(watch)
     }
     pub fn add_file(&self, db: &str, id: &str, name: &str, mime_type: &str, bytes: &[u8]) -> Result<String> {
+        self.attach(db, id, name, mime_type, bytes)
+    }
+    fn attach(&self, db: &str, id: &str, name: &str, mime_type: &str, data: impl std::io::Read) -> Result<String> {
         let db = self.db(db)?;
         let mut doc = db.get(id)?;
         let mut file = None;
         db.edit(&mut doc, |d| {
-            file = Some(d.add_attachment(name, mime_type, bytes)?);
+            file = Some(d.add_attachment(name, mime_type, data)?);
             Ok(())
         })?;
         Ok(file.map(|f| f.attachment_id).unwrap_or_default())

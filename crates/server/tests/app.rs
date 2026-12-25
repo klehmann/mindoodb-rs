@@ -22,23 +22,28 @@ fn titles(app: &App) -> Vec<String> {
     found(app, q).iter().map(|f| f["title"].as_str().unwrap().to_string()).collect()
 }
 
+/// A server that `boss` administers.
+fn serve(srv: &std::path::Path, boss: &PrivateUserId) -> (String, tokio::runtime::Runtime) {
+    std::fs::create_dir_all(srv).unwrap();
+    let id = PrivateUserId::create("cn=server", "server-pass").unwrap();
+    std::fs::write(srv.join("server.identity.json"), serde_json::to_vec(&id).unwrap()).unwrap();
+    let options = http::Options { config_file: Some(srv.join("config.json")), ..Default::default() };
+    let who = json!({ "username": boss.username, "publicsignkey": boss.user_signing_key_pair.public_key });
+    std::fs::write(srv.join("config.json"), json!({ "capabilities": { "ALL:/system/*": [who] } }).to_string()).unwrap();
+    let server = Arc::new(http::Server::new(Hub::open(srv, "server-pass").unwrap(), options).unwrap());
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    rt.spawn(async move { axum::serve(listener, http::router(server)).await.unwrap() });
+    (url, rt)
+}
+
 #[test]
 fn two_devices() {
     let dir = Dir::new("app");
     let [srv, one, two] = ["server", "one", "two"].map(|n| dir.0.join(n));
-    std::fs::create_dir_all(&srv).unwrap();
-    let id = PrivateUserId::create("cn=server", "server-pass").unwrap();
-    std::fs::write(srv.join("server.identity.json"), serde_json::to_vec(&id).unwrap()).unwrap();
-    let options = http::Options { config_file: Some(srv.join("config.json")), ..Default::default() };
     let boss = PrivateUserId::create("cn=boss", "boss-pass").unwrap();
-    let who = json!({ "username": boss.username, "publicsignkey": boss.user_signing_key_pair.public_key });
-    std::fs::write(srv.join("config.json"), json!({ "capabilities": { "ALL:/system/*": [who] } }).to_string()).unwrap();
-    let server = Arc::new(http::Server::new(Hub::open(&srv, "server-pass").unwrap(), options).unwrap());
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-    let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let app = http::router(server);
-    rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, _running) = serve(&srv, &boss);
 
     // Alone, without a server.
     let anna = App::create(&one, "team", "cn=anna/o=team", "anna-pass").unwrap();
@@ -156,4 +161,117 @@ fn other_kinds_of_storage() {
         let other = if kind == Storage::Plain { Storage::Encrypted } else { Storage::Plain };
         assert!(App::set_storage(&at, other).is_err() && App::set_storage(&at, kind).is_ok());
     }
+}
+
+/// Views, search, history and files, as the packages for Swift, Kotlin and Dart have them.
+#[test]
+fn what_an_app_shows() {
+    let dir = Dir::new("app-shows");
+    let at = dir.0.join("one");
+    let app = App::create(&at, "team", "cn=anna/o=team", "anna-pass").unwrap();
+    let read = |s: String| -> Value { serde_json::from_str(&s).unwrap() };
+    let people = [("Ada", "Spain", 3), ("Ben", "Spain", 4), ("Cleo", "France", 5)];
+    let ids = people.map(|(name, country, n)| {
+        app.create_doc("people", &json!({ "name": name, "country": country, "n": n, "note": format!("{name} likes tea") }).to_string())
+            .unwrap()
+    });
+    let design = json!({ "columns": [{ "name": "country", "isCategory": true, "sorting": "ascending" },
+        { "name": "name", "sorting": "ascending" }, { "name": "n", "totalMode": "sum" }] });
+    let page = |design: &Value, page: Value| read(app.view("people", Some("by country"), &design.to_string(), &page.to_string()).unwrap());
+    let shown = |v: &Value| -> Vec<String> {
+        let one = |r: &Value| format!("{} {}", r["place"].as_str().unwrap(), r["value"].as_str().or(r["values"]["name"].as_str()).unwrap());
+        v["rows"].as_array().unwrap().iter().map(one).collect()
+    };
+    let closed = page(&design, json!({}));
+    assert_eq!(shown(&closed), ["1 France", "2 Spain"]);
+    let spain = &closed["rows"][1];
+    assert!(spain["isCategory"] == true && spain["isOpen"] == false && spain["totals"]["n"] == 7.0 && spain["children"] == 2);
+    let open = json!([{ "origin": spain["origin"], "id": spain["id"] }]);
+    assert_eq!(shown(&page(&design, json!({ "toggled": open }))), ["1 France", "2 Spain", "2.1 Ada", "2.2 Ben"]);
+    assert_eq!(shown(&page(&design, json!({ "toggled": open, "allOpen": true }))), ["1 France", "1.1 Cleo", "2 Spain"]);
+    let first = page(&design, json!({ "allOpen": true, "count": 2 }));
+    assert_eq!((shown(&first), first["next"].as_str()), (vec!["1 France".into(), "1.1 Cleo".into()], Some("1.1")));
+    let rest = page(&design, json!({ "allOpen": true, "count": 9, "after": "1.1" }));
+    assert!(shown(&rest) == ["2 Spain", "2.1 Ada", "2.2 Ben"] && rest["next"].is_null());
+    assert_eq!(shown(&page(&design, json!({ "category": "Spain" }))).len(), 2);
+    app.update_doc("people", &ids[0], r#"{ "country": "Italy" }"#).unwrap();
+    assert_eq!(shown(&page(&design, json!({}))), ["1 France", "2 Italy", "3 Spain"]);
+    let mut wrong = design.clone();
+    wrong["colums"] = json!([]);
+    assert!(
+        app.view("people", None, &wrong.to_string(), "{}").is_err() && app.view("people", None, &design.to_string(), r#"{"x":1}"#).is_err()
+    );
+
+    assert!(app.search("people", "tea", 10).is_err());
+    app.set_search("people", r#"{ "include": ["note"] }"#).unwrap();
+    let hits = |words: &str| read(app.search("people", words, 10).unwrap()).as_array().unwrap().len();
+    assert_eq!((hits("tea"), hits("ada tea"), hits("spain")), (3, 1, 0));
+    let mut found = design.clone();
+    found["text"] = json!({ "query": "cleo" });
+    assert_eq!(shown(&read(app.view("people", None, &found.to_string(), "{}").unwrap())), ["1 France"]);
+    let sums = read(app.aggregate("people", r#"{ "groupBy": ["country"], "totals": { "n": { "op": "sum", "field": "n" } } }"#).unwrap());
+    assert_eq!(sums["groups"].as_array().unwrap().len(), 3, "{sums}");
+
+    let changes = read(app.history("people", &ids[0], 0, 10).unwrap());
+    let list = changes["changes"].as_array().unwrap();
+    assert!(changes["next"].is_null() && list.iter().all(|c| c["by"] == "cn=anna/o=team"), "{changes}");
+    let before = list[list.len() - 2]["id"].as_str().unwrap();
+    assert_eq!(read(app.doc_after("people", &ids[0], before).unwrap().unwrap())["country"], "Spain");
+    app.restore_doc("people", &ids[0], before).unwrap();
+    assert_eq!(read(app.doc("people", &ids[0]).unwrap().unwrap())["country"], "Spain");
+    app.delete_doc("people", &ids[0]).unwrap();
+    assert!(app.doc("people", &ids[0]).unwrap().is_none());
+    app.undelete_doc("people", &ids[0]).unwrap();
+    assert!(app.doc("people", &ids[0]).unwrap().is_some());
+
+    let (big, copy) = (dir.0.join("big"), dir.0.join("copy"));
+    let bytes: Vec<u8> = (0..900_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&big, &bytes).unwrap();
+    let file = app.add_file_from("people", &ids[1], "big.bin", "application/octet-stream", &big).unwrap();
+    assert_eq!(read(app.files("people", &ids[1]).unwrap())[0]["fileName"], "big.bin");
+    app.save_file("people", &ids[1], &file, &copy).unwrap();
+    assert!(std::fs::read(&copy).unwrap() == bytes);
+    assert_eq!(app.file_range("people", &ids[1], &file, 500_000, 500_010).unwrap(), bytes[500_000..500_010]);
+    app.remove_file("people", &ids[1], &file).unwrap();
+    assert_eq!(app.files("people", &ids[1]).unwrap(), "[]");
+}
+
+/// A tenant goes to a server and others join, with nothing but what the packages have.
+#[test]
+fn a_team() {
+    let dir = Dir::new("app-team");
+    let (one, two) = (dir.0.join("one"), dir.0.join("two"));
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve(&dir.0.join("server"), &boss);
+    let anna = App::create(&one, "team", "cn=anna/o=team", "anna-pass").unwrap();
+    assert!(anna.invite(None, 7).is_err());
+    let file = serde_json::to_string(&boss).unwrap();
+    assert!(anna.publish(&url, Some((&file, "wrong"))).is_err() && anna.publish(&url, None).is_err() && anna.server().is_none());
+    anna.publish(&url, Some((&file, "boss-pass"))).unwrap();
+    let (tx, news) = std::sync::mpsc::channel();
+    let following = anna.follow_server(move || _ = tx.send(())).unwrap();
+    let wait = || news.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+    wait();
+
+    let link = anna.invite(Some("Everyone"), 7).unwrap();
+    for (name, accept) in [("cn=eve/o=team", false), ("cn=ben/o=team", true)] {
+        let at = if accept { two.clone() } else { dir.0.join("eve") };
+        let code = App::ask_to_join(&at, &link, name, "pass", "Phone").unwrap();
+        let waiting = anna.join_requests().unwrap();
+        let [r] = &waiting[..] else { panic!("{waiting:?}") };
+        assert_eq!((r.name.as_str(), r.device.as_str(), &r.code, r.is_proven, r.problems.len()), (name, "Phone", &code, false, 0));
+        anna.decide_join_request(&r.id, accept).unwrap();
+        assert!(anna.join_requests().unwrap().is_empty() && anna.decide_join_request(&r.id, true).is_err());
+        assert_eq!(App::enter(&at, "pass").unwrap().is_some(), accept);
+    }
+    let ben = App::open(&two, "pass").unwrap();
+    assert!(ben.invite(None, 1).is_err() && ben.join_requests().is_err());
+    ben.sync(&[]).unwrap();
+    while news.try_recv().is_ok() {}
+    ben.create_doc("notes", r#"{ "title": "From Ben" }"#).unwrap();
+    ben.sync(&[]).unwrap();
+    wait();
+    anna.sync(&["notes"]).unwrap();
+    assert_eq!(titles(&anna), ["From Ben"]);
+    drop(following);
 }
