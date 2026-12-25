@@ -50,7 +50,7 @@ fn icu(locale: &str, letters: bool) -> CollatorBorrowed<'static> {
     Collator::try_new((&locale).into(), options).unwrap()
 }
 
-// ts: CollationKey › orders like Intl.Collator("${locale}")
+// ts: CollationKey › `orders like Intl.Collator("${locale}")`
 #[test]
 fn words_in_the_order_of_icu() {
     for (locale, c) in LANGUAGES {
@@ -85,7 +85,7 @@ fn random_words(alphabet: &str, mut state: u32, count: usize) -> Vec<String> {
     (0..count).map(|_| (0..=next(6)).map(|_| letters[next(letters.len())]).collect()).collect()
 }
 
-// ts: CollationKey › orders random strings like Intl.Collator("${locale}")
+// ts: CollationKey › `orders random strings like Intl.Collator("${locale}")`
 #[test]
 fn random_texts_in_the_order_of_icu() {
     for (locale, c) in LANGUAGES {
