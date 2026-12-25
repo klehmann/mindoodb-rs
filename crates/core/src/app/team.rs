@@ -41,14 +41,14 @@ impl App {
         self.set_server(Some(url))?;
         self.sync(&[]).map(|_| ())
     }
-    /// A link with which people can ask to join, for some days.
+    /// A link with which people can ask to join, for some days. `label` is a note for administrators.
     pub fn invite(&self, label: Option<&str>, days: u32) -> Result<String> {
         let (admin, server) = self.as_admin()?;
         let until = crate::now_ms() + i64::from(days.max(1)) * 86_400_000;
         let new = NewInvitation { label, expires_at: Some(until), ..NewInvitation::new(LinkKind::Open, &server) };
         let invitation = self.tenant.create_invitation(admin, &new)?;
         self.sync(&[])?;
-        Ok(invitation.link(self.tenant.id(), None, label)?.fragment())
+        Ok(invitation.link(self.tenant.id(), None, self.tenant.label()?.as_deref())?.fragment())
     }
     fn received(&self) -> Result<Vec<Received>> {
         let (admin, server) = self.as_admin()?;

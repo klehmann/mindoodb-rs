@@ -163,7 +163,8 @@ impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::new(Box::new(SqliteBackend::open(path, None)?))
     }
-    /// The layout of the server: `store.db`, large payloads in `blobs/ab/cd/<hash>`.
+    /// The layout of the server: `store.db`, large payloads in `blobs/ab/cd/<hash>`. Fails if there are single
+    /// files that cannot be moved into it; `SqliteStores` goes on with them then.
     pub fn open_dir(dir: impl AsRef<Path>) -> Result<Self> {
         Self::new(Box::new(SqliteBackend::open_dir(dir, None)?))
     }

@@ -1,7 +1,7 @@
 //! Taking over stores of single files, as older Node servers have them. Ported from
-//! `ServerSqliteStore.test.ts`; where that server goes on with the files, this one reports it.
+//! `ServerSqliteStore.test.ts`.
 //! And going on with such a store as it is.
-use mindoodb_core::store::{Cursor, FileBackend, FileStores, Stores};
+use mindoodb_core::store::{Cursor, FileBackend, FileStores, SqliteStores, Stores};
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::{Entry, Store};
 use serde_json::{json, Value};
@@ -135,8 +135,7 @@ fn goes_on_where_it_was_stopped() {
     assert!(!d.has("entries"));
 }
 
-/// The Node server goes on with the files then. This one has no such store: it says what is
-/// wrong and leaves them as they are.
+/// It says what is wrong and leaves the files as they are.
 #[test]
 fn a_damaged_store_stays_as_it_is() {
     let (d, all) = (Dir::new(), entries(30));
@@ -154,6 +153,74 @@ fn a_damaged_store_stays_as_it_is() {
     assert_same(&Store::open_dir(&d.0).unwrap(), &all);
 }
 
+/// Whoever needs the other entries has them.
+// ts: ServerSqliteStore › keeps serving the file store when the move fails, and gives up after the attempt limit
+#[test]
+fn goes_on_with_the_files_if_they_cannot_be_moved() {
+    let (d, all) = (Dir::new(), entries(32));
+    let dir = d.0.join("broken/docs");
+    write_files(&dir, &all[..30], true);
+    let missing = dir.join("content").join(format!("{}.bin", all[5].meta.content_hash));
+    std::fs::remove_file(&missing).unwrap();
+    let stores = SqliteStores::plain(&d.0);
+    let open = || Store::new(stores.open("broken", Kind::Docs).unwrap()).unwrap();
+    for attempt in 1..=4 {
+        let mut s = open();
+        assert_eq!(s.count().unwrap(), 30 + attempt / 2);
+        assert_same(&s, &all[6..30]);
+        assert!(!d.has("broken/docs/store-backend.json") && !d.has("broken/docs/store.db") && !d.has("broken/docs/blobs"));
+        assert_eq!(d.json("broken/docs/sqlite-migration.json")["attempts"], attempt.min(3));
+        // New ones go there, too.
+        if attempt % 2 == 1 {
+            s.put(&all[30 + attempt as usize / 2..][..1]).unwrap();
+        }
+    }
+    assert!(d.has("broken/docs/entries"));
+    // The file is back, and someone wants it tried again.
+    std::fs::write(missing, &all[5].data).unwrap();
+    assert!(!d.has("broken/docs/store.db") && open().count().unwrap() == 32);
+    std::fs::remove_file(dir.join("sqlite-migration.json")).unwrap();
+    let s = open();
+    assert_same(&s, &all);
+    assert_eq!((order(&s), d.json("broken/docs/store-backend.json")["entries"].as_i64()), (ids(&all), Some(32)));
+    assert!(!d.has("broken/docs/entries") && !d.has("broken/docs/files-index.db"));
+}
+
+/// The index and what TypeScript keeps are damaged again and again.
+// ts: BasicOnDiskContentAddressedStore.stress › fault-injection loop recovers from stale snapshots and stale segments
+#[test]
+fn nothing_but_the_files_counts() {
+    let (d, all) = (Dir::new(), entries(400));
+    let index = d.0.join("files-index.db");
+    let mut stale = vec![];
+    for (round, part) in all.chunks(40).enumerate() {
+        files(&d).put(part).unwrap();
+        let now = std::fs::read(&index).unwrap();
+        match round % 4 {
+            // An index from before.
+            0 => _ = stale.is_empty() || std::fs::write(&index, &stale).is_ok(),
+            1 => std::fs::write(&index, &now[..now.len() / 2]).unwrap(),
+            2 => {
+                let mut torn = now.clone();
+                let from = torn.len() / 2;
+                torn[from..].iter_mut().for_each(|b| *b = !*b);
+                std::fs::write(&index, torn).unwrap();
+            }
+            _ => std::fs::remove_file(&index).unwrap(),
+        }
+        stale = now;
+        std::fs::write(d.0.join("metadata-index.json"), "[]").unwrap();
+        std::fs::write(d.0.join("metadata-segments/1.json"), "[").unwrap();
+        // Damage inside of it shows when that part is read. Then it is made again the next time.
+        for _ in 0..2 {
+            let _ = files(&d).scan(None, 10_000);
+        }
+        let s = files(&d);
+        assert_eq!(order(&s), ids(&all[..(round + 1) * 40]), "round {round}");
+        assert_same(&s, part);
+    }
+}
+
 fn files(d: &Dir) -> Store {
     Store::new(Box::new(FileBackend::open(&d.0).unwrap())).unwrap()
 }
@@ -162,6 +229,7 @@ fn ids(all: &[Entry]) -> Vec<String> {
 }
 
 /// The files count, whatever became of the index and whoever changed them.
+// ts: ChangefeedIndex › loads unsorted entries and inserts out-of-order entries in place
 #[test]
 // ts: BasicOnDiskContentAddressedStore › rebuilds index on restart when metadata segment is stale
 fn goes_on_with_single_files() {
@@ -197,6 +265,14 @@ fn goes_on_with_single_files() {
     let check = || {
         let mut s = files(&d);
         assert_eq!((order(&s), s.epoch.as_str()), (expected.clone(), "of-node"));
+        // Which documents changed, by their last entry. The files come in any order.
+        let doc = |id: &String| id.split_once("_d_").unwrap().0.to_string();
+        let mut docs: Vec<String> = vec![];
+        for d in expected.iter().map(doc) {
+            docs.retain(|o| *o != d);
+            docs.push(d);
+        }
+        assert_eq!(s.changed_docs(0, None).unwrap().into_iter().map(|(d, _)| d).collect::<Vec<_>>(), docs);
         let changed = s.get(std::slice::from_ref(&all[4].meta.id)).unwrap().remove(0);
         assert!(changed.meta.received_at == Some(77) && changed.data == all[4].data);
         // The next one gets the next number.
@@ -237,6 +313,7 @@ fn single_files_without_numbers_get_some() {
 }
 
 /// A directory that is in SQLite stays there.
+// ts: ServerSqliteStore › StoreFactory serves sqlite for a moved store even when configured as file
 #[test]
 fn stores_of_single_files() {
     let (d, all) = (Dir::new(), entries(12));

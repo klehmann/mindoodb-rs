@@ -43,19 +43,18 @@ final class NoteStore {
     }
 
     func create(name: String) {
-        UserDefaults.standard.set(name, forKey: "author")
+        UserDefaults.standard.set(String(name.prefix { $0 != "/" }), forKey: "author")
         state = .loading
         run(failed: .empty) { [self] in
-            let id = "notes-\(UUID().uuidString.prefix(8).lowercased())"
-            show(try await Tenant.create(at: directory, id: id, name: "cn=\(name)", password: Password.get()))
+            show(try await Tenant.create(at: directory, label: "Notes", name: name, password: Password.get()))
         }
     }
     func join(link: String, name: String) {
-        UserDefaults.standard.set(name, forKey: "author")
+        UserDefaults.standard.set(String(name.prefix { $0 != "/" }), forKey: "author")
         state = .loading
         run(failed: .empty) { [self] in
             let device = UIDevice.current.name
-            state = .waiting(try await Tenant.askToJoin(at: directory, link: link, name: "cn=\(name)", password: Password.get(), device: device))
+            state = .waiting(try await Tenant.askToJoin(at: directory, link: link, name: name, password: Password.get(), device: device))
         }
     }
     func enter() {
@@ -72,14 +71,11 @@ final class NoteStore {
 
     private func follow() {
         guard let tenant else { return }
-        var query: [String: JSON] = ["sortBy": [["field": "done"], ["field": "title"]], "fields": ["title", "done", "author"]]
-        if !search.isEmpty, let text = try? JSONEncoder().encode(search) {
-            query["filter"] = .string("v.contains(v.field(\"title\"), \(String(decoding: text, as: UTF8.self)))")
-        }
+        let found = search.isEmpty ? nil : Filter.field("title").contains("\(search)")
         list?.cancel()
-        list = Task { [query = JSON.object(query)] in
+        list = Task {
             do {
-                for try await rows in tenant["notes"].observe(query, as: Note.self) { notes = rows }
+                for try await rows in tenant["notes"].observe(where: found, sortBy: ["done", "title"], as: Note.self) { notes = rows }
             } catch { report(error) }
         }
     }
@@ -110,8 +106,10 @@ final class NoteStore {
         isSyncing = true
         defer { isSyncing = false }
         do {
-            let r = try await tenant.sync("notes")
-            if r.received + r.sent > 0 { status = "Received \(r.received), sent \(r.sent)" }
+            let r = try await tenant.sync("notes") { [self] in
+                status = "\($0.isSending ? "Sending" : "Receiving"), \(Int($0.fraction * 100)) %"
+            }
+            status = r.received + r.sent > 0 ? "Received \(r.received), sent \(r.sent)" : ""
             // New keys may show notes that were there already.
             if unapproved != nil { follow() }
             checkDevices()

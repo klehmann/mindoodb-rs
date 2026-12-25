@@ -81,3 +81,38 @@ fn the_format_of_others() {
     std::fs::write(&file, include_bytes!("commoncrypto.db")).unwrap();
     assert_eq!(read(&open(&file, Some(&Key::new([1; 32]))).unwrap()), "readable");
 }
+
+/// Tables of another version of this program are made again.
+// ts: SqliteSchema › drops and rebuilds a full-text cache whose format is too new
+#[test]
+fn a_file_of_another_version() {
+    use super::kept::{Kept, State};
+    #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Now(i64);
+    #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Later(i64);
+    impl State for Now {
+        const VERSION: u32 = 1;
+        const SCHEMA: &'static str = "CREATE TABLE a (x)";
+    }
+    impl State for Later {
+        const VERSION: u32 = 9;
+        const SCHEMA: &'static str = "CREATE TABLE b (x)";
+    }
+    fn state<S: State>(path: &Path) -> (S, i64) {
+        let k = Kept::<S>::open(path, &Key::new([3; 32])).unwrap();
+        (k.state.clone(), k.db.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('a','b')", [], |r| r.get(0)).unwrap())
+    }
+    let dir = Files::new();
+    let f = dir.0.join("a.cache");
+    let mut k = Kept::<Later>::open(&f, &Key::new([3; 32])).unwrap();
+    k.write(|k| {
+        k.state = Later(7);
+        Ok(())
+    })
+    .unwrap();
+    drop(k);
+    assert!(state::<Later>(&f) == (Later(7), 1));
+    assert!(state::<Now>(&f) == (Now(0), 1));
+    assert!(state::<Later>(&f) == (Later(0), 1));
+}

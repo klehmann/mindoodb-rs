@@ -1,14 +1,22 @@
 package de.mindoo.mindoodb
 
 import java.io.File
+import java.io.InputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import uniffi.mindoodb_ffi.FileReader
+import uniffi.mindoodb_ffi.FileWriter
 import uniffi.mindoodb_ffi.Mindoo
 
 @PublishedApi internal val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -57,6 +65,40 @@ import uniffi.mindoodb_ffi.Mindoo
 }
 @Serializable data class ViewRows(val rows: List<ViewRow>, val next: String?)
 
+private const val PIECE = 256 * 1024
+
+/** A file that is open. It stays as it is now, whatever happens to its document. */
+class ReadableFile internal constructor(
+    /** The generated interface, whose calls wait: for players that read on a thread of their own. */
+    val core: FileReader,
+) : AutoCloseable {
+    val size: Long get() = core.size().toLong()
+    /** At most [count] bytes from [start] on: fewer at the end of the file, none behind it. */
+    suspend fun read(start: Long, count: Int): ByteArray = inBackground { core.read(start.toULong(), count.toULong()) }
+    /** The rest of the file from [start] on, read as fast as somebody takes the pieces. */
+    fun pieces(start: Long = 0): Flow<ByteArray> = flow {
+        var at = start
+        while (true) {
+            val piece = read(at, PIECE)
+            if (piece.isEmpty()) break
+            at += piece.size
+            emit(piece)
+        }
+    }
+    override fun close() = core.close()
+}
+/** The content of a stream, which is opened in the background and closed at the end. */
+fun piecesOf(open: () -> InputStream): Flow<ByteArray> = flow {
+    open().use {
+        val buffer = ByteArray(PIECE)
+        while (true) {
+            val n = it.read(buffer)
+            if (n < 0) break
+            emit(buffer.copyOf(n))
+        }
+    }
+}.flowOn(Dispatchers.IO)
+
 /** One database of a tenant. */
 class Database internal constructor(@PublishedApi internal val core: Mindoo, val name: String) {
     // ---- documents
@@ -67,7 +109,26 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
     suspend inline fun <reified T : Any> document(id: String): T? = inBackground { core.doc(name, id)?.let { json.decodeFromString<T>(it) } }
     /** Sets these fields and leaves the others alone. `null` takes one away. */
     suspend fun update(id: String, fields: JsonObject) = inBackground { core.updateDoc(name, id, fields.toString()) }
-    /** Changes inside of fields, texts and lists, as `applyDocumentUpdate` of the TypeScript variant. */
+    /**
+     * Several changes as one, all or nothing:
+     * ```
+     * films.edit(id) {
+     *     set("title", "The Sea")
+     *     add("likes")
+     *     append("tags", "blue")
+     * }
+     * ```
+     * [since] is the text that was on the screen: what others wrote in the meantime stays.
+     */
+    suspend fun edit(id: String, since: EditableText? = null, change: Edits.() -> Unit) {
+        val steps = JsonArray(Edits().apply(change).steps).toString()
+        inBackground { core.editDoc(name, id, steps, since?.version) }
+    }
+    /** A text to be edited. Null if there is no such document. */
+    suspend fun text(id: String, field: String): EditableText? = text(id, JsonPrimitive(field))
+    suspend fun text(id: String, field: JsonElement): EditableText? =
+        inBackground { core.text(name, id, field.toString())?.let { json.decodeFromString<EditableText>(it) } }
+    /** Changes in the format of `applyDocumentUpdate` of the TypeScript variant. [edit] is easier. */
     suspend fun change(id: String, update: JsonObject) = inBackground { core.changeDoc(name, id, update.toString()) }
     suspend fun delete(id: String) = inBackground { core.deleteDoc(name, id) }
     suspend fun undelete(id: String) = inBackground { core.undeleteDoc(name, id) }
@@ -123,6 +184,29 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
     /** Bytes [start] until [end]. */
     suspend fun readFile(id: String, file: String, start: Long, end: Long): ByteArray =
         inBackground { core.fileRange(name, id, file, start.toULong(), end.toULong()) }
+    /** For reading here and there, or piece by piece. */
+    suspend fun openFile(id: String, file: String): ReadableFile = inBackground { ReadableFile(core.openFile(name, id, file)) }
+    /**
+     * Adds a file that comes piece by piece, from a camera or the network. If [pieces] breaks off,
+     * nothing of it stays. For an `InputStream` there is [piecesOf].
+     */
+    suspend fun addFile(id: String, pieces: Flow<ByteArray>, mimeType: String, fileName: String): String =
+        upload(pieces) { core.writeFile(name, id, fileName, mimeType) }
+    /**
+     * More at the end of a file. There is no other way to change one: add the new version and remove
+     * the old.
+     */
+    suspend fun appendToFile(id: String, file: String, pieces: Flow<ByteArray>) { upload(pieces) { core.appendFile(name, id, file) } }
+    private suspend fun upload(pieces: Flow<ByteArray>, start: () -> FileWriter): String = inBackground(start).use { writer ->
+        try {
+            // Waits for the disk, so nothing piles up.
+            pieces.collect { inBackground { writer.write(it) } }
+        } catch (e: Throwable) {
+            withContext(NonCancellable + Dispatchers.IO) { writer.cancel() }
+            throw e
+        }
+        inBackground { writer.finish() }
+    }
     suspend fun saveFile(id: String, file: String, to: File) = inBackground { core.saveFile(name, id, file, to.path) }
     suspend fun removeFile(id: String, file: String) = inBackground { core.removeFile(name, id, file) }
 }

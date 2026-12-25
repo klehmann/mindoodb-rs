@@ -16,4 +16,6 @@ fn err(e: impl std::fmt::Display) -> MindooError {
 pub struct SyncResult {
     pub received: u32,
     pub sent: u32,
+    /// What came goes on being there, and the next `sync` goes on from here.
+    pub cancelled: bool,
 }

@@ -47,8 +47,8 @@ extension JSON: Codable {
 }
 
 func write(_ value: some Encodable) throws -> String {
-    String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+    String(decoding: try JSONEncoder.mindoo.encode(value), as: UTF8.self)
 }
 func read<T: Decodable>(_ json: String) throws -> T {
-    try JSONDecoder().decode(T.self, from: Data(json.utf8))
+    try JSONDecoder.mindoo.decode(T.self, from: Data(json.utf8))
 }

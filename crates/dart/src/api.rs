@@ -3,22 +3,42 @@
 use crate::frb_generated::StreamSink;
 use anyhow::Result;
 use flutter_rust_bridge::frb;
-use mindoodb_core::app::App;
+use mindoodb_core::app::{self, App};
 use mindoodb_core::live::Subscription;
 use mindoodb_core::store;
 use mindoodb_core::watch::Watch;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[frb(opaque)]
-pub struct Mindoo(App, Mutex<Followed>);
+pub struct Mindoo(Arc<App>, Mutex<Followed>);
 /// None for a name that was let go before it was there.
 type Followed = HashMap<String, Option<Source>>;
 
 pub struct SyncResult {
     pub received: u32,
     pub sent: u32,
+    /// What came goes on being there, and the next sync goes on from here.
+    pub cancelled: bool,
+}
+/// How far a sync is.
+pub struct SyncProgress {
+    /// Of all databases, from 0 to 1.
+    pub fraction: f64,
+    /// Which one it is at.
+    pub database: String,
+    /// Its files, not its documents.
+    pub is_files: bool,
+    pub is_sending: bool,
+    /// Transferred so far.
+    pub entries: i64,
+    pub bytes: i64,
+}
+/// One of them.
+pub struct SyncEvent {
+    pub progress: Option<SyncProgress>,
+    pub done: Option<SyncResult>,
 }
 /// A further device of the person at this one.
 pub struct OwnDevice {
@@ -80,9 +100,34 @@ pub fn enter(dir: String, password: String) -> Result<Option<Mindoo>> {
     Ok(App::enter(Path::new(&dir), &password)?.map(Mindoo::of))
 }
 
+#[frb(opaque)]
+pub struct FileReader(app::FileReader);
+impl FileReader {
+    #[frb(sync)]
+    pub fn size(&self) -> i64 {
+        self.0.size() as i64
+    }
+    pub fn read(&self, start: i64, length: i64) -> Result<Vec<u8>> {
+        self.0.read(u64::try_from(start)?, u64::try_from(length)?)
+    }
+}
+#[frb(opaque)]
+pub struct FileWriter(app::FileWriter);
+impl FileWriter {
+    pub fn write(&self, bytes: Vec<u8>) -> Result<()> {
+        self.0.write(bytes)
+    }
+    pub fn finish(&self) -> Result<String> {
+        self.0.finish()
+    }
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
+}
+
 impl Mindoo {
     fn of(app: App) -> Self {
-        Self(app, Mutex::default())
+        Self(Arc::new(app), Mutex::default())
     }
     fn follow(&self, name: String, changes: &StreamSink<bool>, source: Result<Source>) {
         match source {
@@ -116,8 +161,8 @@ impl Mindoo {
             followed.insert(name, None);
         }
     }
-    pub fn create(dir: String, tenant: String, name: String, password: String) -> Result<Mindoo> {
-        App::create(Path::new(&dir), &tenant, &name, &password).map(Self::of)
+    pub fn create(dir: String, label: String, name: String, password: String) -> Result<Mindoo> {
+        App::create(Path::new(&dir), &label, &name, &password).map(Self::of)
     }
     pub fn open(dir: String, password: String) -> Result<Mindoo> {
         App::open(Path::new(&dir), &password).map(Self::of)
@@ -125,6 +170,9 @@ impl Mindoo {
     #[frb(sync)]
     pub fn tenant_id(&self) -> String {
         self.0.tenant().id().into()
+    }
+    pub fn label(&self) -> Result<String> {
+        self.0.label()
     }
     #[frb(sync)]
     pub fn server(&self) -> Option<String> {
@@ -152,6 +200,12 @@ impl Mindoo {
     }
     pub fn delete_doc(&self, db: String, id: String) -> Result<()> {
         self.0.delete_doc(&db, &id)
+    }
+    pub fn edit_doc(&self, db: String, id: String, steps: String, since: Option<String>) -> Result<()> {
+        self.0.edit_doc(&db, &id, &steps, since.as_deref())
+    }
+    pub fn text(&self, db: String, id: String, field: String) -> Result<Option<String>> {
+        self.0.text(&db, &id, &field)
     }
     pub fn undelete_doc(&self, db: String, id: String) -> Result<()> {
         self.0.undelete_doc(&db, &id)
@@ -198,12 +252,42 @@ impl Mindoo {
     pub fn save_file(&self, db: String, id: String, file: String, path: String) -> Result<()> {
         self.0.save_file(&db, &id, &file, Path::new(&path))
     }
+    pub fn open_file(&self, db: String, id: String, file: String) -> Result<FileReader> {
+        self.0.open_file(&db, &id, &file).map(FileReader)
+    }
+    pub fn write_file(&self, db: String, id: String, name: String, mime_type: String) -> Result<FileWriter> {
+        self.0.write_file(&db, &id, &name, &mime_type).map(FileWriter)
+    }
+    pub fn append_file(&self, db: String, id: String, file: String) -> Result<FileWriter> {
+        self.0.append_file(&db, &id, &file).map(FileWriter)
+    }
     pub fn remove_file(&self, db: String, id: String, file: String) -> Result<()> {
         self.0.remove_file(&db, &id, &file)
     }
-    pub fn sync_now(&self, dbs: Vec<String>) -> Result<SyncResult> {
-        let s = self.0.sync(&dbs.iter().map(String::as_str).collect::<Vec<_>>())?;
-        Ok(SyncResult { received: s.received as u32, sent: s.sent as u32 })
+    /// `done` comes last, or an error.
+    pub fn sync_now(&self, dbs: Vec<String>, events: StreamSink<SyncEvent>) {
+        let tell = |p: app::SyncProgress| {
+            let progress = Some(SyncProgress {
+                fraction: p.fraction,
+                database: p.db,
+                is_files: p.files,
+                is_sending: p.sending,
+                entries: p.entries as i64,
+                bytes: p.bytes as i64,
+            });
+            _ = events.add(SyncEvent { progress, done: None });
+        };
+        _ = match self.0.sync_with(&dbs.iter().map(String::as_str).collect::<Vec<_>>(), &tell) {
+            Ok(s) => {
+                let done = Some(SyncResult { received: s.received as u32, sent: s.sent as u32, cancelled: s.cancelled });
+                events.add(SyncEvent { progress: None, done })
+            }
+            Err(e) => events.add_error(e),
+        };
+    }
+    #[frb(sync)]
+    pub fn cancel_sync(&self) {
+        self.0.cancel_sync();
     }
     pub fn publish(&self, url: String, user: Option<String>, password: Option<String>) -> Result<()> {
         self.0.publish(&url, user.as_deref().map(|u| (u, password.as_deref().unwrap_or_default())))

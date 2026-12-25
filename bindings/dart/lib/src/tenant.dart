@@ -29,7 +29,7 @@ Stream<void> follow(rust.Mindoo core, Stream<bool> Function(String name) start, 
 ///
 /// ```dart
 /// await Tenant.load();
-/// final team = await Tenant.create('$directory/team', id: 'team', name: 'cn=anna/o=team', password: password);
+/// final team = await Tenant.create('$directory/team', label: 'Our team', name: 'Anna Smith/Acme', password: password);
 /// final notes = team['notes'];
 /// final id = await notes.create({'title': 'Milk'});
 /// ```
@@ -46,23 +46,25 @@ class Tenant {
 
   static bool exists(String directory) => rust.hasTenant(dir: directory);
 
-  /// Founds a tenant, of which this device is the administrator. [storage] cannot be changed later.
+  /// Founds a tenant, of which this device is the administrator. People read its [label]; its [id]
+  /// is made here and is unique. [name] is the person with their organization, `Anna Smith/Acme` or
+  /// `cn=Anna Smith/o=Acme`: rules can then apply to all of Acme. [storage] cannot be changed later.
   static Future<Tenant> create(
     String directory, {
-    required String id,
+    required String label,
     required String name,
     required String password,
     rust.Storage storage = rust.Storage.encrypted,
   }) async {
     await rust.setStorage(dir: directory, storage: storage);
-    return Tenant._(await rust.Mindoo.create(dir: directory, tenant: id, name: name, password: password));
+    return Tenant._(await rust.Mindoo.create(dir: directory, label: label, name: name, password: password));
   }
 
   static Future<Tenant> open(String directory, {required String password}) async =>
       Tenant._(await rust.Mindoo.open(dir: directory, password: password));
 
   /// Asks to be let into a tenant. Returns a code to compare with the administrator. Then [enter]
-  /// until it returns something.
+  /// until it returns something. [name] as in [create].
   static Future<String> askToJoin(
     String directory, {
     required String link,
@@ -85,6 +87,9 @@ class Tenant {
   }
 
   String get id => _core.tenantId();
+
+  /// What people call the tenant. Only members can read it.
+  Future<String> label() => _core.label();
   Database operator [](String database) => Database(_core, database);
 
   /// When the app goes to the background: the next start is quicker.
@@ -102,15 +107,25 @@ class Tenant {
   /// there.
   Future<void> publish(String url, {String? user, String? password}) => _core.publish(url: url, user: user, password: password);
 
-  /// With the server: the databases that are here, and [databases].
-  Future<rust.SyncResult> sync([List<String> databases = const []]) => _core.syncNow(dbs: databases);
+  /// With the server: the databases that are here, and [databases]. [onProgress] is told after each
+  /// batch how far it is.
+  Future<rust.SyncResult> sync([List<String> databases = const [], void Function(rust.SyncProgress)? onProgress]) async {
+    await for (final event in _core.syncNow(dbs: databases)) {
+      if (event.progress case final progress?) onProgress?.call(progress);
+      if (event.done case final result?) return result;
+    }
+    throw StateError('the sync broke off');
+  }
+
+  /// Ends the [sync] that is running soon. The next one goes on from there.
+  void cancelSync() => _core.cancelSync();
 
   /// Something is new on the server, or the connection is back: time for [sync].
   Stream<void> get serverChanges => follow(_core, (name) => _core.followServer(name: name));
 
   // ---- people and devices
 
-  /// A link with which people can ask to join.
+  /// A link with which people can ask to join. [label] is a note for administrators.
   Future<String> invite({String? label, int days = 7}) => _core.invite(label: label, days: days);
   Future<List<rust.JoinRequest>> joinRequests() => _core.joinRequests();
   Future<void> decideRequest(rust.JoinRequest request, {required bool accept}) =>

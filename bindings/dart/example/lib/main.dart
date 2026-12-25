@@ -109,7 +109,7 @@ class _NotesAppState extends State<NotesApp> with WidgetsBindingObserver {
     builder: (context, _) => ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        TextField(controller: _name, decoration: const InputDecoration(labelText: 'Your name')),
+        TextField(controller: _name, decoration: const InputDecoration(labelText: 'Your name and organization', hintText: 'Anna Smith/Acme')),
         const SizedBox(height: 16),
         FilledButton(onPressed: _name.text.isEmpty ? null : () => store.create(_name.text), child: const Text('Start on this device')),
         const SizedBox(height: 32),

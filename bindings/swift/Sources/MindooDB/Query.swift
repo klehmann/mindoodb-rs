@@ -1,0 +1,80 @@
+import Foundation
+
+/// Which documents: `.field("likes") > 10 && .field("state") == "open"`.
+public struct Filter: Sendable {
+    let json: JSON
+    private static func operation(_ op: String, _ args: Filter...) -> Filter {
+        Filter(json: ["kind": "operation", "op": .string(op), "args": .array(args.map(\.json))])
+    }
+    /// Of the document, also inside of others: `address.city`.
+    public static func field(_ path: String) -> Filter { Filter(json: ["kind": "field", "path": .string(path)]) }
+    public static func value(_ value: JSON) -> Filter { Filter(json: ["kind": "literal", "value": value]) }
+    public static func date(_ d: Date) -> Filter {
+        // As in the results. The formatter cuts off where storing rounds.
+        let ms = Int64((d.timeIntervalSince1970 * 1000).rounded())
+        let (seconds, rest) = ms.quotientAndRemainder(dividingBy: 1000)
+        let (whole, part) = rest < 0 ? (seconds - 1, rest + 1000) : (seconds, rest)
+        let text = Date(timeIntervalSince1970: Double(whole)).formatted(.iso8601).dropLast()
+        return value(.string("\(text).\(String(format: "%03d", part))Z"))
+    }
+
+    public static func == (a: Filter, b: Filter) -> Filter { operation("eq", a, b) }
+    public static func != (a: Filter, b: Filter) -> Filter { operation("neq", a, b) }
+    public static func < (a: Filter, b: Filter) -> Filter { operation("lt", a, b) }
+    public static func <= (a: Filter, b: Filter) -> Filter { operation("lte", a, b) }
+    public static func > (a: Filter, b: Filter) -> Filter { operation("gt", a, b) }
+    public static func >= (a: Filter, b: Filter) -> Filter { operation("gte", a, b) }
+    public static func && (a: Filter, b: Filter) -> Filter { operation("and", a, b) }
+    public static func || (a: Filter, b: Filter) -> Filter { operation("or", a, b) }
+    public static prefix func ! (a: Filter) -> Filter { operation("not", a) }
+
+    /// Upper and lower case are the same.
+    public func contains(_ part: Filter) -> Filter { Self.operation("contains", self, part) }
+    public func hasPrefix(_ start: Filter) -> Filter { Self.operation("startsWith", self, start) }
+    public func hasSuffix(_ end: Filter) -> Filter { Self.operation("endsWith", self, end) }
+    public func isOne(of values: Filter...) -> Filter {
+        values.map { self == $0 }.reduce(.value(false)) { $0 || $1 }
+    }
+    public var exists: Filter { Self.operation("exists", self) }
+    public var lowercased: Filter { Self.operation("lower", self) }
+}
+extension Filter: ExpressibleByStringLiteral, ExpressibleByStringInterpolation, ExpressibleByIntegerLiteral, ExpressibleByFloatLiteral, ExpressibleByBooleanLiteral {
+    public init(stringLiteral s: String) { self = .value(.string(s)) }
+    public init(integerLiteral n: Int) { self = .value(.number(Double(n))) }
+    public init(floatLiteral n: Double) { self = .value(.number(n)) }
+    public init(booleanLiteral b: Bool) { self = .value(.bool(b)) }
+}
+
+/// `"title"`, `.descending("likes")`
+public struct Sort: Sendable, ExpressibleByStringLiteral {
+    let json: JSON
+    private init(json: JSON) { self.json = json }
+    public init(stringLiteral field: String) { self = .ascending(field) }
+    public static func ascending(_ field: String) -> Sort { Sort(json: ["field": .string(field)]) }
+    public static func descending(_ field: String) -> Sort { Sort(json: ["field": .string(field), "direction": "descending"]) }
+    /// The best first, for a query with `text`.
+    public static let relevance = Sort(json: ["special": "textScore", "direction": "descending"])
+}
+
+extension Database {
+    private func query(_ filter: Filter?, _ sort: [Sort], _ text: String?, _ limit: Int?, _ offset: Int) -> JSON {
+        var q: [String: JSON] = ["sortBy": .array(sort.map(\.json)), "offset": .number(Double(offset))]
+        q["filter"] = filter?.json
+        q["text"] = text.map { ["query": .string($0)] }
+        q["limit"] = limit.map { .number(Double($0)) }
+        return .object(q)
+    }
+    /// ```swift
+    /// let films = try await db.query(where: .field("likes") > 10, sortBy: [.descending("likes")], limit: 20, as: Film.self)
+    /// ```
+    /// `text` searches for words; see `enableSearch`.
+    public func query<T: Decodable>(where filter: Filter? = nil, sortBy sort: [Sort] = [], text: String? = nil, limit: Int? = nil,
+                                    offset: Int = 0, as type: T.Type = JSON.self) async throws -> [Doc<T>] {
+        try await query(query(filter, sort, text, limit, offset), as: type)
+    }
+    /// The result now and after every change, for a list on the screen.
+    public func observe<T: Decodable & Sendable>(where filter: Filter? = nil, sortBy sort: [Sort] = [], text: String? = nil, limit: Int? = nil,
+                                                 offset: Int = 0, as type: T.Type = JSON.self) -> AsyncThrowingStream<[Doc<T>], Error> {
+        observe(query(filter, sort, text, limit, offset), as: type)
+    }
+}

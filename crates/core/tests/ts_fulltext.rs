@@ -471,6 +471,7 @@ fn too_many_documents() {
 }
 
 // ts: FulltextHtml › removes the persisted index as well
+// ts: FulltextHtml › does not limit an index kept in SQLite
 #[test]
 fn a_file_has_room_for_all_until_nobody_wants_it() {
     let dir = Dir::new("text-limit");

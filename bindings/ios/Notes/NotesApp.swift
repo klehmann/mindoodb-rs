@@ -32,7 +32,7 @@ struct SetupView: View {
         NavigationStack {
             Form {
                 Section("You") {
-                    TextField("Name", text: $name).textContentType(.name).accessibilityIdentifier("name")
+                    TextField("Name/Organization, such as Anna Smith/Acme", text: $name).textContentType(.name).accessibilityIdentifier("name")
                 }
                 Section {
                     Button("Start on this device") { store.create(name: name) }.disabled(name.isEmpty)

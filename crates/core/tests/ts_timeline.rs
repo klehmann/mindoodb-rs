@@ -411,6 +411,7 @@ fn follows() {
     assert_eq!(h.update().unwrap().state, HistoryState::Disabled);
 }
 
+// ts: SqlRpc › keeps the history index in its SQLite table (connection "history")
 #[test]
 fn stays_on_disk() {
     let dir = Dir::new("history");

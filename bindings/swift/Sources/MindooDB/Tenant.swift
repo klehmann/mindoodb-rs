@@ -14,6 +14,14 @@ private final class Listener: ChangeListener, @unchecked Sendable {
     init(_ tell: @escaping @Sendable () -> Void) { self.tell = tell }
     func changed() { tell() }
 }
+private final class Progress: SyncListener {
+    let tell: @MainActor @Sendable (SyncProgress) -> Void
+    init(_ tell: @escaping @MainActor @Sendable (SyncProgress) -> Void) { self.tell = tell }
+    func progressed(progress: SyncProgress) {
+        // In this order, which a `Task` for each would not promise.
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.tell(progress) } }
+    }
+}
 /// Changes that come faster than they are looked at count as one. With `andNow` there is also one
 /// at the beginning, after which none is missed.
 func changes(andNow: Bool = false, _ start: @escaping (ChangeListener) throws -> AnyObject) -> AsyncThrowingStream<Void, Error> {
@@ -34,7 +42,7 @@ func changes(andNow: Bool = false, _ start: @escaping (ChangeListener) throws ->
 /// Everything is in one directory.
 ///
 /// ```swift
-/// let team = try await Tenant.create(at: directory, id: "team", name: "cn=anna/o=team", password: password)
+/// let team = try await Tenant.create(at: directory, label: "Our team", name: "Anna Smith/Acme", password: password)
 /// let notes = team["notes"]
 /// let id = try await notes.create(["title": "Milk"])
 /// ```
@@ -45,18 +53,20 @@ public struct Tenant: @unchecked Sendable {
     // MARK: Getting in
 
     public static func exists(at directory: URL) -> Bool { hasTenant(dir: directory.path) }
-    /// Founds a tenant, of which this device is the administrator. `storage` cannot be changed later.
-    public static func create(at directory: URL, id: String, name: String, password: String, storage: Storage = .encrypted) async throws -> Tenant {
+    /// Founds a tenant, of which this device is the administrator. People read its `label`; its `id`
+    /// is made here and is unique. `name` is the person with their organization, `Anna Smith/Acme` or
+    /// `cn=Anna Smith/o=Acme`: rules can then apply to all of Acme. `storage` cannot be changed later.
+    public static func create(at directory: URL, label: String, name: String, password: String, storage: Storage = .encrypted) async throws -> Tenant {
         try await inBackground {
             try setStorage(dir: directory.path, storage: storage)
-            return Tenant(core: try Mindoo.create(dir: directory.path, tenant: id, name: name, password: password))
+            return Tenant(core: try Mindoo.create(dir: directory.path, label: label, name: name, password: password))
         }
     }
     public static func open(at directory: URL, password: String) async throws -> Tenant {
         try await inBackground { Tenant(core: try Mindoo.open(dir: directory.path, password: password)) }
     }
     /// Asks to be let into a tenant. Returns a code to compare with the administrator. Then
-    /// `enter` until it returns something.
+    /// `enter` until it returns something. `name` as in `create`.
     public static func askToJoin(at directory: URL, link: String, name: String, password: String, device: String,
                                  storage: Storage = .encrypted) async throws -> String {
         try await inBackground {
@@ -72,6 +82,8 @@ public struct Tenant: @unchecked Sendable {
     }
 
     public var id: String { core.tenantId() }
+    /// What people call the tenant. Only members can read it.
+    public func label() async throws -> String { try await inBackground { try core.label() } }
     public subscript(database: String) -> Database { Database(core: core, name: database) }
     /// When the app goes to the background: the next start is quicker.
     public func pause() async throws { try await inBackground { try core.pause() } }
@@ -85,17 +97,23 @@ public struct Tenant: @unchecked Sendable {
     public func publish(to url: URL, user: String? = nil, password: String? = nil) async throws {
         try await inBackground { try core.publish(url: url.absoluteString, user: user, password: password) }
     }
-    /// With the server: the databases that are here, and these.
+    /// With the server: the databases that are here, and these. `progress` is told after each batch
+    /// how far it is. Cancelling the task ends it soon; the next one goes on from there.
     @discardableResult
-    public func sync(_ databases: String...) async throws -> SyncResult {
-        try await inBackground { try core.sync(dbs: databases) }
+    public func sync(_ databases: String..., progress: (@MainActor @Sendable (SyncProgress) -> Void)? = nil) async throws -> SyncResult {
+        let result = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await inBackground { try core.sync(dbs: databases, listener: progress.map(Progress.init)) }
+        } onCancel: { core.cancelSync() }
+        if result.cancelled { throw CancellationError() }
+        return result
     }
     /// Something is new on the server, or the connection is back: time for `sync`.
     public var serverChanges: AsyncThrowingStream<Void, Error> { changes { try core.followServer(listener: $0) } }
 
     // MARK: People and devices
 
-    /// A link with which people can ask to join.
+    /// A link with which people can ask to join. `label` is a note for administrators.
     public func invite(label: String? = nil, days: Int = 7) async throws -> String {
         try await inBackground { try core.invite(label: label, days: UInt32(clamping: days)) }
     }

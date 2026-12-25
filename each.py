@@ -24,6 +24,10 @@ log.mkdir(parents=True, exist_ok=True)
 out = subprocess.run(["cargo", "test", "--no-run", "--message-format=json", "-p", "mindoodb-core", "-p", "mdb-server"],
                      cwd=root, stdout=subprocess.PIPE, text=True)
 if out.returncode:
+    for line in out.stdout.splitlines():
+        m = json.loads(line) if line.startswith("{") else {}
+        if m.get("reason") == "compiler-message" and m["message"]["level"].startswith("error"):
+            print(m["message"]["rendered"])
     sys.exit("the tests do not compile")
 tests = []
 for line in out.stdout.splitlines():

@@ -7,21 +7,21 @@ passes is what `cargo test` says.
 
 | Area | Suites | Tests | Ported |
 |---|---|---|---|
-| 1 entries, signatures, stores, codec | 23 | 205 | 191 |
+| 1 entries, signatures, stores, codec | 23 | 205 | 196 |
 | 2 keys, identity, tenant | 41 | 340 | 337 |
-| 3 documents and attachments | 45 | 414 | 405 |
-| 4 directory, access control, quarantine | 74 | 558 | 553 |
-| 5 sync and transport | 35 | 283 | 267 |
+| 3 documents and attachments | 45 | 414 | 407 |
+| 4 directory, access control, quarantine | 74 | 558 | 554 |
+| 5 sync and transport | 35 | 283 | 276 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 86 | 86 |
-| 7 cache, materialization, history | 20 | 227 | 219 |
-| 8 queries, views, full text | 50 | 449 | 443 |
+| 7 cache, materialization, history | 20 | 227 | 221 |
+| 8 queries, views, full text | 50 | 449 | 444 |
 | 9 server, join, guests, media | 25 | 267 | 267 |
-| 10 benchmarks, logging, platform adapters | 22 | 101 | 80 |
-| **Total** | 360 | 2930 | 2848 |
+| 10 benchmarks, logging, platform adapters | 22 | 101 | 81 |
+| **Total** | 360 | 2930 | 2869 |
 
 ## 1 entries, signatures, stores, codec
 
-BasicOnDiskContentAddressedStore 9/12, BinaryEntryFraming 8/8, CompressionMiddleware 5/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 6/10, LayeredContentAddressedStore 3/3, ReceiptValidation 20/20, RpcContentAddressedStore 5/5, ServerSqliteStore 4/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 1/1, V2FormatFloor 11/11, V2FormatFloorTenant 4/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 23/23, indexeddb-virtual-view.spec 3/3
+BasicOnDiskContentAddressedStore 9/12, BinaryEntryFraming 8/8, CompressionMiddleware 5/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 6/10, LayeredContentAddressedStore 3/3, ReceiptValidation 20/20, RpcContentAddressedStore 5/5, ServerSqliteStore 8/8, SqliteContentAddressedStore 8/8, SqliteSchema 5/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 1/1, V2FormatFloor 11/11, V2FormatFloorTenant 4/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 23/23, indexeddb-virtual-view.spec 3/3
 
 ## 2 keys, identity, tenant
 
@@ -29,15 +29,15 @@ BaseMindooTenant 27/28, BaseMindooTenantFactory 20/21, CanonicalSetupName 6/6, C
 
 ## 3 documents and attachments
 
-ApplyChangesInSlices 3/3, AssumeUniqueId 7/7, Attachments 46/46, BulkDocumentOperations 10/10, ChangeAttribution 16/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 39/39, CopyDocumentAttachments 11/11, CopyDocumentProvenance 11/11, Counter 9/9, CreateArrivesLate 1/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 9/9, DocumentConflictAnalysis 14/14, DocumentCreationDates 8/8, DocumentDagAnalysis 9/9, DocumentLifecycle 6/6, DocumentLoadGuard 10/10, DocumentLoadGuardDb 1/1, DocumentLoadGuardQuery 1/1, DocumentPayloads 2/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 14/14, EncryptedFields 7/7, EphemeralDatabase 7/7, IdPrefix 11/11, IdPrefixFiltering 7/7, InaccessibleDocumentCount 4/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 2/2, PersonalShelfPrefix 2/2, RestoreDocumentToEntry 10/10, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 15/15, UndecryptableDocumentQuery 3/3
+ApplyChangesInSlices 3/3, AssumeUniqueId 7/7, Attachments 46/46, BulkDocumentOperations 10/10, ChangeAttribution 16/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 39/39, CopyDocumentAttachments 11/11, CopyDocumentProvenance 11/11, Counter 9/9, CreateArrivesLate 1/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 1/7, DocumentArchive 9/9, DocumentConflictAnalysis 14/14, DocumentCreationDates 8/8, DocumentDagAnalysis 9/9, DocumentLifecycle 6/6, DocumentLoadGuard 10/10, DocumentLoadGuardDb 1/1, DocumentLoadGuardQuery 1/1, DocumentPayloads 2/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 14/14, EncryptedFields 7/7, EphemeralDatabase 7/7, IdPrefix 11/11, IdPrefixFiltering 7/7, InaccessibleDocumentCount 5/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 2/2, PersonalShelfPrefix 2/2, RestoreDocumentToEntry 10/10, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 15/15, UndecryptableDocumentQuery 3/3
 
 ## 4 directory, access control, quarantine
 
-AccessControlAdminApi 12/12, AccessControlSchema 32/32, AdminKeyWindows 7/7, AppDistributionAdminApi 4/4, AuthorGrantLevel 5/5, AuthorScopedReadHttp 6/6, AuthorScopedReadPolicy 5/5, AuthorTrustReconcile 4/4, AuthorTrustSealedConsumers 2/2, AuthorTrustSealedSummary 1/1, AwaitingWitnessFlag 5/5, BuiltinDbInvariants 15/15, CapabilityMatcher 28/28, ClusterCapabilities 2/2, CrmWorkedExample 4/4, DatabaseReadAccessGate 4/4, DelegatedAdmins 9/9, DirectoryGrantIndex 3/3, DirectoryLegacyEntriesNoDeadlock 1/1, DirectoryPrivateGatewayConfig 1/1, DirectoryRestrictedDbPolicy 5/5, DirectorySealedFields 1/1, DirectoryStateIntegration 3/3, DirectoryStateNode 19/20, DirectoryTimeTravelHistory 5/5, DirectoryTimeTravelIndex 3/6, DirectoryTimeTravelOracle 3/3, DirectoryTimeTravelScenarios 5/5, DirectoryTrustCache 5/5, DocHistoryPurgeAdminApi 5/5, EvaluateAccess 46/46, EventGatewayPolicy 10/10, FirstSyncWitnessReceiptLoop 1/1, GrantAccess 6/6, GroupDepositKeys 5/5, GroupKeyConcurrentRotation 5/5, GroupKeyDocuments 8/8, GroupMailAddress 3/3, GroupManagement 25/25, InboundQuarantineLog 4/4, IrohPeerSyncGuards 8/8, LlmEndpointPolicy 19/19, MaterializationGuard 14/14, MediaGatewayPolicy 7/7, PeerIngestBuiltinInvariant 5/5, PersonalUserdirectoryDocuments 7/7, PublishedSelfGrantKey 4/4, PushQuarantineRecording 6/6, QuarantineCascade 6/6, QuarantineDocuments 12/12, QuarantineView 8/8, ReadAccessControlAdminApi 2/2, ReadIssuedToken 4/4, RecoveryAdminApprovalServer 1/1, RegisterUserScaling 4/4, ResubmitQuarantined 11/11, SealedGroupModel 1/1, ServerAccessControlHttp 8/8, ServerPublicInfosAccess 4/4, ServerWitnessStamping 26/27, ShardAccessControl 6/6, SimpleMindooDirectory 3/3, SyncRejectionClasses 9/9, SyncSetupPolicyAdminApi 5/5, TeamMailboxAccess 2/2, Tier2FieldOperators 2/2, Tier2Quarantine 4/4, Tier2QuarantineIncrementalSync 2/2, TrustModel 18/18, UserDirectoryDatabase 3/3, UserDirectoryInvariant 9/9, UserDirectoryInvariantComposition 3/3, VersionAwareTrustedTime 4/4, WriteAccessPrecheck 9/9
+AccessControlAdminApi 12/12, AccessControlSchema 32/32, AdminKeyWindows 7/7, AppDistributionAdminApi 4/4, AuthorGrantLevel 5/5, AuthorScopedReadHttp 6/6, AuthorScopedReadPolicy 5/5, AuthorTrustReconcile 4/4, AuthorTrustSealedConsumers 2/2, AuthorTrustSealedSummary 1/1, AwaitingWitnessFlag 5/5, BuiltinDbInvariants 15/15, CapabilityMatcher 28/28, ClusterCapabilities 2/2, CrmWorkedExample 4/4, DatabaseReadAccessGate 4/4, DelegatedAdmins 9/9, DirectoryGrantIndex 3/3, DirectoryLegacyEntriesNoDeadlock 1/1, DirectoryPrivateGatewayConfig 1/1, DirectoryRestrictedDbPolicy 5/5, DirectorySealedFields 1/1, DirectoryStateIntegration 3/3, DirectoryStateNode 19/20, DirectoryTimeTravelHistory 5/5, DirectoryTimeTravelIndex 4/6, DirectoryTimeTravelOracle 3/3, DirectoryTimeTravelScenarios 5/5, DirectoryTrustCache 5/5, DocHistoryPurgeAdminApi 5/5, EvaluateAccess 46/46, EventGatewayPolicy 10/10, FirstSyncWitnessReceiptLoop 1/1, GrantAccess 6/6, GroupDepositKeys 5/5, GroupKeyConcurrentRotation 5/5, GroupKeyDocuments 8/8, GroupMailAddress 3/3, GroupManagement 25/25, InboundQuarantineLog 4/4, IrohPeerSyncGuards 8/8, LlmEndpointPolicy 19/19, MaterializationGuard 14/14, MediaGatewayPolicy 7/7, PeerIngestBuiltinInvariant 5/5, PersonalUserdirectoryDocuments 7/7, PublishedSelfGrantKey 4/4, PushQuarantineRecording 6/6, QuarantineCascade 6/6, QuarantineDocuments 12/12, QuarantineView 8/8, ReadAccessControlAdminApi 2/2, ReadIssuedToken 4/4, RecoveryAdminApprovalServer 1/1, RegisterUserScaling 4/4, ResubmitQuarantined 11/11, SealedGroupModel 1/1, ServerAccessControlHttp 8/8, ServerPublicInfosAccess 4/4, ServerWitnessStamping 26/27, ShardAccessControl 6/6, SimpleMindooDirectory 3/3, SyncRejectionClasses 9/9, SyncSetupPolicyAdminApi 5/5, TeamMailboxAccess 2/2, Tier2FieldOperators 2/2, Tier2Quarantine 4/4, Tier2QuarantineIncrementalSync 2/2, TrustModel 18/18, UserDirectoryDatabase 3/3, UserDirectoryInvariant 9/9, UserDirectoryInvariantComposition 3/3, VersionAwareTrustedTime 4/4, WriteAccessPrecheck 9/9
 
 ## 5 sync and transport
 
-AuthChallenge 13/13, ChangeFeedEpoch 4/4, ChangefeedIndex 5/7, ChunkedPullIngest 6/6, DemoServerTwoUserSync 2/2, HttpTransport 18/18, IrohChangeFeed 7/7, IrohLiveNetwork 5/5, IrohLivePeerMesh 2/2, IrohMultiStream 3/3, IrohNetworkTransport 6/6, IrohNodeAdapter 1/1, IrohPeerMesh 7/7, IrohRpcArrayArgs 3/3, IrohServerRpc 5/5, LiveChannelHttp 1/1, NetworkSync 49/49, PeerDeviceDocuments 9/9, ReactiveSupport 14/14, RequestScheduler 7/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 22/22, SingleFlight 2/2, SqlRpc 0/11, SqlViewMixedLevelsRpc 0/3, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 10/10, SyncFastPaths 7/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 18/18, TokenExpiryHttp 1/1, UrlSafety 10/10, add-to-network 2/2
+AuthChallenge 13/13, ChangeFeedEpoch 4/4, ChangefeedIndex 7/7, ChunkedPullIngest 6/6, DemoServerTwoUserSync 2/2, HttpTransport 18/18, IrohChangeFeed 7/7, IrohLiveNetwork 5/5, IrohLivePeerMesh 2/2, IrohMultiStream 3/3, IrohNetworkTransport 6/6, IrohNodeAdapter 1/1, IrohPeerMesh 7/7, IrohRpcArrayArgs 3/3, IrohServerRpc 5/5, LiveChannelHttp 1/1, NetworkSync 49/49, PeerDeviceDocuments 9/9, ReactiveSupport 14/14, RequestScheduler 7/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 22/22, SingleFlight 2/2, SqlRpc 7/11, SqlViewMixedLevelsRpc 0/3, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 10/10, SyncFastPaths 7/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 18/18, TokenExpiryHttp 1/1, UrlSafety 10/10, add-to-network 2/2
 
 ## 6 sealed documents, recovery, purge, wipe
 
@@ -45,11 +45,11 @@ DocHistoryPurgeLocal 7/7, DocHistoryPurgeServer 2/2, DocHistoryPurgeStores 4/4, 
 
 ## 7 cache, materialization, history
 
-ActivityIndex 14/14, ActivityIndexMindooDB 3/3, CacheManagerFlush 2/2, DBCache 8/10, DocCacheBackgroundWarmer 14/16, DocCacheL2 15/15, DocCacheL2Delta 7/8, HistoryAgentActivity 1/1, HistoryAgentRuns 3/3, HistoryIndex 3/3, HistoryQueries 5/5, IterateChangesSince 21/21, LargeScaleQuickFixes 5/8, LocalCacheStore 39/39, Materialization 34/34, MaterializationPool 7/7, TimeTravel 19/19, TimeTravelAsOf 6/6, TimeTravelSummaryCache 6/6, VirtualViewCache 7/7
+ActivityIndex 14/14, ActivityIndexMindooDB 3/3, CacheManagerFlush 2/2, DBCache 8/10, DocCacheBackgroundWarmer 16/16, DocCacheL2 15/15, DocCacheL2Delta 7/8, HistoryAgentActivity 1/1, HistoryAgentRuns 3/3, HistoryIndex 3/3, HistoryQueries 5/5, IterateChangesSince 21/21, LargeScaleQuickFixes 5/8, LocalCacheStore 39/39, Materialization 34/34, MaterializationPool 7/7, TimeTravel 19/19, TimeTravelAsOf 6/6, TimeTravelSummaryCache 6/6, VirtualViewCache 7/7
 
 ## 8 queries, views, full text
 
-Aggregate 2/2, CollationKey 5/5, DocumentFullTextIndex 53/53, DocumentSummaryStore 33/33, DraftViews 2/2, ExpressionBuilder 9/9, ExpressionEvaluator 20/20, ExpressionFormulaSource 16/16, ExpressionMetadata 2/2, Filing 7/7, FilingIndexJournal 3/3, FilingPrune 4/4, FilingReplicas 2/2, FilingViews 10/10, FulltextHtml 19/20, FulltextSqlQuery 2/2, FulltextTable 4/4, IncludeSqlLookup 2/2, MindooQuery 19/19, MindooQueryInclude 43/43, MindooQueryKeysetPaging 6/6, MindooQueryRelated 7/7, QueryAcross 2/2, QueryView 14/14, SqlViewFromDb 3/3, SqlViewIndex 2/2, SqlViewMixedLevels 1/1, SqlViewNavigator 6/11, SummaryDeltaViewJournal.bench 1/1, SummaryDeltaViewJournal 8/8, SummaryFirstViews 12/12, SummaryNestedCoverage 4/4, SummaryPositionRestart 4/4, SummaryPreparedOnWrite 4/4, SummarySqlFieldNames 7/7, SummaryStoreJournal 2/2, SummaryTableQuery 9/9, SummaryTableViews 1/1, SummaryTimestamps 4/4, SummaryValueInterning 1/1, ViewIdPrefix 12/12, ViewIndexingLifecycle 3/3, ViewNavigatorConformance 0/0, ViewRows 2/2, ViewSortKeys 4/4, VirtualView 49/49, VirtualViewEntryData 5/5, VirtualViewMergedNavigator 7/7, VirtualViewUpdateProgress 5/5, virtual-view.spec 1/1
+Aggregate 2/2, CollationKey 5/5, DocumentFullTextIndex 53/53, DocumentSummaryStore 33/33, DraftViews 2/2, ExpressionBuilder 9/9, ExpressionEvaluator 20/20, ExpressionFormulaSource 16/16, ExpressionMetadata 2/2, Filing 7/7, FilingIndexJournal 3/3, FilingPrune 4/4, FilingReplicas 2/2, FilingViews 10/10, FulltextHtml 20/20, FulltextSqlQuery 2/2, FulltextTable 4/4, IncludeSqlLookup 2/2, MindooQuery 19/19, MindooQueryInclude 43/43, MindooQueryKeysetPaging 6/6, MindooQueryRelated 7/7, QueryAcross 2/2, QueryView 14/14, SqlViewFromDb 3/3, SqlViewIndex 2/2, SqlViewMixedLevels 1/1, SqlViewNavigator 6/11, SummaryDeltaViewJournal.bench 1/1, SummaryDeltaViewJournal 8/8, SummaryFirstViews 12/12, SummaryNestedCoverage 4/4, SummaryPositionRestart 4/4, SummaryPreparedOnWrite 4/4, SummarySqlFieldNames 7/7, SummaryStoreJournal 2/2, SummaryTableQuery 9/9, SummaryTableViews 1/1, SummaryTimestamps 4/4, SummaryValueInterning 1/1, ViewIdPrefix 12/12, ViewIndexingLifecycle 3/3, ViewNavigatorConformance 0/0, ViewRows 2/2, ViewSortKeys 4/4, VirtualView 49/49, VirtualViewEntryData 5/5, VirtualViewMergedNavigator 7/7, VirtualViewUpdateProgress 5/5, virtual-view.spec 1/1
 
 ## 9 server, join, guests, media
 
@@ -57,4 +57,99 @@ CorsOrigins 4/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 10/1
 
 ## 10 benchmarks, logging, platform adapters
 
-ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.stress 2/3, CloudflareDurableObjectSql 4/7, CloudflareJoinRequests 0/1, CloudflarePeerReplication 0/1, CloudflareWorker 0/2, DocCacheFlushBench 1/1, DraftBench 1/1, DynamicImportInterop 0/3, HistoryIndexBench 1/1, InitialSyncBench 1/1, LargeScaleBench 1/1, Logging 44/46, ReactNativeCrypto 17/20, ServerCoreNeutralBundle 0/1, SqlViewBench 0/0, SummaryStoreMemoryBench 1/1, VirtualViewMemoryBench 1/1, WasmSqliteDriver 1/3, browser-runtime.spec 3/3, indexeddb-scale.profile.spec 0/2
+ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.stress 3/3, CloudflareDurableObjectSql 4/7, CloudflareJoinRequests 0/1, CloudflarePeerReplication 0/1, CloudflareWorker 0/2, DocCacheFlushBench 1/1, DraftBench 1/1, DynamicImportInterop 0/3, HistoryIndexBench 1/1, InitialSyncBench 1/1, LargeScaleBench 1/1, Logging 44/46, ReactNativeCrypto 17/20, ServerCoreNeutralBundle 0/1, SqlViewBench 0/0, SummaryStoreMemoryBench 1/1, VirtualViewMemoryBench 1/1, WasmSqliteDriver 1/3, browser-runtime.spec 3/3, indexeddb-scale.profile.spec 0/2
+
+## Not ported
+
+61 tests are about something that does not exist in Rust. They count as open above.
+
+- **CloudflareDurableObjectSql**: The server for Cloudflare stays in TypeScript: tables with prefixes in one Durable Object, files as rows, routes of a Worker.
+  - several stores share one database through table prefixes
+  - server data store keeps keys, values and directories
+  - routes match the Node server's paths
+- **CloudflareJoinRequests**: Runs the scenario of JoinRequestInboxServer in a Cloudflare Worker. Rust runs it against its own server.
+  - personal link: request, match, admit, discover, purge
+- **CloudflarePeerReplication**: Node and a Cloudflare Worker replicate. Rust has the tests of ServerPeerSync, and `interop/` runs its server with the Node server.
+  - both directions, cron pull and change push
+- **CloudflareWorker**: The routes and objects of a Cloudflare Worker.
+  - cluster capabilities match the full /system/cluster path
+  - two tenants, two databases each in its own object, two devices, change events
+- **SqlRpc**: SQLite behind a worker or another process, message by message. Rust calls SQLite directly.
+  - runs statements, reads rows and moves blobs as bytes
+  - lets executors of one connection take turns with their transactions
+  - sends a transaction's statements together and reports a failing one at COMMIT
+  - runs the doc-state, summary, full-text and cache tables
+- **SqlViewMixedLevelsRpc**: The protocol between a view and SQLite in a worker, and its older versions.
+  - reads below a category like a server without procedures, which reads here
+  - does not take pages from a server that skips documents next to sub-categories
+  - still answers older clients
+- **SqlViewNavigator**: Reading views through a worker in few round trips, and repairing views that an older version wrote that way.
+  - reads each page in one round trip, like reading locally
+  - reports no change counts inside a transaction (the index must not rely on them)
+  - writes a categorized view over SQL RPC with the same counts and entries as locally
+  - repairs the category counts of a view stored before the fix, once
+  - reads locally when the server has no procedures
+- **WasmSqliteDriver**: The JavaScript driver of SQLite's WebAssembly build. In a browser Rust brings its own SQLite and keeps caches in memory.
+  - runs statements with parameters, blobs and nulls
+  - keeps a local cache
+- **IndexedDbStoreBytes**: Databases that older versions left in a browser's IndexedDB.
+  - backfills missing content-addressed counters while the reader helper stays read-only
+  - reads legacy content-addressed databases even when store_meta does not exist
+  - backfills missing cache counters while the reader helper stays read-only
+  - reads legacy cache databases even when size_meta does not exist
+- **indexeddb-scale.profile.spec**: Measures IndexedDB. Rust has its own measurements, see MEASUREMENTS.md.
+  - !RUN_PROFILE
+  - profiles browser store and DB hot paths
+- **DynamicImportInterop**: How JavaScript bundlers wrap modules.
+  - reads a named export (Node / Rollup interop)
+  - falls back to default.<name> (esbuild prebundle of a CJS module)
+  - fails with a clear message instead of 'is not a constructor'
+- **ServerCoreNeutralBundle**: Whether the server can be bundled without Node.
+  - %s bundles for a neutral platform without Node built-ins
+- **Logging**: JavaScript errors with getters, and DOMException.
+  - does not throw when sanitizing an error with getter-only code
+  - does not throw when sanitizing a DOMException
+- **ReactNativeCrypto**: Parts of the WebCrypto interface that the adapter for React Native does not offer.
+  - should throw NotSupportedError for deriveBits
+  - should throw NotSupportedError for wrapKey
+  - should throw NotSupportedError for unwrapKey
+- **LargeScaleQuickFixes**: Replacements for `Math.max(...list)` and `push(...list)`, which fail for long lists in JavaScript.
+  - maxOf/minOf match Math.max/Math.min without spreading
+  - empty input returns the fallback
+  - pushAll appends large arrays
+- **ChangeDocNestedEdits**: Callbacks that return a promise. In Rust an edit is a plain closure.
+  - async callbacks keep working
+- **BaseMindooTenant**: An object that gives back the factory it came from. There is no factory in Rust.
+  - should return the factory used to create the tenant
+- **BaseMindooTenantFactory**: Making the factory with its adapters. There is no factory in Rust.
+  - should instantiate with InMemoryContentAddressedStoreFactory and NodeCryptoAdapter
+- **BasicOnDiskContentAddressedStore**: Merging the segments of the metadata index. Rust has an SQLite file instead and removes the segments.
+  - compacts metadata segments and keeps restart correctness
+  - can disable metadata segment compaction via option
+  - can compact metadata segments by max-bytes threshold
+- **DocStateTable**: The list of documents, its packed copy and its older formats. TypeScript keeps them beside the store, Rust reads the store's own tables.
+  - opens from a packed snapshot plus the rows written after it
+  - packs again soon after an open that found many rows newer than the snapshot
+  - drops the snapshot when rows are removed
+  - takes a new snapshot after at most snapshotMaxChanged rows, also in a large database
+  - packs and unpacks doc-state rows
+  - migrates a db-meta checkpoint into rows and back
+- **DBCache**: A list of documents that is behind the store, and the option to compare them. Rust has no such list.
+  - should expose a stale cache checkpoint when reconcileRestoredIndexOnInit is disabled
+  - should rebuild metadata when reconcileRestoredIndexOnInit is enabled
+- **SqliteSchema**: Steps from older tables of the list of documents, and one version per component in a shared file. In Rust each cache is a file with its own version.
+  - migrates doc-state tables written before schema versions and before row_version
+  - records a version for every table of a SQLite cache and store in one file
+- **DocCacheL2Delta**: Records of an older cache format. Rust never wrote them and builds its cache itself.
+  - still reads v2 records
+- **DirectoryStateNode**: The text form in which the state of the directory is cached. Rust reads the directory's entries.
+  - re-exports a log equal to the imported one (stable representation)
+- **DirectoryTimeTravelIndex**: Missing and outdated files of that cache.
+  - restore reports a miss when nothing was flushed
+  - restore rejects a version mismatch (forces a full rebuild)
+- **TenantCacheKeyGuard**: A tenant that was opened without a key for its cache. In Rust the key always comes from the user's keys.
+  - keeps the cache in memory without a key or a password
+- **ServerWitnessStamping**: A server without a key to confirm receipts. The Rust server always has one.
+  - leaves entries unstamped and flags no access control without a witness signer
+
+Nothing else is open.

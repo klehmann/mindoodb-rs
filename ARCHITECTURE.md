@@ -147,6 +147,17 @@ founding it or joining with an invitation up to views, full text, history and fi
 2. Written by hand, thin, and what apps use: `Tenant` and `Database` in `bindings/swift/Sources`, `bindings/android/mindoodb` and
    `bindings/dart/lib`. Calls are asynchronous, rows are typed in Swift and Kotlin, changes are an `AsyncSequence`, a `Flow` or a `Stream`.
 
+`App::create` makes the id of the tenant itself and takes a label for people; names of persons need an organization. Files go in and out
+whole, or piece by piece (`app/files.rs`): `FileWriter` hands the pieces to a thread that is inside of an `edit`, so a file belongs to
+its document when all of it is there, or not at all. `FileReader` reads anywhere in a file.
+
+Changes of several values (`app/edit.rs`): `edit_doc` takes a list of steps as JSON and makes them one change. `since` is the version somebody
+read, as the names of its heads; a text is then compared with that version, so that what others wrote stays. `Values.*` and `Query.*` of
+the SDKs only write such steps and filters in the way of their language.
+
+`sync_with` goes through the databases in steps and tells after each portion how far it is. `cancel_sync` ends it after the current one;
+what has arrived stays.
+
 Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs` and `crates/dart/src/api.rs`, and to the three `Database` or
 `Tenant` classes. Each package has a test that goes through all of it.
 

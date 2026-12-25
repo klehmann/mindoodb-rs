@@ -1,15 +1,22 @@
 package de.mindoo.mindoodb
 
 import java.io.File
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.mindoodb_ffi.ChangeListener
 import uniffi.mindoodb_ffi.Mindoo
+import uniffi.mindoodb_ffi.SyncListener
 import uniffi.mindoodb_ffi.hasTenant
 import uniffi.mindoodb_ffi.setStorage
 
@@ -33,7 +40,7 @@ internal fun changes(andNow: Boolean = false, start: (ChangeListener) -> AutoClo
  * Everything is in one directory.
  *
  * ```
- * val team = Tenant.create(File(filesDir, "team"), "team", "cn=anna/o=team", password)
+ * val team = Tenant.create(File(filesDir, "team"), "Our team", "Anna Smith/Acme", password)
  * val notes = team["notes"]
  * val id = notes.create(buildJsonObject { put("title", "Milk") })
  * ```
@@ -44,15 +51,19 @@ class Tenant internal constructor(
 ) : AutoCloseable {
     companion object {
         fun exists(directory: File) = hasTenant(directory.path)
-        /** Founds a tenant, of which this device is the administrator. [storage] cannot be changed later. */
-        suspend fun create(directory: File, id: String, name: String, password: String, storage: Storage = Storage.ENCRYPTED) = inBackground {
+        /**
+         * Founds a tenant, of which this device is the administrator. People read its [label]; its [id]
+         * is made here and is unique. [name] is the person with their organization, `Anna Smith/Acme` or
+         * `cn=Anna Smith/o=Acme`: rules can then apply to all of Acme. [storage] cannot be changed later.
+         */
+        suspend fun create(directory: File, label: String, name: String, password: String, storage: Storage = Storage.ENCRYPTED) = inBackground {
             setStorage(directory.path, storage)
-            Tenant(Mindoo.create(directory.path, id, name, password))
+            Tenant(Mindoo.create(directory.path, label, name, password))
         }
         suspend fun open(directory: File, password: String) = inBackground { Tenant(Mindoo.open(directory.path, password)) }
         /**
          * Asks to be let into a tenant. Returns a code to compare with the administrator. Then
-         * [enter] until it returns something.
+         * [enter] until it returns something. [name] as in [create].
          */
         suspend fun askToJoin(
             directory: File, link: String, name: String, password: String, device: String, storage: Storage = Storage.ENCRYPTED,
@@ -68,6 +79,8 @@ class Tenant internal constructor(
     }
 
     val id: String get() = core.tenantId()
+    /** What people call the tenant. Only members can read it. */
+    suspend fun label(): String = inBackground { core.label() }
     operator fun get(database: String) = Database(core, database)
     /** When the app goes to the background: the next start is quicker. */
     suspend fun pause() = inBackground { core.pause() }
@@ -79,14 +92,28 @@ class Tenant internal constructor(
     val isAdmin: Boolean get() = core.isAdmin()
     /** Puts the tenant on a server. [user] is the identity file of somebody who may create tenants there. */
     suspend fun publish(url: String, user: String? = null, password: String? = null) = inBackground { core.publish(url, user, password) }
-    /** With the server: the databases that are here, and these. */
-    suspend fun sync(vararg databases: String): SyncResult = inBackground { core.sync(databases.toList()) }
+    /**
+     * With the server: the databases that are here, and these. [onProgress] is told how far it is, in
+     * the context of the caller. Cancelling the coroutine ends it soon; the next one goes on from there.
+     */
+    suspend fun sync(vararg databases: String, onProgress: suspend (SyncProgress) -> Unit = {}): SyncResult = coroutineScope {
+        val steps = Channel<SyncProgress>(Channel.CONFLATED)
+        val listener = object : SyncListener {
+            override fun progressed(progress: SyncProgress) { steps.trySend(progress) }
+        }
+        val teller = launch { for (step in steps) onProgress(step) }
+        val stopper = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { if (!teller.isCompleted) core.cancelSync() } }
+        val result = inBackground { try { core.sync(databases.toList(), listener) } finally { steps.close() } }
+        teller.join()
+        stopper.cancelAndJoin()
+        result
+    }
     /** Something is new on the server, or the connection is back: time for [sync]. */
     val serverChanges: Flow<Unit> get() = changes { core.followServer(it) }
 
     // ---- people and devices
 
-    /** A link with which people can ask to join. */
+    /** A link with which people can ask to join. [label] is a note for administrators. */
     suspend fun invite(label: String? = null, days: Int = 7): String = inBackground { core.invite(label, days.coerceAtLeast(1).toUInt()) }
     suspend fun joinRequests(): List<JoinRequest> = inBackground { core.joinRequests() }
     suspend fun decide(request: JoinRequest, accept: Boolean) = inBackground { core.decideJoinRequest(request.id, accept) }

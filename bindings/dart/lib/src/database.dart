@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'query.dart';
 import 'rust/api.dart' as rust;
 import 'tenant.dart';
+import 'values.dart';
 
 typedef Json = Map<String, dynamic>;
 
@@ -11,6 +13,7 @@ class Doc {
   Doc._(Json r) : id = r['docId'] as String, fields = r['fields'] as Json;
   final String id;
   final Json fields;
+  dynamic operator [](String field) => fields[field];
 }
 
 class Hit {
@@ -108,6 +111,27 @@ class ViewRow {
 
 typedef ViewRows = ({List<ViewRow> rows, String? next});
 
+/// A file that is open. It stays as it is now, whatever happens to its document.
+class ReadableFile {
+  ReadableFile._(this._core);
+  final rust.FileReader _core;
+  late final int size = _core.size();
+
+  /// At most [count] bytes from [start] on: fewer at the end of the file, none behind it.
+  Future<Uint8List> read(int start, int count) => _core.read(start: start, length: count);
+
+  /// The rest of the file from [start] on, read as fast as somebody takes the pieces.
+  Stream<Uint8List> pieces([int start = 0]) async* {
+    for (var at = start; at < size;) {
+      final piece = await read(at, 256 * 1024);
+      at += piece.length;
+      yield piece;
+    }
+  }
+
+  void close() => _core.dispose();
+}
+
 /// One database of a tenant.
 class Database {
   Database(this._core, this.name);
@@ -120,30 +144,77 @@ class Database {
   // ---- documents
 
   /// Returns the id of the new document.
-  Future<String> create(Json fields) => _core.createDoc(db: name, fields: jsonEncode(fields));
+  Future<String> create(Json fields) => _core.createDoc(db: name, fields: encodeValues(fields));
 
   /// Null if there is no such document.
   Future<Json?> document(String id) async => _object(await _core.doc(db: name, id: id));
 
   /// Sets these fields and leaves the others alone. `null` takes one away.
-  Future<void> update(String id, Json fields) => _core.updateDoc(db: name, id: id, fields: jsonEncode(fields));
+  Future<void> update(String id, Json fields) => _core.updateDoc(db: name, id: id, fields: encodeValues(fields));
 
-  /// Changes inside of fields, texts and lists, as `applyDocumentUpdate` of the TypeScript variant.
+  /// Several changes as one, all or nothing:
+  ///
+  /// ```dart
+  /// await films.edit(id, (film) => film
+  ///   ..set('title', 'The Sea')
+  ///   ..add('likes')
+  ///   ..append('tags', ['blue']));
+  /// ```
+  /// [since] is the text that was on the screen: what others wrote in the meantime stays.
+  Future<void> edit(String id, void Function(Edits) change, {EditableText? since}) {
+    final edits = Edits();
+    change(edits);
+    return _core.editDoc(db: name, id: id, steps: edits.encode(), since: since?.version);
+  }
+
+  /// A text to be edited. Null if there is no such document.
+  Future<EditableText?> text(String id, Object field) async => switch (_object(await _core.text(db: name, id: id, field: jsonEncode(field)))) {
+    final text? => EditableText.fromJson(text),
+    null => null,
+  };
+
+  /// Changes in the format of `applyDocumentUpdate` of the TypeScript variant. [edit] is easier.
   Future<void> change(String id, Json update) => _core.changeDoc(db: name, id: id, update: jsonEncode(update));
   Future<void> delete(String id) => _core.deleteDoc(db: name, id: id);
   Future<void> undelete(String id) => _core.undeleteDoc(db: name, id: id);
 
   // ---- queries
 
-  /// As `queryDocuments` of the TypeScript variant, with `filter`, `sortBy`, `limit`, `include`,
-  /// `related` and `text`.
-  Future<List<Doc>> query(Json query) async =>
-      _list((jsonDecode(await _core.query(db: name, query: jsonEncode(query))) as Json)['rows'], Doc._);
+  /// ```dart
+  /// final films = await db.query(where: field('likes') > 10, sortBy: [Sort.descending('likes')], limit: 20);
+  /// ```
+  /// [text] searches for words; see [enableSearch]. [more] is for what else `queryDocuments` of the
+  /// TypeScript variant takes, such as `include` and `related`.
+  Future<List<Doc>> query({
+    Filter? where,
+    List<Sort> sortBy = const [],
+    String? text,
+    int? limit,
+    int offset = 0,
+    Json more = const {},
+  }) async {
+    final query = {
+      if (where != null) 'filter': where.json,
+      if (sortBy.isNotEmpty) 'sortBy': sortBy,
+      if (text != null) 'text': {'query': text},
+      'limit': ?limit,
+      'offset': offset,
+      ...more,
+    };
+    return _list((jsonDecode(await _core.query(db: name, query: jsonEncode(query))) as Json)['rows'], Doc._);
+  }
 
   /// The result now and after every change, for a list on the screen.
-  Stream<List<Doc>> observe(Json query) async* {
+  Stream<List<Doc>> observe({
+    Filter? where,
+    List<Sort> sortBy = const [],
+    String? text,
+    int? limit,
+    int offset = 0,
+    Json more = const {},
+  }) async* {
     await for (final _ in _changes(andNow: true)) {
-      yield await this.query(query);
+      yield await query(where: where, sortBy: sortBy, text: text, limit: limit, offset: offset, more: more);
     }
   }
 
@@ -197,6 +268,35 @@ class Database {
   /// Bytes [start] until [end].
   Future<Uint8List> readFileRange(String id, String file, int start, int end) =>
       _core.fileRange(db: name, id: id, file: file, start: start, end: end);
+
+  /// For reading here and there, or piece by piece.
+  Future<ReadableFile> openFile(String id, String file) async => ReadableFile._(await _core.openFile(db: name, id: id, file: file));
+
+  /// Adds a file that comes piece by piece, from a camera or the network. If [pieces] breaks off,
+  /// nothing of it stays.
+  Future<String> addFileStream(String id, Stream<List<int>> pieces, {required String fileName, required String mimeType}) async =>
+      _upload(pieces, await _core.writeFile(db: name, id: id, name: fileName, mimeType: mimeType));
+
+  /// More at the end of a file. There is no other way to change one: add the new version and remove
+  /// the old.
+  Future<void> appendToFile(String id, String file, Stream<List<int>> pieces) async =>
+      _upload(pieces, await _core.appendFile(db: name, id: id, file: file));
+
+  static Future<String> _upload(Stream<List<int>> pieces, rust.FileWriter writer) async {
+    try {
+      // Waits for the disk, so nothing piles up.
+      await for (final piece in pieces) {
+        await writer.write(bytes: piece);
+      }
+      return await writer.finish();
+    } catch (_) {
+      await writer.cancel();
+      rethrow;
+    } finally {
+      writer.dispose();
+    }
+  }
+
   Future<void> saveFile(String id, String file, String path) => _core.saveFile(db: name, id: id, file: file, path: path);
   Future<void> removeFile(String id, String file) => _core.removeFile(db: name, id: id, file: file);
 }

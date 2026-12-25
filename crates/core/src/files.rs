@@ -390,19 +390,23 @@ fn walk(store: &Store, file: &Attachment, start: u64, end: u64) -> Result<(VecDe
     Ok((p.chunk_plans.into_iter().map(|c| c.id).collect(), p.offset_in_first_chunk as usize))
 }
 
-/// Yields a file piece by piece and holds a few chunks at most.
-pub struct AttachmentReader {
+/// Where the content of a file comes from.
+struct Source {
     store: SharedStore,
     keys: KeyRing,
     directory: Arc<Directory>,
     db_id: String,
     file: Attachment,
+}
+/// Yields a file piece by piece and holds a few chunks at most.
+pub struct AttachmentReader {
+    from: Source,
     chunks: VecDeque<String>,
     ready: VecDeque<Entry>,
     skip: usize,
     left: u64,
 }
-impl AttachmentReader {
+impl Source {
     fn open(&self, e: Entry) -> Result<Vec<u8>> {
         let m = &e.meta;
         e.verify().with_context(|| format!("Invalid signature for chunk {}", m.id))?;
@@ -422,6 +426,8 @@ impl AttachmentReader {
         );
         Ok(plain)
     }
+}
+impl AttachmentReader {
     fn piece(&mut self) -> Result<Option<Vec<u8>>> {
         if self.left == 0 {
             return Ok(None);
@@ -429,11 +435,11 @@ impl AttachmentReader {
         if self.ready.is_empty() {
             let n = self.chunks.len().min(READ_CHUNKS);
             let ids: Vec<String> = self.chunks.drain(..n).collect();
-            let found = self.store.lock().unwrap().get(&ids)?;
+            let found = self.from.store.lock().unwrap().get(&ids)?;
             ensure!(
                 found.len() == ids.len() && !ids.is_empty(),
                 "Attachment {} is incomplete: {} of {} chunks are here, {} bytes are missing",
-                self.file.attachment_id,
+                self.from.file.attachment_id,
                 found.len(),
                 ids.len(),
                 self.left
@@ -441,7 +447,7 @@ impl AttachmentReader {
             self.ready = found.into();
         }
         let e = self.ready.pop_front().context("no chunk")?;
-        let mut plain = self.open(e)?;
+        let mut plain = self.from.open(e)?;
         plain.drain(..std::mem::take(&mut self.skip));
         plain.truncate(self.left.min(plain.len() as u64) as usize);
         self.left -= plain.len() as u64;
@@ -456,6 +462,48 @@ impl Iterator for AttachmentReader {
             self.left = 0;
         }
         piece.transpose()
+    }
+}
+
+/// A file that is open for reading anywhere in it. Remembers where its chunks are and the last
+/// one it read, so many small reads next to each other are cheap.
+pub struct AttachmentFile {
+    from: Source,
+    chunks: Option<VecDeque<PlannedChunk>>,
+    last: Option<(String, Vec<u8>)>,
+}
+impl AttachmentFile {
+    pub fn info(&self) -> &Attachment {
+        &self.from.file
+    }
+    /// At most `len` bytes from `start` on: fewer at the end of the file, none behind it.
+    pub fn read_at(&mut self, start: u64, len: u64) -> Result<Vec<u8>> {
+        let (size, last) = (self.from.file.size, &self.from.file.last_chunk_id);
+        let end = start.saturating_add(len).min(size);
+        let mut out = vec![];
+        if start >= end {
+            return Ok(out);
+        }
+        let plan = |start, end| Ok::<_, anyhow::Error>(read_plan(&self.from.store.lock().unwrap(), last, size, start, end)?.chunk_plans);
+        if self.chunks.is_none() {
+            self.chunks = plan(0, size).ok();
+        }
+        // The first chunks may be missing although these are here.
+        let part = if self.chunks.is_none() { Some(plan(start, end)?) } else { None };
+        let chunks = part.as_ref().or(self.chunks.as_ref()).context("no chunks")?;
+        let first = chunks.partition_point(|c| c.end_byte_exclusive <= start);
+        for c in chunks.range(first..).take_while(|c| c.start_byte < end) {
+            if self.last.as_ref().is_none_or(|(id, _)| *id != c.id) {
+                let e = self.from.store.lock().unwrap().get(std::slice::from_ref(&c.id))?.pop();
+                let e =
+                    e.with_context(|| format!("Attachment {} is incomplete: chunk {} is not here", self.from.file.attachment_id, c.id))?;
+                self.last = Some((c.id.clone(), self.from.open(e)?));
+            }
+            let (_, plain) = self.last.as_ref().context("no chunk")?;
+            let at = |byte: u64| (byte.clamp(c.start_byte, c.end_byte_exclusive) - c.start_byte) as usize;
+            out.extend_from_slice(&plain[at(start)..at(end)]);
+        }
+        Ok(out)
     }
 }
 
@@ -506,6 +554,10 @@ impl Db<'_> {
         ensure!(offset <= size, "Invalid stream offset {offset} for attachment size {size}");
         self.reader(file, offset, size)
     }
+    /// For reading here and there.
+    pub fn open_attachment(&self, doc: &Document, id: &str) -> Result<AttachmentFile> {
+        Ok(AttachmentFile { from: self.source(doc.attachment(id)?)?, chunks: None, last: None })
+    }
     fn collect(&self, file: Attachment, start: u64, end: u64) -> Result<Vec<u8>> {
         // The size is only a claim until the chunks are read, so nothing is reserved for it.
         let mut out = Vec::new();
@@ -515,14 +567,16 @@ impl Db<'_> {
         Ok(out)
     }
     fn reader(&self, file: Attachment, start: u64, end: u64) -> Result<AttachmentReader> {
+        let from = self.source(file)?;
+        let (chunks, skip) = walk(&from.store.lock().unwrap(), &from.file, start, end)?;
+        Ok(AttachmentReader { from, chunks, ready: VecDeque::new(), skip, left: end - start })
+    }
+    fn source(&self, file: Attachment) -> Result<Source> {
         let directory = self.tenant.directory()?;
         let store = self.files_store()?;
-        let (chunks, skip) = walk(&store.lock().unwrap(), &file, start, end)?;
         // They have the key of the document, unless one was named for the file.
-        let first = file.last_chunk_id.as_str();
-        let key = store.lock().unwrap().get_meta(first)?.map(|m| m.decryption_key_id);
-        let (keys, db_id) = (self.ring(key.as_deref())?, self.id.clone());
-        Ok(AttachmentReader { store, keys, directory, db_id, file, chunks, ready: VecDeque::new(), skip, left: end - start })
+        let key = store.lock().unwrap().get_meta(&file.last_chunk_id)?.map(|m| m.decryption_key_id);
+        Ok(Source { store, keys: self.ring(key.as_deref())?, directory, db_id: self.id.clone(), file })
     }
 
     /// Removes chunks that a crash left behind before their document was written. For

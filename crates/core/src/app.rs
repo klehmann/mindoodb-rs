@@ -2,9 +2,14 @@
 //! of this device, with documents and queries as JSON. Everything waits until it is done, so
 //! an app calls it from a thread of its own.
 #[cfg(not(target_family = "wasm"))]
+mod edit;
+mod files;
+#[cfg(not(target_family = "wasm"))]
 mod show;
 #[cfg(not(target_family = "wasm"))]
 mod team;
+#[cfg(not(target_family = "wasm"))]
+pub use files::{FileReader, FileWriter};
 #[cfg(not(target_family = "wasm"))]
 pub use team::JoinRequest;
 
@@ -20,15 +25,16 @@ use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::store::{Location, Storage};
 use crate::sync::HttpClient;
 use crate::tenant::Kind;
-use crate::transfer::{Options, Outcome};
+use crate::transfer::{Options, Outcome, Phase, Progress};
 use crate::trust::DIRECTORY_DB;
 use crate::user::PrivateUserId;
 use crate::watch::Watch;
-use crate::Tenant;
+use crate::{ids, names, Tenant};
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const ACCOUNT: &str = "account.json";
@@ -62,7 +68,34 @@ pub struct Synced {
     pub sent: usize,
     /// The server did not take them.
     pub refused: usize,
+    /// By `cancel_sync`. The next one goes on from there.
+    pub cancelled: bool,
 }
+/// How far a `sync` is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SyncProgress {
+    /// Of all databases, from 0 to 1. It never goes back.
+    pub fraction: f64,
+    pub db: String,
+    /// The database's files, not its documents.
+    pub files: bool,
+    /// To the server.
+    pub sending: bool,
+    /// Transferred so far by this `sync`.
+    pub entries: usize,
+    pub bytes: usize,
+}
+/// One `sync` that is running.
+struct Run<'a> {
+    server: String,
+    tell: &'a (dyn Fn(SyncProgress) + Sync),
+    done: Synced,
+    bytes: usize,
+    step: usize,
+    steps: usize,
+}
+/// Documents and files, each in both directions.
+const STEPS: usize = 4;
 /// A further device of the person at this one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnDevice {
@@ -79,6 +112,7 @@ pub struct App {
     /// `KeyBag::cursor` of what is in the file.
     saved: Mutex<u64>,
     syncing: Mutex<()>,
+    stop: AtomicBool,
 }
 
 impl App {
@@ -101,14 +135,17 @@ impl App {
     fn location(dir: &Path) -> Result<Location> {
         Ok(Location { dir: Some(dir.join("data")), storage: Self::storage(dir)? })
     }
-    /// Founds a tenant. This device is its administrator, and nothing leaves it.
-    pub fn create(dir: &Path, tenant: &str, name: &str, password: &str) -> Result<Self> {
+    /// Founds a tenant. This device is its administrator, and nothing leaves it. The label is what
+    /// people read, only members can; `name` is the person's, such as `Anna Smith/Acme`.
+    pub fn create(dir: &Path, label: &str, name: &str, password: &str) -> Result<Self> {
         ensure!(!Self::is_in(dir), "there is a tenant in {} already", dir.display());
-        let user = PrivateUserId::create(name, password)?;
-        let admin = PrivateUserId::create(&format!("cn=admin/o={tenant}"), password)?;
+        ensure!(!label.trim().is_empty(), "a tenant needs a label that people can read");
+        let name = full_name(name)?;
+        let user = PrivateUserId::create(&name, password)?;
+        let admin = PrivateUserId::create(&format!("cn=admin/o={}", names::parse(&name).o), password)?;
         let t = Tenant::create(NewTenant {
-            id: tenant,
-            label: None,
+            id: &ids::object_id(),
+            label: Some(label),
             admin: &admin,
             admin_password: password,
             user: &user,
@@ -128,14 +165,22 @@ impl App {
         let tenant = Tenant::open(&account.tenant, &account.admin_key, user, password, keys, Self::location(dir)?)?;
         let admin = account.admin.as_ref().map(|a| a.unlock(password)).transpose()?;
         let saved = Mutex::new(tenant.keys().cursor());
-        Ok(Self { tenant, dir: dir.into(), account: Mutex::new(account), admin, saved, syncing: Mutex::default() })
+        Ok(Self {
+            tenant,
+            dir: dir.into(),
+            account: Mutex::new(account),
+            admin,
+            saved,
+            syncing: Mutex::default(),
+            stop: AtomicBool::new(false),
+        })
     }
     /// Asks to be let into a tenant, by an invitation link or its part behind the `#`. The
     /// code is for comparing with the administrator. Then `enter` until it works.
     pub fn ask_to_join(dir: &Path, link: &str, name: &str, password: &str, device: &str) -> Result<String> {
         ensure!(!Self::is_in(dir), "there is a tenant in {} already", dir.display());
         let link = InvitationLink::parse(link).ok_or_else(|| anyhow!("this is not an invitation link"))?;
-        let mut user = PrivateUserId::create(name, password)?;
+        let mut user = PrivateUserId::create(&full_name(name)?, password)?;
         user.ensure_user_key(password)?;
         let sent = link.send(&user.unlock(password)?, &user.join_request(Some(device)), None)?;
         let waiting = Waiting { user, server: link.server_url, tenant: link.tenant_id, code: sent.code.clone() };
@@ -166,8 +211,15 @@ impl App {
         let account = Account { tenant: id, admin_key, user: tenant.private_user(password)?, admin, server };
         let admin = account.admin.as_ref().map(|a| a.unlock(password)).transpose()?;
         let json = serde_json::to_vec(&account)?;
-        let app =
-            Self { tenant, dir: dir.into(), account: Mutex::new(account), admin, saved: Mutex::new(u64::MAX), syncing: Mutex::default() };
+        let app = Self {
+            tenant,
+            dir: dir.into(),
+            account: Mutex::new(account),
+            admin,
+            saved: Mutex::new(u64::MAX),
+            syncing: Mutex::default(),
+            stop: AtomicBool::new(false),
+        };
         app.save_keys()?;
         write(&dir.join(ACCOUNT), &json)?;
         Ok(app)
@@ -186,6 +238,10 @@ impl App {
     }
     pub fn tenant(&self) -> &Tenant {
         &self.tenant
+    }
+    /// What people call the tenant. Empty if nobody named it.
+    pub fn label(&self) -> Result<String> {
+        Ok(self.tenant.label()?.unwrap_or_default())
     }
     /// For what only an administrator may do. None on devices that joined.
     pub fn admin(&self) -> Option<&Identity> {
@@ -244,67 +300,85 @@ impl App {
         watch.add(&self.db(db)?);
         Ok(watch)
     }
-    pub fn add_file(&self, db: &str, id: &str, name: &str, mime_type: &str, bytes: &[u8]) -> Result<String> {
-        self.attach(db, id, name, mime_type, bytes)
-    }
-    fn attach(&self, db: &str, id: &str, name: &str, mime_type: &str, data: impl std::io::Read) -> Result<String> {
-        let db = self.db(db)?;
-        let mut doc = db.get(id)?;
-        let mut file = None;
-        db.edit(&mut doc, |d| {
-            file = Some(d.add_attachment(name, mime_type, data)?);
-            Ok(())
-        })?;
-        Ok(file.map(|f| f.attachment_id).unwrap_or_default())
-    }
-    pub fn file(&self, db: &str, id: &str, attachment: &str) -> Result<Vec<u8>> {
-        let db = self.db(db)?;
-        db.read_attachment(&db.get(id)?, attachment)
-    }
 
     // ---- others
 
     /// Brings these databases and those that are here to the state of the server, and what
     /// is new here to the server.
     pub fn sync(&self, dbs: &[&str]) -> Result<Synced> {
+        self.sync_with(dbs, &|_| ())
+    }
+    /// The same and tells how far it is, after each batch and from the thread that has it.
+    pub fn sync_with(&self, dbs: &[&str], tell: &(dyn Fn(SyncProgress) + Sync)) -> Result<Synced> {
         let _one = self.syncing.lock().unwrap();
+        self.stop.store(false, Ordering::Relaxed);
         let server = self.server().context("no server is set")?;
-        let mut out = Synced::default();
         let t = &self.tenant;
         // Who may do what comes first.
-        self.sync_db(&server, DIRECTORY_DB, &mut out)?;
-        self.sync_db(&server, USER_DIRECTORY_DB, &mut out)?;
-        t.note_user_directory_fetched();
-        t.reconcile_user_keys(false)?;
-        t.reconcile_keys()?;
-        self.save_keys()?;
-        let mut all = t.db_ids()?;
-        all.extend(dbs.iter().map(|d| d.to_string()));
-        for db in all.iter().filter(|db| ![DIRECTORY_DB, USER_DIRECTORY_DB, JOIN_REQUESTS_DB].contains(&db.as_str())) {
-            self.sync_db(&server, db, &mut out)?;
+        let first = [DIRECTORY_DB, USER_DIRECTORY_DB];
+        let mut rest = t.db_ids()?;
+        rest.extend(dbs.iter().map(|d| d.to_string()));
+        rest.retain(|db| !first.contains(&db.as_str()) && db != JOIN_REQUESTS_DB);
+        let steps = (first.len() + rest.len()) * STEPS;
+        let mut run = Run { server, tell, done: Synced::default(), bytes: 0, step: 0, steps };
+        for db in first {
+            self.sync_db(db, &mut run)?;
         }
-        Ok(out)
+        if !run.done.cancelled {
+            t.note_user_directory_fetched();
+            t.reconcile_user_keys(false)?;
+            t.reconcile_keys()?;
+            self.save_keys()?;
+        }
+        for db in &rest {
+            self.sync_db(db, &mut run)?;
+        }
+        Ok(run.done)
     }
-    fn sync_db(&self, server: &str, id: &str, out: &mut Synced) -> Result<()> {
+    /// Ends the `sync` that is running after the batches that are on their way.
+    pub fn cancel_sync(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+    fn sync_db(&self, id: &str, run: &mut Run) -> Result<()> {
         let db = self.db(id)?;
+        let is_directory = id == DIRECTORY_DB || id == USER_DIRECTORY_DB;
         let docs = match (&self.admin, id) {
-            (Some(admin), DIRECTORY_DB) => HttpClient::connect_as_admin(server, self.tenant.id(), id, admin),
-            _ => HttpClient::connect(server, self.tenant.id(), id, &self.tenant.who),
+            (Some(admin), DIRECTORY_DB) => HttpClient::connect_as_admin(&run.server, self.tenant.id(), id, admin),
+            _ => HttpClient::connect(&run.server, self.tenant.id(), id, &self.tenant.who),
         };
-        let o = Options::default();
-        let mut add = |got: Option<Outcome>, sent: Option<Outcome>| {
-            out.received += got.map_or(0, |o| o.transferred);
-            out.sent += sent.as_ref().map_or(0, |o| o.transferred);
-            out.refused += sent.map_or(0, |o| o.rejected.len());
-        };
-        add(Some(db.pull_from(&docs, &o)?), None);
-        // Only administrators may write there.
-        if id != DIRECTORY_DB || self.admin.is_some() {
-            add(None, Some(db.push_to(&docs, &o)?));
-        }
-        if id != DIRECTORY_DB && id != USER_DIRECTORY_DB {
-            let files = docs.of(Kind::Attachments);
-            add(Some(db.pull_from(&files, &o)?), Some(db.push_to(&files, &o)?));
+        let files = docs.clone().of(Kind::Attachments);
+        for (is_file, sending) in [(false, false), (false, true), (true, false), (true, true)] {
+            run.done.cancelled |= self.stop.load(Ordering::Relaxed);
+            // Only administrators may write to the directory.
+            let is_needed = if is_file { !is_directory } else { !sending || id != DIRECTORY_DB || self.admin.is_some() };
+            if is_needed && !run.done.cancelled {
+                let (tell, step, steps) = (run.tell, run.step as f64, run.steps as f64);
+                let (entries, bytes) = (run.done.received + run.done.sent, run.bytes);
+                let furthest = Mutex::new(0f64);
+                let progress = |p: &Progress| {
+                    let part = p.total.filter(|t| *t > 0).map_or(0., |t| (p.scanned as f64 / t as f64).min(1.));
+                    let part = if p.phase == Phase::Complete { 1. } else { part };
+                    let mut furthest = furthest.lock().unwrap();
+                    *furthest = furthest.max(part);
+                    tell(SyncProgress {
+                        fraction: (step + *furthest) / steps,
+                        db: id.into(),
+                        files: is_file,
+                        sending,
+                        entries: entries + p.transferred,
+                        bytes: bytes + p.bytes,
+                    });
+                };
+                let o = Options { progress: Some(&progress), cancel: Some(&self.stop), ..Default::default() };
+                let peer = if is_file { &files } else { &docs };
+                let done: Outcome = if sending { db.push_to(peer, &o)? } else { db.pull_from(peer, &o)? };
+                let count = if sending { &mut run.done.sent } else { &mut run.done.received };
+                *count += done.transferred;
+                run.bytes += done.payload_bytes;
+                run.done.refused += if sending { done.rejected.len() } else { 0 };
+                run.done.cancelled |= done.cancelled;
+            }
+            run.step += 1;
         }
         Ok(())
     }
@@ -361,6 +435,11 @@ impl App {
     }
 }
 
+/// Rules for a whole organization or unit go by the name, so it has to say where a person belongs.
+fn full_name(name: &str) -> Result<String> {
+    let name = names::setup(name).with_context(|| format!("\"{name}\" lacks an organization, as in \"Anna Smith/Acme\""))?;
+    names::label(&name)
+}
 fn code(fingerprint: &str) -> String {
     let digits: Vec<char> = fingerprint.chars().filter(char::is_ascii_hexdigit).take(12).collect();
     digits.chunks(4).map(String::from_iter).collect::<Vec<_>>().join("-")

@@ -63,7 +63,7 @@ private fun Setup(store: NoteStore, firstName: String, firstLink: String) {
     var link by rememberSaveable { mutableStateOf(firstLink) }
     Column(Modifier.safeDrawingPadding().padding(24.dp), Arrangement.spacedBy(12.dp)) {
         Text("MindooDB Notes", style = MaterialTheme.typography.headlineLarge)
-        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
+        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name and organization") }, placeholder = { Text("Anna Smith/Acme") }, singleLine = true)
         Button({ store.create(name) }, Modifier.fillMaxWidth(), enabled = name.isNotBlank()) { Text("Start on this device") }
         Text("Your notes stay on this phone, encrypted. No account, no server.", style = MaterialTheme.typography.bodySmall)
         HorizontalDivider(Modifier.padding(vertical = 12.dp))

@@ -84,6 +84,49 @@ public struct ViewRows: Decodable, Sendable {
     public let next: String?
 }
 
+/// A file that is open. It stays as it is now, whatever happens to its document.
+public struct ReadableFile: @unchecked Sendable {
+    /// The generated interface, whose calls wait: for players that read on a thread of their own.
+    public let core: FileReader
+    public var size: Int64 { Int64(core.size()) }
+
+    /// At most `count` bytes from `start` on: fewer at the end of the file, none behind it.
+    public func read(at start: Int64, count: Int) async throws -> Data {
+        try await inBackground { try core.read(start: UInt64(max(0, start)), length: UInt64(max(0, count))) }
+    }
+    /// The rest of the file from `start` on, read as fast as somebody takes the pieces.
+    public func pieces(from start: Int64 = 0) -> AsyncThrowingStream<Data, Error> {
+        let place = Place(start)
+        return AsyncThrowingStream {
+            let piece = try await read(at: place.next, count: 256 * 1024)
+            place.next += Int64(piece.count)
+            return piece.isEmpty ? nil : piece
+        }
+    }
+    private final class Place: @unchecked Sendable {
+        var next: Int64
+        init(_ start: Int64) { next = max(0, start) }
+    }
+}
+
+/// Bytes that come one by one, such as those of `URLSession`, in pieces for `addFile`.
+public struct Pieces<Bytes: AsyncSequence>: AsyncSequence where Bytes.Element == UInt8 {
+    public typealias Element = Data
+    let bytes: Bytes
+    public struct AsyncIterator: AsyncIteratorProtocol {
+        var bytes: Bytes.AsyncIterator
+        public mutating func next() async throws -> Data? {
+            var piece = Data()
+            while piece.count < 256 * 1024, let byte = try await bytes.next() { piece.append(byte) }
+            return piece.isEmpty ? nil : piece
+        }
+    }
+    public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(bytes: bytes.makeAsyncIterator()) }
+}
+extension AsyncSequence where Element == UInt8 {
+    public func inPieces() -> Pieces<Self> { Pieces(bytes: self) }
+}
+
 /// One database of a tenant.
 public struct Database: @unchecked Sendable {
     let core: Mindoo
@@ -108,7 +151,10 @@ public struct Database: @unchecked Sendable {
     public func update(_ id: String, _ fields: JSON) async throws {
         try await inBackground { try core.updateDoc(db: name, id: id, fields: write(fields)) }
     }
-    /// Changes inside of fields, texts and lists, as `applyDocumentUpdate` of the TypeScript variant.
+    public func update(_ id: String, _ fields: some Encodable & Sendable) async throws {
+        try await inBackground { try core.updateDoc(db: name, id: id, fields: write(fields)) }
+    }
+    /// Changes in the format of `applyDocumentUpdate` of the TypeScript variant. `edit` is easier.
     public func change(_ id: String, _ update: JSON) async throws {
         try await inBackground { try core.changeDoc(db: name, id: id, update: write(update)) }
     }
@@ -194,6 +240,36 @@ public struct Database: @unchecked Sendable {
         try await inBackground {
             try core.fileRange(db: name, id: id, file: file, start: UInt64(range.lowerBound), end: UInt64(range.upperBound))
         }
+    }
+    /// For reading here and there, or piece by piece.
+    public func open(_ file: String, of id: String) async throws -> ReadableFile {
+        try await inBackground { ReadableFile(core: try core.openFile(db: name, id: id, file: file)) }
+    }
+    /// Adds a file that comes piece by piece, from a camera or the network. If `pieces` breaks off,
+    /// nothing of it stays.
+    @discardableResult
+    public func addFile<S: AsyncSequence>(to id: String, from pieces: S, name fileName: String, mimeType: String) async throws -> String
+        where S.Element == Data {
+        try await upload(pieces) { try core.writeFile(db: name, id: id, name: fileName, mimeType: mimeType) }
+    }
+    /// More at the end of a file. There is no other way to change one: add the new version and
+    /// remove the old.
+    public func append<S: AsyncSequence>(to file: String, of id: String, from pieces: S) async throws where S.Element == Data {
+        try await upload(pieces) { try core.appendFile(db: name, id: id, file: file) }
+    }
+    @discardableResult
+    private func upload<S: AsyncSequence>(_ pieces: S, _ start: @escaping () throws -> FileWriter) async throws -> String
+        where S.Element == Data {
+        let writer = try await inBackground(start)
+        do {
+            // Waits for the disk, so nothing piles up.
+            for try await piece in pieces { try await inBackground { try writer.write(bytes: piece) } }
+            try Task.checkCancellation()
+        } catch {
+            try? await inBackground { writer.cancel() }
+            throw error
+        }
+        return try await inBackground { try writer.finish() }
     }
     public func save(_ file: String, of id: String, to url: URL) async throws {
         try await inBackground { try core.saveFile(db: name, id: id, file: file, path: url.path) }

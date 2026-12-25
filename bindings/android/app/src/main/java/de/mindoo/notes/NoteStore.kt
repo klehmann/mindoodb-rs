@@ -10,21 +10,18 @@ import androidx.lifecycle.viewModelScope
 import de.mindoo.mindoodb.MindooException
 import de.mindoo.mindoodb.OwnDevice
 import de.mindoo.mindoodb.Doc
+import de.mindoo.mindoodb.Sort
+import de.mindoo.mindoodb.field
+import de.mindoo.mindoodb.fieldsOf
+import de.mindoo.mindoodb.observe
 import de.mindoo.mindoodb.Tenant
 import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.addJsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
 
 @Serializable data class Note(val title: String = "", val done: Boolean = false, val author: String = "")
 
@@ -70,13 +67,13 @@ class NoteStore(app: Application) : AndroidViewModel(app) {
     }
 
     fun create(name: String) = start(name) {
-        show(Tenant.create(dir, "notes-" + UUID.randomUUID().toString().take(8), "cn=$name", password()))
+        show(Tenant.create(dir, "Notes", name, password()))
     }
     fun join(link: String, name: String) = start(name) {
-        screen = Screen.Waiting(Tenant.askToJoin(dir, link, "cn=$name", password(), Build.MODEL))
+        screen = Screen.Waiting(Tenant.askToJoin(dir, link, name, password(), Build.MODEL))
     }
     private fun start(name: String, f: suspend () -> Unit) {
-        prefs.edit().putString("author", name).apply()
+        prefs.edit().putString("author", name.substringBefore("/")).apply()
         screen = Screen.Loading
         run({ screen = Screen.Setup }, f)
     }
@@ -99,16 +96,13 @@ class NoteStore(app: Application) : AndroidViewModel(app) {
         follow()
     }
     private fun follow() {
-        val query = buildJsonObject {
-            putJsonArray("sortBy") { for (f in listOf("done", "title")) addJsonObject { put("field", f) } }
-            putJsonArray("fields") { for (f in listOf("title", "done", "author")) add(f) }
-            if (search.isNotEmpty()) put("filter", "v.contains(v.field(\"title\"), ${JsonPrimitive(search)})")
-        }
+        val found = if (search.isEmpty()) null else field("title") contains search
+        val order = listOf(Sort.ascending("done"), Sort.ascending("title"))
         list?.cancel()
-        list = with { it[DB].observe<Note>(query).collect { rows -> notes = rows } }
+        list = with { it[DB].observe<Note>(found, order).collect { rows -> notes = rows } }
     }
     fun add(title: String) = with { it[DB].create(Note(title, author = prefs.getString("author", "")!!)) }
-    fun toggle(note: Doc<Note>) = with { it[DB].update(note.docId, buildJsonObject { put("done", !note.fields.done) }) }
+    fun toggle(note: Doc<Note>) = with { it[DB].update(note.docId, fieldsOf("done" to !note.fields.done)) }
     fun delete(note: Doc<Note>) = with { it[DB].delete(note.docId) }
     private fun checkDevices() = with {
         unapproved = if (it.isApproved()) null else it.deviceCode
@@ -125,8 +119,8 @@ class NoteStore(app: Application) : AndroidViewModel(app) {
         if (syncing) return
         syncing = true
         try {
-            val r = t.sync(DB)
-            if (r.received + r.sent > 0u) status = "Received ${r.received}, sent ${r.sent}"
+            val r = t.sync(DB) { status = "${if (it.isSending) "Sending" else "Receiving"}, ${(it.fraction * 100).toInt()} %" }
+            status = if (r.received + r.sent > 0u) "Received ${r.received}, sent ${r.sent}" else ""
             // New keys may show notes that were there already.
             if (unapproved != null) follow()
             checkDevices()

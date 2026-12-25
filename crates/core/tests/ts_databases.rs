@@ -252,13 +252,20 @@ fn documents_without_a_key() {
 }
 
 // ts: InaccessibleDocumentCount › survives a restart that skips the visibility scan because the KeyBag is unchanged
+// ts: InaccessibleDocumentCount › rebuilds the tally at open for a checkpoint written before it existed
 #[test]
 fn documents_without_a_key_after_a_restart() {
     let dir = Dir::new("hidden");
     let (open, _) = with_hidden(&reader(Some(&dir.0)));
-    let t = reader(Some(&dir.0));
-    let db = t.open_db("projects").unwrap();
-    assert_eq!((doc_ids(&db), db.unreadable_docs().unwrap()), (vec![open], 2));
+    // The second time without what was kept of it.
+    for _ in 0..2 {
+        let t = reader(Some(&dir.0));
+        let db = t.open_db("projects").unwrap();
+        assert_eq!((doc_ids(&db), db.unreadable_docs().unwrap()), (vec![open.clone()], 2));
+        db.summary().unwrap().update().unwrap();
+        drop(t);
+        std::fs::remove_file(dir.0.join("projects/summary.cache")).unwrap();
+    }
 }
 
 // ---- EncryptedFields

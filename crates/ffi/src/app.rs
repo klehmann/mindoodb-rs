@@ -1,7 +1,7 @@
 //! `core::app` for Swift and Kotlin. All calls wait: use a background queue or
 //! `Dispatchers.IO`.
 use crate::{err, MindooError, SyncResult};
-use mindoodb_core::app::App;
+use mindoodb_core::app::{self, App};
 use mindoodb_core::store;
 use std::path::Path;
 use std::sync::Arc;
@@ -11,6 +11,25 @@ use std::sync::Arc;
 #[uniffi::export(with_foreign)]
 pub trait ChangeListener: Send + Sync {
     fn changed(&self);
+}
+/// How far a sync is.
+#[derive(uniffi::Record)]
+pub struct SyncProgress {
+    /// Of all databases, from 0 to 1.
+    pub fraction: f64,
+    /// Which one it is at.
+    pub database: String,
+    /// Its files, not its documents.
+    pub is_files: bool,
+    pub is_sending: bool,
+    /// Transferred so far.
+    pub entries: u64,
+    pub bytes: u64,
+}
+/// Is told after each batch, on any thread.
+#[uniffi::export(with_foreign)]
+pub trait SyncListener: Send + Sync {
+    fn progressed(&self, progress: SyncProgress);
 }
 /// A further device of the person at this one.
 #[derive(uniffi::Record)]
@@ -43,7 +62,7 @@ pub struct JoinRequest {
 }
 
 #[derive(uniffi::Object)]
-pub struct Mindoo(App);
+pub struct Mindoo(Arc<App>);
 
 /// Whether there is a tenant in this directory.
 #[uniffi::export]
@@ -85,22 +104,56 @@ pub fn waiting_code(dir: String) -> Result<Option<String>, MindooError> {
 /// None as long as nobody let this device in.
 #[uniffi::export]
 pub fn enter(dir: String, password: String) -> Result<Option<Arc<Mindoo>>, MindooError> {
-    Ok(App::enter(Path::new(&dir), &password).map_err(err)?.map(|a| Arc::new(Mindoo(a))))
+    Ok(App::enter(Path::new(&dir), &password).map_err(err)?.map(|a| Arc::new(Mindoo(Arc::new(a)))))
+}
+
+/// A file that is open for reading anywhere in it.
+#[derive(uniffi::Object)]
+pub struct FileReader(app::FileReader);
+#[uniffi::export]
+impl FileReader {
+    pub fn size(&self) -> u64 {
+        self.0.size()
+    }
+    /// At most `length` bytes from `start` on: fewer at the end of the file, none behind it.
+    pub fn read(&self, start: u64, length: u64) -> Result<Vec<u8>, MindooError> {
+        self.0.read(start, length).map_err(err)
+    }
+}
+/// Takes a file piece by piece. Without `finish` nothing of it stays.
+#[derive(uniffi::Object)]
+pub struct FileWriter(app::FileWriter);
+#[uniffi::export]
+impl FileWriter {
+    pub fn write(&self, bytes: Vec<u8>) -> Result<(), MindooError> {
+        self.0.write(bytes).map_err(err)
+    }
+    /// Returns the id of the file.
+    pub fn finish(&self) -> Result<String, MindooError> {
+        self.0.finish().map_err(err)
+    }
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
 }
 
 #[uniffi::export]
 impl Mindoo {
-    /// Founds a tenant that is only on this device.
+    /// Founds a tenant that is only on this device. Its id is made here; `label` is for people.
     #[uniffi::constructor]
-    pub fn create(dir: String, tenant: String, name: String, password: String) -> Result<Arc<Self>, MindooError> {
-        Ok(Arc::new(Self(App::create(Path::new(&dir), &tenant, &name, &password).map_err(err)?)))
+    pub fn create(dir: String, label: String, name: String, password: String) -> Result<Arc<Self>, MindooError> {
+        Ok(Arc::new(Self(Arc::new(App::create(Path::new(&dir), &label, &name, &password).map_err(err)?))))
     }
     #[uniffi::constructor]
     pub fn open(dir: String, password: String) -> Result<Arc<Self>, MindooError> {
-        Ok(Arc::new(Self(App::open(Path::new(&dir), &password).map_err(err)?)))
+        Ok(Arc::new(Self(Arc::new(App::open(Path::new(&dir), &password).map_err(err)?))))
     }
     pub fn tenant_id(&self) -> String {
         self.0.tenant().id().into()
+    }
+    /// What people call the tenant.
+    pub fn label(&self) -> Result<String, MindooError> {
+        self.0.label().map_err(err)
     }
     pub fn server(&self) -> Option<String> {
         self.0.server()
@@ -134,10 +187,26 @@ impl Mindoo {
     pub fn watch(&self, db: String, listener: Arc<dyn ChangeListener>) -> Result<Arc<Subscription>, MindooError> {
         Ok(Arc::new(Subscription(self.0.watch(&db, move || listener.changed()).map_err(err)?)))
     }
-    /// With the server of the invitation: these databases and those that are here.
-    pub fn sync(&self, dbs: Vec<String>) -> Result<SyncResult, MindooError> {
-        let s = self.0.sync(&dbs.iter().map(String::as_str).collect::<Vec<_>>()).map_err(err)?;
-        Ok(SyncResult { received: s.received as u32, sent: s.sent as u32 })
+    /// With the server: these databases and those that are here.
+    pub fn sync(&self, dbs: Vec<String>, listener: Option<Arc<dyn SyncListener>>) -> Result<SyncResult, MindooError> {
+        let tell = |p: app::SyncProgress| {
+            if let Some(l) = &listener {
+                l.progressed(SyncProgress {
+                    fraction: p.fraction,
+                    database: p.db,
+                    is_files: p.files,
+                    is_sending: p.sending,
+                    entries: p.entries as u64,
+                    bytes: p.bytes as u64,
+                });
+            }
+        };
+        let s = self.0.sync_with(&dbs.iter().map(String::as_str).collect::<Vec<_>>(), &tell).map_err(err)?;
+        Ok(SyncResult { received: s.received as u32, sent: s.sent as u32, cancelled: s.cancelled })
+    }
+    /// Ends the `sync` that is running after the batches that are on their way.
+    pub fn cancel_sync(&self) {
+        self.0.cancel_sync();
     }
     /// Whether this device has the keys of its person. A second device has them once it was
     /// approved on the first one.
@@ -161,6 +230,15 @@ impl Mindoo {
     /// `applyDocumentUpdate` in TypeScript has it.
     pub fn change_doc(&self, db: String, id: String, update: String) -> Result<(), MindooError> {
         self.0.change_doc(&db, &id, &update).map_err(err)
+    }
+    /// Several steps as one change, a list of `{ "do": "set", "field": .., .. }`. `since` is the
+    /// version of a `text` that somebody had on the screen.
+    pub fn edit_doc(&self, db: String, id: String, steps: String, since: Option<String>) -> Result<(), MindooError> {
+        self.0.edit_doc(&db, &id, &steps, since.as_deref()).map_err(err)
+    }
+    /// `{ "text": .., "spans": [..], "version": .. }` of a field, whose name or path is JSON.
+    pub fn text(&self, db: String, id: String, field: String) -> Result<Option<String>, MindooError> {
+        self.0.text(&db, &id, &field).map_err(err)
     }
     pub fn undelete_doc(&self, db: String, id: String) -> Result<(), MindooError> {
         self.0.undelete_doc(&db, &id).map_err(err)
@@ -207,6 +285,17 @@ impl Mindoo {
     /// Bytes `start..end`.
     pub fn file_range(&self, db: String, id: String, file: String, start: u64, end: u64) -> Result<Vec<u8>, MindooError> {
         self.0.file_range(&db, &id, &file, start, end).map_err(err)
+    }
+    pub fn open_file(&self, db: String, id: String, file: String) -> Result<Arc<FileReader>, MindooError> {
+        Ok(Arc::new(FileReader(self.0.open_file(&db, &id, &file).map_err(err)?)))
+    }
+    /// For a file that comes piece by piece.
+    pub fn write_file(&self, db: String, id: String, name: String, mime_type: String) -> Result<Arc<FileWriter>, MindooError> {
+        Ok(Arc::new(FileWriter(self.0.write_file(&db, &id, &name, &mime_type).map_err(err)?)))
+    }
+    /// For more at the end of a file.
+    pub fn append_file(&self, db: String, id: String, file: String) -> Result<Arc<FileWriter>, MindooError> {
+        Ok(Arc::new(FileWriter(self.0.append_file(&db, &id, &file).map_err(err)?)))
     }
     pub fn remove_file(&self, db: String, id: String, file: String) -> Result<(), MindooError> {
         self.0.remove_file(&db, &id, &file).map_err(err)

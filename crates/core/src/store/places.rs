@@ -140,7 +140,12 @@ impl SqliteStores {
 }
 impl Stores for SqliteStores {
     fn open(&self, db_id: &str, kind: Kind) -> Result<Box<dyn Backend>> {
-        Ok(Box::new(SqliteBackend::open_dir(self.dirs.of(db_id, kind), self.key.as_ref())?))
+        let dir = self.dirs.of(db_id, kind);
+        #[cfg(not(target_family = "wasm"))]
+        if self.key.is_none() {
+            return super::single_files::open(&dir);
+        }
+        Ok(Box::new(SqliteBackend::open_dir(dir, self.key.as_ref())?))
     }
     fn has(&self, db_id: &str, kind: Kind) -> bool {
         self.dirs.has(db_id, kind)

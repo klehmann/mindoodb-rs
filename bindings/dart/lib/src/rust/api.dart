@@ -37,6 +37,25 @@ Future<String?> waitingCode({required String dir}) =>
 Future<Mindoo?> enter({required String dir, required String password}) =>
     RustLib.instance.api.crateApiEnter(dir: dir, password: password);
 
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<FileReader>>
+abstract class FileReader implements RustOpaqueInterface {
+  Future<Uint8List> read({
+    required PlatformInt64 start,
+    required PlatformInt64 length,
+  });
+
+  PlatformInt64 size();
+}
+
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<FileWriter>>
+abstract class FileWriter implements RustOpaqueInterface {
+  Future<void> cancel();
+
+  Future<String> finish();
+
+  Future<void> write({required List<int> bytes});
+}
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Mindoo>>
 abstract class Mindoo implements RustOpaqueInterface {
   Future<String> addFile({
@@ -57,6 +76,14 @@ abstract class Mindoo implements RustOpaqueInterface {
 
   Future<String> aggregate({required String db, required String query});
 
+  Future<FileWriter> appendFile({
+    required String db,
+    required String id,
+    required String file,
+  });
+
+  void cancelSync();
+
   Future<void> changeDoc({
     required String db,
     required String id,
@@ -65,12 +92,12 @@ abstract class Mindoo implements RustOpaqueInterface {
 
   static Future<Mindoo> create({
     required String dir,
-    required String tenant,
+    required String label,
     required String name,
     required String password,
   }) => RustLib.instance.api.crateApiMindooCreate(
     dir: dir,
-    tenant: tenant,
+    label: label,
     name: name,
     password: password,
   );
@@ -91,6 +118,13 @@ abstract class Mindoo implements RustOpaqueInterface {
     required String db,
     required String id,
     required String change,
+  });
+
+  Future<void> editDoc({
+    required String db,
+    required String id,
+    required String steps,
+    String? since,
   });
 
   Future<Uint8List> file({
@@ -128,8 +162,16 @@ abstract class Mindoo implements RustOpaqueInterface {
 
   Future<List<JoinRequest>> joinRequests();
 
+  Future<String> label();
+
   static Future<Mindoo> open({required String dir, required String password}) =>
       RustLib.instance.api.crateApiMindooOpen(dir: dir, password: password);
+
+  Future<FileReader> openFile({
+    required String db,
+    required String id,
+    required String file,
+  });
 
   Future<void> pause();
 
@@ -166,9 +208,16 @@ abstract class Mindoo implements RustOpaqueInterface {
 
   Future<void> setSearch({required String db, required String config});
 
-  Future<SyncResult> syncNow({required List<String> dbs});
+  /// `done` comes last, or an error.
+  Stream<SyncEvent> syncNow({required List<String> dbs});
 
   String tenantId();
+
+  Future<String?> text({
+    required String db,
+    required String id,
+    required String field,
+  });
 
   Future<void> undeleteDoc({required String db, required String id});
 
@@ -192,6 +241,13 @@ abstract class Mindoo implements RustOpaqueInterface {
   /// Until `unfollow` with the same name, which has to be a new one. `false` comes first, once no
   /// change is missed any more.
   Stream<bool> watch({required String name, required String db});
+
+  Future<FileWriter> writeFile({
+    required String db,
+    required String id,
+    required String name,
+    required String mimeType,
+  });
 }
 
 /// Somebody who asks to join.
@@ -276,14 +332,87 @@ enum Storage {
   files,
 }
 
+/// One of them.
+class SyncEvent {
+  final SyncProgress? progress;
+  final SyncResult? done;
+
+  const SyncEvent({this.progress, this.done});
+
+  @override
+  int get hashCode => progress.hashCode ^ done.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SyncEvent &&
+          runtimeType == other.runtimeType &&
+          progress == other.progress &&
+          done == other.done;
+}
+
+/// How far a sync is.
+class SyncProgress {
+  /// Of all databases, from 0 to 1.
+  final double fraction;
+
+  /// Which one it is at.
+  final String database;
+
+  /// Its files, not its documents.
+  final bool isFiles;
+  final bool isSending;
+
+  /// Transferred so far.
+  final PlatformInt64 entries;
+  final PlatformInt64 bytes;
+
+  const SyncProgress({
+    required this.fraction,
+    required this.database,
+    required this.isFiles,
+    required this.isSending,
+    required this.entries,
+    required this.bytes,
+  });
+
+  @override
+  int get hashCode =>
+      fraction.hashCode ^
+      database.hashCode ^
+      isFiles.hashCode ^
+      isSending.hashCode ^
+      entries.hashCode ^
+      bytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SyncProgress &&
+          runtimeType == other.runtimeType &&
+          fraction == other.fraction &&
+          database == other.database &&
+          isFiles == other.isFiles &&
+          isSending == other.isSending &&
+          entries == other.entries &&
+          bytes == other.bytes;
+}
+
 class SyncResult {
   final int received;
   final int sent;
 
-  const SyncResult({required this.received, required this.sent});
+  /// What came goes on being there, and the next sync goes on from here.
+  final bool cancelled;
+
+  const SyncResult({
+    required this.received,
+    required this.sent,
+    required this.cancelled,
+  });
 
   @override
-  int get hashCode => received.hashCode ^ sent.hashCode;
+  int get hashCode => received.hashCode ^ sent.hashCode ^ cancelled.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -291,5 +420,6 @@ class SyncResult {
       other is SyncResult &&
           runtimeType == other.runtimeType &&
           received == other.received &&
-          sent == other.sent;
+          sent == other.sent &&
+          cancelled == other.cancelled;
 }

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:mindoodb/mindoodb.dart';
@@ -32,11 +31,12 @@ class NoteStore extends ChangeNotifier {
     stage = code.isEmpty ? Stage.setup : Stage.waiting;
   });
   Future<void> create(String name) => _run(() async {
-    final id = 'notes-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
-    _show(await Tenant.create(directory, id: id, name: 'cn=${author = name}', password: password));
+    author = name.split('/').first;
+    _show(await Tenant.create(directory, label: 'Notes', name: name, password: password));
   });
   Future<void> join(String link, String name) => _run(() async {
-    code = await Tenant.askToJoin(directory, link: link, name: 'cn=${author = name}', password: password, device: defaultTargetPlatform.name);
+    author = name.split('/').first;
+    code = await Tenant.askToJoin(directory, link: link, name: name, password: password, device: defaultTargetPlatform.name);
     stage = Stage.waiting;
   });
   Future<void> enter() => _run(() async {
@@ -54,14 +54,10 @@ class NoteStore extends ChangeNotifier {
     search = text;
     _list?.cancel();
     _list = _tenant![_db]
-        .observe({
-          'sortBy': [
-            {'field': 'done'},
-            {'field': 'title'},
-          ],
-          'fields': ['title', 'done', 'author'],
-          if (text.isNotEmpty) 'filter': 'v.contains(v.field("title"), ${jsonEncode(text)})',
-        })
+        .observe(
+          where: text.isEmpty ? null : field('title').contains(text),
+          sortBy: const [Sort.ascending('done'), Sort.ascending('title')],
+        )
         .listen((rows) {
           notes = rows;
           notifyListeners();
@@ -87,8 +83,11 @@ class NoteStore extends ChangeNotifier {
     syncing = true;
     notifyListeners();
     try {
-      final r = await _tenant!.sync([_db]);
-      if (r.received + r.sent > 0) status = 'Received ${r.received}, sent ${r.sent}';
+      final r = await _tenant!.sync([_db], (p) {
+        status = '${p.isSending ? 'Sending' : 'Receiving'}, ${(p.fraction * 100).toInt()} %';
+        notifyListeners();
+      });
+      status = r.received + r.sent > 0 ? 'Received ${r.received}, sent ${r.sent}' : '';
       // New keys may show notes that were there already.
       if (unapproved != null) find(search);
       await _checkDevices();

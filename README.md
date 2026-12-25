@@ -88,7 +88,8 @@ The same two scripts as for MindooDB for Node.js and the Mindoo gateways, on a f
 ## Porting tests
 
 A Rust test names its original in a comment, `// ts: <File> › <title>`. `node interop/parity.cjs` counts
-them into `PARITY.md` and fails when TypeScript has no such test (any more).
+them into `PARITY.md` and fails when TypeScript has no such test (any more). Tests about something that
+does not exist in Rust are in `interop/not-in-rust.cjs` with the reason; they count as open.
 
 Tests of the TypeScript file store count when they describe behaviour (restart, cursors, purge) and stay open when they
 describe its segment files, which Rust does not have. The browser store tests run in a browser, see below. `Store::open_dir` uses the server's directory layout (`store.db`, `blobs/`);
@@ -117,8 +118,8 @@ Both formats of the Node server can be used, by one program at a time, and chang
 
 A server follows `defaultStoreType` and `databaseStores` in a tenant's `config.json` (`sqlite`, `file`, `inmemory`), and
 `MINDOODB_DEFAULT_STORE_TYPE` for new tenants. With `sqlite`, a store of single files is moved into SQLite when it is opened, as the Node
-server does it; the files stay in `legacy-file-store`. If something is wrong with them, opening fails and they stay as they are. There is
-no way back: with `file`, a store that is in SQLite stays there. One difference: a tenant without a type is in SQLite here, and only in
+server does it; the files stay in `legacy-file-store`. If something is wrong with them, they stay as
+they are and the server goes on with them; after three attempts it does not try again. There is no way back: with `file`, a store that is in SQLite stays there. One difference: a tenant without a type is in SQLite here, and only in
 memory with Node.
 
 An app can choose the same before it has a tenant: `App::set_storage` (`setStorage` in Swift and Kotlin) with `Plain` or `Files` instead
@@ -148,7 +149,7 @@ patches of the TypeScript client in their JSON shape (JSON, text, rich text, ste
 `files.rs`. Files belong to an `edit`, like fields: `d.add_attachment(name, type, reader)` reads a chunk at a time and writes
 the chunks at once, encrypted, to the database's second store; `append_to_attachment`, `remove_attachment` and
 `set_extracted_text` work on the same draft. If the change fails, its chunks go away again. `Db::stream_attachment` holds
-four chunks at most. Each document entry names the files of its document, signed, so a server without keys knows what is in use.
+four chunks at most, and `Db::open_attachment` reads anywhere in a file. Each document entry names the files of its document, signed, so a server without keys knows what is in use.
 
 - Document and file sync separately: `HttpClient::of(Kind::Attachments)`. Until the file is here, reading says so
   (`MissingDependency`).

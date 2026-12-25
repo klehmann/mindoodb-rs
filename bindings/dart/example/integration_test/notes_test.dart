@@ -19,7 +19,7 @@ void main() {
     await store.start();
     await tester.pumpWidget(NotesApp(store));
     // A name is taken after the first time.
-    await store.join(link, 'Dora ${DateTime.now().millisecondsSinceEpoch}');
+    await store.join(link, 'Dora ${DateTime.now().millisecondsSinceEpoch}/Acme');
     expect(store.problem, isNull);
     expect(store.code, isNotEmpty);
     // The timer of the app does the rest.
@@ -45,7 +45,7 @@ void main() {
     var store = NoteStore('${directory.path}/db', 'secret');
     await store.start();
     await tester.pumpWidget(NotesApp(store));
-    await tester.enterText(find.byType(TextField).first, 'Anna');
+    await tester.enterText(find.byType(TextField).first, 'Anna/Acme');
     await tester.pump();
     await tester.tap(find.text('Start on this device'));
     await until(() => sees('New note'));

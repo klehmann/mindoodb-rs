@@ -46,8 +46,12 @@ fn two_devices() {
     let (url, _running) = serve(&srv, &boss);
 
     // Alone, without a server.
-    let anna = App::create(&one, "team", "cn=anna/o=team", "anna-pass").unwrap();
-    assert!(App::create(&one, "team", "cn=anna/o=team", "anna-pass").is_err());
+    let anna = App::create(&one, "Our team", "cn=anna/o=team", "anna-pass").unwrap();
+    assert!(App::create(&one, "Our team", "cn=anna/o=team", "anna-pass").is_err());
+    assert_eq!((anna.label().unwrap().as_str(), anna.tenant().id().len()), ("Our team", 24));
+    for (label, name) in [(" ", "Anna/Team"), ("Our team", "cn=anna"), ("Our team", "Anna")] {
+        assert!(App::create(&two, label, name, "anna-pass").is_err(), "{label} {name}");
+    }
     let changes = Arc::new(AtomicUsize::new(0));
     let count = changes.clone();
     let watch = anna.watch("notes", move || _ = count.fetch_add(1, Ordering::Relaxed)).unwrap();
@@ -77,7 +81,7 @@ fn two_devices() {
     assert!(first.sent > 0 && first.refused == 0, "{first:?}");
 
     // Another device gets in with a link.
-    let link = invitation.link("team", None, None).unwrap().fragment();
+    let link = invitation.link(anna.tenant().id(), None, None).unwrap().fragment();
     let code = App::ask_to_join(&two, &link, "cn=ben/o=team", "ben-pass", "Phone").unwrap();
     assert_eq!(App::waiting(&two).unwrap(), Some(code));
     assert!(App::enter(&two, "ben-pass").unwrap().is_none());
@@ -142,7 +146,7 @@ fn other_kinds_of_storage() {
     for (kind, name) in [(Storage::Encrypted, "encrypted"), (Storage::Plain, "plain"), (Storage::Files, "files")] {
         let at = dir.0.join(name);
         App::set_storage(&at, kind).unwrap();
-        let app = App::create(&at, "team", "cn=anna/o=team", "anna-pass").unwrap();
+        let app = App::create(&at, "Our team", "cn=anna/o=team", "anna-pass").unwrap();
         let note = app.create_doc("notes", &json!({ "title": "Milk" }).to_string()).unwrap();
         let file = app.add_file("notes", &note, "a.txt", "text/plain", b"what is in it").unwrap();
         app.pause().unwrap();
@@ -168,7 +172,7 @@ fn other_kinds_of_storage() {
 fn what_an_app_shows() {
     let dir = Dir::new("app-shows");
     let at = dir.0.join("one");
-    let app = App::create(&at, "team", "cn=anna/o=team", "anna-pass").unwrap();
+    let app = App::create(&at, "Our team", "cn=anna/o=team", "anna-pass").unwrap();
     let read = |s: String| -> Value { serde_json::from_str(&s).unwrap() };
     let people = [("Ada", "Spain", 3), ("Ben", "Spain", 4), ("Cleo", "France", 5)];
     let ids = people.map(|(name, country, n)| {
@@ -243,7 +247,7 @@ fn a_team() {
     let (one, two) = (dir.0.join("one"), dir.0.join("two"));
     let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
     let (url, _running) = serve(&dir.0.join("server"), &boss);
-    let anna = App::create(&one, "team", "cn=anna/o=team", "anna-pass").unwrap();
+    let anna = App::create(&one, "Our team", "cn=anna/o=team", "anna-pass").unwrap();
     assert!(anna.invite(None, 7).is_err());
     let file = serde_json::to_string(&boss).unwrap();
     assert!(anna.publish(&url, Some((&file, "wrong"))).is_err() && anna.publish(&url, None).is_err() && anna.server().is_none());
@@ -274,4 +278,147 @@ fn a_team() {
     anna.sync(&["notes"]).unwrap();
     assert_eq!(titles(&anna), ["From Ben"]);
     drop(following);
+}
+
+/// Files piece by piece, and reading anywhere in them.
+#[test]
+fn files_in_pieces() {
+    let dir = Dir::new("app-files");
+    let app = Arc::new(App::create(&dir.0.join("a"), "Films", "Anna Smith/Team", "pw").unwrap());
+    assert_eq!(app.tenant().private_user("pw").unwrap().username, "cn=Anna Smith/o=Team");
+    let doc = app.create_doc("films", "{}").unwrap();
+    let all: Vec<u8> = (0..1_000_000u32).map(|i| (i * 7 / 5) as u8).collect();
+
+    let w = app.write_file("films", &doc, "a.mp4", "video/mp4").unwrap();
+    all[..700_000].chunks(33_333).for_each(|c| w.write(c.to_vec()).unwrap());
+    // The document can be changed meanwhile.
+    app.update_doc("films", &doc, &json!({ "title": "Sea" }).to_string()).unwrap();
+    assert_eq!(app.files("films", &doc).unwrap(), "[]");
+    let file = w.finish().unwrap();
+    assert!(w.write(vec![1]).is_err() && w.finish().is_err());
+    let more = app.append_file("films", &doc, &file).unwrap();
+    more.write(all[700_000..].to_vec()).unwrap();
+    assert_eq!(more.finish().unwrap(), file);
+    let seen: Value = serde_json::from_str(&app.doc("films", &doc).unwrap().unwrap()).unwrap();
+    assert_eq!(seen["title"], "Sea");
+
+    let r = app.open_file("films", &doc, &file).unwrap();
+    assert_eq!(r.size(), 1_000_000);
+    for (start, len) in [(0, 10), (262_140, 9), (699_999, 2), (100, 600_000), (999_990, 100), (5, 0), (1_000_000, 5), (u64::MAX, u64::MAX)]
+    {
+        let from = start.min(1_000_000) as usize;
+        let to = start.saturating_add(len).min(1_000_000) as usize;
+        assert!(r.read(start, len).unwrap() == all[from..to], "{start} {len}");
+    }
+    assert!(app.file("films", &doc, &file).unwrap() == all);
+
+    // What was not finished is not there, nor its chunks.
+    let chunks = || app.tenant().store("films", mindoodb_core::tenant::Kind::Attachments).unwrap().lock().unwrap().count().unwrap();
+    let before = chunks();
+    let w = app.write_file("films", &doc, "b.mp4", "video/mp4").unwrap();
+    (0..40).for_each(|_| w.write(all[..262_144].to_vec()).unwrap());
+    w.cancel();
+    assert!(w.finish().is_err());
+    assert_eq!((chunks(), app.files("films", &doc).unwrap().matches("attachmentId").count()), (before, 1));
+    assert!(app.write_file("films", "nothing", "b", "text/plain").is_err());
+    assert!(app.append_file("films", &doc, "nothing").is_err() && app.open_file("films", &doc, "nothing").is_err());
+
+    // A document that is deleted while the file comes stays deleted.
+    let w = app.write_file("films", &doc, "c.mp4", "video/mp4").unwrap();
+    w.write(all[..300_000].to_vec()).unwrap();
+    app.delete_doc("films", &doc).unwrap();
+    _ = w.finish();
+    assert_eq!(app.doc("films", &doc).unwrap(), None);
+    let empty = app.create_doc("films", "{}").unwrap();
+    let file = app.write_file("films", &empty, "d", "text/plain").unwrap().finish().unwrap();
+    assert_eq!(app.open_file("films", &empty, &file).unwrap().read(0, 9).unwrap(), Vec::<u8>::new());
+}
+
+/// How far a sync is, and ending it early.
+#[test]
+fn progress() {
+    let dir = Dir::new("app-progress");
+    let boss = PrivateUserId::create("cn=boss", "boss-pass").unwrap();
+    let (url, _running) = serve(&dir.0.join("server"), &boss);
+    let app = App::create(&dir.0.join("a"), "Films", "Anna Smith/Team", "pw").unwrap();
+    app.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    for i in 0..600 {
+        app.create_doc("films", &json!({ "n": i }).to_string()).unwrap();
+    }
+    let film = app.create_doc("films", "{}").unwrap();
+    app.add_file("films", &film, "a", "video/mp4", &vec![7; 1_000_000]).unwrap();
+
+    let all = std::sync::Mutex::new(vec![]);
+    // Ended at the first batch of documents.
+    let first = app.sync_with(&[], &|p| {
+        if p.db == "films" && p.entries > 0 {
+            app.cancel_sync();
+        }
+    });
+    let first = first.unwrap();
+    assert!(first.cancelled && first.sent > 0 && first.sent < 602, "{first:?}");
+    let rest = app.sync_with(&[], &|p| all.lock().unwrap().push(p)).unwrap();
+    let all = all.into_inner().unwrap();
+    assert!(!rest.cancelled && rest.sent > 0, "{rest:?}");
+    assert!(all.is_sorted_by_key(|p| p.fraction) && all.is_sorted_by_key(|p| p.bytes), "{all:#?}");
+    let last = all.last().unwrap();
+    assert_eq!((last.fraction, last.entries), (1., rest.sent + rest.received));
+    assert!(all.iter().any(|p| p.files && p.sending && p.bytes >= 1_000_000));
+    assert_eq!(app.sync(&[]).unwrap(), Default::default());
+}
+
+/// All kinds of values, and changes inside of a document.
+#[test]
+fn kinds_of_values() {
+    let dir = Dir::new("app-values");
+    let app = App::create(&dir.0.join("a"), "Notes", "Anna Smith/Team", "pw").unwrap();
+    let new = json!({
+        "title": "Tea", "state": { "$mindoo": "atomic", "value": "open" }, "likes": { "$mindoo": "counter", "value": 2 },
+        "due": { "$mindoo": "timestamp", "value": 1_800_000_000_123i64 }, "raw": { "$mindoo": "bytes", "value": "AQL/" },
+    });
+    let id = app.create_doc("n", &new.to_string()).unwrap();
+    let read = |s: String| serde_json::from_str::<Value>(&s).unwrap();
+    let doc = || read(app.doc("n", &id).unwrap().unwrap());
+    let edit = |since: Option<&str>, steps: Value| app.edit_doc("n", &id, &steps.to_string(), since);
+    let text = |field: &str| read(app.text("n", &id, field).unwrap().unwrap());
+    assert_eq!((&doc()["state"], &doc()["likes"], &doc()["due"]), (&json!("open"), &json!(2), &json!("2027-01-15T08:00:00.123Z")));
+    assert_eq!(doc()["raw"], json!([1, 2, 255]));
+
+    edit(
+        None,
+        json!([
+            { "do": "set", "field": ["address", "city"], "value": "Rome" }, { "do": "add", "field": "likes", "amount": 3 },
+            { "do": "add", "field": "views", "amount": 1 }, { "do": "remove", "field": "state" },
+            { "do": "insert", "field": "tags", "values": ["b", "c"] }, { "do": "insert", "field": "tags", "at": 0, "values": ["a"] },
+            { "do": "take", "field": "tags", "at": 1, "count": 1 }, { "do": "write", "field": ["body", "text"], "text": "Hello world" },
+            { "do": "splice", "field": "title", "at": 3, "delete": 0, "insert": "!" },
+            { "do": "format", "field": ["body", "text"], "at": 0, "length": 5, "marks": { "bold": true } },
+        ]),
+    )
+    .unwrap();
+    let now = doc();
+    assert_eq!((&now["address"]["city"], &now["likes"], &now["views"]), (&json!("Rome"), &json!(5), &json!(1)));
+    assert_eq!((&now["state"], &now["tags"], &now["title"]), (&Value::Null, &json!(["a", "c"]), &json!("Tea!")));
+    let seen = text(r#"["body", "text"]"#);
+    let spans = json!([{ "type": "text", "value": "Hello", "marks": { "bold": true } }, { "type": "text", "value": " world" }]);
+    assert_eq!((&seen["text"], &seen["spans"]), (&json!("Hello world"), &spans));
+
+    // Two people write in the same text: neither takes the other's words away.
+    let title = text("\"title\"");
+    let version = title["version"].as_str();
+    edit(None, json!([{ "do": "write", "field": "title", "text": "Green Tea!" }])).unwrap();
+    edit(version, json!([{ "do": "write", "field": "title", "text": "Tea! For two" }])).unwrap();
+    assert_eq!(doc()["title"], "Green Tea! For two");
+    let mut more = seen["spans"].as_array().unwrap().clone();
+    more.push(json!({ "type": "block", "value": { "type": "paragraph", "parents": [], "attrs": {} } }));
+    more.push(json!({ "type": "text", "value": "Bye" }));
+    edit(seen["version"].as_str(), json!([{ "do": "writeSpans", "field": ["body", "text"], "spans": more }])).unwrap();
+    assert_eq!(text(r#"["body", "text"]"#)["spans"], json!(more));
+
+    // All or nothing.
+    let wrong = edit(None, json!([{ "do": "remove", "field": "title" }, { "do": "add", "field": "due", "amount": 1 }]));
+    assert!(wrong.is_err() && doc()["title"] == "Green Tea! For two");
+    assert!(edit(None, json!([{ "do": "nothing" }])).is_err() && edit(Some("x"), json!([{ "do": "remove", "field": "title" }])).is_err());
+    assert_eq!((text("\"missing\"")["text"].as_str(), app.text("n", "nobody", "\"a\"").unwrap()), (Some(""), None));
+    assert!(app.text("n", &id, "\"due\"").is_err());
 }

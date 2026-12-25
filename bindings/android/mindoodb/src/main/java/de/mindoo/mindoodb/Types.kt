@@ -9,3 +9,5 @@ typealias OwnDevice = uniffi.mindoodb_ffi.OwnDevice
 /** How entries are kept. The keys and what is derived from documents are encrypted in any case. */
 typealias Storage = uniffi.mindoodb_ffi.Storage
 typealias SyncResult = uniffi.mindoodb_ffi.SyncResult
+/** How far a [Tenant.sync] is. */
+typealias SyncProgress = uniffi.mindoodb_ffi.SyncProgress

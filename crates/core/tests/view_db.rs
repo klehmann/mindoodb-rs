@@ -986,6 +986,7 @@ fn reads_what_the_summary_does_not_have() {
 // ts: TimeTravelSummaryCache › purgeTimeTravelCache removes exactly the cutoff's records
 // ts: TimeTravelSummaryCache › listTimeTravelCacheDates enumerates the persisted cutoffs of a database
 // ts: TimeTravelSummaryCache › activates a setup-document-configured summary at time-travel open
+// ts: SqlRpc › keeps the summary of a persisted time-travel snapshot in the table, lists and purges it
 #[test]
 fn a_time_of_the_past() {
     let dir = Dir::new("view-past");

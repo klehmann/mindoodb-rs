@@ -497,6 +497,15 @@ impl Db<'_> {
     pub fn edit(&self, doc: &mut Document, f: impl FnOnce(&mut Draft) -> Result<()>) -> Result<()> {
         self.write_as(&self.tenant.who, doc, None, f)
     }
+    /// The same made to the document as it was at `base`, and merged with what came after it.
+    pub(crate) fn edit_since(
+        &self,
+        doc: &mut Document,
+        base: Option<&[ChangeHash]>,
+        f: impl FnOnce(&mut Draft) -> Result<()>,
+    ) -> Result<()> {
+        self.write_as(&self.tenant.who, doc, base, f)
+    }
     pub fn edit_with(&self, who: &Identity, doc: &mut Document, f: impl FnOnce(&mut Draft) -> Result<()>) -> Result<()> {
         self.write_as(who, doc, None, f)
     }

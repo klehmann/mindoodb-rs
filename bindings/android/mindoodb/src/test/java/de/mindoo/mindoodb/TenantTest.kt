@@ -2,7 +2,14 @@ package de.mindoo.mindoodb
 
 import java.io.File
 import java.nio.file.Files
+import java.time.Instant
+import java.util.UUID
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -15,9 +22,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 @Serializable data class Person(val name: String, val country: String, val age: Int)
+
+@Serializable enum class State { PLANNED, SEEN }
+object StateSerializer : AtomicAs<State>(State.serializer())
+@Serializable data class Film(
+    val title: String,
+    @Serializable(StateSerializer::class) val state: State = State.PLANNED,
+    val code: Atomic? = null,
+    val likes: Counter = 0,
+    val released: Timestamp,
+    val cover: Bytes? = null,
+)
 
 class TenantTest {
     private fun obj(s: String) = Json.decodeFromString<JsonObject>(s)
@@ -29,8 +48,10 @@ class TenantTest {
     @Test fun everythingOnOneDevice() = runBlocking {
         val dir = Files.createTempDirectory("mindoodb").toFile()
         try {
-            val team = Tenant.create(File(dir, "t"), "team", "cn=anna/o=team", "secret")
-            assertTrue(Tenant.exists(File(dir, "t")) && team.id == "team" && team.isAdmin && team.server == null)
+            val team = Tenant.create(File(dir, "t"), "Our team", "anna/team", "secret")
+            assertTrue(Tenant.exists(File(dir, "t")) && team.id.length == 24 && team.isAdmin && team.server == null)
+            assertEquals("Our team", team.label())
+            fails { Tenant.create(File(dir, "x"), "x", "cn=anna", "secret") }
             val people = team["people"]
             val ada = people.create(Person("Ada", "Spain", 36))
             people.create(Person("Ben", "Spain", 40))
@@ -80,10 +101,108 @@ class TenantTest {
     @Test fun wrongPassword() = runBlocking {
         val dir = Files.createTempDirectory("mindoodb").toFile()
         try {
-            Tenant.create(File(dir, "t"), "team", "cn=anna/o=team", "secret", Storage.FILES).close()
+            Tenant.create(File(dir, "t"), "Our team", "anna/team", "secret", Storage.FILES).close()
             fails { Tenant.open(File(dir, "t"), "wrong") }
             Tenant.open(File(dir, "t"), "secret").close()
             fails { Tenant.askToJoin(File(dir, "u"), "nonsense", "x", "y", "z") }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun filesInPieces() = runBlocking {
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        try {
+            val films = Tenant.create(File(dir, "t"), "Films", "Anna Smith/Acme", "secret")["films"]
+            val film = films.create(obj("""{ "title": "Sea" }"""))
+            val all = ByteArray(900_000) { (it * 7 / 5).toByte() }
+            val id = films.addFile(film, piecesOf { all.copyOf(700_000).inputStream() }, "video/mp4", "sea.mp4")
+            films.appendToFile(film, id, piecesOf { all.copyOfRange(700_000, all.size).inputStream() })
+            val broken = flow {
+                emitAll(piecesOf { all.inputStream() })
+                error("no camera")
+            }
+            try { films.addFile(film, broken, "video/mp4", "half.mp4"); fail("nothing went wrong") } catch (_: IllegalStateException) {}
+            assertEquals(listOf("sea.mp4"), films.files(film).map { it.fileName })
+
+            films.openFile(film, id).use { file ->
+                assertEquals(900_000L, file.size)
+                assertArrayEquals(all.copyOfRange(262_100, 262_200), file.read(262_100, 100))
+                assertEquals(listOf(10, 0), listOf(file.read(899_990, 100).size, file.read(900_000, 1).size))
+                assertArrayEquals(all.copyOfRange(100_000, all.size), file.pieces(100_000).toList().fold(ByteArray(0), ByteArray::plus))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun kindsOfValues() = runBlocking {
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        try {
+            val team = Tenant.create(File(dir, "t"), "Films", "Anna Smith/Acme", "secret")
+            val films = team["films"]
+            val day = Instant.ofEpochMilli(1_800_000_000_123)
+            val id = films.create(Film("Sea", likes = 2, released = day, cover = byteArrayOf(1, -1)))
+            val film = films.document<Film>(id)!!
+            assertEquals(listOf(State.PLANNED, null, 2L, day), listOf(film.state, film.code, film.likes, film.released))
+            assertTrue(film.cover.contentEquals(byteArrayOf(1, -1)))
+            val bare = films.create(fieldsOf("title" to "Sky", "released" to day, "state" to State.SEEN, "code" to atomic("x")))
+            films.update(bare, fieldsOf("likes" to counter(4)))
+            assertEquals(Film("Sky", State.SEEN, "x", 4, day), films.document<Film>(bare))
+
+            val both = (field("likes") gt 1) and (field("released") eq day)
+            assertEquals(listOf("Sky", "Sea"), films.query<Film>(both, listOf(Sort.descending("likes")), limit = 5).map { it.fields.title })
+            assertEquals(listOf("Sky"), films.query<Film>(both and !(field("title") contains "SE")).map { it.fields.title })
+            assertEquals(listOf(id), films.query<Film>(field("state") isOneOf listOf(State.PLANNED)).map { it.docId })
+            val seen = films.text(id, "title")!!
+            films.edit(id) {
+                set(at("cast", "lead"), "Eva")
+                set("released", Instant.EPOCH)
+                add("likes", 3)
+                append("tags", "blue", "green")
+                insert("tags", 0, "red")
+                removeItems("tags", 1)
+                write("title", "The Sea")
+                write("review", listOf(Span.text("A "), Span.text("great", "bold" to true), Span.text(" film")))
+                remove("cover")
+            }
+            films.edit(id, since = seen) { write("title", "Sea and Sky") }
+            films.edit(id) { replaceText("review", 0, 1, "One"); format("review", 0, 3, "em" to true) }
+            val now = films.document<JsonObject>(id)!!
+            assertEquals(obj("""{ "title": "The Sea and Sky", "likes": 5, "tags": ["red", "green"], "cast": { "lead": "Eva" },
+                "released": "1970-01-01T00:00:00.000Z", "review": "One great film" }"""), JsonObject(now.filterKeys { it[0] != '_' } - "state" - "code"))
+            val review = films.text(id, "review")!!
+            assertEquals(listOf(Span.text("One", "em" to true), Span.text(" "), Span.text("great", "bold" to true), Span.text(" film")), review.spans)
+            assertEquals(null, films.text("nobody", "title"))
+            team.close()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /** With a server: `cargo run --release -p mdb-server --example team -- DIR` prints a link and lets everyone in. */
+    @Test fun joiningAndSyncing() = runBlocking {
+        val link = System.getenv("MINDOODB_LINK")
+        assumeTrue(link != null)
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        try {
+            val at = File(dir, "t")
+            Tenant.askToJoin(at, link!!, "Eva ${UUID.randomUUID()}/Acme", "secret", "Mac")
+            val eva = withTimeout(40_000) {
+                var team: Tenant? = null
+                while (team == null) { delay(3000); team = Tenant.enter(at, "secret") }
+                team
+            }
+            val steps = mutableListOf<Double>()
+            val result = eva.sync("notes") { steps += it.fraction }
+            assertTrue(result.received > 0u && !result.cancelled && steps.last() == 1.0)
+            assertEquals(steps.sorted(), steps)
+            assertTrue(eva["notes"].query<JsonObject>(obj("{}")).isNotEmpty())
+            val cancelled = launch { eva.sync() }
+            delay(1)
+            cancelled.cancelAndJoin()
+            eva.sync()
+            eva.close()
         } finally {
             dir.deleteRecursively()
         }

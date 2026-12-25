@@ -84,16 +84,19 @@ impl FileBackend {
         for part in ["entries", "content", "metadata-segments"] {
             std::fs::create_dir_all(dir.join(part))?;
         }
-        let index = Self::open_index(&dir).or_else(|e| {
+        Self::open_once(&dir).or_else(|e| {
             crate::log!(Warn, "the index in {} is made again: {e:#}", dir.display());
-            for end in ["", "-wal", "-shm"] {
-                remove(&dir.join(format!("{INDEX}{end}")))?;
-            }
-            Self::open_index(&dir)
-        })?;
-        let mut s = Self { dir, index, is_ours: false, seen: None };
+            Self::remove_index(&dir)?;
+            Self::open_once(&dir)
+        })
+    }
+    fn open_once(dir: &Path) -> Result<Self> {
+        let mut s = Self { dir: dir.into(), index: Self::open_index(dir)?, is_ours: false, seen: None };
         s.look()?;
         Ok(s)
+    }
+    fn remove_index(dir: &Path) -> Result<()> {
+        ["", "-wal", "-shm"].iter().try_for_each(|end| remove(&dir.join(format!("{INDEX}{end}"))))
     }
     fn open_index(dir: &Path) -> Result<SqliteBackend> {
         let index = SqliteBackend::open_with(&dir.join(INDEX), Blobs::Flat(dir.join("content")))?;
@@ -232,6 +235,16 @@ impl FileBackend {
         Ok(())
     }
 
+    /// Damage inside of the index shows when that part is read. It is made again the next time.
+    fn checked<T>(&self, r: Result<T>) -> Result<T> {
+        if r.as_ref().is_err_and(crate::sqlite::is_damaged) {
+            crate::log!(Error, "the index in {} is damaged and made again when it is opened", self.dir.display());
+            // The error before is the one that matters.
+            let _ = Self::remove_index(&self.dir);
+        }
+        r
+    }
+
     // ---- writing
 
     fn new_epoch(&mut self) -> Result<()> {
@@ -243,6 +256,10 @@ impl FileBackend {
         self.index.reset(epoch)?;
         self.index.db.execute("DELETE FROM file", [])?;
         Ok(())
+    }
+    fn change<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let done = self.begin().and_then(|()| f(self));
+        self.checked(done)
     }
     /// Before a change.
     fn begin(&mut self) -> Result<()> {
@@ -278,6 +295,57 @@ impl FileBackend {
         self.seen = Some(stamp(&self.entries())?);
         Ok(())
     }
+    fn put_all(&mut self, entries: &[&Entry]) -> Result<usize> {
+        let ids: Vec<String> = entries.iter().map(|e| e.meta.id.clone()).collect();
+        let (mut seen, mut contents) = (self.index.present(&ids)?, HashSet::new());
+        let (mut metas, mut data) = (vec![], vec![]);
+        for e in entries.iter().filter(|e| seen.insert(e.meta.id.clone())) {
+            metas.push(EntryMeta { receipt_order: Some(self.last_order() + 1 + metas.len() as i64), ..e.meta.clone() });
+            let path = self.index.blob(&e.meta.content_hash)?;
+            if contents.insert(&e.meta.content_hash) && !path.exists() {
+                data.push((path, &e.data));
+            }
+        }
+        // The payloads first: a crash leaves an unused file, never an entry without its payload.
+        let done: Result<()> = parallel::map(&data, |(path, data)| write_file(path, data)).into_iter().collect();
+        let n = metas.len();
+        let done = done.and_then(|()| {
+            sync_dir(&self.dir.join("content"));
+            self.write(metas.clone())
+        });
+        if let Err(e) = done {
+            // All or nothing.
+            metas.iter().for_each(|m| _ = std::fs::remove_file(self.path(&m.id)));
+            data.iter().for_each(|(path, _)| _ = std::fs::remove_file(path));
+            return Err(e);
+        }
+        Ok(n)
+    }
+    fn replace_all(&mut self, metas: Vec<EntryMeta>) -> Result<()> {
+        let first = self.last_order() + 1;
+        let there = self.index.present(&metas.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
+        let metas = metas.into_iter().filter(|m| there.contains(&m.id)).enumerate();
+        self.write(metas.map(|(i, m)| EntryMeta { receipt_order: Some(first + i as i64), ..m }).collect())
+    }
+    fn delete_all(&mut self, ids: &[String]) -> Result<usize> {
+        let there: Vec<String> = self.index.present(ids)?.into_iter().collect();
+        self.seen = None;
+        there.iter().try_for_each(|id| remove(&self.path(id)))?;
+        sync_dir(&self.entries());
+        self.forget(&there)?;
+        self.seen = Some(stamp(&self.entries())?);
+        Ok(there.len())
+    }
+    fn clear_all(&mut self) -> Result<()> {
+        self.seen = None;
+        for part in ["entries", "content"] {
+            remove(&self.dir.join(part))?;
+            std::fs::create_dir_all(self.dir.join(part))?;
+        }
+        self.new_epoch()?;
+        self.seen = Some(stamp(&self.entries())?);
+        Ok(())
+    }
 }
 impl Drop for FileBackend {
     fn drop(&mut self) {
@@ -308,116 +376,73 @@ impl Backend for FileBackend {
     }
 
     fn put(&mut self, entries: &[&Entry]) -> Result<usize> {
-        let ids: Vec<String> = entries.iter().map(|e| e.meta.id.clone()).collect();
-        self.begin()?;
-        let (mut seen, mut contents) = (self.index.present(&ids)?, HashSet::new());
-        let (mut metas, mut data) = (vec![], vec![]);
-        for e in entries.iter().filter(|e| seen.insert(e.meta.id.clone())) {
-            metas.push(EntryMeta { receipt_order: Some(self.last_order() + 1 + metas.len() as i64), ..e.meta.clone() });
-            let path = self.index.blob(&e.meta.content_hash)?;
-            if contents.insert(&e.meta.content_hash) && !path.exists() {
-                data.push((path, &e.data));
-            }
-        }
-        // The payloads first: a crash leaves an unused file, never an entry without its payload.
-        let done: Result<()> = parallel::map(&data, |(path, data)| write_file(path, data)).into_iter().collect();
-        let n = metas.len();
-        let done = done.and_then(|()| {
-            sync_dir(&self.dir.join("content"));
-            self.write(metas.clone())
-        });
-        if let Err(e) = done {
-            // All or nothing.
-            metas.iter().for_each(|m| _ = std::fs::remove_file(self.path(&m.id)));
-            data.iter().for_each(|(path, _)| _ = std::fs::remove_file(path));
-            return Err(e);
-        }
-        Ok(n)
+        self.change(|s| s.put_all(entries))
     }
     fn replace(&mut self, metas: Vec<EntryMeta>) -> Result<()> {
-        self.begin()?;
-        let first = self.last_order() + 1;
-        let there = self.index.present(&metas.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
-        let metas = metas.into_iter().filter(|m| there.contains(&m.id)).enumerate();
-        self.write(metas.map(|(i, m)| EntryMeta { receipt_order: Some(first + i as i64), ..m }).collect())
+        self.change(|s| s.replace_all(metas))
     }
     fn delete(&mut self, ids: &[String]) -> Result<usize> {
-        self.begin()?;
-        let there: Vec<String> = self.index.present(ids)?.into_iter().collect();
-        self.seen = None;
-        there.iter().try_for_each(|id| remove(&self.path(id)))?;
-        sync_dir(&self.entries());
-        self.forget(&there)?;
-        self.seen = Some(stamp(&self.entries())?);
-        Ok(there.len())
+        self.change(|s| s.delete_all(ids))
     }
     fn clear(&mut self) -> Result<()> {
-        self.begin()?;
-        self.seen = None;
-        for part in ["entries", "content"] {
-            remove(&self.dir.join(part))?;
-            std::fs::create_dir_all(self.dir.join(part))?;
-        }
-        self.new_epoch()?;
-        self.seen = Some(stamp(&self.entries())?);
-        Ok(())
+        self.change(|s| s.clear_all())
     }
 
     fn get(&self, id: &str) -> Result<Option<Entry>> {
-        self.index.get(id)
+        self.checked(self.index.get(id))
     }
     fn get_meta(&self, id: &str) -> Result<Option<EntryMeta>> {
-        self.index.get_meta(id)
+        self.checked(self.index.get_meta(id))
     }
     fn scan(&self, cursor: Option<&Cursor>, limit: usize, filter: &ScanFilter) -> Result<Page> {
-        self.index.scan(cursor, limit, filter)
+        self.checked(self.index.scan(cursor, limit, filter))
     }
     fn present(&self, ids: &[String]) -> Result<HashSet<String>> {
-        self.index.present(ids)
+        self.checked(self.index.present(ids))
     }
     fn scan_json(&self, cursor: Option<&Cursor>, limit: usize) -> Result<Vec<String>> {
-        self.index.scan_json(cursor, limit)
+        self.checked(self.index.scan_json(cursor, limit))
     }
     fn doc_entries(&self, doc_id: &str) -> Result<Vec<Entry>> {
-        self.index.doc_entries(doc_id)
+        self.checked(self.index.doc_entries(doc_id))
     }
     fn replay_ids(&self, doc_id: &str) -> Result<Vec<String>> {
-        self.index.replay_ids(doc_id)
+        self.checked(self.index.replay_ids(doc_id))
     }
     fn count_changes(&self, doc_id: &str) -> Result<usize> {
-        self.index.count_changes(doc_id)
+        self.checked(self.index.count_changes(doc_id))
     }
     fn has_doc(&self, doc_id: &str) -> Result<bool> {
-        self.index.has_doc(doc_id)
+        self.checked(self.index.has_doc(doc_id))
     }
     fn doc_ids(&self, after: &str, limit: usize) -> Result<Vec<String>> {
-        self.index.doc_ids(after, limit)
+        self.checked(self.index.doc_ids(after, limit))
     }
     fn doc_place(&self, doc_id: &str) -> Result<Option<i64>> {
-        self.index.doc_place(doc_id)
+        self.checked(self.index.doc_place(doc_id))
     }
     fn changed_docs(&self, after: i64, until: Option<Until>) -> Result<Vec<(String, i64)>> {
-        self.index.changed_docs(after, until)
+        self.checked(self.index.changed_docs(after, until))
     }
     fn changed_part(&self, after: i64, limit: usize) -> Result<Part> {
-        self.index.changed_part(after, limit)
+        self.checked(self.index.changed_part(after, limit))
     }
     fn places(&self, after: &str, limit: usize) -> Result<Vec<(String, i64)>> {
-        self.index.places(after, limit)
+        self.checked(self.index.places(after, limit))
     }
     fn gaps(&self) -> Result<Option<i64>> {
-        self.index.gaps()
+        self.checked(self.index.gaps())
     }
     fn each_id(&self, f: &mut dyn FnMut(&str)) -> Result<()> {
-        self.index.each_id(f)
+        self.checked(self.index.each_id(f))
     }
     fn count(&self) -> Result<i64> {
-        self.index.count()
+        self.checked(self.index.count())
     }
     fn stats(&self) -> Result<Stats> {
-        self.index.stats()
+        self.checked(self.index.stats())
     }
     fn sizes(&self) -> Result<Sizes> {
-        self.index.sizes()
+        self.checked(self.index.sizes())
     }
 }

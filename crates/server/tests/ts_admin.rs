@@ -887,8 +887,14 @@ fn stores_as_the_tenant_wants_them() {
     change(json!({ "small": { "storeType": "paper" } }));
     hub.set_store_type("files", "file").unwrap();
     assert!(format!("{:#}", hub.host("files").err().unwrap()).contains("Unknown store type: paper"));
+}
 
+// ts: ServerSqliteStore › defaults new tenants to sqlite and accepts file, case-insensitively
+// ts: ServerSqliteStore › rejects unknown values instead of silently using file
+#[test]
+fn how_new_tenants_are_kept() {
     let of = |v| StoreType::from_env(v);
+    assert_eq!(of(Some(" SQLite ")).unwrap(), StoreType::Sqlite);
     assert_eq!((of(None).unwrap(), of(Some(" File ")).unwrap()), (StoreType::Sqlite, StoreType::Files));
     let e = of(Some("tape")).unwrap_err().to_string();
     assert_eq!(e, "MINDOODB_DEFAULT_STORE_TYPE must be one of file, sqlite, inmemory, got \"tape\"");

@@ -1,4 +1,4 @@
-//! A server for trying out the native examples: it founds the tenant "team" with a few
+//! A server for trying out the native examples: it founds a tenant with a few
 //! notes, prints an invitation link, and lets everyone in who uses it. Everything is in
 //! DIR, with passwords that are written here. For nothing but trying.
 //!
@@ -38,7 +38,7 @@ fn main() -> Result<()> {
     let routes = http::router(server);
     rt.spawn(async move { axum::serve(listener, routes).await });
 
-    let anna = if App::is_in(&mine) { App::open(&mine, PW)? } else { App::create(&mine, "team", "cn=anna/o=team", PW)? };
+    let anna = if App::is_in(&mine) { App::open(&mine, PW)? } else { App::create(&mine, "Our team", "cn=anna/o=team", PW)? };
     if anna.server().is_none() {
         anna.set_server(Some(&url))?;
         for title in ["Welcome to MindooDB", "Try it offline", "Everyone sees the same"] {
@@ -50,7 +50,7 @@ fn main() -> Result<()> {
     let invitation =
         anna.tenant().create_invitation(anna.admin().context("no administrator")?, &NewInvitation::new(LinkKind::Open, &url))?;
     anna.sync(&[])?;
-    println!("{}", invitation.link("team", None, Some("Team"))?.fragment());
+    println!("{}", invitation.link(anna.tenant().id(), None, Some("Team"))?.fragment());
     loop {
         match anna.admit_everyone() {
             Ok(names) => names.iter().for_each(|name| eprintln!("{name} is in")),

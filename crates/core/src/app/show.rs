@@ -9,9 +9,6 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::Write;
-use std::path::Path;
 
 /// As `MindooQueryViewDefinition` of the TypeScript variant, and which databases it shows.
 #[derive(Deserialize)]
@@ -208,35 +205,6 @@ impl App {
     /// history.
     pub fn restore_doc(&self, db: &str, id: &str, change: &str) -> Result<()> {
         self.db(db)?.restore(id, change).map(|_| ())
-    }
-
-    // ---- files
-
-    /// The files of a document, as JSON.
-    pub fn files(&self, db: &str, id: &str) -> Result<String> {
-        Ok(serde_json::to_string(&self.db(db)?.get(id)?.attachments()?)?)
-    }
-    /// For files of any size. Returns the id of the file.
-    pub fn add_file_from(&self, db: &str, id: &str, name: &str, mime_type: &str, path: &Path) -> Result<String> {
-        self.attach(db, id, name, mime_type, File::open(path).with_context(|| format!("cannot read {}", path.display()))?)
-    }
-    /// Writes a file of a document to `path`, whatever its size.
-    pub fn save_file(&self, db: &str, id: &str, file: &str, path: &Path) -> Result<()> {
-        let db = self.db(db)?;
-        let pieces = db.stream_attachment(&db.get(id)?, file, 0)?;
-        let mut to = File::create(path).with_context(|| format!("cannot write {}", path.display()))?;
-        let written = pieces.into_iter().try_for_each(|piece| Ok(to.write_all(&piece?)?));
-        // Not a part that looks like the whole.
-        written.inspect_err(|_| _ = std::fs::remove_file(path))
-    }
-    /// Bytes `start..end`, as a player asks for them.
-    pub fn file_range(&self, db: &str, id: &str, file: &str, start: u64, end: u64) -> Result<Vec<u8>> {
-        let db = self.db(db)?;
-        db.read_attachment_range(&db.get(id)?, file, start, end)
-    }
-    pub fn remove_file(&self, db: &str, id: &str, file: &str) -> Result<()> {
-        let db = self.db(db)?;
-        db.edit(&mut db.get(id)?, |d| d.remove_attachment(file))
     }
 }
 fn row(e: &Entry, is_open: bool) -> Row<'_> {

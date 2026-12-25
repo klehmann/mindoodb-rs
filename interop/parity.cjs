@@ -43,6 +43,10 @@ function titles(file) {
   return out;
 }
 
+// Tests about something that does not exist in Rust: [suite, how many of its tests are open, reason].
+// They stay in the count as open. Another number means that someone has to look at them again.
+const NOT_HERE = require("./not-in-rust.cjs");
+
 const suites = new Map();
 for (const f of walk(path.join(tsRoot, "src")).filter((f) => /\.(test|spec)\.ts$/.test(f)).sort())
   suites.set(path.basename(f).replace(/\.(test|spec)\.ts$/, (m) => (m === ".spec.ts" ? ".spec" : "")), { titles: titles(f), done: new Set() });
@@ -54,6 +58,12 @@ for (const f of walk(path.join(root, "crates")).filter((f) => f.endsWith(".rs"))
     if (s?.titles.includes(title.trim())) s.done.add(title.trim());
     else unknown.push(`${path.relative(root, f)}: ${suite} › ${title}`);
   }
+
+const openOf = (n) => [...(suites.get(n)?.titles ?? [])].filter((t) => !suites.get(n).done.has(t));
+for (const [suite, count] of NOT_HERE) if (openOf(suite).length !== count)
+  unknown.push(`interop/not-in-rust.cjs: ${suite} has ${openOf(suite).length} open tests, not ${count}`);
+const explained = new Set(NOT_HERE.map(([suite]) => suite));
+const toDo = [...suites.keys()].filter((n) => !explained.has(n)).flatMap((n) => openOf(n).map((t) => `${n} › ${t}`));
 
 if (process.argv[3]) for (const [name, s] of suites) if (new RegExp(process.argv[3]).test(name))
   for (const t of s.titles) if (!s.done.has(t)) console.log(`${name} › ${t}`);
@@ -78,6 +88,14 @@ ${rows.map(([n, a]) => `| ${n} | ${a.suites.length} | ${a.all} | ${a.done} |`).j
 | **Total** | ${sum("suites") && suites.size} | ${sum("all")} | ${sum("done")} |
 
 ${rows.map(([n, a]) => `## ${n}\n\n${a.suites.join(", ")}`).join("\n\n")}
+
+## Not ported
+
+${sum("all") - sum("done") - toDo.length} tests are about something that does not exist in Rust. They count as open above.
+
+${NOT_HERE.map(([suite, , why]) => `- **${suite}**: ${why}\n${openOf(suite).map((t) => `  - ${t}`).join("\n")}`).join("\n")}
+
+${toDo.length ? `Still to do:\n\n${toDo.map((t) => `- ${t}`).join("\n")}` : "Nothing else is open."}
 `);
-console.log(`${sum("done")} of ${sum("all")} tests in ${suites.size} suites`);
-if (unknown.length) { console.error("No such TypeScript test:\n" + unknown.join("\n")); process.exit(1); }
+console.log(`${sum("done")} of ${sum("all")} tests in ${suites.size} suites, ${toDo.length} still to do`);
+if (unknown.length) { console.error("These names or numbers do not fit TypeScript:\n" + unknown.join("\n")); process.exit(1); }

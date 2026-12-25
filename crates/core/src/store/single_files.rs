@@ -12,8 +12,10 @@ pub(super) const MARKER: &str = "store-backend.json";
 const STATE: &str = "sqlite-migration.json";
 /// Where the files go afterwards. Nothing reads them there.
 const OLD: &str = "legacy-file-store";
-const PARTS: [&str; 5] = ["entries", "content", "metadata-index.json", "metadata-segments", "store-epoch.json"];
+const PARTS: [&str; 6] = ["entries", "content", "metadata-index.json", "metadata-segments", "store-epoch.json", "files-index.db"];
 const BATCH: usize = 200;
+/// After so many failures the files stay in use. Without `sqlite-migration.json` it starts again.
+const ATTEMPTS: u32 = 3;
 /// So many contents are compared at the end.
 const SAMPLE: usize = 200;
 
@@ -76,6 +78,26 @@ impl<'a> Files<'a> {
     }
 }
 
+/// Opens the store in this directory in SQLite. If its files cannot be moved, say because one is damaged,
+/// it goes on with them, so that whoever needs the other entries has them.
+pub(super) fn open(dir: &Path) -> Result<Box<dyn Backend>> {
+    if is_sqlite(dir) || !are_in(dir) {
+        return Ok(Box::new(SqliteBackend::open_dir(dir, None)?));
+    }
+    let state: Option<State> = read(&dir.join(STATE)).and_then(|v| serde_json::from_value(v).ok());
+    let attempts = state.map_or(0, |s| s.attempts);
+    if attempts >= ATTEMPTS {
+        crate::log!(Error, "{} stays in single files, moving it failed {attempts} times. To try again, delete {STATE}", dir.display());
+    } else {
+        match SqliteBackend::open_dir(dir, None) {
+            Ok(store) => return Ok(Box::new(store)),
+            // It was moved, and something else is wrong.
+            Err(e) if is_sqlite(dir) => return Err(e),
+            Err(e) => crate::log!(Error, "going on with single files: {e:#}"),
+        }
+    }
+    Ok(Box::new(super::FileBackend::open(dir)?))
+}
 /// `open` opens the SQLite store in this directory. If something fails, the files are as before.
 pub(super) fn move_into(dir: &Path, open: impl FnOnce() -> Result<SqliteBackend>) -> Result<SqliteBackend> {
     let state_file = dir.join(STATE);
@@ -84,18 +106,13 @@ pub(super) fn move_into(dir: &Path, open: impl FnOnce() -> Result<SqliteBackend>
     state.attempts += 1;
     if state.checkpoint.is_none() {
         // What an earlier attempt left cannot be trusted.
-        for name in ["store.db", "store.db-wal", "store.db-shm"] {
-            crate::summary::delete_file(&dir.join(name))?;
-        }
-        match std::fs::remove_dir_all(dir.join("blobs")) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
+        remove_new(dir)?;
     }
     save(&state)?;
     let copied = copy(dir, open, &mut state, &save);
     if copied.is_err() {
         save(&State { checkpoint: None, ..state })?;
+        remove_new(dir)?;
     }
     let (store, n) =
         copied.with_context(|| format!("moving the store of single files in {} into SQLite; nothing was changed", dir.display()))?;
@@ -106,6 +123,15 @@ pub(super) fn move_into(dir: &Path, open: impl FnOnce() -> Result<SqliteBackend>
     put_away(dir)?;
     crate::log!(Info, "moved {n} entries in {} into SQLite, the old files are in {OLD}", dir.display());
     Ok(store)
+}
+fn remove_new(dir: &Path) -> Result<()> {
+    for name in ["store.db", "store.db-wal", "store.db-shm"] {
+        crate::summary::delete_file(&dir.join(name))?;
+    }
+    match std::fs::remove_dir_all(dir.join("blobs")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 /// Also after it was interrupted just before this.
 pub(super) fn put_away(dir: &Path) -> Result<()> {
