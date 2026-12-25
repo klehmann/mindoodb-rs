@@ -4,7 +4,7 @@ use crate::edit::{self, At, DocumentUpdate, Draft, FieldType, Move, Path, RichSp
 use crate::entry::{AttachmentRef, Entry, EntryMeta};
 use crate::files::{self, Files};
 use crate::ids;
-use crate::load::{Load, Steps};
+use crate::load::{self, Load, Steps};
 use crate::sealed::{self, Block};
 use crate::trust::{Reason, Trust};
 use crate::value::{self, As};
@@ -65,6 +65,25 @@ pub struct Document {
     pub(crate) block: Option<Block>,
     /// For the next entry.
     pub(crate) next_block: Option<Value>,
+    /// What reading it took.
+    load: Load,
+}
+
+/// What a document that was read before stands for, see `cache/docs.rs`.
+#[derive(Clone, Default)]
+pub(crate) struct Known {
+    /// All entries that count, snapshots included.
+    pub used: HashSet<String>,
+    pub refused: Vec<String>,
+    pub snapshot: Option<String>,
+    pub is_strict: bool,
+}
+impl Known {
+    fn new(metas: &[EntryMeta], refused: &[(String, Reason)], snapshot: Option<&String>, is_strict: bool) -> Self {
+        let mut refused: Vec<String> = refused.iter().map(|(id, _)| id.clone()).collect();
+        refused.sort();
+        Self { used: metas.iter().map(|m| m.id.clone()).collect(), refused, snapshot: snapshot.cloned(), is_strict }
+    }
 }
 
 /// Who writes a change, with which keys.
@@ -96,8 +115,11 @@ impl Document {
 
     /// The state that these entries of the document make up.
     pub(crate) fn load_from(store: &Store, keys: &KeyRing, doc_id: &str, sifted: Sifted) -> Result<Self> {
+        Self::load_known(store, keys, doc_id, sifted).map(|(doc, _)| doc)
+    }
+    pub(crate) fn load_known(store: &Store, keys: &KeyRing, doc_id: &str, sifted: Sifted) -> Result<(Self, Known)> {
         let Sifted { mut metas, mut refused, seen, strict } = sifted;
-        let (am, snapshot) = loop {
+        let (am, snapshot, load) = loop {
             let mut load = Load::default();
             metas = plan::grounded(metas);
             ensure!(!metas.is_empty(), Gone::NotFound(doc_id.into()));
@@ -125,31 +147,45 @@ impl Document {
                 Ok(())
             })?;
             if forged.is_empty() {
+                let load = steps.load.clone();
                 steps.finish()?;
-                break (am, snapshot);
+                break (am, snapshot, load);
             }
             metas.retain(|m| !forged.contains(&m.id));
             refused.extend(forged.into_iter().map(|id| (id, Reason::InvalidSignature)));
         };
-        let block = sealed::newest_block(&metas);
+        let known = Known::new(&metas, &refused, snapshot.as_ref().map(|s| &s.id), strict);
+        Ok((Self::assemble(doc_id, am, load, &metas, snapshot.as_ref(), refused, seen), known))
+    }
+    /// All but the content comes from the entries that count.
+    fn assemble(
+        doc_id: &str,
+        am: AutoCommit,
+        load: Load,
+        metas: &[EntryMeta],
+        snapshot: Option<&EntryMeta>,
+        refused: Vec<(String, Reason)>,
+        seen: HashSet<String>,
+    ) -> Self {
+        let block = sealed::newest_block(metas);
         let replay = || metas.iter().filter(|m| m.is_replay());
         let hash = |m: &EntryMeta| m.id.rsplit_once('_').map(|(_, h)| (h.to_string(), m.id.clone()));
         let mut entry_ids: HashMap<String, String> = replay().filter_map(hash).collect();
         // Entries the snapshot stands for may be gone. Then it is what later ones build on.
-        if let Some(s) = &snapshot {
+        if let Some(s) = snapshot {
             for h in snapshot_heads(s) {
                 entry_ids.entry(h).or_insert_with(|| s.id.clone());
             }
         }
         let snapshot_at = metas.iter().filter(|m| !m.is_replay()).map(|m| m.created_at).max();
-        Ok(Self {
+        Self {
             id: doc_id.into(),
             deleted: plan::is_deleted(replay()),
             am,
             refused,
             created_at: metas.iter().map(|m| m.created_at).min().unwrap_or(0),
             last_modified: replay().map(|m| m.created_at).max().or(snapshot_at).unwrap_or(0),
-            snapshot: snapshot.map(|s| s.id),
+            snapshot: snapshot.map(|s| s.id.clone()),
             key_id: replay().next_back().or(metas.last()).map(|m| m.decryption_key_id.clone()).unwrap_or_default(),
             entry_ids,
             seen,
@@ -159,7 +195,75 @@ impl Document {
             unwitnessed: metas.iter().any(EntryMeta::is_provisional),
             block,
             next_block: None,
-        })
+            load,
+        }
+    }
+
+    // ---- read before
+
+    /// Another one like this. Both can be changed.
+    pub(crate) fn twin(&mut self) -> Self {
+        // As another author: two changes with the same author and number would not go together.
+        let am = self.am.fork();
+        let own = std::mem::take(&mut self.am);
+        let twin = Self { am, ..self.clone() };
+        self.am = own;
+        twin
+    }
+    /// About so many bytes, as in `load.rs`.
+    pub(crate) fn memory(&self) -> u64 {
+        self.load.ops() * load::SNAPSHOT_OP + 1000
+    }
+    /// Only the content, for `catch_up`.
+    pub(crate) fn from_saved(doc_id: &str, saved: &[u8]) -> Result<Self> {
+        let mut doc = Self::empty(doc_id, "", 0);
+        doc.load.snapshot(saved);
+        doc.load.check(doc_id)?;
+        doc.am = AutoCommit::load(saved)?;
+        Ok(doc)
+    }
+    /// What `save_after` returned.
+    pub(crate) fn add_saved(&mut self, changes: &[u8]) -> Result<()> {
+        self.am.load_incremental(changes)?;
+        Ok(())
+    }
+    /// Applies what is new. None if entries it stands for do not count any more, or if
+    /// for another reason it has to be read again from the beginning.
+    pub(crate) fn catch_up(mut self, store: &Store, keys: &KeyRing, sifted: &Sifted, known: Known) -> Result<Option<(Self, Known)>> {
+        let metas = plan::grounded(sifted.metas.clone());
+        let now = Known::new(&metas, &sifted.refused, known.snapshot.as_ref(), sifted.strict);
+        let can_read = metas.iter().all(|m| keys.has(&m.decryption_key_id));
+        if metas.is_empty() || !can_read || !known.used.is_subset(&now.used) || known.refused != now.refused {
+            return Ok(None);
+        }
+        if now.is_strict && !known.is_strict {
+            return Ok(None);
+        }
+        // A new snapshot may stand for entries that never got here.
+        let covers_more = |m: &EntryMeta| plan::roots(m).iter().any(|r| !now.used.contains(*r));
+        if metas.iter().any(|m| !m.is_replay() && !known.used.contains(&m.id) && covers_more(m)) {
+            return Ok(None);
+        }
+        let replay: Vec<EntryMeta> = metas.iter().filter(|m| m.is_replay()).cloned().collect();
+        let mut new = plan::plan(&self.id, &replay).apply;
+        new.retain(|id| !known.used.contains(id));
+        self.load.check(&self.id)?;
+        let (id, mut is_genuine) = (self.id.clone(), true);
+        let mut steps = Steps::new(&mut self.am, self.load.clone());
+        store.for_each(&new, |e| {
+            is_genuine &= store.is_genuine(&e);
+            if is_genuine {
+                steps.add(&id, &keys.decrypt(&e.meta.decryption_key_id, &e.data)?)?;
+            }
+            Ok(())
+        })?;
+        if !is_genuine {
+            return Ok(None);
+        }
+        let load = steps.load.clone();
+        steps.finish()?;
+        let snapshot = metas.iter().find(|m| Some(&m.id) == now.snapshot.as_ref());
+        Ok(Some((Self::assemble(&id, self.am, load, &metas, snapshot, sifted.refused.clone(), sifted.seen.clone()), now)))
     }
     /// Nothing in it yet.
     pub(crate) fn empty(id: &str, key_id: &str, created_at: i64) -> Self {
@@ -180,6 +284,7 @@ impl Document {
             unwitnessed: false,
             block: None,
             next_block: None,
+            load: Load::default(),
         }
     }
 

@@ -220,12 +220,22 @@ impl Db<'_> {
     }
     /// Also a deleted one.
     pub(crate) fn load(&self, doc_id: &str, until: Option<Until>) -> Result<Document> {
+        self.load_kept(doc_id, until, true)
+    }
+    /// For whoever reads many documents once.
+    pub(crate) fn load_passing(&self, doc_id: &str) -> Result<Document> {
+        self.load_kept(doc_id, self.until, false)
+    }
+    fn load_kept(&self, doc_id: &str, until: Option<Until>, keep: bool) -> Result<Document> {
         let mut metas = self.store().doc_metas(doc_id)?;
         let keys = self.ring_for(&metas)?;
         metas.retain(|m| until.is_none_or(|t| t.has(m)));
         // Before the store is locked.
         let sifted = self.sift(Some(&keys), metas, until.is_none())?;
-        let doc = Document::load_from(&self.store(), &keys, doc_id, sifted);
+        let doc = match until {
+            None => self.read_doc(&keys, doc_id, sifted, keep),
+            Some(_) => Document::load_from(&self.store(), &keys, doc_id, sifted),
+        };
         doc.or_else(|e| {
             let metas = plan::grounded(self.valid_metas(doc_id)?);
             match metas.first() {
@@ -606,9 +616,11 @@ impl Db<'_> {
         let files = self.files_store()?;
         let purged = crate::store::purge(&mut self.store(), &mut files.lock().unwrap(), doc_id)?;
         self.forget_quarantine(doc_id)?;
+        self.forget_cached(doc_id)?;
         self.forget_summary(doc_id)?;
         self.forget_text(doc_id)?;
         self.forget_history(doc_id)?;
+        self.forget_activity(doc_id)?;
         if !self.ephemeral {
             self.tenant.purge_drafts(&self.id, doc_id)?;
         }

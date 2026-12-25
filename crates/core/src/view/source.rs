@@ -416,7 +416,7 @@ impl<'a> Source<'a> {
         if !look.documents {
             return self.evaluate(view, &look.scored(seen(e), &e.doc_id), None);
         }
-        let doc = match self.db.load(&e.doc_id, self.db.until) {
+        let doc = match self.db.load_passing(&e.doc_id) {
             Ok(doc) => doc,
             Err(e) if is_storage(&e) => return Err(e),
             // Gone since then, or its key is.

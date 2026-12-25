@@ -23,7 +23,6 @@ which this spike does not change.
 ## Not covered
 
 Server: TLS (a proxy in front does that), Iroh.
-Client: activity feed.
 The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant and a static list of devices.
 
 Fixture files contain the raw keys of throwaway test identities. Never use them
@@ -146,7 +145,21 @@ for a change); nothing runs in the background.
 - `timeline`: the history index, for the fields that `historySetup` in the setup document or `history_index` names. It answers
   trends, how long documents were in a state, changes from one state to another, and what agents did, without replaying
   documents each time. In memory, kept encrypted in `<db>/history.cache`.
+- `activity`: who did what to which document, as people see it. `Db::activity` takes the rules of an app: which documents are a
+  subject, which belong to one, and which changes of a field are an event of their own. What one person did without a longer
+  break is one event. In memory, kept encrypted in `<db>/activity.cache`; several feeds can be read as one.
 - Purging a document also takes it out of these files.
+
+## Documents that were read before
+
+`cache/docs.rs` keeps them, so that opening one again only applies what is new. 64 documents or 32 MB of each database stay in
+memory, the others go to `<db>/documents.cache` (SQLite, values encrypted for this user) when they are pushed out or
+`Tenant::save_caches` is called. `Tenant::set_doc_cache` changes the limits or turns it off for small devices,
+`Tenant::set_cache_store` puts the records elsewhere, for example into a browser's storage. For documents above 256 KB only the
+changes are written. `Db::warm_documents` reads all of them in advance.
+
+The cache never decides what counts: the entries are listed and judged each time, and what is kept is used only if all entries it
+stands for still count.
 
 ## Databases in memory, large documents
 

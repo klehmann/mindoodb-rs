@@ -385,7 +385,7 @@ impl<'a> FullText<'a> {
         }
     }
     fn text_of(&self, id: &str, config: &TextConfig) -> Result<BTreeMap<String, String>> {
-        let doc = match self.db.load(id, self.db.until) {
+        let doc = match self.db.load_passing(id) {
             Ok(doc) => doc,
             Err(e) if is_storage(&e) => return Err(e),
             // Gone since then, or its key is.

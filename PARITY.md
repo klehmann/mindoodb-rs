@@ -8,16 +8,16 @@ passes is what `cargo test` says.
 | Area | Suites | Tests | Ported |
 |---|---|---|---|
 | 1 entries, signatures, stores, codec | 23 | 205 | 144 |
-| 2 keys, identity, tenant | 39 | 331 | 322 |
-| 3 documents and attachments | 45 | 414 | 397 |
+| 2 keys, identity, tenant | 39 | 331 | 326 |
+| 3 documents and attachments | 45 | 414 | 398 |
 | 4 directory, access control, quarantine | 74 | 558 | 543 |
-| 5 sync and transport | 35 | 283 | 210 |
+| 5 sync and transport | 35 | 283 | 211 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 86 | 81 |
-| 7 cache, materialization, history | 20 | 227 | 72 |
+| 7 cache, materialization, history | 20 | 227 | 169 |
 | 8 queries, views, full text | 50 | 449 | 441 |
 | 9 server, join, guests, media | 25 | 267 | 267 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 1 |
-| **Total** | 358 | 2921 | 2478 |
+| **Total** | 358 | 2921 | 2581 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -25,11 +25,11 @@ BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddle
 
 ## 2 keys, identity, tenant
 
-BaseMindooTenant 27/28, BaseMindooTenantFactory 20/21, CanonicalSetupName 6/6, CreateTenantIdentityUserKey 2/2, DeviceCertificates 6/6, DeviceCertificatesServer 1/1, DeviceDiscovery 5/5, DeviceKeyIndex 9/9, DeviceKeyIndexServer 1/1, IdentityTools 8/8, JoinUserKeyWrap 2/2, KeyBag 56/56, KeyBagReconcileReentry 1/1, KeyDistributionUserKeyTargets 9/9, KeyVisibilityReconciliation 2/4, MultiKeyDeliveryReveal 7/7, PublicInfosKey 7/7, RpcStoreTenantIntegration 0/1, SealedVisibilityAfterUserKey 1/1, SystemAdmin 65/65, TenantCacheKeyGuard 0/3, TenantSettings 13/13, TenantSetupAdministrators 4/4, TenantSetupLabel 3/3, UserKeyDeviceEnrollment 10/10, UserKeyDeviceRemovalRotation 5/6, UserKeyDocumentId 2/2, UserKeyDocumentLifecycle 10/10, UserKeyFallbackKeepsWraps 1/1, UserKeyGenerationSignature 8/8, UserKeyLegacyDistributedDefault 4/4, UserKeyOrderMatrixLegacy 1/1, UserKeyOrderMatrixLegacySigned 1/1, UserKeyOrderMatrixNew 1/1, UserKeyPartialSyncCertifiedDevice 1/1, UserKeyRotation 1/1, UserKeyScanSkipsSealed 1/1, UsernameHashing 2/2, canonicalUsername 19/19
+BaseMindooTenant 27/28, BaseMindooTenantFactory 20/21, CanonicalSetupName 6/6, CreateTenantIdentityUserKey 2/2, DeviceCertificates 6/6, DeviceCertificatesServer 1/1, DeviceDiscovery 5/5, DeviceKeyIndex 9/9, DeviceKeyIndexServer 1/1, IdentityTools 8/8, JoinUserKeyWrap 2/2, KeyBag 56/56, KeyBagReconcileReentry 1/1, KeyDistributionUserKeyTargets 9/9, KeyVisibilityReconciliation 4/4, MultiKeyDeliveryReveal 7/7, PublicInfosKey 7/7, RpcStoreTenantIntegration 0/1, SealedVisibilityAfterUserKey 1/1, SystemAdmin 65/65, TenantCacheKeyGuard 2/3, TenantSettings 13/13, TenantSetupAdministrators 4/4, TenantSetupLabel 3/3, UserKeyDeviceEnrollment 10/10, UserKeyDeviceRemovalRotation 5/6, UserKeyDocumentId 2/2, UserKeyDocumentLifecycle 10/10, UserKeyFallbackKeepsWraps 1/1, UserKeyGenerationSignature 8/8, UserKeyLegacyDistributedDefault 4/4, UserKeyOrderMatrixLegacy 1/1, UserKeyOrderMatrixLegacySigned 1/1, UserKeyOrderMatrixNew 1/1, UserKeyPartialSyncCertifiedDevice 1/1, UserKeyRotation 1/1, UserKeyScanSkipsSealed 1/1, UsernameHashing 2/2, canonicalUsername 19/19
 
 ## 3 documents and attachments
 
-ApplyChangesInSlices 3/3, AssumeUniqueId 7/7, Attachments 45/46, BulkDocumentOperations 10/10, ChangeAttribution 15/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 39/39, CopyDocumentAttachments 11/11, CopyDocumentProvenance 11/11, Counter 8/9, CreateArrivesLate 1/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 9/9, DocumentConflictAnalysis 14/14, DocumentCreationDates 8/8, DocumentDagAnalysis 9/9, DocumentLifecycle 6/6, DocumentLoadGuard 10/10, DocumentLoadGuardDb 1/1, DocumentLoadGuardQuery 1/1, DocumentPayloads 0/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 13/14, EncryptedFields 7/7, EphemeralDatabase 7/7, IdPrefix 11/11, IdPrefixFiltering 7/7, InaccessibleDocumentCount 4/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 2/2, PersonalShelfPrefix 2/2, RestoreDocumentToEntry 10/10, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 13/15, UndecryptableDocumentQuery 3/3
+ApplyChangesInSlices 3/3, AssumeUniqueId 7/7, Attachments 45/46, BulkDocumentOperations 10/10, ChangeAttribution 15/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 39/39, CopyDocumentAttachments 11/11, CopyDocumentProvenance 11/11, Counter 8/9, CreateArrivesLate 1/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 9/9, DocumentConflictAnalysis 14/14, DocumentCreationDates 8/8, DocumentDagAnalysis 9/9, DocumentLifecycle 6/6, DocumentLoadGuard 10/10, DocumentLoadGuardDb 1/1, DocumentLoadGuardQuery 1/1, DocumentPayloads 0/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 14/14, EncryptedFields 7/7, EphemeralDatabase 7/7, IdPrefix 11/11, IdPrefixFiltering 7/7, InaccessibleDocumentCount 4/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 2/2, PersonalShelfPrefix 2/2, RestoreDocumentToEntry 10/10, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 13/15, UndecryptableDocumentQuery 3/3
 
 ## 4 directory, access control, quarantine
 
@@ -37,7 +37,7 @@ AccessControlAdminApi 12/12, AccessControlSchema 32/32, AdminKeyWindows 7/7, App
 
 ## 5 sync and transport
 
-AuthChallenge 13/13, ChangeFeedEpoch 0/4, ChangefeedIndex 0/7, ChunkedPullIngest 0/6, DemoServerTwoUserSync 2/2, HttpTransport 18/18, IrohChangeFeed 0/7, IrohLiveNetwork 0/5, IrohLivePeerMesh 0/2, IrohMultiStream 0/3, IrohNetworkTransport 0/6, IrohNodeAdapter 0/1, IrohPeerMesh 0/7, IrohRpcArrayArgs 0/3, IrohServerRpc 0/5, LiveChannelHttp 1/1, NetworkSync 49/49, PeerDeviceDocuments 9/9, ReactiveSupport 14/14, RequestScheduler 7/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 22/22, SingleFlight 0/2, SqlRpc 0/11, SqlViewMixedLevelsRpc 0/3, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 10/10, SyncFastPaths 6/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 18/18, TokenExpiryHttp 1/1, UrlSafety 10/10, add-to-network 2/2
+AuthChallenge 13/13, ChangeFeedEpoch 0/4, ChangefeedIndex 0/7, ChunkedPullIngest 0/6, DemoServerTwoUserSync 2/2, HttpTransport 18/18, IrohChangeFeed 0/7, IrohLiveNetwork 0/5, IrohLivePeerMesh 0/2, IrohMultiStream 0/3, IrohNetworkTransport 0/6, IrohNodeAdapter 0/1, IrohPeerMesh 0/7, IrohRpcArrayArgs 0/3, IrohServerRpc 0/5, LiveChannelHttp 1/1, NetworkSync 49/49, PeerDeviceDocuments 9/9, ReactiveSupport 14/14, RequestScheduler 7/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 22/22, SingleFlight 0/2, SqlRpc 0/11, SqlViewMixedLevelsRpc 0/3, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 10/10, SyncFastPaths 7/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 18/18, TokenExpiryHttp 1/1, UrlSafety 10/10, add-to-network 2/2
 
 ## 6 sealed documents, recovery, purge, wipe
 
@@ -45,7 +45,7 @@ DocHistoryPurgeLocal 7/7, DocHistoryPurgeServer 2/2, DocHistoryPurgeStores 4/4, 
 
 ## 7 cache, materialization, history
 
-ActivityIndex 0/14, ActivityIndexMindooDB 0/3, CacheManagerFlush 0/2, DBCache 2/10, DocCacheBackgroundWarmer 0/16, DocCacheL2 0/15, DocCacheL2Delta 0/8, HistoryAgentActivity 1/1, HistoryAgentRuns 3/3, HistoryIndex 3/3, HistoryQueries 5/5, IterateChangesSince 20/21, LargeScaleQuickFixes 0/8, LocalCacheStore 0/39, Materialization 0/34, MaterializationPool 0/7, TimeTravel 19/19, TimeTravelAsOf 6/6, TimeTravelSummaryCache 6/6, VirtualViewCache 7/7
+ActivityIndex 14/14, ActivityIndexMindooDB 3/3, CacheManagerFlush 0/2, DBCache 7/10, DocCacheBackgroundWarmer 14/16, DocCacheL2 15/15, DocCacheL2Delta 7/8, HistoryAgentActivity 1/1, HistoryAgentRuns 3/3, HistoryIndex 3/3, HistoryQueries 5/5, IterateChangesSince 20/21, LargeScaleQuickFixes 0/8, LocalCacheStore 39/39, Materialization 0/34, MaterializationPool 0/7, TimeTravel 19/19, TimeTravelAsOf 6/6, TimeTravelSummaryCache 6/6, VirtualViewCache 7/7
 
 ## 8 queries, views, full text
 

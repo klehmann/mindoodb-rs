@@ -119,6 +119,7 @@ pub(crate) struct Shared {
     figures: Mutex<Kept>,
     filing: crate::filing::Indexes,
     /// Everyone's, not one for a single purpose: it may have a file.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     is_main: bool,
     /// When somebody last asked for it, in no unit.
     used: AtomicU64,
@@ -539,6 +540,7 @@ impl<'a> Summary<'a> {
         let (origin, total) = (self.db.origin(), *done + work.len());
         for batch in work.chunks(o.batch.max(1)) {
             let mut read = vec![];
+            self.db.read_ahead(&batch.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
             for (id, place) in batch {
                 read.push((id, *place, self.look(id, *place, rules)?));
             }
@@ -581,7 +583,7 @@ impl<'a> Summary<'a> {
         if let Some(w) = written.filter(|w| w.place == place && w.serial == rules.serial) {
             return Ok(w.found);
         }
-        match self.db.load(id, self.db.until) {
+        match self.db.load_passing(id) {
             Ok(doc) => found(&doc, &rules.config),
             Err(e) if e.is::<Gone>() => Ok(Found::Nothing),
             Err(e) if is_storage(&e) => Err(e),
@@ -729,9 +731,12 @@ impl Tenant {
                 Summary { db, shared }.save()?;
             }
         }
+        self.save_docs()?;
         // After what they were built from: they may be older, not newer.
         self.save_texts()?;
         self.save_timelines()?;
+        #[cfg(not(target_family = "wasm"))]
+        self.save_activities()?;
         self.save_views()
     }
     /// The times of the past that are kept on disk, see `open_db_at_kept`.
@@ -766,18 +771,15 @@ impl Tenant {
         self.summaries.lock().unwrap().retain(|(id, _), _| *id != key);
         self.kept_past(db_id)?.into_iter().try_for_each(|at| self.forget_past(db_id, at))
     }
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn seal_cache(&self, plain: &[u8], db: &str) -> Result<Vec<u8>> {
         let iv = crate::crypto::random();
         let sealed = crate::crypto::aes_seal_with(&self.who.cache_key(), &iv, plain, self.cache_context(db).as_bytes())?;
         Ok([&iv[..], &sealed].concat())
     }
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn open_cache(&self, data: &[u8], db: &str) -> Result<Vec<u8>> {
         anyhow::ensure!(data.len() > 12, "no cache");
         crate::crypto::aes_open_with(&self.who.cache_key(), &data[..12], &data[12..], self.cache_context(db).as_bytes())
     }
-    #[cfg(not(target_family = "wasm"))]
     fn cache_context(&self, db: &str) -> String {
         serde_json::json!(["summary", self.id(), db]).to_string()
     }

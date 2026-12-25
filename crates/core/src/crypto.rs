@@ -170,7 +170,6 @@ impl Identity {
         })
     }
     /// For what this user keeps on the device in readable form otherwise.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn cache_key(&self) -> [u8; 32] {
         hkdf(&self.signing.to_bytes(), "mindoodb-cache/v1")
     }

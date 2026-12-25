@@ -33,8 +33,7 @@ use std::hash::Hash;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-#[cfg(not(target_family = "wasm"))]
-const FILE: &str = "history.cache";
+pub(crate) const FILE: &str = "history.cache";
 /// Change it when the file or what is in it changes.
 const VERSION: u32 = 1;
 /// So many documents may be built again after a crash.

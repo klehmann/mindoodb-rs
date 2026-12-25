@@ -45,6 +45,10 @@ pub struct Tenant {
     pub(crate) summaries: crate::summary::Summaries,
     pub(crate) timelines: crate::timeline::Timelines,
     pub(crate) texts: crate::fulltext::Indexes,
+    pub(crate) doc_caches: crate::cache::DocCaches,
+    pub(crate) doc_cache_config: Mutex<crate::cache::DocCacheConfig>,
+    pub(crate) cache_store: Mutex<Option<Arc<dyn crate::cache::CacheStore>>>,
+    pub(crate) activities: Arc<crate::activity::Activities>,
     pub(crate) collation: Mutex<crate::collate::Collation>,
     pub(crate) views: Mutex<Option<crate::view::Views>>,
     /// In place of one that cannot be read.
@@ -153,6 +157,10 @@ impl Tenant {
             summaries: Mutex::default(),
             timelines: Mutex::default(),
             texts: Mutex::default(),
+            doc_caches: Mutex::default(),
+            doc_cache_config: Mutex::default(),
+            cache_store: Mutex::default(),
+            activities: Default::default(),
             collation: Mutex::default(),
             views: Mutex::default(),
             listed,
@@ -245,14 +253,17 @@ impl Tenant {
                 self.store(&db, kind)?.lock().unwrap().clear()?;
             }
             self.forget_all_past(&db)?;
+            self.wipe_docs(&db)?;
             if let Some(dir) = &self.dir {
-                for file in [crate::summary::FILE, crate::fulltext::FILE] {
+                for file in [crate::summary::FILE, crate::fulltext::FILE, crate::timeline::FILE, crate::activity::FILE] {
                     crate::summary::delete_file(&dir.join(&db).join(file))?;
                 }
             }
         }
         self.summaries.lock().unwrap().clear();
         self.texts.lock().unwrap().clear();
+        self.timelines.lock().unwrap().clear();
+        self.activities.keys().iter().for_each(|k| self.activities.clear(k));
         self.wipe_views()?;
         *self.directory.lock().unwrap() = None;
         *self.sealed.lock().unwrap() = Default::default();
@@ -352,6 +363,8 @@ impl Tenant {
         self.close(&format!("{db_id}::ephemeral"))
     }
     fn close(&self, key: &str) -> bool {
+        self.doc_caches.lock().unwrap().remove(&key.strip_suffix("::ephemeral").map_or(key.to_string(), |id| format!("ephemeral:{id}")));
+        self.activities.clear(&format!("{}/{}", self.id, key.replace("::", "/")));
         let mut stores = self.stores.lock().unwrap();
         let mut open = false;
         for kind in [Kind::Docs, Kind::Attachments] {

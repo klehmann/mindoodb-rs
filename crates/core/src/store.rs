@@ -623,6 +623,10 @@ impl Store {
     fn behind(&self) -> Option<MutexGuard<'_, Store>> {
         self.base.as_ref().map(|b| b.lock().unwrap())
     }
+    /// In a draft only its own entries.
+    pub(crate) fn own_scan(&self, cursor: Option<&Cursor>, limit: usize) -> Result<Page> {
+        self.own_scan_filtered(cursor, limit, &ScanFilter::default())
+    }
     /// The entries that are only in the draft.
     pub(crate) fn own_metas(&self, doc_id: Option<&str>) -> Result<Vec<EntryMeta>> {
         Ok(self.own_scan_filtered(None, usize::MAX, &ScanFilter { doc_id: doc_id.map(String::from), ..Default::default() })?.entries)
