@@ -20,6 +20,10 @@ lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
 
+# See .cargo/config.toml. Without this, rustc sometimes says "can't find crate" about a macro.
+[profile.release.build-override]
+strip = "none"
+
 # File and line in a stack trace are enough. All of it takes 100 GB for the many test programs.
 [profile.dev]
 debug = "line-tables-only"

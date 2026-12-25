@@ -37,9 +37,12 @@ class Tenant {
   Tenant._(this._core);
   final rust.Mindoo _core;
 
-  /// Once, before anything else. [library] is only for programs that keep the library elsewhere.
+  static Future<void>? _loaded;
+
+  /// Before anything else; more than once does no harm. [library] is only for programs that keep
+  /// the library elsewhere.
   static Future<void> load({String? library}) =>
-      RustLib.init(externalLibrary: library == null ? null : ExternalLibrary.open(library));
+      _loaded ??= RustLib.init(externalLibrary: library == null ? null : ExternalLibrary.open(library));
 
   static bool exists(String directory) => rust.hasTenant(dir: directory);
 

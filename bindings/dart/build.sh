@@ -25,5 +25,6 @@ cargo build --release -p mindoodb_dart --lib $(for p in $all; do echo --target "
 for p in $all; do
   case $p in android*) file=$L.so ;; *) file=$L.dylib ;; esac
   mkdir -p "$N/${p%%=*}"; cp "target/${p#*=}/release/$file" "$N/${p%%=*}/"
+  case $p in android*) ;; *) strip -x "$N/${p%%=*}/$file" ;; esac
 done
 ls -l $N/*
