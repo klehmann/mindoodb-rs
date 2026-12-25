@@ -37,6 +37,19 @@ pub fn bytes(b: &[u8]) -> Value {
 pub(crate) fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
+/// The beginning, no longer than this.
+pub(crate) fn clip(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut left = max;
+    let end = s.char_indices().find(|(_, c)| {
+        let fits = c.len_utf16() <= left;
+        left = left.saturating_sub(c.len_utf16());
+        !fits
+    });
+    &s[..end.map_or(s.len(), |(i, _)| i)]
+}
 
 /// The integer a JSON number stands for, if JavaScript holds it exactly.
 pub(crate) fn safe_integer(v: &Value) -> Option<i64> {
@@ -139,11 +152,14 @@ pub(crate) enum As {
     Plain,
     /// Typed values with their tag, so that writing the result changes nothing.
     Typed,
+    /// Only what someone would search for: no dates and no bytes.
+    Words,
 }
 
 pub(crate) fn read_scalar(s: &ScalarValue, how: As) -> Value {
     let typed = how == As::Typed;
     match s {
+        ScalarValue::Timestamp(_) | ScalarValue::Bytes(_) if how == As::Words => Value::Null,
         ScalarValue::Str(s) if typed => atomic(s.as_str()),
         ScalarValue::Str(s) => s.as_str().into(),
         ScalarValue::Int(n) => (*n).into(),

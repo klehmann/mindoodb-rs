@@ -25,6 +25,7 @@ use crate::query::related::Kept;
 use crate::store::SharedStore;
 use crate::{load, sealed, Tenant};
 use anyhow::Result;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -114,6 +115,8 @@ pub(crate) struct Shared {
     written: Mutex<HashMap<String, Written>>,
     figures: Mutex<Kept>,
     filing: crate::filing::Indexes,
+    /// Everyone's, not one for a single purpose: it may have a file.
+    is_main: bool,
 }
 /// By the id of the database, what kind it is, and its time.
 pub(crate) type Summaries = Mutex<HashMap<(String, Option<i64>), Arc<Shared>>>;
@@ -133,7 +136,7 @@ enum Step {
 }
 
 impl<'a> Db<'a> {
-    fn summary_key(&self) -> (String, Option<i64>) {
+    pub(crate) fn summary_key(&self) -> (String, Option<i64>) {
         let kind = match &self.draft {
             // No database id has a colon.
             Some(draft) => format!("draft:{draft}:"),
@@ -147,10 +150,10 @@ impl<'a> Db<'a> {
     pub fn summary(&self) -> Result<Summary<'a>> {
         let key = self.summary_key();
         let mut all = self.tenant.summaries.lock().unwrap();
-        if let Some(shared) = all.get(&key).filter(|s| Arc::ptr_eq(&s.store, &self.store)) {
+        if let Some(shared) = all.get(&key).filter(|s| s.is_of(&self.store)) {
             return Ok(Summary { db: self.clone(), shared: shared.clone() });
         }
-        let summary = Summary::new(self, None)?;
+        let summary = Summary::stored(self, None)?;
         // One time of the past at a time, unless it is kept: each is as large as the
         // summary of today.
         if self.until.is_some() && !self.keep_past {
@@ -167,32 +170,68 @@ impl<'a> Db<'a> {
     }
     /// The configuration everyone uses for this database. None if there is none.
     pub fn summary_setup(&self) -> Result<Option<SummaryConfig>> {
-        let doc = self.find(SETUP_DOC)?;
-        Ok(doc.map(|d| d.get(SETUP_FIELD)).transpose()?.flatten().as_ref().and_then(SummaryConfig::from_json))
+        Ok(self.setup(SETUP_FIELD)?.as_ref().and_then(SummaryConfig::from_json))
     }
     pub fn set_summary_setup(&self, config: Option<&SummaryConfig>) -> Result<()> {
-        let Some(config) = config else {
-            return match self.find(SETUP_DOC)? {
-                Some(mut doc) if doc.get(SETUP_FIELD)?.is_some() => self.edit(&mut doc, |d| d.remove(SETUP_FIELD)),
-                _ => Ok(()),
-            };
-        };
+        self.set_setup(SETUP_FIELD, config.map(serde_json::to_value).transpose()?)
+    }
+    /// A configuration in the setup document.
+    pub(crate) fn setup(&self, field: &str) -> Result<Option<Value>> {
+        Ok(self.find(SETUP_DOC)?.map(|d| d.get(field)).transpose()?.flatten())
+    }
+    pub(crate) fn set_setup(&self, field: &str, config: Option<Value>) -> Result<()> {
+        if self.setup(field)? == config {
+            return Ok(());
+        }
         // Creating returns the one that exists.
         let mut doc = self.create_doc(crate::db::NewDoc { id: Some(SETUP_DOC), ..Default::default() })?;
-        self.change(&mut doc, &[(SETUP_FIELD, serde_json::to_value(config)?)])
+        self.edit(&mut doc, |d| match &config {
+            Some(c) => d.set(field, c.clone()),
+            None => d.remove(field),
+        })
+    }
+    /// A summary that knows every document, whatever the configuration leaves out.
+    pub(crate) fn all_docs(&self) -> Result<Summary<'a>> {
+        let summary = self.summary()?;
+        if summary.config()?.has_all(&[]) {
+            return Ok(summary);
+        }
+        let (id, until) = self.summary_key();
+        let mut all = self.tenant.summaries.lock().unwrap();
+        let key = (format!("all:{id}"), until);
+        if let Some(shared) = all.get(&key).filter(|s| s.is_of(&self.store)) {
+            return Ok(Summary { db: self.clone(), shared: shared.clone() });
+        }
+        let summary = Summary::new(self, Some(SummaryConfig::ids_only(vec![])))?;
+        all.insert(key, summary.shared.clone());
+        Ok(summary)
     }
     /// A document was written, so it need not be read for the summary.
     pub(crate) fn note_written(&self, doc: &Document) {
         // One that nobody asked for yet reads everything anyway.
         let shared = self.tenant.summaries.lock().unwrap().get(&self.summary_key()).cloned();
-        if let Some(shared) = shared.filter(|s| Arc::ptr_eq(&s.store, &self.store) && self.draft.is_none()) {
+        if let Some(shared) = shared.filter(|s| s.is_of(&self.store) && self.draft.is_none()) {
             // Without it the document is read later.
             let _ = shared.note(doc);
         }
     }
     pub(crate) fn forget_summary(&self, doc_id: &str) -> Result<()> {
-        let shared = self.tenant.summaries.lock().unwrap().get(&self.summary_key()).cloned();
-        shared.map_or(Ok(()), |s| s.remove(doc_id))?;
+        let (id, until) = self.summary_key();
+        for (id, is_main) in [(format!("all:{id}"), false), (id, true)] {
+            let shared = self.tenant.summaries.lock().unwrap().get(&(id, until)).cloned();
+            if let Some(s) = &shared {
+                s.remove(doc_id)?;
+            }
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(path) = file(self, FILE).filter(|p| is_main && p.exists()) {
+                match shared {
+                    Some(shared) => Summary { db: self.clone(), shared }.save()?,
+                    None => delete_file(&path)?,
+                }
+            }
+            #[cfg(target_family = "wasm")]
+            let _ = is_main;
+        }
         // It must not live on in what is kept from before.
         self.tenant.forget_all_past(&self.id)
     }
@@ -243,6 +282,22 @@ impl<'a> Summary<'a> {
     /// One of its own, which nobody else sees. Without a configuration it uses the one of
     /// the setup document.
     pub fn new(db: &Db<'a>, config: Option<SummaryConfig>) -> Result<Self> {
+        let s = Self::make(db, false)?;
+        if let Some(config) = config {
+            s.set_config(config)?;
+        }
+        Ok(s)
+    }
+    /// One from the file of the database, as after a restart. It writes that file, too.
+    pub fn stored(db: &Db<'a>, config: Option<SummaryConfig>) -> Result<Self> {
+        let s = Self::make(db, true)?;
+        s.open_file();
+        if let Some(config) = config {
+            s.set_config(config)?;
+        }
+        Ok(s)
+    }
+    fn make(db: &Db<'a>, is_main: bool) -> Result<Self> {
         let table = Table::new()?;
         let shared = Shared {
             store: db.store.clone(),
@@ -252,13 +307,9 @@ impl<'a> Summary<'a> {
             written: Mutex::default(),
             figures: Mutex::default(),
             filing: Default::default(),
+            is_main,
         };
-        let s = Self { db: db.clone(), shared: Arc::new(shared) };
-        s.open_file();
-        if let Some(config) = config {
-            s.set_config(config)?;
-        }
-        Ok(s)
+        Ok(Self { db: db.clone(), shared: Arc::new(shared) })
     }
     pub fn db(&self) -> &Db<'a> {
         &self.db
@@ -374,6 +425,13 @@ impl<'a> Summary<'a> {
     /// again. Everything is new after the default position with the current generation.
     pub fn changes_since(&self, at: &Position) -> Result<Option<SummaryChanges>> {
         self.shared.table().changes_since(at)
+    }
+    /// Where it is now, and what was removed since then. None if the reader has to start
+    /// again.
+    pub(crate) fn removed_since(&self, at: Option<&Position>) -> Result<(Position, Option<Vec<String>>)> {
+        let t = self.shared.table();
+        let removed = at.map(|p| t.removed_since(p)).transpose()?.flatten();
+        Ok((t.state.position.clone(), removed))
     }
 
     // ---- updating
@@ -557,15 +615,9 @@ impl<'a> Summary<'a> {
 
     // ---- the file
 
-    /// None for drafts, what must not stay here, and the past unless someone wants it.
     #[cfg(not(target_family = "wasm"))]
     fn file(&self) -> Option<std::path::PathBuf> {
-        let db = &self.db;
-        let dir = db.tenant.dir.as_ref().filter(|_| db.draft.is_none() && !db.ephemeral)?.join(&db.id);
-        match db.until {
-            None => Some(dir.join(FILE)),
-            Some(at) => db.keep_past.then(|| dir.join(PAST).join(format!("{at}.cache"))),
-        }
+        file(&self.db, FILE).filter(|_| self.shared.is_main)
     }
     #[cfg(not(target_family = "wasm"))]
     fn sealed_for(&self) -> String {
@@ -592,12 +644,7 @@ impl<'a> Summary<'a> {
             return Ok(());
         }
         let sealed = self.db.tenant.seal_cache(&t.image()?, &self.sealed_for())?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let new = path.with_extension("new");
-        std::fs::write(&new, sealed)?;
-        std::fs::rename(new, path)?;
+        replace_file(&path, &sealed)?;
         t.unsaved = 0;
         Ok(())
     }
@@ -614,6 +661,33 @@ impl<'a> Summary<'a> {
     }
 }
 type Mark = fn(&mut State, i64);
+
+/// Where something built from a database is kept. None for drafts, what must not stay
+/// here, and the past unless someone wants it.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn file(db: &Db, name: &str) -> Option<std::path::PathBuf> {
+    let dir = db.tenant.dir.as_ref().filter(|_| db.draft.is_none() && !db.ephemeral)?.join(&db.id);
+    match db.until {
+        None => Some(dir.join(name)),
+        Some(at) => db.keep_past.then(|| dir.join(PAST).join(format!("{at}.cache"))),
+    }
+}
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn replace_file(path: &std::path::Path, data: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let new = path.with_extension("new");
+    std::fs::write(&new, data)?;
+    Ok(std::fs::rename(new, path)?)
+}
+/// It need not be there.
+pub(crate) fn delete_file(path: &std::path::Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
 
 impl Tenant {
     /// How texts are ordered in queries and views on this device.
@@ -637,6 +711,7 @@ impl Tenant {
             }
         }
         // After what they were built from: they may be older, not newer.
+        self.save_texts()?;
         self.save_views()
     }
     /// The times of the past that are kept on disk, see `open_db_at_kept`.
@@ -662,10 +737,7 @@ impl Tenant {
         #[cfg(not(target_family = "wasm"))]
         if let Some(dir) = &self.dir {
             crate::validate::database_id(db_id)?;
-            match std::fs::remove_file(dir.join(db_id).join(PAST).join(format!("{at}.cache"))) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
+            delete_file(&dir.join(db_id).join(PAST).join(format!("{at}.cache")))?;
         }
         Ok(())
     }

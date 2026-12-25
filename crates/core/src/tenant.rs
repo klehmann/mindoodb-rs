@@ -42,6 +42,7 @@ pub struct Tenant {
     directory: Mutex<Option<(Positions, Arc<Directory>)>>,
     directory_docs: Mutex<Docs>,
     pub(crate) summaries: crate::summary::Summaries,
+    pub(crate) texts: crate::fulltext::Indexes,
     pub(crate) collation: Mutex<crate::collate::Collation>,
     pub(crate) views: Mutex<Option<crate::view::Views>>,
     /// In place of one that cannot be read.
@@ -148,6 +149,7 @@ impl Tenant {
             directory: Mutex::default(),
             directory_docs: Mutex::default(),
             summaries: Mutex::default(),
+            texts: Mutex::default(),
             collation: Mutex::default(),
             views: Mutex::default(),
             listed,
@@ -241,13 +243,13 @@ impl Tenant {
             }
             self.forget_all_past(&db)?;
             if let Some(dir) = &self.dir {
-                match std::fs::remove_file(dir.join(&db).join(crate::summary::FILE)) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                    _ => {}
+                for file in [crate::summary::FILE, crate::fulltext::FILE] {
+                    crate::summary::delete_file(&dir.join(&db).join(file))?;
                 }
             }
         }
         self.summaries.lock().unwrap().clear();
+        self.texts.lock().unwrap().clear();
         self.wipe_views()?;
         *self.directory.lock().unwrap() = None;
         *self.sealed.lock().unwrap() = Default::default();
@@ -352,6 +354,7 @@ impl Tenant {
         for kind in [Kind::Docs, Kind::Attachments] {
             if let Some(s) = stores.remove(&(key.to_string(), kind)) {
                 self.summaries.lock().unwrap().retain(|_, summary| !summary.is_of(&s));
+                self.texts.lock().unwrap().retain(|_, text| !text.is_of(&s));
                 s.lock().unwrap().closed = Some("the database was closed");
                 open = true;
             }

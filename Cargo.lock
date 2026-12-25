@@ -1690,6 +1690,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "unicode-normalization",
+ "unicode-segmentation",
  "ureq",
  "wasm-bindgen",
  "web-sys",

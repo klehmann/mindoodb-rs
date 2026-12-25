@@ -8,6 +8,7 @@ use mindoodb_core::copy::{CopyOptions, Target};
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::draft::*;
 use mindoodb_core::expr::v;
+use mindoodb_core::fulltext::{TextConfig, TextSearch};
 use mindoodb_core::query::{Aggregate, Filter, Query, SortKey, Total, TotalOp};
 use mindoodb_core::store::{Cursor, ScanFilter};
 use mindoodb_core::tenant::Kind;
@@ -631,4 +632,44 @@ fn a_view_of_a_draft() {
     shows(&[&all[1], &all[2], &all[7]]);
     draft.discard(Part::Docs("crm", &[&all[7]])).unwrap();
     shows(&[&all[1], &all[2]]);
+}
+
+// ts: Drafts › searches the draft's text: live documents plus the draft's changes
+#[test]
+fn words_in_a_draft() {
+    let t = tenant();
+    let live = t.open_db("crm").unwrap();
+    live.set_text_setup(Some(&TextConfig::on())).unwrap();
+    let all = seed(&live, 20);
+    let draft = t.start_draft(None).unwrap();
+    let mine = draft.open_db("crm").unwrap();
+    set(&mine, &all[0], "title", "Zebra crossing");
+    let new = mine.create(None, &[("title", json!("Zebra stripes")), ("stage", json!("lead"))]).unwrap().id;
+    mine.delete(&all[1]).unwrap();
+
+    let hits = |db: &Db, words: &str| {
+        let mut ids: Vec<String> = db.search(TextSearch::of(words).whole_words()).unwrap().hits.into_iter().map(|h| h.doc_id).collect();
+        ids.sort();
+        ids
+    };
+    let sorted = |ids: &[&String]| {
+        let mut ids: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!((hits(&mine, "zebra"), hits(&live, "zebra")), (sorted(&[&new, &all[0]]), vec![]));
+    // Of the changed document the old title, and the deleted one, are gone from the draft only.
+    assert_eq!((hits(&mine, "1"), hits(&live, "1")), (vec![], vec![all[1].clone()]));
+    let deals = hits(&live, "deal");
+    assert!(deals.contains(&all[0]) && !hits(&mine, "deal").contains(&all[0]));
+    let leads = Query::of(v::eq(v::field("stage"), "lead")).text("zebra");
+    assert_eq!(mine.query(&leads).unwrap().total, 2);
+    // A change to a document the draft did not touch is found in the draft, too.
+    set(&live, &all[2], "title", "Zebra from sync");
+    let expected = hits(&mine, "zebra");
+    assert_eq!(expected, sorted(&[&new, &all[0], &all[2]]));
+    assert_eq!(mine.fulltext().unwrap().search(&"zebra".into(), Some(2)).unwrap().hits.len(), 2);
+
+    draft.commit(Part::All).unwrap();
+    assert_eq!((hits(&live, "zebra"), hits(&live, "1")), (expected, vec![]));
 }

@@ -7,16 +7,20 @@ use crate::db::Db;
 use crate::doc::Document;
 use crate::expr::{Expr, Op};
 use crate::filing::{Changed, Filing, Target};
+use crate::fulltext::TextSearch;
 use crate::ids;
 use crate::query::{asks_witness, seen, Filter, Seen};
 use crate::summary::extract::field_value;
 use crate::summary::sql::{self, Condition};
-use crate::summary::{is_storage, prefixes, Position, Progress, Select, Summary, SummaryConfig, SummaryEntry, UpdateOptions};
+use crate::summary::{is_storage, prefixes, Coverage, Position, Progress, Select, Summary, SummaryConfig, SummaryEntry, UpdateOptions};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+
+/// How well the text of a document matches.
+const SCORES: [&str; 2] = ["_textScore", "_textScoreRaw"];
 
 pub type DocFilter = Arc<dyn Fn(&Document) -> bool + Send + Sync>;
 /// Which documents of a database are in a view.
@@ -34,6 +38,9 @@ pub struct ViewSource<'a> {
     /// tenant and database.
     pub origin: Option<String>,
     pub which: Option<Which>,
+    /// Only documents with these words. Expressions can use how well they match: the
+    /// field `_textScore` is 1 for the best one, `_textScoreRaw` can be any number.
+    pub text: Option<TextSearch>,
     /// Only documents whose ids have one of these.
     pub id_prefixes: Vec<String>,
     /// Reads the documents even if the summary has all that is needed.
@@ -43,7 +50,7 @@ pub struct ViewSource<'a> {
 }
 impl<'a> From<&Db<'a>> for ViewSource<'a> {
     fn from(db: &Db<'a>) -> Self {
-        Self { db: db.clone(), origin: None, which: None, id_prefixes: vec![], full_documents: false, all_fields: false }
+        Self { db: db.clone(), origin: None, which: None, text: None, id_prefixes: vec![], full_documents: false, all_fields: false }
     }
 }
 impl ViewSource<'_> {
@@ -55,6 +62,9 @@ impl ViewSource<'_> {
     }
     pub fn code(self, f: impl Fn(&Document) -> bool + Send + Sync + 'static) -> Self {
         Self { which: Some(Which::Code(Arc::new(f))), ..self }
+    }
+    pub fn text(self, text: impl Into<TextSearch>) -> Self {
+        Self { text: Some(text.into()), ..self }
     }
     pub fn id_prefixes(self, prefixes: &[&str]) -> Self {
         Self { id_prefixes: prefixes.iter().map(|p| p.to_string()).collect(), ..self }
@@ -85,6 +95,9 @@ pub(super) struct State {
     prune: bool,
     /// Documents that are in other folders now.
     again: BTreeSet<String>,
+    /// Those with the words, as they were scored the last time.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    scores: BTreeMap<String, f64>,
 }
 impl State {
     pub fn refile(&mut self, changed: &Changed, origin: &str) {
@@ -102,6 +115,7 @@ pub(super) struct Source<'a> {
     pub db: Db<'a>,
     pub origin: String,
     pub filter: Option<Expr>,
+    pub text: Option<TextSearch>,
     code: Option<DocFilter>,
     prefixes: Vec<String>,
     full_documents: bool,
@@ -121,7 +135,28 @@ struct Look<'l> {
     secrets: Vec<(String, Option<Expr>)>,
     /// Only documents in this folder.
     members: Option<BTreeSet<Target>>,
+    /// Only these, with their scores.
+    hits: Option<HashMap<String, f64>>,
+    best: f64,
     config: &'l SummaryConfig,
+}
+
+impl Look<'_> {
+    /// Compared with the best one, and rounded: otherwise every new document would change
+    /// all others.
+    fn score(&self, raw: f64) -> f64 {
+        if self.best > 0.0 {
+            (raw / self.best * 100.0).round().min(100.0) / 100.0
+        } else {
+            0.0
+        }
+    }
+    fn scored<'s>(&self, mut seen: Seen<'s>, id: &str) -> Seen<'s> {
+        if let (Some(raw), Value::Object(doc)) = (self.hits.as_ref().and_then(|h| h.get(id)), &mut seen.doc) {
+            doc.extend(SCORES.into_iter().map(String::from).zip([self.score(*raw).into(), (*raw).into()]));
+        }
+        seen
+    }
 }
 
 /// A folder a document must be in to match.
@@ -155,6 +190,7 @@ impl<'a> Source<'a> {
             origin: s.origin.unwrap_or_else(|| s.db.origin()),
             db: s.db,
             filter,
+            text: s.text,
             code,
             prefixes: prefixes(&s.id_prefixes),
             full_documents: s.full_documents,
@@ -163,11 +199,20 @@ impl<'a> Source<'a> {
         })
     }
     pub fn design(&self) -> Value {
-        serde_json::json!([self.filter, self.code.is_some(), self.full_documents, self.all_fields])
+        serde_json::json!([self.filter, self.text, self.code.is_some(), self.full_documents, self.all_fields])
     }
     pub fn data_source(&self, columns: &[Column], c: &SummaryConfig) -> DataSource {
         let reasons = if self.full_documents { vec![] } else { self.reasons(columns, c) };
         DataSource { documents: self.full_documents || !reasons.is_empty(), reasons }
+    }
+    /// The score of a text that is not searched.
+    pub fn missing_score(&self, columns: &[Column]) -> Option<String> {
+        let columns = columns.iter().filter_map(|c| match &c.content {
+            Content::Expr(e) => Some(e),
+            _ => None,
+        });
+        let mut used = columns.chain(&self.filter).flat_map(|e| e.needs().fields);
+        used.find(|f| self.text.is_none() && SCORES.contains(&f.as_str()))
     }
     /// Why the summary is not enough.
     fn reasons(&self, columns: &[Column], c: &SummaryConfig) -> Vec<String> {
@@ -208,7 +253,7 @@ impl<'a> Source<'a> {
         out.extend(code);
         fields.extend(own);
         let mut seen = BTreeSet::new();
-        fields.retain(|f| seen.insert(f.clone()) && !c.covers(f));
+        fields.retain(|f| seen.insert(f.clone()) && !c.covers(f) && !SCORES.contains(&f.as_str()));
         out.extend(fields.iter().map(|f| format!("field \"{f}\" is not covered by the summary configuration")));
         if !c.has_all(&self.prefixes) {
             let scope = quoted(&c.id_prefixes);
@@ -230,13 +275,7 @@ impl<'a> Source<'a> {
             return Ok(own.clone());
         }
         // Only to follow the changes.
-        let c = SummaryConfig {
-            auto_include: false,
-            include_attachments: false,
-            include_recipients: false,
-            id_prefixes: self.prefixes.clone(),
-            ..SummaryConfig::default()
-        };
+        let c = SummaryConfig::ids_only(self.prefixes.clone());
         Ok(self.own.insert(Summary::new(&self.db, Some(c))?).clone())
     }
 
@@ -268,7 +307,16 @@ impl<'a> Source<'a> {
             let filing = view.filing.iter().find(|(name, _)| name == store)?;
             Some(filing.1.index().members_of(folder))
         });
-        let look = Look { documents, secrets: secrets.flat_map(|e| e.needs().decrypted).collect(), members, config: &config };
+        let (mut hits, mut best) = (None, 0.0);
+        if let Some(text) = &self.text {
+            let r = self.db.fulltext()?.matches(text, o, "View")?;
+            if r.coverage == Coverage::Rebuilding {
+                return Ok(false);
+            }
+            best = r.hits.first().map_or(0.0, |h| h.score);
+            hits = Some(r.hits.into_iter().map(|h| (h.doc_id, h.score)).collect::<HashMap<_, _>>());
+        }
+        let look = Look { hits, best, documents, secrets: secrets.flat_map(|e| e.needs().decrypted).collect(), members, config: &config };
 
         let (now, removed) = {
             let t = summary.read();
@@ -280,12 +328,25 @@ impl<'a> Source<'a> {
             state.prune |= view.index.has_docs(&self.origin)?;
             state.position = Some(Position { seq: 0, ..now.clone() });
             state.again.clear();
+            state.scores.clear();
+        }
+        if let Some(hits) = &look.hits {
+            let scores: BTreeMap<String, f64> = hits.iter().map(|(id, s)| (id.clone(), look.score(*s))).collect();
+            // What is new or gone, and what matches better or worse than before.
+            let old = std::mem::replace(&mut state.scores, scores);
+            state.again.extend(old.keys().filter(|id| !state.scores.contains_key(*id)).cloned());
+            state.again.extend(state.scores.iter().filter(|(id, s)| old.get(*id) != Some(*s)).map(|(id, _)| id.clone()));
         }
         let mut change = Change { removed: removed.unwrap_or_default(), ..Change::of(&self.origin) };
         change.removed.retain(|id| self.has_id(id));
         let mut again = std::mem::take(&mut state.again);
+        if look.hits.is_some() && is_new {
+            // They are in `again` already, and no other document can be in the view.
+            again.extend(view.index.doc_keys(&self.origin)?.into_iter().map(|(id, _)| id));
+            state.position = Some(now.clone());
+        }
         // Of all documents only those in the folder matter, and those in the view.
-        if let Some(members) = look.members.as_ref().filter(|_| is_new && !documents) {
+        if let Some(members) = look.members.as_ref().filter(|_| is_new && !documents && look.hits.is_none()) {
             let here = self.db.origin();
             again = members.iter().filter(|t| format!("{}/{}", t.tenant, t.db) == here).map(|t| t.doc.clone()).collect();
             again.extend(view.index.doc_keys(&self.origin)?.into_iter().map(|(id, _)| id));
@@ -348,12 +409,12 @@ impl<'a> Source<'a> {
     }
     fn is_member(&self, look: &Look, id: &str) -> bool {
         let t = Target::new(self.db.tenant().id(), self.db.id(), id);
-        self.has_id(id) && look.members.as_ref().is_none_or(|m| m.contains(&t))
+        self.has_id(id) && look.hits.as_ref().is_none_or(|h| h.contains_key(id)) && look.members.as_ref().is_none_or(|m| m.contains(&t))
     }
     /// None if the document is not in the view.
     fn values(&self, view: &Common, look: &Look, e: &SummaryEntry) -> Result<Option<Map<String, Value>>> {
         if !look.documents {
-            return self.evaluate(view, &seen(e), None);
+            return self.evaluate(view, &look.scored(seen(e), &e.doc_id), None);
         }
         let doc = match self.db.load(&e.doc_id, self.db.until) {
             Ok(doc) => doc,
@@ -364,7 +425,8 @@ impl<'a> Source<'a> {
         if self.code.as_ref().is_some_and(|f| !f(&doc)) {
             return Ok(None);
         }
-        self.evaluate(view, &self.db.seen(&doc, &look.secrets, &self.origin)?, Some(&doc))
+        let seen = look.scored(self.db.seen(&doc, &look.secrets, &self.origin)?, &e.doc_id);
+        self.evaluate(view, &seen, Some(&doc))
     }
     fn evaluate(&self, view: &Common, seen: &Seen, doc: Option<&Document>) -> Result<Option<Map<String, Value>>> {
         let c = seen.context(&self.origin);

@@ -23,7 +23,7 @@ which this spike does not change.
 ## Not covered
 
 Server: TLS (a proxy in front does that), Iroh.
-Client: full text, history, activity feed.
+Client: history index and time travel in queries, activity feed.
 The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant and a static list of devices.
 
 Fixture files contain the raw keys of throwaway test identities. Never use them
@@ -129,6 +129,18 @@ refused. Once it has ended, handles that are still around cannot write any more.
 
 - `Store` does the combining (`set_base`), so everything that reads works in a draft. A place in the change feed holds a place in
   both stores. Documents that leave a draft by `discard` do not come up in its feed.
+
+## Queries, views and full text
+
+`expr` is the expression language with its formula syntax. `summary` keeps a few fields of every document in one encrypted SQLite
+image per database, `query` answers queries, aggregations and joins from it, `view` builds categorized views over one or several
+databases, `filing.rs` files documents in folders. All of them are brought up to date when someone asks (`next(timeout)` waits
+for a change); nothing runs in the background.
+
+- `fulltext`: one index per database in memory (SQLite's FTS5), kept encrypted in `<db>/fulltext.cache`. It is built when
+  somebody searches for the first time, if the setup document or `fulltext_with` turns it on. Queries, aggregations and views
+  take a `text`. Drafts have an index of their own. Languages without spaces are found by consecutive characters.
+- Purging a document also takes it out of these files.
 
 ## Databases in memory, large documents
 

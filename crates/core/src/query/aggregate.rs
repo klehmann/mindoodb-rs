@@ -2,6 +2,7 @@
 use super::{check_expressions, fail, seen, Filter};
 use crate::db::Db;
 use crate::expr::{Expr, Op};
+use crate::fulltext::TextSearch;
 use crate::sort_key::value_key;
 use crate::summary::extract::field_value;
 use crate::summary::sql::{self, Condition};
@@ -41,6 +42,8 @@ pub struct Aggregate {
     pub group_by: Vec<String>,
     pub totals: Totals,
     pub filter: Option<Filter>,
+    /// Only documents with these words.
+    pub text: Option<TextSearch>,
     pub id_prefixes: Vec<String>,
     /// Largest groups first or last instead of the order of their keys.
     pub by_count: bool,
@@ -170,12 +173,12 @@ impl Summary<'_> {
         group_by: &[String],
         totals: &Totals,
         filter: Option<&Expr>,
-        prefixes: &[String],
+        only: Vec<Condition>,
         c: &SummaryConfig,
     ) -> Result<(Groups, usize)> {
         let fields: Vec<&String> = group_by.iter().chain(totals.values().map(|t| &t.field)).collect();
         let mut groups: Groups = HashMap::new();
-        let n = self.each(filter, vec![Condition::id_prefixes(prefixes)], &fields, c, |_, values| {
+        let n = self.each(filter, only, &fields, c, |_, values| {
             let (keys, values) = values.split_at(group_by.len());
             for (id, key) in all_keys(keys) {
                 groups.entry(id).or_insert_with(|| (key, Sums::default())).1.add(totals, values);
@@ -190,6 +193,7 @@ impl Summary<'_> {
         }
         let filter = a.filter.as_ref().map(|f| f.parsed("Query filter")).transpose()?;
         check_expressions(filter.iter(), false)?;
+        let scores = self.db().scores(a.text.as_ref(), o)?;
         let complete = self.update_with(o)?;
         let c = self.config()?;
         let prefixes = summary::prefixes(&a.id_prefixes);
@@ -197,7 +201,9 @@ impl Summary<'_> {
         self.check(&used, &prefixes, &c)?;
         uncovered(&c, a.group_by.iter().chain(a.totals.values().map(|t| &t.field)))?;
 
-        let (groups, total) = self.groups(&a.group_by, &a.totals, filter.as_ref(), &prefixes, &c)?;
+        let mut only = vec![Condition::id_prefixes(&prefixes)];
+        only.extend(scores.iter().map(|(scores, _)| Condition::ids(scores.keys().map(String::as_str))));
+        let (groups, total) = self.groups(&a.group_by, &a.totals, filter.as_ref(), only, &c)?;
         let collation = self.db().tenant().collation();
         let mut groups: Vec<_> = groups
             .into_iter()
@@ -213,6 +219,7 @@ impl Summary<'_> {
         groups.truncate(a.limit.unwrap_or(usize::MAX));
         let groups = groups.into_iter().map(|(_, _, key, s)| Group { key, count: s.count, totals: s.totals(&a.totals) }).collect();
         let coverage = if complete { self.coverage() } else { Coverage::Rebuilding };
+        let coverage = scores.map_or(coverage, |(_, searched)| coverage.and(searched));
         Ok(AggregateResult { groups, total, coverage })
     }
 }

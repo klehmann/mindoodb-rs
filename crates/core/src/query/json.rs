@@ -2,6 +2,7 @@
 //! Databases are names in there.
 use super::{fail, Aggregate, Filter, Include, Includes, Query, Related, RelatedEntries, Require, SortBy, SortKey, Total};
 use crate::db::Db;
+use crate::fulltext::TextSearch;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
@@ -20,6 +21,38 @@ fn prefixes(p: Option<Prefix>) -> Vec<String> {
         Some(Prefix::Many(p)) => p,
     }
 }
+/// `true` allows one of five letters to be different.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Fuzzy {
+    Flag(bool),
+    Amount(f64),
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawText {
+    query: String,
+    fields: Option<Vec<String>>,
+    prefix: Option<bool>,
+    fuzzy: Option<Fuzzy>,
+    combine_with: Option<Combine>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum Combine {
+    And,
+    Or,
+}
+impl From<RawText> for TextSearch {
+    fn from(r: RawText) -> Self {
+        let fuzzy = match r.fuzzy {
+            None | Some(Fuzzy::Flag(false)) => 0.0,
+            Some(Fuzzy::Flag(true)) => 0.2,
+            Some(Fuzzy::Amount(n)) => n,
+        };
+        Self { query: r.query, fields: r.fields, prefix: r.prefix.unwrap_or(true), fuzzy, any: matches!(r.combine_with, Some(Combine::Or)) }
+    }
+}
 #[derive(Deserialize)]
 struct Sort {
     field: Option<String>,
@@ -33,6 +66,7 @@ struct Sort {
 #[serde(rename_all = "camelCase")]
 struct RawQuery {
     filter: Option<Value>,
+    text: Option<RawText>,
     id_prefix: Option<Prefix>,
     #[serde(default)]
     sort_by: Vec<Sort>,
@@ -78,6 +112,7 @@ struct RawAggregate {
     #[serde(default)]
     totals: BTreeMap<String, Total>,
     filter: Option<Value>,
+    text: Option<RawText>,
     id_prefix: Option<Prefix>,
     order_by: Option<String>,
     direction: Option<String>,
@@ -153,6 +188,7 @@ impl<'a> Query<'a> {
         let r: RawQuery = parsed(v)?;
         Ok(Self {
             filter: filter(r.filter)?,
+            text: r.text.map(TextSearch::from),
             id_prefixes: prefixes(r.id_prefix),
             sort_by: sort(r.sort_by)?,
             limit: r.limit,
@@ -171,6 +207,7 @@ impl Aggregate {
             group_by: r.group_by,
             totals: r.totals,
             filter: filter(r.filter)?,
+            text: r.text.map(TextSearch::from),
             id_prefixes: prefixes(r.id_prefix),
             by_count: r.order_by.as_deref() == Some("count"),
             descending: descending(r.direction.as_deref())?,

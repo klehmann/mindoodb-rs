@@ -597,6 +597,7 @@ impl Db<'_> {
         let purged = crate::store::purge(&mut self.store(), &mut files.lock().unwrap(), doc_id)?;
         self.forget_quarantine(doc_id)?;
         self.forget_summary(doc_id)?;
+        self.forget_text(doc_id)?;
         if !self.ephemeral {
             self.tenant.purge_drafts(&self.id, doc_id)?;
         }

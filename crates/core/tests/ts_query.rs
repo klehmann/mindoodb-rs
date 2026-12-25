@@ -10,8 +10,10 @@ use crew::crew;
 use mindoodb_core::collate::Collation;
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::expr::{v, Expr};
+use mindoodb_core::fulltext::TextConfig;
 use mindoodb_core::query::{expr_from_json, without_sql, Filter, Query, QueryError, QueryOptions, QueryResult, SortBy, SortKey};
 use mindoodb_core::summary::{sql, Coverage, Select, Summary, SummaryConfig, UpdateOptions};
+use mindoodb_core::view::{Column, Order, Stats, View, ViewSource};
 use mindoodb_core::{load, value, Tenant};
 use readers::{add, sealed, to, values, PLAIN};
 use serde_json::{json, Value};
@@ -642,7 +644,36 @@ fn one_bad_document_does_not_stop_a_query() {
     assert_eq!(mails(&theirs), ["n_1", "n_3", "n_big"]);
 }
 
+/// The letters in a view from the summary, in one from documents, in a stored one, and
+/// those found by their text.
+struct Letters<'a>(Db<'a>, [View<'a>; 3]);
+impl<'a> Letters<'a> {
+    fn new(t: &'a Tenant) -> Self {
+        let db = t.open_db("mbox").unwrap();
+        db.fulltext_with(TextConfig::on()).unwrap();
+        let build =
+            |s: ViewSource<'a>| View::of([Column::sorted("subject", Order::Ascending)]).from(s.filter(v::eq(v::field("type"), "message")));
+        let source = || ViewSource::from(&db);
+        let stored = build(source()).stored(&t.views().unwrap(), "messages", "v1");
+        let views = [build(source()), build(source().full_documents()), stored].map(|b| b.build().unwrap());
+        Self(db, views)
+    }
+    fn seen(&mut self) -> [usize; 5] {
+        let [a, b, c] = self.1.each_mut().map(|v| {
+            v.update().unwrap();
+            v.nav().documents_only().forward().filter(|e| e.as_ref().unwrap().values["subject"] == "From Ben").count()
+        });
+        let s = self.0.summary().unwrap();
+        s.update().unwrap();
+        [a, b, c, s.len().unwrap(), self.0.search("quarterly").unwrap().hits.len()]
+    }
+}
+fn letter(from: &Tenant, to: &Tenant) {
+    let fields = json!({ "type": "message", "subject": "From Ben", "body": "quarterly invoice" });
+    sealed(&from.open_db("mbox").unwrap(), &[to], fields);
+}
 // ts: AuthorTrustSealedSummary › shows the document in the summary once its author becomes trusted
+// ts: AuthorTrustSealedConsumers › keeps the document in every view and in the full-text index
 #[test]
 fn a_letter_of_someone_who_was_unknown() {
     let (mut f, all) = crew(&["anna"]);
@@ -654,15 +685,31 @@ fn a_letter_of_someone_who_was_unknown() {
     for db in ["directory", crew::UD] {
         pull(&ben.open_db(db).unwrap(), &anna.open_db(db).unwrap());
     }
-    let id = sealed(&ben.open_db("mbox").unwrap(), &[&anna], json!({ "type": "message", "subject": "From Ben" })).id;
-    let mbox = anna.open_db("mbox").unwrap();
-    pull(&mbox, &ben.open_db("mbox").unwrap());
-    let s = mbox.summary().unwrap();
-    s.update().unwrap();
-    assert!(s.is_empty().unwrap());
+    letter(&ben, &anna);
+    let mut letters = Letters::new(&anna);
+    pull(&letters.0, &ben.open_db("mbox").unwrap());
+    assert_eq!(letters.seen(), [0; 5]);
     pull(&anna.open_db("directory").unwrap(), &f.host.open_db("directory").unwrap());
-    s.update().unwrap();
-    assert_eq!(s.get(&id).unwrap().unwrap().fields["subject"], "From Ben");
+    assert_eq!(letters.seen(), [1; 5]);
+    assert_eq!(Letters::new(&anna).seen(), [1; 5]);
+}
+// ts: AuthorTrustSealedConsumers › re-emits documents lost by the old heal once, when the checkpoint predates the fix
+#[test]
+fn a_letter_whose_key_comes_later() {
+    let (mut f, all) = crew(&["anna", "ben"]);
+    letter(&all[1], &all[0]);
+    let phone = f.device(&all[0], "phone");
+    f.sync_all();
+    let mut letters = Letters::new(&phone);
+    pull(&letters.0, &all[1].open_db("mbox").unwrap());
+    // Everybody trusts Ben, but the phone cannot read what is for Anna yet.
+    assert_eq!(letters.seen(), [0; 5]);
+    let row = all[0].pending_user_key_devices().unwrap().remove(0);
+    all[0].approve_device(&row.fingerprint).unwrap();
+    f.sync(crew::UD);
+    crew::settle(&phone);
+    assert_eq!(letters.seen(), [1; 5]);
+    assert_eq!(letters.1.each_mut().map(|v| v.update().unwrap()), [Stats::default(); 3]);
 }
 
 // ---- fields inside others

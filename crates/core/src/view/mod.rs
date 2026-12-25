@@ -28,6 +28,7 @@ pub use source::{DataSource, ViewSource, Which};
 
 use crate::db::Db;
 use crate::filing::Filing;
+use crate::fulltext::TextSearch;
 use crate::query::fail;
 use crate::summary::{Position, SummaryConfig, UpdateOptions};
 use crate::watch::Watch;
@@ -124,6 +125,7 @@ impl<'a> ViewBuilder<'a> {
                  add .withFilingStore(\"{name}\", {{ db, store }})."
             );
         }
+        check_scores(&sources, &self.columns)?;
         if self.summary_only {
             ensure_summary(&sources, &self.columns)?;
         }
@@ -163,6 +165,16 @@ impl<'a> ViewBuilder<'a> {
 fn read_state(index: &Index) -> Result<ViewState> {
     let state = index.state()?;
     Ok(serde_json::from_str(&state).unwrap_or_default())
+}
+fn check_scores(sources: &[Source], columns: &[Column]) -> Result<()> {
+    match sources.iter().find_map(|s| Some((s, s.missing_score(columns)?))) {
+        Some((s, field)) => fail(format!(
+            "Expression references \"{field}\", but source \"{}\" has no 'text' clause — \
+             text scores only exist for full-text pre-filtered views.",
+            s.origin
+        )),
+        None => Ok(()),
+    }
 }
 fn ensure_summary(sources: &[Source], columns: &[Column]) -> Result<()> {
     if sources.is_empty() {
@@ -277,6 +289,7 @@ impl<'a> View<'a> {
     /// The same documents in other columns. Navigators go on with the old ones.
     pub fn resort(&mut self, columns: impl Into<Vec<Column>>) -> Result<()> {
         let columns = columns.into();
+        check_scores(&self.sources, &columns)?;
         if self.summary_only {
             ensure_summary(&self.sources, &columns)?;
         }
@@ -285,6 +298,16 @@ impl<'a> View<'a> {
         self.columns = columns;
         self.state = ViewState::default();
         self.update().map(|_| ())
+    }
+    /// Only documents with these words from now on, in all sources. None: all documents.
+    /// Navigators go on with the old ones.
+    pub fn search(&mut self, text: Option<TextSearch>) -> Result<()> {
+        let old: Vec<_> = self.sources.iter_mut().map(|s| std::mem::replace(&mut s.text, text.clone())).collect();
+        let done = self.resort(self.columns.clone());
+        if done.is_err() {
+            self.sources.iter_mut().zip(old).for_each(|(s, text)| s.text = text);
+        }
+        done
     }
     /// Takes documents out that are encrypted with this key. Returns how many there were.
     pub fn remove_key(&mut self, origin: &str, key_id: &str) -> Result<usize> {

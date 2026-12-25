@@ -239,7 +239,7 @@ fn the_summary_follows_the_feed() {
     let db = t.open_db("summary-db").unwrap();
     let a = create(&db, json!({ "name": "Alice", "amount": 10 }));
     let b = create(&db, json!({ "name": "Bob", "amount": 20 }));
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     s.update().unwrap();
     assert_eq!(s.len().unwrap(), 2);
     assert_eq!((get(&s, &a), get(&s, &b)), (json!({ "name": "Alice", "amount": 10 }), json!({ "name": "Bob", "amount": 20 })));
@@ -264,7 +264,7 @@ fn deleted_and_purged_documents_go() {
     let t = tenant();
     let db = t.open_db("summary-db").unwrap();
     let [a, b, c] = ["Alice", "Bob", "Carol"].map(|n| create(&db, json!({ "name": n })));
-    let (s, own) = (db.summary().unwrap(), Summary::new(&db, None).unwrap());
+    let (s, own) = (db.summary().unwrap(), Summary::stored(&db, None).unwrap());
     s.update().unwrap();
     own.update().unwrap();
     db.delete(&a).unwrap();
@@ -289,7 +289,7 @@ fn an_update_can_be_interrupted() {
     let t = tenant();
     let db = t.open_db("summary-db").unwrap();
     (0..12).for_each(|i| drop(create(&db, json!({ "name": format!("doc-{i}") }))));
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     first_batch(&s, 5);
     assert_eq!(s.len().unwrap(), 5);
     s.update().unwrap();
@@ -326,7 +326,7 @@ fn the_file_saves_reading_the_documents() {
     assert_eq!(s.coverage(), Coverage::Full);
     // Someone else's or a broken file is only a missing one.
     std::fs::write(dir.0.join("main/summary.cache"), b"nonsense, long enough").unwrap();
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     s.update().unwrap();
     assert_eq!(s.len().unwrap(), 2);
     t.wipe().unwrap();
@@ -344,7 +344,7 @@ fn another_configuration_reads_again() {
     let t = tenant();
     let db = t.open_db("main").unwrap();
     let id = create(&db, json!({ "name": "Alice", "secret": "s3cret" }));
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     s.update().unwrap();
     assert_eq!(get(&s, &id)["secret"], "s3cret");
     s.set_config(config(json!({ "exclude": ["secret"] }))).unwrap();
@@ -359,7 +359,7 @@ fn a_change_of_configuration_while_reading_again() {
     let t = tenant();
     let db = t.open_db("main").unwrap();
     (0..3).for_each(|i| drop(create(&db, json!({ "name": format!("doc-{i}"), "secret": format!("s-{i}") }))));
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     s.update().unwrap();
     s.set_config(config(json!({ "exclude": ["secret"] }))).unwrap();
     let changed = Cell::new(false);
@@ -383,17 +383,17 @@ fn a_file_of_another_configuration_is_used_until_it_is_read_again() {
     let t = tenant_in(&dir);
     let db = t.open_db("main").unwrap();
     (0..10).for_each(|i| drop(create(&db, json!({ "name": format!("doc-{i}"), "secret": format!("s-{i}") }))));
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     s.update().unwrap();
     s.save().unwrap();
-    let s = Summary::new(&db, Some(config(json!({ "exclude": ["secret"] })))).unwrap();
+    let s = Summary::stored(&db, Some(config(json!({ "exclude": ["secret"] })))).unwrap();
     first_batch(&s, 4);
     assert_eq!((s.coverage(), s.len().unwrap()), (Coverage::Rebuilding, 10));
     let left = |s: &Summary| s.entries().unwrap().iter().filter(|e| e.fields.contains_key("secret")).count();
     assert_eq!(left(&s), 6);
     // Another start in between goes on where this one was.
     s.save().unwrap();
-    let s = Summary::new(&db, Some(config(json!({ "exclude": ["secret"] })))).unwrap();
+    let s = Summary::stored(&db, Some(config(json!({ "exclude": ["secret"] })))).unwrap();
     let processed = Cell::new(0);
     let note = |p: Progress| {
         processed.set(p.processed);
@@ -411,7 +411,7 @@ fn real_attachments_are_slim() {
     let db = t.open_db("main").unwrap();
     let id = create(&db, json!({ "name": "WithFile" }));
     db.edit(&mut db.get(&id).unwrap(), |d| d.add_attachment("test.bin", "application/octet-stream", &[1u8, 2, 3][..]).map(|_| ())).unwrap();
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     s.update().unwrap();
     let a = &get(&s, &id)["_attachments"];
     assert_eq!(a.as_array().unwrap().len(), 1);
@@ -430,7 +430,7 @@ fn a_database_has_one_summary() {
     db.summary().unwrap().update().unwrap();
     // Also through another handle, but not for a private copy.
     assert_eq!(t.open_db("main").unwrap().summary().unwrap().len().unwrap(), 1);
-    assert_eq!(Summary::new(&db, None).unwrap().len().unwrap(), 0);
+    assert_eq!(Summary::stored(&db, None).unwrap().len().unwrap(), 0);
     let other = t.open_ephemeral_db("main").unwrap();
     other.summary().unwrap().update().unwrap();
     assert!(other.summary().unwrap().is_empty().unwrap());
@@ -459,11 +459,11 @@ fn the_setup_counts_unless_code_says_otherwise() {
     let db = t.open_db("main").unwrap();
     db.set_summary_setup(Some(&config(json!({ "exclude": ["secret"] })))).unwrap();
     let id = create(&db, json!({ "name": "Alice", "secret": "s3cret" }));
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     assert!(!s.covers("secret").unwrap());
     s.update().unwrap();
     assert_eq!(all(&s), json!({ id.clone(): { "name": "Alice" } }));
-    let s = Summary::new(&db, Some(SummaryConfig::default())).unwrap();
+    let s = Summary::stored(&db, Some(SummaryConfig::default())).unwrap();
     s.update().unwrap();
     assert_eq!(all(&s), json!({ id: { "name": "Alice", "secret": "s3cret" } }));
 }
@@ -505,7 +505,7 @@ fn dates_are_texts() {
             "title": "x", "dueAt": at(1_790_856_000_000), "history": [at(0), at(1000)], "meta": { "at": at(0), "tags": ["a"] }
         }),
     );
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     s.update().unwrap();
     let auto = json!({
         "title": "x", "dueAt": "2026-10-01T12:00:00.000Z", "history": ["1970-01-01T00:00:00.000Z", "1970-01-01T00:00:01.000Z"]
@@ -584,7 +584,7 @@ fn the_file_is_replaced_as_a_whole() {
     let values: Vec<_> = (0..600).map(|i| map(json!({ "subject": format!("s{i}"), "body": "x".repeat(200) }))).collect();
     let new: Vec<NewDoc> = values.into_iter().map(|values| NewDoc { values, ..Default::default() }).collect();
     let ids: Vec<String> = db.create_docs(&new).unwrap().into_iter().map(|d| d.id).collect();
-    let (a, b) = (Summary::new(&db, None).unwrap(), Summary::new(&db, None).unwrap());
+    let (a, b) = (Summary::stored(&db, None).unwrap(), Summary::stored(&db, None).unwrap());
     a.update().unwrap();
     b.update().unwrap();
     let path = dir.0.join("main/summary.cache");
@@ -602,14 +602,14 @@ fn the_file_is_replaced_as_a_whole() {
     a.save().unwrap();
     assert_ne!(first, second);
     assert_eq!(second, time());
-    let c = Summary::new(&db, None).unwrap();
+    let c = Summary::stored(&db, None).unwrap();
     c.update().unwrap();
     assert_eq!(all(&c), all(&a));
     assert_eq!((&get(&c, &ids[0])["subject"], get(&c, &ids[1])), (&json!("changed"), Value::Null));
     // The one behind writes what it has. Whoever reads that catches up.
     b.remove(&ids[5]).unwrap();
     b.save().unwrap();
-    let c = Summary::new(&db, None).unwrap();
+    let c = Summary::stored(&db, None).unwrap();
     c.update().unwrap();
     assert_eq!(get(&c, &ids[0])["subject"], "changed");
     // Nothing is lost when it cannot be written.
@@ -619,7 +619,7 @@ fn the_file_is_replaced_as_a_whole() {
     assert!(a.save().is_err());
     std::fs::remove_dir(path.with_extension("new")).unwrap();
     a.save().unwrap();
-    let c = Summary::new(&db, None).unwrap();
+    let c = Summary::stored(&db, None).unwrap();
     c.update().unwrap();
     assert_eq!((c.len().unwrap(), get(&c, &ids[3])["subject"].clone()), (599, json!("later")));
 }
@@ -633,11 +633,11 @@ fn every_value_survives() {
     let values = |i: usize| json!({ "folder": format!("f{}", i % 7), "subject": format!("subject {i}"), "tags": [format!("t{}", i % 3), format!("u{i}")] });
     let new: Vec<NewDoc> = (0..1300).map(|i| NewDoc { values: map(values(i)), ..Default::default() }).collect();
     let want: Map<String, Value> = db.create_docs(&new).unwrap().into_iter().enumerate().map(|(i, d)| (d.id, values(i))).collect();
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     s.update().unwrap();
     assert_eq!(all(&s), Value::Object(want.clone()));
     s.save().unwrap();
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     s.update().unwrap();
     assert_eq!(all(&s), Value::Object(want));
     let start = Position { seq: 0, ..s.position() };
@@ -652,7 +652,7 @@ fn positions_outlive_the_program() {
     let db = t.open_db("main").unwrap();
     let [a, b] = ["a", "b"].map(|n| create(&db, json!({ "name": n })));
     let start = || {
-        let s = Summary::new(&db, None).unwrap();
+        let s = Summary::stored(&db, None).unwrap();
         s.update().unwrap();
         s
     };
@@ -694,7 +694,7 @@ fn the_summary_follows_the_keys() {
     t.keys().create(T, "project", None).unwrap();
     let new = NewDoc { key_id: Some("project"), values: map(json!({ "n": 1 })), ..Default::default() };
     let id = db.create_docs(&[new]).unwrap().remove(0).id;
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     s.update().unwrap();
     assert_eq!(s.len().unwrap(), 1);
     let key = t.keys().get(T, "project").unwrap().to_vec();
@@ -714,7 +714,7 @@ fn a_document_beyond_the_budget() {
     let db = t.open_db("main").unwrap();
     let small = create(&db, json!({ "n": "one" }));
     let big = create(&db, json!({ "n": "big", "body": value::text("x".repeat(200_000)) }));
-    let s = Summary::new(&db, None).unwrap();
+    let s = Summary::stored(&db, None).unwrap();
     let messages = RefCell::new(vec![]);
     load::set_budget(Some(20 * 1024 * 1024)).unwrap();
     let done = s.update();
@@ -725,4 +725,28 @@ fn a_document_beyond_the_budget() {
     assert_eq!(messages.borrow()[0].0, big);
     s.update().unwrap();
     assert_eq!(get(&s, &big), json!({ "n": "big" }));
+}
+
+/// One for a single purpose leaves the file of the shared one alone.
+#[test]
+fn a_private_one_has_no_file() {
+    let dir = Dir::new("summary-private");
+    let t = tenant_in(&dir);
+    let db = t.open_db("main").unwrap();
+    create(&db, json!({ "name": "a" }));
+    let path = dir.0.join("main/summary.cache");
+    let own = |c: Value| {
+        let s = Summary::new(&db, Some(config(c))).unwrap();
+        s.update().unwrap();
+        s.save().unwrap();
+        s
+    };
+    own(json!({ "exclude": ["name"] }));
+    assert!(!path.exists());
+    let shared = db.summary().unwrap();
+    shared.update().unwrap();
+    shared.save().unwrap();
+    let before = std::fs::read(&path).unwrap();
+    own(json!({ "exclude": ["name"] }));
+    assert!(std::fs::read(&path).unwrap() == before);
 }

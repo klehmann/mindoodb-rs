@@ -154,7 +154,7 @@ impl Summary<'_> {
         let filter = join.filter.as_ref();
         let found = Arc::new(match &join.child {
             Side::Field(f) => {
-                let (groups, _) = self.groups(std::slice::from_ref(f), totals, filter, &[], &c)?;
+                let (groups, _) = self.groups(std::slice::from_ref(f), totals, filter, vec![], &c)?;
                 Found::Groups(groups.into_values().map(|(key, sums)| (identity(&key[0]), sums)).collect())
             }
             Side::DocId => {

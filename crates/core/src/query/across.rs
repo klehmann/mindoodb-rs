@@ -3,6 +3,7 @@
 use super::cursor::{self, Cursor};
 use super::{fail, Filter, Query, QueryResult, Row};
 use crate::db::Db;
+use crate::fulltext::TextSearch;
 use crate::summary::{Coverage, UpdateOptions};
 use anyhow::Result;
 
@@ -14,16 +15,18 @@ pub struct Source<'a> {
     pub origin: Option<String>,
     /// In place of the one of the query.
     pub filter: Option<Filter>,
+    pub text: Option<TextSearch>,
     pub id_prefixes: Option<Vec<String>>,
 }
 impl<'a> From<&Db<'a>> for Source<'a> {
     fn from(db: &Db<'a>) -> Self {
-        Self { db: db.clone(), origin: None, filter: None, id_prefixes: None }
+        Self { db: db.clone(), origin: None, filter: None, text: None, id_prefixes: None }
     }
 }
 
 /// Rows that are equal come in the order of their ids and then their origins.
 pub fn query_across<'a>(sources: &[Source<'a>], query: &Query<'a>, o: &UpdateOptions) -> Result<QueryResult> {
+    let query = &*query.ordered();
     if sources.is_empty() {
         return fail("A query across databases needs at least one source.");
     }
@@ -51,6 +54,7 @@ pub fn query_across<'a>(sources: &[Source<'a>], query: &Query<'a>, o: &UpdateOpt
     for (origin, s) in &named {
         let own = Query {
             filter: s.filter.clone().or_else(|| query.filter.clone()),
+            text: s.text.clone().or_else(|| query.text.clone()),
             id_prefixes: s.id_prefixes.clone().unwrap_or_else(|| query.id_prefixes.clone()),
             limit: reach,
             offset: 0,

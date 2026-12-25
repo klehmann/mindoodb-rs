@@ -25,6 +25,18 @@ impl<'a> Db<'a> {
         Live { db: self.clone(), query, watch, last: None }
     }
 }
+/// Every new document changes a little how well all others match.
+fn is_same(a: &QueryResult, b: &QueryResult) -> bool {
+    let rounded = |r: &QueryResult| {
+        let mut r = r.clone();
+        if r.rows.iter().any(|r| r.text_score.is_some()) {
+            r.next_cursor = r.next_cursor.map(|_| String::new());
+            r.rows.iter_mut().for_each(|r| r.text_score = r.text_score.map(|s| (s * 100.0).round()));
+        }
+        r
+    };
+    a == b || rounded(a) == rounded(b)
+}
 impl Live<'_> {
     /// Waits for another result, but not longer than this. After an error the next call
     /// tries again as soon as something changes.
@@ -37,7 +49,7 @@ impl Live<'_> {
             // What is written from here on is for the next time.
             self.watch.take();
             let new = self.db.query(&self.query)?;
-            if self.last.as_ref() != Some(&new) {
+            if !self.last.as_ref().is_some_and(|last| is_same(last, &new)) {
                 return Ok(Some(self.last.insert(new)));
             }
         }

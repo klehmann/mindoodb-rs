@@ -69,6 +69,10 @@ impl Default for SummaryConfig {
     }
 }
 impl SummaryConfig {
+    /// Only which documents there are, and when they changed.
+    pub(crate) fn ids_only(id_prefixes: Vec<String>) -> Self {
+        Self { auto_include: false, include_attachments: false, include_recipients: false, id_prefixes, ..Self::default() }
+    }
     /// Anyone can write the setup document: what makes no sense in it is left out.
     /// None if it is no configuration at all.
     pub fn from_json(v: &Value) -> Option<Self> {

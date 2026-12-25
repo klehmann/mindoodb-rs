@@ -8,7 +8,7 @@ use crate::entry::{AttachmentRef, Entry, EntryMeta};
 use crate::store::MissingDependency;
 use crate::tenant::{Kind, SharedStore};
 use crate::trust::{Directory, DIRECTORY_DB};
-use crate::value::{self, utf16_len, As};
+use crate::value::{self, clip, As};
 use crate::{clock, ids, now_ms, path, Store};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use automerge::{AutoCommit, ReadDoc, ROOT};
@@ -314,7 +314,7 @@ impl Draft<'_> {
             return ["extractedText", "extractionStatus", "extractionEngine", "extractedAt"].iter().try_for_each(|k| top.remove(field(k)));
         }
         match result.text {
-            Some(text) => top.set(field("extractedText"), cut(&text))?,
+            Some(text) => top.set(field("extractedText"), clip(&text, EXTRACTED_TEXT_MAX))?,
             None => top.remove(field("extractedText"))?,
         }
         top.set(field("extractionStatus"), json!(result.status.unwrap_or(ExtractionStatus::Done)))?;
@@ -331,18 +331,6 @@ impl Files<'_> {
         let Some((_, first)) = written.iter().find(|(a, _)| a == id) else { return false };
         matches!(self.store.lock().unwrap().get_meta(first), Ok(Some(m)) if m.dependency_ids.is_empty())
     }
-}
-fn cut(text: &str) -> &str {
-    if utf16_len(text) <= EXTRACTED_TEXT_MAX {
-        return text;
-    }
-    let mut left = EXTRACTED_TEXT_MAX;
-    let end = text.char_indices().find(|(_, c)| {
-        let fits = c.len_utf16() <= left;
-        left = left.saturating_sub(c.len_utf16());
-        !fits
-    });
-    &text[..end.map_or(text.len(), |(i, _)| i)]
 }
 
 // ---- reading

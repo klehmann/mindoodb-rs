@@ -26,6 +26,8 @@ CREATE INDEX missing_key ON missing(key_id);
 CREATE TABLE redo (doc_id TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
 CREATE TABLE state (json TEXT NOT NULL);
 ";
+/// The file has the pages as they are: also what was deleted, if it is not wiped.
+const PRIVATE: &str = "PRAGMA secure_delete=ON";
 /// So many removals are remembered.
 const REMOVED: i64 = 5000;
 const LOST: usize = 1000;
@@ -134,6 +136,7 @@ impl Table {
     pub fn new() -> Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(PRIVATE)?;
         let position = Position { generation: ids::uuid_v4(), seq: 0 };
         let state = State { version: VERSION, position, ..Default::default() };
         let collation = Collation::default();
@@ -146,6 +149,7 @@ impl Table {
         let json: String = db.query_row("SELECT json FROM state", [], |r| r.get(0))?;
         let state: State = serde_json::from_str(&json)?;
         anyhow::ensure!(state.version == VERSION, "a summary of another version");
+        db.execute_batch(PRIVATE)?;
         let collation = Collation::of(&state.collation);
         Ok(Self { db, state, removals: None, keys: None, loaded: true, unsaved: 0, collation })
     }
