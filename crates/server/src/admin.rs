@@ -127,7 +127,7 @@ async fn authenticate(State(app): S, Extension(meter): Extension<Meter>, body: B
             Ok(who) => who,
             Err(e) => return Ok(no(e.to_string())),
         };
-        if !signed_by(&key, c, &signature, app.hub.accept_legacy) {
+        if !signed_by(&key, c, &signature, &app.hub.legacy, "system-admin") {
             return Ok(no("Invalid signature".into()));
         }
         let iat = now_ms() / 1000;
@@ -196,7 +196,8 @@ async fn register(State(app): S, Path(id): Path<String>, body: Body) -> R<Respon
             admin_encryption_public_key: key("adminEncryptionPublicKey")?,
             admin_username: optional(&body, "adminUsername")?,
             default_store_type: Some(store_type(&body)?.unwrap_or_else(|| "sqlite".into())),
-            other: Map::from_iter([("users".to_string(), json!([]))]),
+            users: Some(vec![]),
+            other: Map::new(),
         };
         if let Some(name) = &config.admin_username {
             check_user(name)?;

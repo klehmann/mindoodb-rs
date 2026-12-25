@@ -10,6 +10,7 @@
 use anyhow::{bail, Context, Result};
 use mdb_server::limits::{AllowList, TrustProxy};
 use mdb_server::{http, hub::Hub};
+use mindoodb_core::login::LegacySignatures;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -30,8 +31,7 @@ fn main() -> Result<()> {
         bail!("usage: mdb-server <dataDir> <port> [bindAddress]");
     }
     let mut hub = Hub::open(&a[1], &password()?)?;
-    let legacy = env("MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES").unwrap_or_default().trim().to_lowercase();
-    hub.accept_legacy = !["0", "false", "no", "off"].contains(&legacy.as_str());
+    hub.legacy = LegacySignatures::new(env("MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES").as_deref()).into();
     let options = http::Options {
         max_body: env("MINDOODB_JSON_BODY_LIMIT").unwrap_or_else(|| "5mb".into()),
         origins: http::origins(env("MINDOODB_CORS_ORIGIN").as_deref()),

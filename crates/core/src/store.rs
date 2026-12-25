@@ -6,11 +6,15 @@ use crate::plan::{plan, Plan};
 use crate::schema::{self, Step};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Payloads from this size on are files in a store directory.
+/// So many checked entries are remembered.
+const GENUINE: usize = 1 << 20;
 const BLOB_BYTES: usize = 64 * 1024;
 
 pub struct Store {
@@ -24,6 +28,14 @@ pub struct Store {
     base: Option<SharedStore>,
     /// Takes nothing any more, and why.
     pub(crate) closed: Option<&'static str>,
+    /// How often entries were deleted. Unlike new ones they leave no trace in the order.
+    removals: u64,
+    /// See `late.rs`: the place up to which it looked, and with which directory.
+    pub(crate) settled: Option<(i64, u64)>,
+    payloads_read: Cell<u64>,
+    /// Entries whose signature was checked, as hashes.
+    genuine: RefCell<HashSet<u64>>,
+    hasher: RandomState,
 }
 pub(crate) type SharedStore = Arc<Mutex<Store>>;
 
@@ -167,7 +179,19 @@ impl Store {
             // Reading on would return large payloads as empty.
             bail!("this store keeps payloads in files, open its directory instead");
         }
-        let mut s = Self { db, blobs, epoch: String::new(), next_order: 1, base: None, closed: None };
+        let mut s = Self {
+            db,
+            blobs,
+            epoch: String::new(),
+            next_order: 1,
+            base: None,
+            closed: None,
+            removals: 0,
+            settled: None,
+            payloads_read: Cell::default(),
+            genuine: Default::default(),
+            hasher: Default::default(),
+        };
         s.next_order = s.meta("nextReceiptOrder")?.and_then(|v| v.parse().ok()).unwrap_or(1);
         s.epoch = match s.meta("epoch")? {
             Some(e) => e,
@@ -250,7 +274,30 @@ impl Store {
         Ok(added)
     }
 
+    /// How many contents were read since it was opened. The metadata does not count.
+    /// Whether the author signed this. What arrives from others is checked before it is
+    /// stored; this is for a file that somebody changed. Remembered, as checking takes
+    /// longer than decrypting.
+    pub(crate) fn is_genuine(&self, e: &Entry) -> bool {
+        let m = &e.meta;
+        let print = self.hasher.hash_one((&m.id, &m.content_hash, &m.signature, &m.metadata_signature, &m.created_by_public_key));
+        let mut known = self.genuine.borrow_mut();
+        if known.contains(&print) {
+            return true;
+        }
+        if e.verify().is_err() {
+            return false;
+        }
+        if known.len() >= GENUINE {
+            known.clear();
+        }
+        known.insert(print)
+    }
+    pub fn payloads_read(&self) -> u64 {
+        self.payloads_read.get()
+    }
     fn entry(&self, json: &str, mut data: Vec<u8>) -> Result<Entry> {
+        self.payloads_read.set(self.payloads_read.get() + 1);
         let meta: EntryMeta = serde_json::from_str(json)?;
         if let (true, Some(root)) = (data.is_empty(), &self.blobs) {
             if self.db.prepare_cached("SELECT 1 FROM content_external WHERE content_hash=?")?.exists([&meta.content_hash])? {
@@ -451,8 +498,28 @@ impl Store {
         Ok(())
     }
 
+    /// Puts entries at the end of the order of arrival.
+    pub(crate) fn arrive_again(&mut self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut order = self.next_order;
+        let metas: Vec<EntryMeta> = ids.iter().map(|id| self.own_get_meta(id)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
+        let tx = write(&mut self.db)?;
+        for mut m in metas {
+            m.receipt_order = Some(order);
+            tx.execute("UPDATE entries SET metadata_json=?, receipt_order=? WHERE id=?", params![serde_json::to_string(&m)?, order, m.id])?;
+            order += 1;
+        }
+        tx.execute("UPDATE store_meta SET value=? WHERE key='nextReceiptOrder'", [order.to_string()])?;
+        tx.commit()?;
+        self.next_order = order;
+        Ok(())
+    }
+
     /// Removes entries, and contents that no other entry uses.
     pub fn delete(&mut self, ids: &[String]) -> Result<usize> {
+        self.removals += 1;
         let tx = write(&mut self.db)?;
         let mut n = 0;
         let mut files = vec![];
@@ -575,6 +642,9 @@ impl Store {
         let first = self.scan_filtered(None, 1, &f)?.entries.pop();
         Ok(first.map(|m| (m.created_by_public_key, m.received_at.unwrap_or(m.created_at))))
     }
+    pub(crate) fn removals(&self) -> u64 {
+        self.removals + self.behind().map_or(0, |b| b.removals())
+    }
     /// The place of the last entry.
     pub fn max_order(&self) -> i64 {
         self.behind().map_or(self.own_max_order(), |b| self.own_max_order() * DRAFT + b.max_order())
@@ -660,7 +730,9 @@ impl Store {
             if stop_at == Some(m.entry_type.as_str()) && id != start {
                 continue;
             }
-            queue.extend(m.dependency_ids.into_iter().map(|d| (d, depth + 1, Some(id.clone()))));
+            // Older versions appended to an empty attachment like this.
+            let before = m.dependency_ids.into_iter().filter(|d| !d.is_empty());
+            queue.extend(before.map(|d| (d, depth + 1, Some(id.clone()))));
         }
         out.reverse();
         Ok(out)
@@ -668,6 +740,8 @@ impl Store {
 
     /// Deletes everything. The new epoch tells peers that their cursors are void.
     pub fn clear(&mut self) -> Result<()> {
+        self.removals += 1;
+        self.settled = None;
         let epoch = crate::ids::uuid_v4();
         let tx = write(&mut self.db)?;
         tx.execute_batch("DELETE FROM entries; DELETE FROM content; DELETE FROM store_meta;")?;

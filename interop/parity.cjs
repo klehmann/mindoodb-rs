@@ -2,9 +2,9 @@
 // Which TypeScript tests have a Rust counterpart. A Rust test names its originals
 // with `// ts: <File> › <title>`. Writes PARITY.md; fails on a name that does not
 // exist in TypeScript, so renamed or removed tests show up.
-// node interop/parity.cjs [path to mindoodb]
+// node interop/parity.cjs [path to mindoodb] [pattern: list the open titles of these suites]
 const fs = require("node:fs"), path = require("node:path");
-const root = path.join(__dirname, ".."), tsRoot = path.resolve(process.argv[2] ?? path.join(root, "../mindoodb"));
+const root = path.join(__dirname, ".."), tsRoot = path.resolve(process.argv[2] ?? process.env.MINDOODB_DIR ?? path.join(root, "../mindoodb"));
 const ts = require(require.resolve("typescript", { paths: [tsRoot] }));
 
 const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
@@ -54,6 +54,9 @@ for (const f of walk(path.join(root, "crates")).filter((f) => f.endsWith(".rs"))
     if (s?.titles.includes(title.trim())) s.done.add(title.trim());
     else unknown.push(`${path.relative(root, f)}: ${suite} › ${title}`);
   }
+
+if (process.argv[3]) for (const [name, s] of suites) if (new RegExp(process.argv[3]).test(name))
+  for (const t of s.titles) if (!s.done.has(t)) console.log(`${name} › ${t}`);
 
 const areas = new Map([...AREAS.slice(1), ["other"], AREAS[0]].map(([n]) => [n, { suites: [], all: 0, done: 0 }]));
 for (const [name, s] of suites) {

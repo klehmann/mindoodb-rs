@@ -7,7 +7,7 @@ use crate::purges::Purges;
 use anyhow::{ensure, Context, Result};
 use mindoodb_core::crypto::{sha256_hex, Witness};
 use mindoodb_core::keys::{KeyBag, WrappingKey, PUBLIC_INFOS_KEY};
-use mindoodb_core::login::{admin_key_user, same_key, Known, Logins};
+use mindoodb_core::login::{admin_key_user, same_key, Known, LegacySignatures, Logins};
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{now_ms, validate, Tenant};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -51,6 +51,25 @@ pub enum Registered {
     Taken,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedUser {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    pub signing_public_key: String,
+    pub encryption_public_key: String,
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
+}
+impl ListedUser {
+    fn known(self) -> Known {
+        let name = self.username.filter(|n| !n.trim().is_empty());
+        // Nobody can log in with this name without having the key.
+        let name = name.unwrap_or_else(|| format!("key:{}", short_hash(self.signing_public_key.as_bytes())));
+        Known { name, signing_key: self.signing_public_key, encryption_key: self.encryption_public_key }
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantConfig {
@@ -60,6 +79,10 @@ pub struct TenantConfig {
     pub admin_encryption_public_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_store_type: Option<String>,
+    /// Who may log in to a tenant whose directory this server cannot read. The signing
+    /// key says who it is; a name is optional and other fields are for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub users: Option<Vec<ListedUser>>,
     /// What only the Node server knows.
     #[serde(flatten)]
     pub other: Map<String, Value>,
@@ -79,8 +102,7 @@ pub struct Hub {
     servers: Mutex<Vec<TrustedServer>>,
     /// What the open tenants see of `servers`.
     known_servers: Arc<RwLock<Vec<Known>>>,
-    /// See [`Logins`].
-    pub accept_legacy: bool,
+    pub legacy: Arc<LegacySignatures>,
 }
 
 impl Hub {
@@ -101,7 +123,7 @@ impl Hub {
             changing: Mutex::default(),
             servers: Mutex::new(servers),
             known_servers,
-            accept_legacy: true,
+            legacy: Arc::default(),
         })
     }
 
@@ -159,11 +181,19 @@ impl Hub {
             encryption_key: config.admin_encryption_public_key,
         };
         let stores = (config.default_store_type.as_deref() != Some("inmemory")).then(|| dir.join("stores"));
-        let tenant = Tenant::open(id, &config.admin_signing_public_key, &self.identity, &self.password, self.keys()?, stores)?;
+        let (root, keys) = (&config.admin_signing_public_key, self.keys()?);
         let mut logins = Logins::default();
         logins.known.push(admin);
+        let tenant = if keys.get(id, PUBLIC_INFOS_KEY).is_some() {
+            Tenant::open(id, root, &self.identity, &self.password, keys, stores)?
+        } else {
+            let users: Vec<Known> = config.users.unwrap_or_default().into_iter().map(ListedUser::known).collect();
+            logins.known.extend(users.iter().cloned());
+            let trusted = users.into_iter().map(|u| u.signing_key).collect();
+            Tenant::open_listed(id, root, &self.identity, &self.password, keys, stores, trusted)?
+        };
         logins.servers = self.known_servers.clone();
-        logins.accept_legacy = self.accept_legacy;
+        logins.legacy = self.legacy.clone();
         let witness = Witness::of(&self.identity.unlock(&self.password)?);
         let host = Host::new(tenant, logins, witness, Purges::open(dir.join("purged-docs.json"))?)?;
         Ok(host.with_desk(Desk::open(dir.join("guest-tickets.json"))))

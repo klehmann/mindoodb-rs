@@ -13,12 +13,12 @@
 use crate::access::{group_name, is_rule_type, Rules};
 use crate::certificates::{self, Certificate};
 use crate::crypto::{sha256_hex, KeyRing};
-use crate::entry::{Entry, EntryMeta};
+use crate::entry::EntryMeta;
 use crate::guests::Guests;
 use crate::people::devices;
 use crate::shares::AllShares;
 use crate::{now_ms, Store};
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use automerge::{AutoCommit, AutoSerde};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -97,7 +97,7 @@ impl EntryMeta {
     pub(crate) fn is_replay(&self) -> bool {
         matches!(self.entry_type.as_str(), "doc_create" | "doc_change" | "doc_delete" | "doc_undelete")
     }
-    pub(crate) fn receipt_time(&self) -> Option<i64> {
+    pub fn receipt_time(&self) -> Option<i64> {
         self.received_by_public_key.as_ref().and(self.received_date_signature.as_ref()).and(self.received_at)
     }
 }
@@ -119,7 +119,7 @@ pub struct Directory {
     /// Read last, because who may let guests in follows from all the rest.
     pub(crate) guests: Guests,
     witnesses: HashMap<String, Vec<(i64, i64)>>,
-    pub(crate) admins: HashMap<String, Vec<Revision>>,
+    pub(crate) admins: HashMap<String, States>,
     /// The last change to these has no receipt yet.
     pub(crate) unstamped_admins: HashSet<String>,
     /// A default policy exists and does not switch the checks off.
@@ -129,7 +129,7 @@ pub struct Directory {
     /// The same for the keys of people; see `person.rs`.
     generation_signature_since: Option<i64>,
     /// All other `acl_` documents by id: policies, rules, key distributions, purges.
-    acl: Vec<(String, Vec<Revision>)>,
+    acl: Vec<(String, States)>,
     /// When the rules changed, and what they were from each time on.
     epochs: Vec<i64>,
     by_epoch: Mutex<HashMap<usize, Arc<Rules>>>,
@@ -138,7 +138,7 @@ pub struct Directory {
     /// Current user grants, groups and settings by document id, oldest first.
     pub(crate) records: Vec<(String, Value)>,
     /// All versions of the documents about groups.
-    groups: Vec<Vec<Revision>>,
+    groups: Vec<States>,
     /// Documents left out for lack of a key.
     pub unreadable: Vec<String>,
     /// Directory entries that were ignored.
@@ -156,10 +156,15 @@ pub struct State {
 }
 
 impl Directory {
+    /// Trusts these signing keys at all times and knows nothing else.
+    pub(crate) fn of_keys(root_admin_pem: &str, keys: &[String]) -> Self {
+        let grants = keys.iter().map(|k| (norm(k), vec![(0, HEAD)])).collect();
+        Self { root: norm(root_admin_pem), grants, ..Default::default() }
+    }
     /// `personal` is the store of `userdirectory`, with the devices people added
     /// themselves. Without it only those on grants count.
     pub fn load(store: &Store, personal: Option<&Store>, keys: &KeyRing, root_admin_pem: &str) -> Result<Self> {
-        Self::load_for(store, personal, keys, root_admin_pem, HashSet::new())
+        Self::load_for(store, personal, keys, root_admin_pem, HashSet::new(), &mut Docs::default())
     }
     /// `own`: signing keys of this device, without whitespace.
     pub(crate) fn load_for(
@@ -168,48 +173,31 @@ impl Directory {
         keys: &KeyRing,
         root_admin_pem: &str,
         own: HashSet<String>,
+        docs: &mut Docs,
     ) -> Result<Self> {
         let certificates = personal.map(|p| certificates::load(p, keys)).transpose()?.unwrap_or_default();
         let shares = personal.map(|p| AllShares::load(p, keys)).transpose()?.unwrap_or_default();
         static READ: AtomicU64 = AtomicU64::new(1);
         let serial = READ.fetch_add(1, Ordering::Relaxed);
         let mut d = Self { root: norm(root_admin_pem), own, certificates, shares, serial, ..Default::default() };
-        let mut docs: Vec<(String, Vec<Entry>)> = vec![];
-        let mut after = String::new();
-        loop {
-            let ids = store.doc_ids(&after, 500)?;
-            let Some(last) = ids.last() else { break };
-            after.clone_from(last);
-            for id in ids {
-                let mut entries = vec![];
-                for e in store.doc_entries(&id)? {
-                    if !e.meta.is_replay() {
-                        continue;
-                    }
-                    match e.verify() {
-                        Ok(()) => entries.push(e),
-                        Err(_) => d.refused.push((e.meta.id, Reason::InvalidSignature)),
-                    }
-                }
-                docs.push((id, entries));
-            }
-        }
+        docs.read(store, keys)?;
+        d.refused.extend(docs.all.values().flat_map(|doc| &doc.forged).map(|id| (id.clone(), Reason::InvalidSignature)));
         // First what only the root may write. It decides about all other entries.
         let (root_only, other): (Vec<_>, Vec<_>) =
-            docs.into_iter().partition(|(id, _)| id.starts_with(ADMIN_KEY) || id.starts_with(WITNESS));
+            docs.all.iter_mut().partition(|(id, _)| id.starts_with(ADMIN_KEY) || id.starts_with(WITNESS));
         // Witnesses as the admin check sees them: un-stamped entries count from
         // their author time, because the check must not depend on itself.
         let mut stamped_by: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
-        for (id, entries) in root_only {
-            let (mine, foreign): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| norm(&e.meta.created_by_public_key) == d.root);
-            d.refused.extend(foreign.into_iter().map(|e| (e.meta.id, Reason::UntrustedAuthor)));
+        for (id, doc) in root_only {
+            let (mine, foreign): (Vec<_>, Vec<_>) = doc.metas.iter().cloned().partition(|m| norm(&m.created_by_public_key) == d.root);
+            d.refused.extend(foreign.into_iter().map(|m| (m.id, Reason::UntrustedAuthor)));
             if id.starts_with(ADMIN_KEY) {
-                let last = mine.iter().max_by(|a, b| a.meta.replay_order().cmp(&b.meta.replay_order()));
-                let unstamped = last.is_some_and(|e| e.meta.receipt_time().is_none());
-                let revs = replay(mine, keys, |m| m.received_at.unwrap_or(m.created_at))?;
+                let last = mine.iter().max_by(|a, b| a.replay_order().cmp(&b.replay_order()));
+                let unstamped = last.is_some_and(|m| m.receipt_time().is_none());
+                let revs = doc.states(store, keys, &mine, |m| m.received_at.unwrap_or(m.created_at))?;
                 let key = revs.iter().rev().find_map(|r| text(r.data.as_ref()?, "signingPublicKey")).map(norm);
                 // The document id is derived from the key it speaks for.
-                if let Some(k) = key.filter(|k| id == admin_doc_id(k)) {
+                if let Some(k) = key.filter(|k| *id == admin_doc_id(k)) {
                     d.unstamped_admins.extend(unstamped.then(|| k.clone()));
                     d.admins.insert(k, revs);
                 }
@@ -218,26 +206,26 @@ impl Directory {
                     let key = text(v, "witnessPublicKey").filter(|_| is_acl(v, "trustedwitness"));
                     key.map(norm).into_iter().collect::<Vec<_>>()
                 };
-                add_spans(&mut stamped_by, &replay(mine.clone(), keys, |m| m.received_at.unwrap_or(m.created_at))?, named);
-                add_spans(&mut d.witnesses, &replay(mine, keys, |m| m.trusted_time(HEAD))?, named);
+                add_spans(&mut stamped_by, &doc.states(store, keys, &mine, |m| m.received_at.unwrap_or(m.created_at))?, named);
+                add_spans(&mut d.witnesses, &doc.states(store, keys, &mine, |m| m.trusted_time(HEAD))?, named);
             }
         }
-        for (id, entries) in other {
+        for (id, doc) in other {
             let mut good = vec![];
-            for e in entries {
-                match d.judge_directory_entry(&e.meta, &stamped_by)? {
-                    None => good.push(e),
-                    Some(r) => d.refused.push((e.meta.id, r)),
+            for m in &doc.metas {
+                match d.judge_directory_entry(m, &stamped_by)? {
+                    None => good.push(m.clone()),
+                    Some(r) => d.refused.push((m.id.clone(), r)),
                 }
             }
             // Servers lack the tenant key. A grant or setting they cannot read
             // gives nothing, so it is left out. An access rule must not vanish
             // that way: then reading the directory fails.
-            if !id.starts_with("acl_") && good.iter().any(|e| !keys.has(&e.meta.decryption_key_id)) {
-                d.unreadable.push(id);
+            if !id.starts_with("acl_") && good.iter().any(|m| !keys.has(&m.decryption_key_id)) {
+                d.unreadable.push(id.clone());
                 continue;
             }
-            let revs = replay(good, keys, |m| m.trusted_time(HEAD))?;
+            let revs = doc.states(store, keys, &good, |m| m.trusted_time(HEAD))?;
             let mut spans: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
             add_spans(&mut spans, &revs, granted_keys);
             let hash = revs.iter().rev().find_map(|r| r.data.as_ref()?["username_hash"].as_str()).unwrap_or_default();
@@ -272,7 +260,7 @@ impl Directory {
                 d.generation_signature_since = since("requireUserKeyGenerationSignatureSince");
             }
             if id.starts_with("acl_") {
-                d.acl.push((id, revs));
+                d.acl.push((id.clone(), revs));
             }
         }
         let changed = d.acl.iter().flat_map(|(_, revs)| revs.iter().map(|r| r.at));
@@ -484,23 +472,78 @@ fn certified_spans(revs: &[Revision], c: &Certificate) -> Vec<(i64, i64)> {
     out
 }
 
-/// States of one document in the order of `time`.
-fn replay(mut entries: Vec<Entry>, keys: &KeyRing, time: impl Fn(&EntryMeta) -> i64) -> Result<Vec<Revision>> {
-    entries.sort_by(|a, b| (time(&a.meta), a.meta.created_at, &a.meta.id).cmp(&(time(&b.meta), b.meta.created_at, &b.meta.id)));
-    let (mut am, mut deleted, mut out) = (AutoCommit::new(), false, vec![]);
-    for e in &entries {
-        // Failing is safer than skipping: this could be a revocation.
-        let plain = keys.decrypt(&e.meta.decryption_key_id, &e.data).with_context(|| format!("directory entry {}", e.meta.id))?;
-        am.load_incremental(&plain).with_context(|| format!("directory entry {}", e.meta.id))?;
-        match e.meta.entry_type.as_str() {
-            "doc_delete" => deleted = true,
-            "doc_create" | "doc_undelete" => deleted = false,
-            _ => {}
+/// All versions of a document, shared with everyone who reads the directory.
+pub(crate) type States = Arc<Vec<Revision>>;
+
+/// The documents of the directory as read last. Checking signatures and decrypting is
+/// most of the work, so only what is new goes through it again.
+#[derive(Default)]
+pub(crate) struct Docs {
+    all: BTreeMap<String, Doc>,
+    keys: KeyRing,
+    /// The last entry and how often some were deleted.
+    at: (i64, u64),
+}
+#[derive(Default)]
+struct Doc {
+    metas: Vec<EntryMeta>,
+    /// Entries without a valid signature.
+    forged: Vec<String>,
+    /// By the entries and the times they were put together with. Never more than two.
+    states: Vec<(Vec<(i64, String)>, States)>,
+}
+impl Docs {
+    fn read(&mut self, store: &Store, keys: &KeyRing) -> Result<()> {
+        if self.keys != *keys || self.at.1 != store.removals() {
+            *self = Self { keys: keys.clone(), ..Default::default() };
         }
-        let data = if deleted { None } else { Some(serde_json::to_value(AutoSerde::from(&am))?) };
-        out.push(Revision { at: time(&e.meta), data });
+        let at = (store.max_order(), store.removals());
+        for (id, _) in store.changed_docs(self.at.0, None)? {
+            let mut doc = Doc::default();
+            for e in store.doc_entries(&id)?.into_iter().filter(|e| e.meta.is_replay()) {
+                match e.verify() {
+                    Ok(()) => doc.metas.push(e.meta),
+                    Err(_) => doc.forged.push(e.meta.id),
+                }
+            }
+            self.all.insert(id, doc);
+        }
+        self.at = at;
+        Ok(())
     }
-    Ok(out)
+}
+impl Doc {
+    /// States after each of some of the entries, in the order of `time`.
+    fn states(&mut self, store: &Store, keys: &KeyRing, of: &[EntryMeta], time: impl Fn(&EntryMeta) -> i64) -> Result<States> {
+        let mut order: Vec<_> = of.iter().map(|m| (time(m), m.created_at, m.id.clone())).collect();
+        order.sort();
+        let order: Vec<(i64, String)> = order.into_iter().map(|(at, _, id)| (at, id)).collect();
+        if let Some((_, known)) = self.states.iter().find(|(o, _)| *o == order) {
+            return Ok(known.clone());
+        }
+        let ids: Vec<String> = order.iter().map(|(_, id)| id.clone()).collect();
+        let entries = store.get(&ids)?;
+        ensure!(entries.len() == ids.len(), "directory entries disappeared while they were read");
+        let (mut am, mut deleted, mut out) = (AutoCommit::new(), false, vec![]);
+        for ((at, _), e) in order.iter().zip(&entries) {
+            // Failing is safer than skipping: this could be a revocation.
+            let plain = keys.decrypt(&e.meta.decryption_key_id, &e.data).with_context(|| format!("directory entry {}", e.meta.id))?;
+            am.load_incremental(&plain).with_context(|| format!("directory entry {}", e.meta.id))?;
+            match e.meta.entry_type.as_str() {
+                "doc_delete" => deleted = true,
+                "doc_create" | "doc_undelete" => deleted = false,
+                _ => {}
+            }
+            let data = if deleted { None } else { Some(serde_json::to_value(AutoSerde::from(&am))?) };
+            out.push(Revision { at: *at, data });
+        }
+        let out = Arc::new(out);
+        if self.states.len() > 1 {
+            self.states.remove(0);
+        }
+        self.states.push((order, out.clone()));
+        Ok(out)
+    }
 }
 
 /// Lower-case letters and digits stay, any other byte becomes `_xx`.

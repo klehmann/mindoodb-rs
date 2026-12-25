@@ -5,7 +5,7 @@ use mdb_server::{http, hub::Hub};
 use mindoodb_core::crypto::challenge_bytes;
 use mindoodb_core::join::{discover, Approval, Delivery, NewTenant};
 use mindoodb_core::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
-use mindoodb_core::login::Denied;
+use mindoodb_core::login::{Denied, LegacySignatures};
 use mindoodb_core::person::State;
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{HttpClient, Identity, Tenant};
@@ -229,13 +229,16 @@ fn proof_of_the_key() {
     let (lab, me) = (Lab::new(&[]), &people().admin_key);
     let d = Discovery::new(lab.index(), Arc::new(|_, _| unreachable!()), Duration::from_secs(1));
     let c = d.challenge(&me.signing_public_pem);
-    assert_eq!(d.discover(&c, &sign(me, &c), false).unwrap().len(), 0);
-    assert_eq!(d.discover(&c, &sign(me, &c), false).unwrap_err(), Denied::Failed("Challenge already used".into()));
+    assert_eq!(d.discover(&c, &sign(me, &c), &LegacySignatures::new(Some("0"))).unwrap().len(), 0);
+    assert_eq!(
+        d.discover(&c, &sign(me, &c), &LegacySignatures::new(Some("0"))).unwrap_err(),
+        Denied::Failed("Challenge already used".into())
+    );
     let c = d.challenge(&me.signing_public_pem);
-    assert_eq!(d.discover(&c, &[0; 16], false).unwrap_err(), Denied::Failed("Invalid signature".into()));
+    assert_eq!(d.discover(&c, &[0; 16], &LegacySignatures::default()).unwrap_err(), Denied::Failed("Invalid signature".into()));
     // An old client signs the bare text.
     let c = d.challenge(&me.signing_public_pem);
-    assert!(d.discover(&c, &me.sign(c.as_bytes()), true).is_ok());
+    assert!(d.discover(&c, &me.sign(c.as_bytes()), &LegacySignatures::default()).is_ok());
     assert!(mindoodb_core::validate::tenant_id("device").is_err());
 }
 
@@ -260,7 +263,7 @@ fn who_is_asked() {
     };
     let d = Discovery::new(lab.ready(), Arc::new(ask), Duration::from_millis(200));
     let (c, started) = (d.challenge(&me.signing_public_pem), Instant::now());
-    let found = d.discover(&c, &sign(me, &c), false).unwrap();
+    let found = d.discover(&c, &sign(me, &c), &LegacySignatures::new(Some("0"))).unwrap();
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(found.iter().map(|f| f.tenant_id.as_str()).collect::<Vec<_>>(), ["tenant-42"]);
     asked.lock().unwrap().sort();
@@ -326,7 +329,7 @@ impl Net {
     fn find(&self, who: &Identity) -> Vec<String> {
         let d = &self.server.devices;
         let c = d.challenge(&who.signing_public_pem);
-        d.discover(&c, &sign(who, &c), false).unwrap().into_iter().map(|d| d.tenant_id).collect()
+        d.discover(&c, &sign(who, &c), &LegacySignatures::new(Some("0"))).unwrap().into_iter().map(|d| d.tenant_id).collect()
     }
     /// Which of the tenants the server would ask.
     fn candidates(&self, who: &Identity) -> Candidates {

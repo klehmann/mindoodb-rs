@@ -400,6 +400,7 @@ impl Host {
             rules: self.tenant.directory()?.rules_at(HEAD),
             batch: first_entries(&entries),
         };
+        let is_peer = self.is_server(&who.device_signing_key);
         let (mut ack, mut good) = (Ack::default(), vec![]);
         for mut e in entries {
             if let Some((class, why)) = check.before_known(&e, &purges) {
@@ -413,6 +414,12 @@ impl Host {
                 continue;
             }
             let keeps = self.keeps_receipt(&e.meta, db);
+            // A client's is replaced. That of a server says since when an entry counts.
+            if is_peer && !keeps && e.meta.receipt_time().is_some() {
+                let why = "carries a witness receipt that is not verifiable against a trusted server";
+                ack.rejected.push(rejected(e, Class::Signature, why));
+                continue;
+            }
             let judged_at = e.meta.received_at.filter(|_| keeps).unwrap_or(now);
             if let Some((class, why)) = check.refuse(&e, judged_at, keeps, &good)? {
                 ack.rejected.push(rejected(e, class, &why));

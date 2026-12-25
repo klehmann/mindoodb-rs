@@ -352,6 +352,10 @@ impl Db<'_> {
         let plain = self.tenant.ring().decrypt(&e.meta.decryption_key_id, &e.data).ok()?;
         builtin::username_hash(&plain).ok()?
     }
+    /// The signing key that made the document.
+    pub(crate) fn creator(&self, doc_id: &str) -> Result<Option<String>> {
+        Ok(self.first_entry(doc_id)?.map(|m| m.created_by_public_key))
+    }
     fn first_entry(&self, doc_id: &str) -> Result<Option<EntryMeta>> {
         let mut metas = self.store().doc_metas(doc_id)?;
         metas.retain(|m| m.entry_type == "doc_create");

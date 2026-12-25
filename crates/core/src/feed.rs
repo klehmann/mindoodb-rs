@@ -119,6 +119,7 @@ impl Db<'_> {
     /// The documents that changed after a point, also deleted ones and those whose
     /// key is not here. Reads one after the other: stopping early costs nothing.
     pub fn changes_since(&self, after: i64) -> Result<Changes<'_>> {
+        self.settle()?;
         Ok(Changes { db: self, docs: self.store().changed_docs(after, self.until)?.into_iter() })
     }
 
@@ -126,6 +127,7 @@ impl Db<'_> {
     /// time that access rules go by. If a change turns out to belong further back, the
     /// states behind it come again.
     pub fn revisions_since(&self, after: i64) -> Result<Revisions<'_>> {
+        self.settle()?;
         let mut docs: Vec<String> = self.store().changed_docs(after, self.until)?.into_iter().map(|(id, _)| id).collect();
         docs.sort();
         self.revisions(docs, after)
@@ -134,7 +136,7 @@ impl Db<'_> {
         self.revisions(vec![doc_id.into()], after)
     }
     fn revisions(&self, docs: Vec<String>, after: i64) -> Result<Revisions<'_>> {
-        let mut cursor = self.latest_change().max(after);
+        let mut cursor = self.settle()?.max(after);
         for id in &docs {
             let waiting = self.valid_metas(id)?.into_iter().filter(|m| m.is_replay() && m.is_provisional());
             cursor = waiting.filter_map(|m| m.receipt_order).filter(|o| is_after(*o, after)).fold(cursor, place_before);

@@ -7,7 +7,7 @@ use crate::crypto::Identity;
 use crate::join::{JoinResponse, SharedKey};
 use crate::keys::{KeyBag, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use crate::people::Device;
-use crate::trust::{admin_doc_id, is_acl, norm, text, Directory, Revision, DIRECTORY_DB, HEAD};
+use crate::trust::{admin_doc_id, is_acl, norm, text, Directory, Revision, States, DIRECTORY_DB, HEAD};
 use crate::user::PrivateUserId;
 use crate::{now_ms, uri, Tenant};
 use anyhow::{ensure, Context, Result};
@@ -183,7 +183,7 @@ impl Tenant {
     pub fn admin_keys_at(&self, at: i64) -> Result<Vec<AdminKey>> {
         let d = self.directory()?;
         let at_time = time(at);
-        let read = |(key, revs): (&String, &Vec<Revision>)| {
+        let read = |(key, revs): (&String, &States)| {
             let window = window_at(revs, at_time)?;
             let v = revs.iter().rfind(|r| r.at <= at_time)?.data.as_ref()?;
             Some(AdminKey {
@@ -403,7 +403,7 @@ mod tests {
         let revs = vec![on(1000, Some(doc(json!({})))), on(2000, Some(doc(json!({ "validUntil": 2500 }))))];
         let mut d = Directory::default();
         d.root = "ROOT".into();
-        d.admins.insert("JANE".into(), revs);
+        d.admins.insert("JANE".into(), revs.into());
         assert_eq!([900, 1500, 2400, 2600].map(|at| d.is_admin_at("J\nANE", at)), [false, true, true, false]);
         assert!(d.is_admin_at("RO OT", 0) && !d.is_admin_at("BOB", 1500));
     }

@@ -3,7 +3,7 @@
 use crate::crypto::{challenge_bytes, random, verify_ed25519};
 use crate::people::DeviceKeys;
 use crate::trust::norm;
-use crate::{ids, now_ms, Tenant};
+use crate::{clock, ids, now_ms, Tenant};
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as URL64, Engine};
 use hmac::{Hmac, KeyInit, Mac};
@@ -141,10 +141,58 @@ impl<T: Clone> Challenges<T> {
     }
 }
 
-/// Whether the key's owner signed the challenge; `accept_legacy` as in [`Logins`].
-pub fn signed_by(key: &str, challenge: &str, signature: &[u8], accept_legacy: bool) -> bool {
+/// Old clients sign the bare challenge. As long as that is accepted, each kind of login
+/// says so at most once an hour, with how many there were. When it stays silent, it can
+/// be switched off.
+pub struct LegacySignatures {
+    pub accept: bool,
+    log: Box<dyn Fn(&str) + Send + Sync>,
+    /// By kind of login: how many since the last line, and when that was.
+    seen: Mutex<HashMap<&'static str, (u64, i64)>>,
+}
+const LEGACY_LOG_MS: i64 = 3_600_000;
+impl Default for LegacySignatures {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+impl LegacySignatures {
+    /// By the setting `MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES`. Only an explicit no
+    /// refuses them.
+    pub fn new(setting: Option<&str>) -> Self {
+        let value = setting.unwrap_or_default().trim().to_lowercase();
+        let accept = !["0", "false", "no", "off"].contains(&value.as_str());
+        Self { accept, log: Box::new(|line| eprintln!("{line}")), seen: Mutex::default() }
+    }
+    pub fn with_log(self, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        Self { log: Box::new(log), ..self }
+    }
+    fn note(&self, kind: &'static str) {
+        let mut seen = self.seen.lock().unwrap();
+        let (count, last) = seen.entry(kind).or_insert((0, i64::MIN));
+        *count += 1;
+        let now = clock::now();
+        if now.saturating_sub(*last) >= LEGACY_LOG_MS {
+            (self.log)(&format!(
+                "[auth] {count} {kind} login(s) answered the challenge with a legacy (pre-v2) signature. \
+                 These clients need an update before MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES=0."
+            ));
+            (*count, *last) = (0, now);
+        }
+    }
+}
+
+/// Whether the key's owner signed the challenge. `kind` of login, for the log.
+pub fn signed_by(key: &str, challenge: &str, signature: &[u8], legacy: &LegacySignatures, kind: &'static str) -> bool {
     let ok = |b: &[u8]| verify_ed25519(key, b, signature).unwrap_or(false);
-    challenge_bytes(challenge).is_ok_and(|b| ok(&b)) || accept_legacy && ok(challenge.as_bytes())
+    if challenge_bytes(challenge).is_ok_and(|b| ok(&b)) {
+        return true;
+    }
+    let old = legacy.accept && ok(challenge.as_bytes());
+    if old {
+        legacy.note(kind);
+    }
+    old
 }
 
 /// Signs tokens (JWT with HS256). New with each start.
@@ -194,8 +242,8 @@ pub struct Logins {
     pub servers: Arc<RwLock<Vec<Known>>>,
     pub challenge_ms: i64,
     pub token_ms: i64,
-    /// Old clients sign the bare challenge.
-    pub accept_legacy: bool,
+    /// Shared by all tenants of a server.
+    pub legacy: Arc<LegacySignatures>,
     /// User and, if the client named one, device.
     challenges: Challenges<(String, Option<String>)>,
 }
@@ -207,7 +255,7 @@ impl Default for Logins {
             servers: Arc::default(),
             challenge_ms: 5 * 60_000,
             token_ms: 60 * 60_000,
-            accept_legacy: true,
+            legacy: Arc::default(),
             challenges: Challenges::default(),
         }
     }
@@ -327,7 +375,7 @@ impl Logins {
                 Denied::Unknown(format!("User \"{user}\" has no active access grant on this server."))
             });
         }
-        let Some(key) = candidates.find(|k| signed_by(k, challenge, signature, self.accept_legacy)) else {
+        let Some(key) = candidates.find(|k| signed_by(k, challenge, signature, &self.legacy, "sync")) else {
             return Err(Denied::Failed("Invalid signature".into()));
         };
         let mut token = Token::new(user, tenant.id(), key, self.token_ms);

@@ -1005,3 +1005,78 @@ fn forged_self_grant_key() {
     let honest = f.host.published_self_grant(&bob.user().username).unwrap().unwrap();
     assert_eq!(Some(honest.key), bob.device_self_grant_key().unwrap());
 }
+
+// ---- UserKeyFallbackKeepsWraps.test.ts
+
+// ts: UserKeyFallbackKeepsWraps › keeps the device wraps of the same public key when it falls back to the created value
+#[test]
+fn older_value_of_the_same_key_keeps_its_wraps() {
+    let mut f = Fixture::new();
+    let alice = f.person("alice", "laptop");
+    f.sync("directory");
+    let key = alice.local_user_key().unwrap();
+    // As devices wrote it before generations had a signing key.
+    let (grant, record) = alice.grants(&alice.user().username).unwrap().remove(0);
+    let values = json!({
+        "form": "userdirectory", "type": "userkey", "schemaVersion": 1,
+        "username_hash": record["username_hash"], "username_hash_v": record["username_hash_v"],
+        "userKeys": { "1": { "publicKey": key, "fingerprint": fingerprint(&key), "createdAt": 1, "deviceWraps": {} } },
+    });
+    let id = doc_id(&grant);
+    let new = NewDoc {
+        id: Some(&id),
+        assume_unique_id: true,
+        key_id: Some(PUBLIC_INFOS_KEY),
+        values: values.as_object().unwrap().clone(),
+        ..Default::default()
+    };
+    alice.open_db(UD).unwrap().create_docs(&[new]).unwrap();
+    assert_eq!((settle(&alice), settle(&alice)), (State::Approved, State::Approved));
+    assert!(own(&alice).keys.current().unwrap().1.signing_key().is_some());
+    f.sync(UD);
+
+    // From now on only signed ones count, so the one with the signing key does not.
+    f.host.require_signed_user_keys(&people().admin_key).unwrap();
+    f.sync_all();
+    for t in [&f.host, &alice] {
+        let seen = t.published_user_key(&alice.user().username).unwrap().unwrap();
+        assert!(seen.public_key == key && !seen.pending);
+    }
+    let db = alice.open_db("sealed-notes").unwrap();
+    let values = json!({ "title": "only for alice" }).as_object().unwrap().clone();
+    let note = db.create_doc(NewDoc { readers: Some(vec![]), values, ..Default::default() }).unwrap();
+    assert_eq!(db.get(&note.id).unwrap().get("title").unwrap(), Some(json!("only for alice")));
+}
+
+// ---- UserKeyPartialSyncCertifiedDevice.test.ts
+
+// ts: UserKeyPartialSyncCertifiedDevice › waits for its wrap instead of replacing the User-Key with a new pair
+#[test]
+fn a_certified_device_waits_for_the_rest() {
+    let (f, alice, tablet) = with_tablet();
+    let made_before = tablet.ensure_user_key().unwrap();
+    certify(&alice, &tablet, "Tablet");
+    // Of the person's key only the first entry has arrived.
+    let users = alice.open_db(UD).unwrap();
+    let mut entries = {
+        let store = users.store();
+        store.get(&store.all_ids().unwrap()).unwrap()
+    };
+    entries.retain(|e| !(e.meta.doc_id.starts_with("userkey_") && e.meta.entry_type != "doc_create"));
+    let partly = Tenant::open(T, admin_pem(), &tablet.private_user(PW).unwrap(), PW, bag(), None).unwrap();
+    copy_directory(&f.host, &partly);
+    let its = partly.open_db(UD).unwrap();
+    its.store().put(&entries).unwrap();
+    let held = || -> Vec<String> {
+        let all = its.store().scan(None, 1000).unwrap().0;
+        all.into_iter().filter(|m| m.doc_id.starts_with("userkey_")).map(|m| m.id).collect()
+    };
+    let before = held();
+    assert_ne!(settle(&partly), State::Approved);
+    assert_eq!(held(), before);
+    assert_eq!(partly.local_user_key(), Some(made_before));
+
+    pull(&its, &users);
+    assert_eq!(settle(&partly), State::Approved);
+    assert_eq!(partly.local_user_key(), alice.local_user_key());
+}

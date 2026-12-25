@@ -215,6 +215,25 @@ fn a_device_learns_that_it_shall_wipe() {
     assert!(DeviceAccessRevoked::is_in(&error().to_string()));
 }
 
+// ts: RemoteWipe › checkAndApplyRemoteWipe deletes the local tenant when this device is targeted
+// ts: RemoteWipe › checkAndApplyRemoteWipe is a no-op for a device that is not targeted
+#[test]
+fn a_device_wipes_when_asked() {
+    let t = tenant();
+    let b = second_device(&t);
+    b.open_db("crm").unwrap().create(None, &[("name", json!("ACME"))]).unwrap();
+    let count = |db: &str| b.store(db, Kind::Docs).unwrap().lock().unwrap().count().unwrap();
+    // Somebody else's device.
+    t.request_wipe(admin(), &people().me.username, &[&people().me.user_signing_key_pair.public_key]).unwrap();
+    copy_directory(&t, &b);
+    assert!(!b.wipe_if_requested().unwrap());
+    assert!(count("crm") > 0 && count("directory") > 0);
+    t.request_wipe(admin(), &people().other.username, &[&people().other.user_signing_key_pair.public_key]).unwrap();
+    copy_directory(&t, &b);
+    assert!(b.wipe_if_requested().unwrap());
+    assert_eq!((count("crm"), count("directory")), (0, 0));
+}
+
 // ---- DirectoryStateIntegration.test.ts
 
 // ts: DirectoryStateIntegration › projects the default policy document into the chain head

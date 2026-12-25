@@ -51,13 +51,18 @@ impl Lab {
         Self::with(Some(config), http::Options::default())
     }
     fn with(config: Option<Value>, options: http::Options) -> Self {
+        Self::made(config, options, |_| ())
+    }
+    fn made(config: Option<Value>, options: http::Options, change: impl FnOnce(&mut Hub)) -> Self {
         let dir = std::env::temp_dir().join(format!("mdb-admin-{}", mindoodb_core::ids::uuid_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("server.identity.json"), serde_json::to_vec(&people().other).unwrap()).unwrap();
         if let Some(c) = config {
             std::fs::write(dir.join("config.json"), c.to_string()).unwrap();
         }
-        let app = http::router(Arc::new(http::Server::new(Hub::open(&dir, PW).unwrap(), options).unwrap()));
+        let mut hub = Hub::open(&dir, PW).unwrap();
+        change(&mut hub);
+        let app = http::router(Arc::new(http::Server::new(hub, options).unwrap()));
         Self { dir, app }
     }
     fn send(&self, method: &str, path: &str, token: &str, body: Option<Value>) -> (u16, HeaderMap, Value) {
@@ -161,6 +166,51 @@ fn administrators_log_in_by_signing_a_challenge() {
     // A token of the administration is none for a tenant, and the other way round.
     assert_eq!(lab.create(&token, "a", &p.me, 1).0, 201);
     assert_eq!(lab.call("POST", "/a/sync/docs/findNewEntries", &token, Some(json!({ "dbId": "x", "haveIds": [] }))).0, 401);
+}
+
+// ts: AuthChallenge › refuses raw signatures for every login of the process when switched off
+#[test]
+fn old_signatures_can_be_switched_off_everywhere() {
+    use mindoodb_core::login::LegacySignatures;
+    let p = people();
+    for on in [true, false] {
+        let lab =
+            Lab::made(Some(rules(json!({}))), Default::default(), |hub| hub.legacy = Arc::new(LegacySignatures::new((!on).then_some("0"))));
+        assert_eq!(lab.create(&lab.admin(), "a", &p.admin, 1).0, 201);
+        let raw = |path: &str, who: Value| {
+            let c = lab.call("POST", &format!("/{path}/challenge"), "", Some(who)).1["challenge"].clone();
+            let signature = b64(&p.admin_key.sign(c.as_str().unwrap().as_bytes()));
+            lab.call("POST", &format!("/{path}/authenticate"), "", Some(json!({ "challenge": c, "signature": signature }))).0 == 200
+        };
+        assert_eq!(raw("system/auth", who(&p.admin)), on);
+        assert_eq!(raw("a/auth", json!({ "signingPublicKey": admin_pem() })), on);
+    }
+}
+
+// ts: AuthChallenge › never signs a challenge it does not recognise
+#[test]
+fn a_client_signs_only_challenges() {
+    use std::sync::Mutex;
+    let m: mindoodb_core::EntryMeta = {
+        let bag = bag();
+        mindoodb_core::doc::Document::create(&bag.ring(T), &key(&people().me), &[]).unwrap().1.meta
+    };
+    // An entry, disguised as a challenge.
+    let entry = String::from_utf8_lossy(&m.signing_bytes().unwrap()).into_owned();
+    let asked: Arc<Mutex<Vec<String>>> = Default::default();
+    let seen = asked.clone();
+    let app = Router::new().fallback(move |r: Request<Body>| {
+        seen.lock().unwrap().push(r.uri().path().into());
+        let answer = json!({ "challenge": entry, "success": true, "token": "t" });
+        async move { axum::Json(answer) }
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let r = mindoodb_core::HttpClient::login(&url, T, "db", &key(&people().me));
+    assert!(why(r).contains("unknown format"));
+    assert_eq!(*asked.lock().unwrap(), [format!("/{T}/auth/challenge")]);
 }
 
 // ts: SystemAdmin › uses configured auth rate limits for repeated system challenges

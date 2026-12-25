@@ -79,7 +79,7 @@ impl Fold<'_> {
         if first && e.entry.entry_type != "doc_create" {
             return Ok(None);
         }
-        let data = self.db.plain(&self.keys, &e.entry)?;
+        let Some(data) = self.db.read(&self.keys, &e.entry)? else { return Ok(None) };
         let doc = self.doc.get_or_insert_with(|| Document::empty(&e.entry.doc_id, &e.entry.decryption_key_id, e.entry.created_at));
         let differs = doc.step(&e.entry, &data)?;
         doc.deleted = e.deleted;
@@ -102,8 +102,17 @@ pub(crate) fn states(metas: Vec<EntryMeta>) -> Vec<Event> {
 
 impl Db<'_> {
     pub(crate) fn plain(&self, keys: &KeyRing, m: &EntryMeta) -> Result<Vec<u8>> {
-        let e = self.store().get(std::slice::from_ref(&m.id))?.pop().ok_or_else(|| anyhow!("entry {} is gone", m.id))?;
-        keys.decrypt(&m.decryption_key_id, &e.data)
+        self.read(keys, m)?.ok_or_else(|| anyhow!("invalid author signature: {}", m.id))
+    }
+    /// None if its author did not sign it.
+    pub(crate) fn read(&self, keys: &KeyRing, m: &EntryMeta) -> Result<Option<Vec<u8>>> {
+        let store = self.store();
+        let e = store.get(std::slice::from_ref(&m.id))?.pop().ok_or_else(|| anyhow!("entry {} is gone", m.id))?;
+        if !store.is_genuine(&e) {
+            return Ok(None);
+        }
+        drop(store);
+        keys.decrypt(&m.decryption_key_id, &e.data).map(Some)
     }
     /// The changes and snapshots of a document that count.
     pub(crate) fn valid_metas(&self, doc_id: &str) -> Result<Vec<EntryMeta>> {

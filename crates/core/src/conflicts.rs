@@ -113,7 +113,8 @@ fn sides(am: &AutoCommit, at: &ObjId, key: &Prop, entries: &HashMap<String, Stri
 impl Db<'_> {
     /// How far the database has come. Changes that arrive later are behind it.
     pub fn latest_change(&self) -> i64 {
-        self.store().max_order()
+        // Too early a place only names documents twice.
+        self.settle().unwrap_or_else(|_| self.store().settled.map_or(0, |(place, _)| place))
     }
 
     /// The conflicts a document has had. Decrypts only documents that were written
@@ -137,7 +138,9 @@ impl Db<'_> {
         let mut open: Vec<Open> = vec![];
         for m in &metas {
             let before = am.get_heads();
-            am.load_incremental(&self.plain(&keys, m)?)?;
+            if let Some(change) = self.read(&keys, m)? {
+                am.load_incremental(&change)?;
+            }
             let after = am.get_heads();
             // Fields that may have one side more than before.
             let mut check: Vec<(ObjId, Prop)> = vec![];

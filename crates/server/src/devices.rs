@@ -8,7 +8,7 @@
 use crate::config::write_file;
 use mindoodb_core::crypto::sha256_hex;
 use mindoodb_core::join::Delivery;
-use mindoodb_core::login::{signed_by, Challenges, Denied};
+use mindoodb_core::login::{signed_by, Challenges, Denied, LegacySignatures};
 use mindoodb_core::now_ms;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -241,9 +241,9 @@ impl Discovery {
     pub fn challenge(&self, signing_key: &str) -> String {
         self.challenges.issue(signing_key.trim().into(), CHALLENGE_MS)
     }
-    pub fn discover(&self, challenge: &str, signature: &[u8], accept_legacy: bool) -> std::result::Result<Vec<Delivery>, Denied> {
+    pub fn discover(&self, challenge: &str, signature: &[u8], legacy: &LegacySignatures) -> std::result::Result<Vec<Delivery>, Denied> {
         let key = self.challenges.take(challenge)?;
-        if !signed_by(&key, challenge, signature, accept_legacy) {
+        if !signed_by(&key, challenge, signature, legacy, "device-discovery") {
             return Err(Denied::Failed("Invalid signature".into()));
         }
         let c = self.index.candidates(&key).map_err(|e| Denied::Failed(e.to_string()))?;

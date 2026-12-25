@@ -483,3 +483,19 @@ fn long_database_names() {
     draft.commit(Part::All).unwrap();
     assert_eq!(t.open_db(id).unwrap().doc_ids(&[]).unwrap().len(), 1);
 }
+
+// ts: LayeredContentAddressedStore › resolves a chain across the layers whose first entry names "" as its predecessor
+// ts: DocHistoryPurgeStores › resolves a chunk chain whose first chunk names "" as its predecessor
+#[test]
+fn chains_that_begin_with_an_empty_id() {
+    let t = tenant();
+    let (live, draft) = (t.open_db("db").unwrap(), t.create_draft(None).unwrap());
+    let mine = draft.open_db("db").unwrap();
+    // Older versions wrote that when they appended to an empty file.
+    live.store().put(&[raw("a", "c1", &[""], "attachment_chunk")]).unwrap();
+    mine.store().put(&[raw("a", "c2", &["c1"], "attachment_chunk")]).unwrap();
+    assert_eq!(mine.store().resolve("c2", None, None).unwrap(), ["c1", "c2"]);
+    live.store().put(&[raw("a", "c2", &["c1"], "attachment_chunk")]).unwrap();
+    assert_eq!(live.store().resolve("c2", None, None).unwrap(), ["c1", "c2"]);
+    assert!(live.store().resolve("", None, None).is_err());
+}

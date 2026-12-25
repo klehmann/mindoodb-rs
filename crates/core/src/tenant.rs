@@ -7,7 +7,7 @@ use crate::keys::{KeyBag, PUBLIC_INFOS_KEY};
 use crate::person::{Half, Held};
 use crate::rights::USER_DIRECTORY_DB;
 use crate::sealed::SealedCache;
-use crate::trust::{norm, Directory, DIRECTORY_DB, HEAD};
+use crate::trust::{norm, Directory, Docs, DIRECTORY_DB, HEAD};
 use crate::user::{KeyPair, PrivateUserId, PublicUserId, SELF_GRANT, USER_KEY};
 use crate::{validate, Store};
 use anyhow::{anyhow, bail, ensure, Result};
@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) use crate::store::SharedStore;
 
-/// The last entries of `directory` and of `userdirectory`.
-type Positions = (i64, i64);
+/// For `directory` and `userdirectory`: the last entry and how often some were deleted.
+type Positions = [(i64, u64); 2];
 
 pub struct Tenant {
     id: String,
@@ -40,6 +40,9 @@ pub struct Tenant {
     signers: Mutex<HashSet<String>>,
     /// With what it was read from.
     directory: Mutex<Option<(Positions, Arc<Directory>)>>,
+    directory_docs: Mutex<Docs>,
+    /// In place of one that cannot be read.
+    listed: Option<Arc<Directory>>,
 }
 
 /// Each database has two stores.
@@ -83,11 +86,35 @@ impl Tenant {
     /// `user` works in the tenant and must not be its administrator: that key is
     /// only for changes to the directory.
     pub fn open(id: &str, root_admin_pem: &str, user: &PrivateUserId, password: &str, keys: KeyBag, dir: Option<PathBuf>) -> Result<Self> {
+        ensure!(keys.get(id, PUBLIC_INFOS_KEY).is_some(), "Missing required directory access key {PUBLIC_INFOS_KEY} of tenant {id}");
+        Self::new(id, root_admin_pem, user, password, keys, dir, None)
+    }
+    /// For a server that cannot read the directory. Exactly these signing keys, and the
+    /// administrator's, are trusted.
+    pub fn open_listed(
+        id: &str,
+        root_admin_pem: &str,
+        user: &PrivateUserId,
+        password: &str,
+        keys: KeyBag,
+        dir: Option<PathBuf>,
+        trusted: Vec<String>,
+    ) -> Result<Self> {
+        Self::new(id, root_admin_pem, user, password, keys, dir, Some(Arc::new(Directory::of_keys(root_admin_pem, &trusted))))
+    }
+    fn new(
+        id: &str,
+        root_admin_pem: &str,
+        user: &PrivateUserId,
+        password: &str,
+        keys: KeyBag,
+        dir: Option<PathBuf>,
+        listed: Option<Arc<Directory>>,
+    ) -> Result<Self> {
         ensure!(
             norm(root_admin_pem) != norm(&user.user_signing_key_pair.public_key),
             "Invalid openTenant configuration: currentUser must not be the administration identity"
         );
-        ensure!(keys.get(id, PUBLIC_INFOS_KEY).is_some(), "Missing required directory access key {PUBLIC_INFOS_KEY} of tenant {id}");
         let open = |pair: &Option<KeyPair>, purpose| {
             let half = |p: &KeyPair| Half { public_key: p.public_key.clone(), private: unlock_key(&p.private_key, password, purpose).ok() };
             pair.as_ref().map(half)
@@ -113,6 +140,8 @@ impl Tenant {
             stores: Mutex::default(),
             signers: Mutex::new([norm(&user.user_signing_key_pair.public_key)].into()),
             directory: Mutex::default(),
+            directory_docs: Mutex::default(),
+            listed,
         })
     }
 
@@ -203,6 +232,14 @@ impl Tenant {
         self.verdicts.lock().unwrap().clear();
         self.keys().delete_tenant(&self.id);
         Ok(())
+    }
+    /// Wipes the tenant if an administrator asked this device to. False: nobody did.
+    pub fn wipe_if_requested(&self) -> Result<bool> {
+        let asked = self.wipe_doc(&self.who.signing_public_pem)?.is_some();
+        if asked {
+            self.wipe()?;
+        }
+        Ok(asked)
     }
     /// The same database for the same id, as long as the tenant is open. Fails for
     /// one the tenant's rules keep the user out of.
@@ -309,8 +346,6 @@ impl Tenant {
     }
 
     /// Who is trusted, up to the last stored directory entry.
-    // Reads the whole directory again after every change. Good for thousands of
-    // entries; a larger directory needs an incremental version.
     /// What this administrator writes here counts here before a server has received it.
     pub(crate) fn note_signer(&self, pem: &str) {
         if self.signers.lock().unwrap().insert(norm(pem)) {
@@ -318,17 +353,22 @@ impl Tenant {
         }
     }
     pub fn directory(&self) -> Result<Arc<Directory>> {
+        if let Some(d) = &self.listed {
+            return Ok(d.clone());
+        }
         let store = self.store(DIRECTORY_DB, Kind::Docs)?;
         let personal = self.existing_store(USER_DIRECTORY_DB)?;
         let store = store.lock().unwrap();
         let personal = personal.as_ref().map(|p| p.lock().unwrap());
         let mut cached = self.directory.lock().unwrap();
-        let at = (store.max_order(), personal.as_ref().map_or(-1, |p| p.max_order()));
+        let place = |s: &Store| (s.max_order(), s.removals());
+        let at = [place(&store), personal.as_ref().map_or((-1, 0), |p| place(p))];
         match &*cached {
             Some((seen, d)) if *seen == at => Ok(d.clone()),
             _ => {
                 let (keys, own) = (self.ring(), self.signers.lock().unwrap().clone());
-                let mut d = Directory::load_for(&store, personal.as_deref(), &keys, &self.root_admin_pem, own)?;
+                let mut docs = self.directory_docs.lock().unwrap();
+                let mut d = Directory::load_for(&store, personal.as_deref(), &keys, &self.root_admin_pem, own, &mut docs)?;
                 if let Some(p) = &personal {
                     d.guests = Guests::load(self, &d, p, &keys)?;
                 }

@@ -546,3 +546,26 @@ fn extracted_text() {
 fn newest_doc(db: &Db) -> String {
     db.doc_ids(&[]).unwrap().pop().unwrap()
 }
+
+// ts: Attachments › reads an empty attachment and starts its chunk chain with the first append
+#[test]
+fn an_empty_file_grows() {
+    let t = tenant();
+    let db = main_db(&t);
+    let mut doc = db.create(None, &[]).unwrap();
+    let files = [add(&db, &mut doc, "a.txt", &[]), add(&db, &mut doc, "b.txt", &[])];
+    let read = |id: &str| db.read_attachment(&db.get(&doc.id).unwrap(), id).unwrap();
+    assert!(files.iter().all(|f| read(&f.attachment_id).is_empty()));
+    let (data, id) = (numbers(300), &files[0].attachment_id);
+    let mut now = db.get(&doc.id).unwrap();
+    db.edit(&mut now, |d| {
+        d.append_to_attachment(id, &data[..200])?;
+        d.append_to_attachment(id, &data[200..])
+    })
+    .unwrap();
+    assert_eq!(read(id), data);
+    assert!(read(&files[1].attachment_id).is_empty());
+    let deps: Vec<Vec<String>> = chunks(&t).into_iter().map(|e| e.meta.dependency_ids).collect();
+    assert_eq!(deps.iter().filter(|d| d.is_empty()).count(), 1);
+    assert!(deps.iter().flatten().all(|d| !d.is_empty()));
+}

@@ -392,7 +392,7 @@ impl Reception {
     fn token(&self, tenant: &Tenant, logins: &Logins, challenge: &str, signature: &[u8], c: &Credentials) -> Result<Value, NoEntry> {
         let (key, admitted) = self.challenges.take(challenge).map_err(|e| e.to_string())?;
         // First of all: whoever does not have the link learns nothing about the ticket.
-        if !signed_by(&key, challenge, signature, logins.accept_legacy) {
+        if !signed_by(&key, challenge, signature, &logins.legacy, "sync") {
             return Err("Invalid signature".into());
         }
         if admitted {

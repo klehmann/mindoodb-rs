@@ -840,3 +840,17 @@ fn changes_name_what_they_build_on() {
     assert_eq!(metas(&db, &doc.id).len(), 2);
     assert!(doc.am.get(automerge::ROOT, "step").unwrap().is_some());
 }
+
+// ts: RestoreDocumentToEntry › puts an empty attachment back
+#[test]
+fn going_back_restores_an_empty_file() {
+    let t = tenant();
+    let db = t.open_db("main").unwrap();
+    let mut doc = db.create(None, &[]).unwrap();
+    db.edit(&mut doc, |d| d.add_attachment("empty.txt", "text/plain", &[][..]).map(|_| ())).unwrap();
+    let file = doc.attachments().unwrap().remove(0).attachment_id;
+    let good = head(&db, &doc.id);
+    db.edit(&mut doc, |d| d.remove_attachment(&file)).unwrap();
+    assert_eq!(db.restore(&doc.id, &good).unwrap().files_restored, [file.as_str()]);
+    assert!(db.read_attachment(&db.get(&doc.id).unwrap(), &file).unwrap().is_empty());
+}

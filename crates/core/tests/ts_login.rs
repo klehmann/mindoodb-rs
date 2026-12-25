@@ -1,9 +1,9 @@
 //! Ported from AuthChallenge, NetworkSync (AuthenticationService), RemoteWipe
 //! (authentication) and ReadIssuedToken.
 use mindoodb_core::crypto::{challenge_bytes, random};
-use mindoodb_core::login::{new_challenge, Denied, Logins, Token};
-use mindoodb_core::{Identity, Tenant};
-use std::sync::OnceLock;
+use mindoodb_core::login::{new_challenge, Denied, LegacySignatures, Logins, Token};
+use mindoodb_core::{clock, Identity, Tenant};
+use std::sync::{Arc, Mutex, OnceLock};
 
 mod common;
 use common::*;
@@ -81,11 +81,43 @@ fn old_clients_sign_the_bare_challenge() {
     let t = tenant();
     for accept_legacy in [true, false] {
         let mut l = Logins::default();
-        l.accept_legacy = accept_legacy;
+        l.legacy = Arc::new(LegacySignatures::new((!accept_legacy).then_some("off")));
         let c = l.challenge(&t, Some(my_name()), None).unwrap();
         assert_eq!(l.authenticate(&t, &c, &me().sign(c.as_bytes())).is_ok(), accept_legacy);
         assert!(login(&l, &t, me()).is_ok());
     }
+}
+// ts: AuthChallenge › reads the setting: only an explicit off refuses
+#[test]
+fn the_setting_for_old_clients() {
+    let accepts = |v: Option<&str>| LegacySignatures::new(v).accept;
+    assert!([None, Some(""), Some("1"), Some("true"), Some("anything")].into_iter().all(accepts));
+    assert!(!["0", "false", " FALSE ", "off", "no"].into_iter().any(|v| accepts(Some(v))));
+}
+// ts: AuthChallenge › logs accepted legacy logins, at most once an hour per kind, with the count
+#[test]
+fn old_clients_are_logged() {
+    let (t, lines) = (tenant(), Arc::new(Mutex::new(vec![])));
+    let log = lines.clone();
+    let legacy = LegacySignatures::new(None).with_log(move |line| log.lock().unwrap().push(line.to_string()));
+    let mut l = Logins::default();
+    l.legacy = Arc::new(legacy);
+    let old = || {
+        let c = l.challenge(&t, Some(my_name()), None).unwrap();
+        l.authenticate(&t, &c, &me().sign(c.as_bytes())).unwrap();
+        lines.lock().unwrap().len()
+    };
+    let start = mindoodb_core::now_ms();
+    clock::fix(Some(start));
+    login(&l, &t, me()).unwrap();
+    assert!(lines.lock().unwrap().is_empty());
+    assert_eq!([old(), old(), old()], [1, 1, 1]);
+    clock::fix(Some(start + 3_600_000));
+    assert_eq!(old(), 2);
+    clock::fix(None);
+    let lines = lines.lock().unwrap();
+    assert!(lines[0].contains("1 sync login(s)") && lines[0].contains("MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES"));
+    assert!(lines[1].contains("3 sync login(s)"));
 }
 // ts: NetworkSync › should reject invalid signature
 // ts: NetworkSync › should reject challenge reuse (single-use)

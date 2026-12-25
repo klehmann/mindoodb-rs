@@ -58,7 +58,7 @@ pub fn aes_open(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Document keys by id; several versions per id, newest first.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 pub struct KeyRing(HashMap<String, Vec<Vec<u8>>>, HashSet<String>);
 
 impl KeyRing {

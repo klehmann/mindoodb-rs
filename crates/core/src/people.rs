@@ -75,6 +75,7 @@ pub struct Holder {
     pub identity_hashes_version: i64,
 }
 
+const MAIL: &str = "mail_encrypted";
 pub(crate) const WIPE: &str = "wipeRequestedForSigningKeys";
 const KNOWN: [&str; 6] = ["signingPublicKey", "encryptionPublicKey", "label", "addedAt", "revokedAt", "revoked"];
 
@@ -298,6 +299,11 @@ impl Tenant {
         fields.extend(device_fields(&[device]));
         db.create_as(admin, None, PUBLIC_INFOS_KEY, &fields)?;
         self.share_keys_with(admin, &user.username, keys.unwrap_or(&[DEFAULT_KEY]))
+    }
+
+    /// Several devices, each with its label.
+    pub fn register_users(&self, admin: &Identity, users: &[(PublicUserId, Option<&str>)]) -> Result<()> {
+        users.iter().try_for_each(|(user, label)| self.register_user(admin, user, *label))
     }
 
     /// Several changes to a user and their devices at once.
@@ -578,6 +584,36 @@ impl Tenant {
         let db = self.open_db(DIRECTORY_DB)?;
         self.group(group)?.iter().try_for_each(|(id, _)| db.delete_as(admin, id))
     }
+    /// Where mail for all members goes. It is encrypted for the tenant.
+    pub fn group_mail(&self, group: &str) -> Result<Option<String>> {
+        Ok(self.group(group)?.iter().rev().find_map(|(_, g)| self.unseal(g[MAIL].as_str()?)))
+    }
+    /// All groups that have one, with it.
+    pub fn group_mails(&self) -> Result<Vec<(String, String)>> {
+        let mut out = vec![];
+        for g in self.groups()? {
+            out.extend(self.group_mail(&g)?.map(|mail| (g, mail)));
+        }
+        Ok(out)
+    }
+    /// None removes it.
+    pub fn set_group_mail(&self, admin: &Identity, group: &str, address: Option<&str>) -> Result<()> {
+        let mail = address.unwrap_or_default().trim().to_lowercase();
+        ensure!(mail.is_empty() || is_mail_address(&mail), "\"{}\" is not a mail address", address.unwrap_or_default());
+        let all = self.group(group)?;
+        ensure!(!all.is_empty(), "Group \"{}\" does not exist", group_name(group));
+        let db = self.open_db(DIRECTORY_DB)?;
+        // The last one gets it. An older document must not bring back what was removed.
+        for (i, (id, g)) in all.iter().enumerate() {
+            let mut doc = db.get(id)?;
+            if i + 1 == all.len() && !mail.is_empty() {
+                db.change_as(admin, &mut doc, &[(MAIL, json!(self.seal(&mail)?))])?;
+            } else if !g[MAIL].is_null() {
+                db.edit_as(admin, &mut doc, &[], &[MAIL])?;
+            }
+        }
+        Ok(())
+    }
     fn write_group(&self, admin: &Identity, group: &str, old: Option<String>, hashes: Vec<String>, sealed: Vec<String>) -> Result<()> {
         let fields = [
             ("form", json!("group")),
@@ -592,6 +628,12 @@ impl Tenant {
             None => db.create_as(admin, None, PUBLIC_INFOS_KEY, &fields).map(|_| ()),
         }
     }
+}
+
+fn is_mail_address(s: &str) -> bool {
+    let Some((name, host)) = s.split_once('@') else { return false };
+    let dot = host.char_indices().any(|(i, c)| c == '.' && i > 0 && i + 1 < host.len());
+    !name.is_empty() && dot && !host.contains('@') && !s.contains(char::is_whitespace)
 }
 
 #[cfg(test)]

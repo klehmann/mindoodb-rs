@@ -103,23 +103,42 @@ impl Document {
 
     /// The state that these entries of the document make up.
     pub(crate) fn load_from(store: &Store, keys: &KeyRing, doc_id: &str, sifted: Sifted) -> Result<Self> {
-        let Sifted { mut metas, refused, seen, strict } = sifted;
-        let block = sealed::newest_block(&metas);
-        let mut load = Load::default();
-        let (mut am, apply, snapshot) = loop {
+        let Sifted { mut metas, mut refused, seen, strict } = sifted;
+        let (am, snapshot) = loop {
+            let mut load = Load::default();
             metas = plan::grounded(metas);
             ensure!(!metas.is_empty(), Gone::NotFound(doc_id.into()));
             let mut plan = plan::plan(doc_id, &metas);
-            let Some(id) = plan.snapshot.take() else { break (AutoCommit::new(), plan.apply, None) };
-            match from_snapshot(store, keys, &id, &metas, &plan.apply, strict, &mut load)? {
-                Some(am) => break (am, plan.apply, metas.iter().find(|m| m.id == id).cloned()),
-                // Then without it. What only it could vouch for is out, too.
-                None => metas.retain(|m| m.id != id),
+            let (mut am, snapshot) = match plan.snapshot.take() {
+                Some(id) => match from_snapshot(store, keys, &id, &metas, &plan.apply, strict, &mut load)? {
+                    Some(am) => (am, metas.iter().find(|m| m.id == id).cloned()),
+                    // Then without it. What only it could vouch for is out, too.
+                    None => {
+                        metas.retain(|m| m.id != id);
+                        continue;
+                    }
+                },
+                None => (AutoCommit::new(), None),
+            };
+            let (mut steps, mut forged) = (Steps::new(&mut am, load), HashSet::new());
+            store.for_each(&plan.apply, |e| {
+                if !store.is_genuine(&e) {
+                    forged.insert(e.meta.id.clone());
+                }
+                // Once one is out, the rest is only looked at to find all of them.
+                if forged.is_empty() {
+                    steps.add(doc_id, &keys.decrypt(&e.meta.decryption_key_id, &e.data)?)?;
+                }
+                Ok(())
+            })?;
+            if forged.is_empty() {
+                steps.finish()?;
+                break (am, snapshot);
             }
+            metas.retain(|m| !forged.contains(&m.id));
+            refused.extend(forged.into_iter().map(|id| (id, Reason::InvalidSignature)));
         };
-        let mut steps = Steps::new(&mut am, load);
-        store.for_each(&apply, |e| steps.add(doc_id, &keys.decrypt(&e.meta.decryption_key_id, &e.data)?))?;
-        steps.finish()?;
+        let block = sealed::newest_block(&metas);
         let replay = || metas.iter().filter(|m| m.is_replay());
         let hash = |m: &EntryMeta| m.id.rsplit_once('_').map(|(_, h)| (h.to_string(), m.id.clone()));
         let mut entry_ids: HashMap<String, String> = replay().filter_map(hash).collect();
@@ -494,6 +513,9 @@ fn from_snapshot(
     load: &mut Load,
 ) -> Result<Option<AutoCommit>> {
     let Some(e) = store.get(&[id.to_string()]).ok().and_then(|mut found| found.pop()) else { return Ok(None) };
+    if !store.is_genuine(&e) {
+        return Ok(None);
+    }
     let Ok(plain) = keys.decrypt(&e.meta.decryption_key_id, &e.data) else { return Ok(None) };
     load.snapshot(&plain);
     load.check(&e.meta.doc_id)?;

@@ -265,6 +265,9 @@ fn login_and_checks() {
 // ts: NetworkSync › should scan entries via cursor in remote receipt order
 // ts: NetworkSync › should get bloom summary from remote
 // ts: NetworkSync › should negotiate capabilities from remote
+// ts: ServerWitnessStamping › advertises serverTime and supportsAccessControlV1 when a witness signer is present
+// Unlike in TypeScript a server cannot be set up without these two:
+// ts: RemoteWipe › advertises supportsRemoteWipeV1 when a resolver is configured
 // ts: NetworkSync › should fetch the remote store head (epoch + maxReceiptOrder)
 // ts: NetworkSync › should fetch materialization plans from remote
 // ts: NetworkSync › should fetch compaction status from remote when supported
@@ -316,6 +319,7 @@ fn metadata() {
     assert_eq!((&bloom["totalIds"], bloom["bitsetBase64"].is_string()), (&json!(4), true));
     assert_eq!(q("getCompactionStatus", json!({}))["status"]["enabled"], json!(false));
     let caps = lab.call(&format!("/{T}/sync/docs/capabilities?dbId=main"), &token, None).1["capabilities"].clone();
+    assert!(caps["supportsAccessControlV1"] == true && caps["supportsRemoteWipeV1"] == true && caps["serverTime"].is_i64());
     assert_eq!((&caps["protocolVersion"], &caps["supportsCursorScan"]), (&json!("sync-v5"), &json!(true)));
     assert_eq!(q("getEntryMetadata", json!({ "id": names[0] }))["entry"]["docId"], json!(a));
     assert_eq!(q("getEntryMetadata", json!({ "id": "none" })), json!({ "entry": null }));
@@ -874,8 +878,7 @@ fn what_an_administrator_did_stays() {
     assert_eq!(a.mine().published_user_key(&bob.username).unwrap().unwrap().fingerprint, before.fingerprint);
 }
 
-/// The other half of `DelegatedAdmins › the exceptions of the root apply to delegated
-/// admins` needs personal databases.
+// ts: DelegatedAdmins › the exceptions of the root apply to delegated admins
 #[test]
 fn administrators_without_a_grant() {
     let a = Admins::new();
@@ -888,6 +891,15 @@ fn administrators_without_a_grant() {
     t.open_db("directory").unwrap().pull_from(&login("directory").unwrap(), &Default::default()).unwrap();
     write_rule(&t, &a.key, "from_the_answer").unwrap();
     assert_eq!(rules(&t), ["from_the_answer"]);
+    // My mail: administrators read it, she herself may only drop some there.
+    let mail = format!("mmail_{}", a.mine().grants(&people().me.username).unwrap()[0].0);
+    let id = a.mine().open_db(&mail).unwrap().create(None, &[("subject", json!("hello"))]).unwrap().id;
+    assert!(a.x.push(a.x.mine(), &mail).rejected.is_empty());
+    let mode = |t: &Tenant, key: &Identity| t.db_access(&key.signing_public_pem, &mail).unwrap();
+    assert!(mode(a.mine(), &a.key).reads() && !mode(a.mine(), &a.x.jane_key).reads());
+    let found = login(&mail).unwrap().scan(None, 1000).unwrap().entries;
+    assert!(found.iter().any(|m| m.doc_id == id));
+    assert!(HttpClient::login(&a.x.url, T, &mail, &a.x.jane_key).and_then(|c| c.scan(None, 1000)).is_err());
     let policy = [("disableAllAccessChecksAndPolicies", json!(false)), ("denyDocRead", json!(true))];
     a.mine().set_policy(root(), None, &policy).unwrap();
     a.mine().set_rule(root(), &Rule { id: "secret", op: "doc_read", db: "secret", users: &["$admin"], ..Default::default() }).unwrap();
@@ -898,6 +910,7 @@ fn administrators_without_a_grant() {
     assert!(jane(a.mine()).is_some() && a.mine().db_access(&a.key.signing_public_pem, "secret").unwrap().refusal("secret").is_none());
     // Afterwards it is a key like any other.
     a.end(now_ms());
+    assert!(!mode(a.mine(), &a.key).reads());
     assert!(a.mine().db_access(&a.key.signing_public_pem, "secret").unwrap().refusal("secret").is_some());
     assert!(client.head().is_err() && login("secret").is_err());
 

@@ -117,6 +117,7 @@ fn receipt(m: &EntryMeta) -> (Option<i64>, Option<&str>) {
     (m.received_at, m.received_by_public_key.as_deref())
 }
 
+// ts: ServerWitnessStamping › stamps a verifiable witness receipt on accepted entries
 // ts: ServerWitnessStamping › acknowledges a re-pushed duplicate with the STORED receipt instead of re-stamping
 // ts: ServerWitnessStamping › does not witness legacy entries that carry no entryVersion
 // ts: ServerWitnessStamping › accepts a valid legacy entry (ciphertext-only signature, no metadataSignature)
@@ -171,6 +172,62 @@ fn receipts_of_other_servers() {
     let mut moved = create(&trusting.alice).1;
     witness(1).stamp(&mut moved.meta, "elsewhere", T_A);
     assert_eq!(trusting.put_at(pem, "main", &[moved], T_B).unwrap().receipts[0].received_at, Some(T_B));
+}
+
+// ts: ServerWitnessStamping › leaves the peer path unchanged: trusted receipt kept, unverifiable receipt rejected
+#[test]
+fn another_server_brings_receipts() {
+    let a = witness(1);
+    let e = Lab::new();
+    let mine = create(&e.alice).1;
+    e.put_at(&e.alice.signing_public_pem, "main", &[mine], T_A).unwrap();
+    let e = e.stored("main").remove(0);
+    let b = Lab::with(2, vec![known(&a)]);
+    let ack = b.put_at(&a.public_pem, "main", std::slice::from_ref(&e), T_B).unwrap();
+    assert_eq!((ack.rejected.len(), receipt(&ack.receipts[0])), (0, (Some(T_A), Some(a.public_pem.as_str()))));
+    // From a peer that is known, by a witness that is not.
+    let c = Lab::with(3, vec![known(&witness(2))]);
+    let ack = c.put_at(&witness(2).public_pem, "main", &[e], T_B).unwrap();
+    assert_refused(ack, Class::Signature, "not verifiable");
+    assert!(c.stored("main").is_empty());
+}
+
+// ts: SimpleMindooDirectory › tolerates comment and arbitrary extra fields, and a missing username
+// ts: SimpleMindooDirectory › identifies entries by signing key, not username
+// ts: SimpleMindooDirectory › still resolves a legacy username when one is supplied (back-compat)
+#[test]
+fn a_server_without_the_directory_has_a_list() {
+    let dir = Dir::new("listed");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    std::fs::write(dir.0.join("server.identity.json"), json!(people().other).to_string()).unwrap();
+    let hub = mdb_server::hub::Hub::open(&dir.0, PW).unwrap();
+    let (root, me) = (people().admin.to_public(), people().me.to_public());
+    let list = |id: &str, more: Value| {
+        let mut user = json!({ "signingPublicKey": me.user_signing_public_key, "encryptionPublicKey": me.user_encryption_public_key });
+        user.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let config = json!({ "adminSigningPublicKey": root.user_signing_public_key,
+            "adminEncryptionPublicKey": root.user_encryption_public_key, "users": [user] });
+        std::fs::create_dir_all(dir.0.join(id)).unwrap();
+        std::fs::write(dir.0.join(id).join("config.json"), config.to_string()).unwrap();
+        hub.host(id).unwrap()
+    };
+    let nameless = list("nameless", json!({ "comment": "alice's laptop", "department": "engineering" }));
+    let (l, t, key) = (&nameless.logins, &nameless.tenant, me.user_signing_public_key.as_str());
+    assert!(l.user_of(t, key).unwrap().is_some());
+    assert_eq!(l.encryption_key(t, key).unwrap(), Some(me.user_encryption_public_key.clone()));
+    assert_eq!((l.user_of(t, "unknown").unwrap(), l.encryption_key(t, "unknown").unwrap()), (None, None));
+    assert!(l.challenge(t, None, Some(key)).is_ok() && l.challenge(t, Some("anything"), None).is_err());
+    // Entries of those on the list count, and of the administrator.
+    let alice = people().me.unlock(PW).unwrap();
+    let bob = people().other.unlock(PW).unwrap();
+    let written: Vec<Entry> = [&alice, admin(), &bob].map(|who| create(who).1).into();
+    let ack = nameless.put(&Token::new("", "nameless", key, 0), "main", Kind::Docs, written, now_ms()).unwrap();
+    assert_eq!((ack.receipts.len(), ack.rejected.len()), (2, 1));
+
+    let named = list("named", json!({ "username": "Alice" }));
+    let (l, t) = (&named.logins, &named.tenant);
+    assert!(l.challenge(t, Some("alice"), None).is_ok() && l.challenge(t, Some("bob"), None).is_err());
+    assert_eq!(l.user_of(t, key).unwrap().as_deref(), Some("Alice"));
 }
 
 // ts: ServerWitnessStamping › does not self-witness entries authored by the witness itself

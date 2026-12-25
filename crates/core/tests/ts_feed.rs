@@ -3,6 +3,7 @@
 mod common;
 use common::*;
 use mindoodb_core::clock;
+use mindoodb_core::crypto::{b64, unb64};
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::doc::{Document, Snapshots};
 use mindoodb_core::feed::Change;
@@ -442,4 +443,123 @@ fn every_reader_sees_the_same_revisions() {
         one_by_one
     };
     assert_eq!(read(&open_in(Some(dir.0.clone()))), warm);
+}
+
+// ---- AuthorTrustReconcile.test.ts
+
+/// A device of someone whom `t` does not know, with a document of theirs.
+fn unknown_author(t: &Tenant) -> (Tenant, String) {
+    let b = Tenant::open(T, admin_pem(), &people().other, PW, bag(), None).unwrap();
+    copy_directory(t, &b);
+    b.register_user(&people().admin_key, &people().other.to_public(), None).unwrap();
+    let contacts = b.open_db("contacts").unwrap();
+    let mut doc = contacts.create(None, &[]).unwrap();
+    contacts.change(&mut doc, &[("name", json!("Bob"))]).unwrap();
+    drop(contacts);
+    (b, doc.id)
+}
+fn name_of(db: &Db, id: &str) -> Value {
+    db.find(id).unwrap().map_or(Value::Null, |d| field(&d, "name"))
+}
+
+// ts: AuthorTrustReconcile › heals live: directory pull with the missing grantaccess re-materializes skipped entries and re-emits them on the changefeed
+#[test]
+fn authors_known_later() {
+    let t = tenant();
+    let (b, id) = unknown_author(&t);
+    let db = t.open_db("contacts").unwrap();
+    let mine = db.create(None, &[]).unwrap().id;
+    pull(&db, &b.open_db("contacts").unwrap());
+    assert_eq!(db.store().doc_metas(&id).unwrap().len(), 2);
+    assert_eq!((name_of(&db, &id), ids(&changes(&db, 0))), (Value::Null, vec![mine.clone()]));
+    let place = db.latest_change();
+    assert!(changes(&db, place).is_empty());
+
+    copy_directory(&b, &t);
+    assert_eq!(name_of(&db, &id), "Bob");
+    assert!(db.latest_change() > place);
+    assert_eq!(ids(&changes(&db, place)), [id.as_str()]);
+    let states = revisions(db.revisions_since(place).unwrap());
+    assert!(states.len() == 2 && states.iter().all(|r| r.doc.id == id));
+    // Only once, and nothing waits any more.
+    let place = db.latest_change();
+    assert!(changes(&db, place).is_empty());
+    assert!(db.store().metas_starting("waiting:").unwrap().is_empty());
+    assert_eq!(ids(&changes(&db, 0)), [mine, id]);
+}
+
+// ts: AuthorTrustReconcile › heals across a restart: directory sync while the content DB is closed, open-time reconcile re-materializes
+// ts: AuthorTrustReconcile › heals legacy devices: checkpoint without pendingUntrustedAuthors triggers the one-time scan for unapplied entries
+#[test]
+fn authors_known_after_a_restart() {
+    for forgets in [false, true] {
+        let dir = Dir::new("late");
+        let t = open_in(Some(dir.0.clone()));
+        t.register_user(&people().admin_key, &people().me.to_public(), None).unwrap();
+        let (b, id) = unknown_author(&t);
+        let place = {
+            let db = t.open_db("contacts").unwrap();
+            pull(&db, &b.open_db("contacts").unwrap());
+            assert!(changes(&db, 0).is_empty());
+            let store = db.store();
+            let marks = store.metas_starting("waiting").unwrap();
+            assert!(!marks.is_empty());
+            if forgets {
+                marks.iter().for_each(|(k, _)| store.delete_meta(k).unwrap());
+            }
+            drop(store);
+            db.latest_change()
+        };
+        drop(t);
+        let t = open_in(Some(dir.0.clone()));
+        copy_directory(&b, &t);
+        let db = t.open_db("contacts").unwrap();
+        assert_eq!(name_of(&db, &id), "Bob");
+        // Without the marks nobody knows that it was left out before. It is not lost: a
+        // reader that starts over gets it.
+        assert_eq!(ids(&changes(&db, if forgets { 0 } else { place })), [id]);
+        assert!(db.store().metas_starting("waiting:").unwrap().is_empty());
+    }
+}
+
+// ts: AuthorTrustReconcile › does NOT materialize entries with a genuinely invalid signature after the author becomes trusted
+#[test]
+fn a_known_author_does_not_make_forgeries_count() {
+    let t = tenant();
+    let (b, id) = unknown_author(&t);
+    let mut entries = {
+        let theirs = b.open_db("contacts").unwrap();
+        let store = theirs.store();
+        store.get(&store.all_ids().unwrap()).unwrap()
+    };
+    for e in &mut entries {
+        for s in [Some(&mut e.meta.signature), e.meta.metadata_signature.as_mut()].into_iter().flatten() {
+            let mut bytes = unb64(s).unwrap();
+            bytes[0] ^= 0xff;
+            *s = b64(&bytes);
+        }
+    }
+    let db = t.open_db("contacts").unwrap();
+    db.store().put(&entries).unwrap();
+    assert!(changes(&db, 0).is_empty());
+    copy_directory(&b, &t);
+    assert!(t.is_trusted(&people().other.user_signing_key_pair.public_key).unwrap());
+    // The feed goes by who wrote something and names it; its content is not read.
+    assert!(name_of(&db, &id).is_null());
+}
+
+// ts: GrantAccess › should find the document where access was granted using iterateChangesSince
+#[test]
+fn a_grant_is_in_the_feed() {
+    let t = tenant();
+    let other = people().other.to_public();
+    t.register_user(&people().admin_key, &other, None).unwrap();
+    let db = t.open_db("directory").unwrap();
+    let docs: Vec<Value> = db.changes_since(0).unwrap().map(|c| db.get(&c.unwrap().doc_id).unwrap().to_json().unwrap()).collect();
+    let mut found = docs.iter().filter(|d| d["userSigningPublicKey"] == json!(other.user_signing_public_key));
+    let grant = found.next().unwrap();
+    assert_eq!((&grant["form"], &grant["type"]), (&json!("useroperation"), &json!("grantaccess")));
+    assert!(grant["username_hash"].is_string() && grant["user_details_encrypted"].is_string());
+    assert_eq!(grant["userEncryptionPublicKey"], json!(other.user_encryption_public_key));
+    assert!(!grant.to_string().contains(&other.username));
 }

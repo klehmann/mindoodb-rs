@@ -454,7 +454,7 @@ async fn device_discover(State(app): S, Extension(meter): Extension<Meter>, body
     let body = app.json(body).await?;
     blocking(move || {
         let signature = unb64(required(&body, "signature")?).map_err(|_| Fail::invalid("signature must be base64"))?;
-        let found = app.devices.discover(required(&body, "challenge")?, &signature, app.hub.accept_legacy);
+        let found = app.devices.discover(required(&body, "challenge")?, &signature, &app.hub.legacy);
         let found = found.map_err(|e| Fail(StatusCode::UNAUTHORIZED, None, e.to_string()))?;
         Ok(Json(json!({ "tenants": found })))
     })

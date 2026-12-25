@@ -6,6 +6,8 @@ const ALICE: &str = "CN=alice/O=testtenant";
 const BOB: &str = "CN=bob/O=testtenant";
 const CHARLIE: &str = "CN=charlie/O=testtenant";
 
+use serde_json::Value;
+
 fn admin() -> &'static mindoodb_core::Identity {
     &people().admin_key
 }
@@ -106,4 +108,35 @@ fn made_twice_while_offline() {
     assert!(!is_in(&a, ALICE, "developers"));
     a.delete_group(admin(), "developers").unwrap();
     assert!(a.groups().unwrap().is_empty());
+}
+
+// ts: GroupMailAddress › sets, reads, lists and removes a group's mail address
+// ts: GroupMailAddress › refuses an invalid address and an unknown group
+// ts: GroupMailAddress › keeps the address out of the group document's plain fields
+#[test]
+fn mail_for_a_group() {
+    let t = tenant();
+    t.add_to_group(admin(), "Sales", &[ALICE, BOB]).unwrap();
+    t.add_to_group(admin(), "Support", &[CHARLIE]).unwrap();
+    assert_eq!(t.group_mail("sales").unwrap(), None);
+    t.set_group_mail(admin(), "Sales", Some(" Sales@Example.COM ")).unwrap();
+    assert_eq!(t.group_mail("SALES").unwrap().as_deref(), Some("sales@example.com"));
+    assert_eq!(t.group_mails().unwrap(), [("sales".to_string(), "sales@example.com".to_string())]);
+    assert_eq!(t.group_members("sales").unwrap(), [ALICE, BOB]);
+
+    let db = t.open_db("directory").unwrap();
+    let all = db.doc_ids(&[]).unwrap().into_iter().map(|id| db.get(&id).unwrap().to_json().unwrap());
+    let raw = all.into_iter().find(|v| v["groupName"] == "sales").unwrap();
+    assert!(matches!(raw["mail_encrypted"], Value::String(_)) && !raw.to_string().contains("sales@example.com"));
+    // Members come and go without it.
+    t.add_to_group(admin(), "sales", &[CHARLIE]).unwrap();
+    assert!(t.group_mail("sales").unwrap().is_some());
+
+    for bad in ["not-an-address", "a@b", "a b@example.com", "a@b@example.com", "a@example.", "@example.com"] {
+        assert!(why(t.set_group_mail(admin(), "sales", Some(bad))).contains("is not a mail address"), "{bad}");
+    }
+    assert!(why(t.set_group_mail(admin(), "nobody", Some("x@example.com"))).contains("does not exist"));
+    t.set_group_mail(admin(), "sales", None).unwrap();
+    assert!(t.group_mail("sales").unwrap().is_none() && t.group_mails().unwrap().is_empty());
+    assert_eq!(t.group_members("sales").unwrap().len(), 3);
 }
