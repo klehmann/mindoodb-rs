@@ -10,7 +10,7 @@ use crate::join::{Approval, JoinRequest};
 use crate::rights::JOIN_REQUESTS_DB;
 use crate::sync::HttpClient;
 use crate::transfer::Peer;
-use crate::transport::Transport;
+use crate::transport::{Answer, Transport};
 use crate::trust::norm;
 use crate::{clock, names, Tenant};
 use anyhow::{ensure, Result};
@@ -94,7 +94,8 @@ impl std::fmt::Display for InvitationRefused {
         f.write_str(&self.message)
     }
 }
-fn answer((status, body): (u16, Vec<u8>)) -> Result<Value> {
+fn answer(a: Answer) -> Result<Value> {
+    let (status, body) = (a.status, a.body);
     let v: Value = serde_json::from_slice(&body).unwrap_or_default();
     if (200..300).contains(&status) {
         return Ok(v);
@@ -156,7 +157,7 @@ impl InvitationLink {
         let query = self.nonce.as_deref().map(|n| format!("?nonceHash={}", nonce_hash(n))).unwrap_or_default();
         let (server, tenant) = (without_slash(&self.server_url), escape(&self.tenant_id));
         let url = format!("{server}/{tenant}/invitations/{}{query}", escape(&self.invitation_id));
-        let mut i: PublicInvitation = serde_json::from_value(answer(Transport::default().get(&url)?)?)?;
+        let mut i: PublicInvitation = serde_json::from_value(answer(Transport::default().get(&url, None)?)?)?;
         if key_fingerprint(&i.public_key)? != self.key_fingerprint || i.key_fingerprint != self.key_fingerprint {
             let message = "The invitation key does not match the link".into();
             return Err(InvitationRefused { status: 409, code: Some("key_mismatch".into()), message }.into());
@@ -207,7 +208,7 @@ pub fn verification_code(request: &JoinRequest) -> String {
 /// What became of a request.
 pub fn request_state(server: &str, tenant: &str, id: &str) -> Result<RequestState> {
     let url = format!("{}/{}", requests_url(server, tenant), escape(id));
-    Ok(serde_json::from_value(answer(Transport::default().get(&url)?)?)?)
+    Ok(serde_json::from_value(answer(Transport::default().get(&url, None)?)?)?)
 }
 /// Only the device that sent it can take it back.
 pub fn withdraw_request(server: &str, tenant: &str, id: &str, who: &Identity) -> Result<()> {

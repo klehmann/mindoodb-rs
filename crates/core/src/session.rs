@@ -52,16 +52,16 @@ impl Session {
             db: s("dbId")?.into(),
         })
     }
-    fn client(&self, db: &str) -> Result<HttpClient> {
-        HttpClient::login(&self.server, &self.tenant, db, &self.who)
+    fn client(&self, db: &str) -> HttpClient {
+        HttpClient::connect(&self.server, &self.tenant, db, &self.who)
     }
     /// Directory first, then pull and push of the database. Returns (received, sent).
     pub fn sync(&self) -> Result<(u32, u32)> {
         let mut st = self.state.lock().unwrap();
-        self.client(DIRECTORY_DB)?.pull(&st.directory_store)?;
+        self.client(DIRECTORY_DB).pull(&st.directory_store)?;
         let directory = Directory::load(&st.directory_store.lock().unwrap(), None, &self.keys, &self.root_admin_pem)?;
         st.directory = directory;
-        let c = self.client(&self.db)?;
+        let c = self.client(&self.db);
         let got = c.pull(&st.store)?.transferred;
         Ok((got as u32, c.push(&st.store)?.transferred as u32))
     }

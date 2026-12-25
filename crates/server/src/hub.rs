@@ -105,6 +105,8 @@ pub struct Hub {
     /// What the open tenants see of `servers`.
     known_servers: Arc<RwLock<Vec<Known>>>,
     pub legacy: Arc<LegacySignatures>,
+    /// How long a sign-in lasts, for tenants opened from now on.
+    pub token_ms: i64,
     /// Join requests that wait, in all open tenants.
     join_requests: Arc<AtomicUsize>,
 }
@@ -128,6 +130,7 @@ impl Hub {
             servers: Mutex::new(servers),
             known_servers,
             legacy: Arc::default(),
+            token_ms: Logins::default().token_ms,
             join_requests: Arc::default(),
         })
     }
@@ -188,6 +191,7 @@ impl Hub {
         let stores = (config.default_store_type.as_deref() != Some("inmemory")).then(|| dir.join("stores"));
         let (root, keys) = (&config.admin_signing_public_key, self.keys()?);
         let mut logins = Logins::default();
+        logins.token_ms = self.token_ms;
         logins.known.push(admin);
         let tenant = if keys.get(id, PUBLIC_INFOS_KEY).is_some() {
             Tenant::open(id, root, &self.identity, &self.password, keys, stores)?

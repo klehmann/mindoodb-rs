@@ -6,7 +6,7 @@ use crate::crypto::{b64, challenge_bytes, rsa_wrap, seal_for, unb64, EncryptedPr
 use crate::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use crate::people::Device;
 use crate::personal::PersonalRights;
-use crate::transport::Transport;
+use crate::transport::{Answer, Transport};
 use crate::trust::norm;
 use crate::user::{PrivateUserId, PublicUserId};
 use crate::{clock, names, now_ms, uri, validate, Tenant};
@@ -201,7 +201,7 @@ pub fn discover(server: &str, who: &Identity) -> Result<Vec<Delivery>> {
     let base = server.trim_end_matches('/');
     let post = |what: &str, body: Value| -> Result<Value> {
         let url = format!("{base}/device/{what}");
-        let (status, bytes) = Transport::default().post(&url, "application/json", None, body.to_string().as_bytes())?;
+        let Answer { status, body: bytes, .. } = Transport::default().post(&url, "application/json", None, body.to_string().as_bytes())?;
         let text = String::from_utf8_lossy(&bytes);
         ensure!((200..300).contains(&status), "Device discovery failed (HTTP {status}): {}", text.chars().take(500).collect::<String>());
         Ok(serde_json::from_slice(&bytes)?)

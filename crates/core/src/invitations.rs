@@ -9,7 +9,7 @@ use crate::crypto::{aes_open, aes_seal, b64, b64url, fingerprint, hkdf, pem_der,
 use crate::db::NewDoc;
 use crate::join::JoinRequest;
 use crate::keys::PUBLIC_INFOS_KEY;
-use crate::transport::Transport;
+use crate::transport::{Answer, Transport};
 use crate::trust::{norm, DIRECTORY_DB, HEAD};
 use crate::user::OpenPair;
 use crate::{clock, names, Tenant};
@@ -499,7 +499,7 @@ fn rows(kind: LinkKind, new: &[NewRow], before: &[Row]) -> Vec<Row> {
 }
 fn signing_key_of(server_url: &str) -> Result<String> {
     let url = format!("{}/.well-known/mindoodb-server-info", without_slash(server_url));
-    let (status, body) = Transport::default().get(&url)?;
+    let Answer { status, body, .. } = Transport::default().get(&url, None)?;
     ensure!((200..300).contains(&status), "Server info not available (HTTP {status})");
     let info: Value = serde_json::from_slice(&body)?;
     clean(info["signingPublicKey"].as_str()).context("Server info carries no signing key")

@@ -1,7 +1,60 @@
 //! Blocking HTTP requests. Native code uses ureq; in the browser the core runs in a
 //! dedicated worker, where synchronous XMLHttpRequest is allowed. That keeps one
 //! blocking sync implementation for all platforms.
+use crate::value::parse_iso;
 use anyhow::Result;
+use std::time::Duration;
+
+pub struct Answer {
+    pub status: u16,
+    pub body: Vec<u8>,
+    /// The header, for a server that is too busy.
+    pub retry_after: Option<String>,
+}
+impl Answer {
+    pub fn is_ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+    pub fn wait(&self) -> Option<Duration> {
+        self.retry_after.as_ref().and_then(|v| retry_after(v, crate::clock::now()))
+    }
+}
+/// Seconds, or `Wed, 21 Oct 2026 07:28:00 GMT`.
+fn retry_after(v: &str, now: i64) -> Option<Duration> {
+    if let Ok(s) = v.trim().parse::<f64>() {
+        return Duration::try_from_secs_f64(s).ok();
+    }
+    let parts: Vec<&str> = v.split_whitespace().collect();
+    let [_, day, month, year, time, _] = parts[..] else { return None };
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let month = months.iter().position(|m| *m == month)? + 1;
+    let at = parse_iso(&format!("{year}-{month:02}-{day}T{time}Z"))?;
+    Some(Duration::from_millis((at - now).max(0) as u64))
+}
+
+/// `https://host:port` of an address, in lower case and without the usual port.
+pub(crate) fn origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let host = rest.split(['/', '\\', '?', '#']).next().filter(|h| !h.is_empty())?.to_ascii_lowercase();
+    let usual = if scheme == "https" { ":443" } else { ":80" };
+    Some(format!("{scheme}://{}", host.strip_suffix(usual).unwrap_or(&host)))
+}
+/// Where a redirect leads. A server must not send its clients to another one: that could
+/// be one that only the client can reach.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+fn redirected(from: &str, to: &str) -> Result<String> {
+    let base = origin(from).unwrap_or_default();
+    let next = match to {
+        _ if to.starts_with("//") => format!("{}:{to}", base.split(':').next().unwrap_or_default()),
+        _ if to.starts_with('/') => format!("{base}{to}"),
+        _ if to.contains("://") => to.into(),
+        _ => anyhow::bail!("Server returned an invalid redirect target: {to}"),
+    };
+    let there = origin(&next).unwrap_or_default();
+    anyhow::ensure!(there == base, "Refusing to follow cross-origin redirect to {there}");
+    Ok(next)
+}
 
 #[cfg(not(target_family = "wasm"))]
 #[derive(Clone)]
@@ -10,32 +63,59 @@ pub struct Transport(ureq::Agent);
 #[cfg(not(target_family = "wasm"))]
 impl Default for Transport {
     fn default() -> Self {
-        Self(ureq::Agent::config_builder().http_status_as_error(false).build().into())
+        Self::with_patience(Duration::from_secs(120))
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl Transport {
-    pub fn post(&self, url: &str, content_type: &str, auth: Option<&str>, body: &[u8]) -> Result<(u16, Vec<u8>)> {
+    /// How long the other side may keep silent. A large transfer over a slow connection
+    /// may take longer.
+    fn with_patience(silence: Duration) -> Self {
+        let c = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0);
+        let c = c.timeout_connect(Some(Duration::from_secs(30))).timeout_per_read(Some(silence)).timeout_per_write(Some(silence));
+        Self(c.build().into())
+    }
+    pub fn post(&self, url: &str, content_type: &str, auth: Option<&str>, body: &[u8]) -> Result<Answer> {
+        self.request(url, |url| {
+            let req = self.0.post(url).header("content-type", content_type);
+            auth.iter().fold(req, |r, a| r.header("authorization", *a)).send(body)
+        })
+    }
+    pub fn get(&self, url: &str, auth: Option<&str>) -> Result<Answer> {
+        self.request(url, |url| auth.iter().fold(self.0.get(url), |r, a| r.header("authorization", *a)).call())
+    }
+    fn request(&self, url: &str, ask: impl Fn(&str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Answer> {
         const MAX_BODY: u64 = 256 << 20;
-        let mut req = self.0.post(url).header("content-type", content_type);
-        if let Some(a) = auth {
-            req = req.header("authorization", a);
+        let mut url = url.to_string();
+        for _ in 0..=3 {
+            let mut res = ask(&url)?;
+            let header = |name: &str| res.headers().get(name).and_then(|v| v.to_str().ok()).map(String::from);
+            if (300..400).contains(&res.status().as_u16()) {
+                let to = header("location").ok_or_else(|| anyhow::anyhow!("Server returned a redirect that cannot be safely followed"))?;
+                url = redirected(&url, &to)?;
+                continue;
+            }
+            let (status, retry_after) = (res.status().as_u16(), header("retry-after"));
+            let body = res.body_mut().with_config().limit(MAX_BODY).read_to_vec()?;
+            return Ok(Answer { status, body, retry_after });
         }
-        let mut res = req.send(body)?;
-        let bytes = res.body_mut().with_config().limit(MAX_BODY).read_to_vec()?;
-        Ok((res.status().as_u16(), bytes))
+        anyhow::bail!("Too many redirects (>3)")
     }
-    pub fn get(&self, url: &str) -> Result<(u16, Vec<u8>)> {
-        let mut res = self.0.get(url).call()?;
-        Ok((res.status().as_u16(), res.body_mut().read_to_vec()?))
-    }
-    /// An answer that arrives bit by bit.
-    pub fn stream(&self, url: &str, query: &[(&str, String)], auth: &str) -> Result<(u16, ureq::BodyReader<'static>)> {
-        let req = self.0.get(url).header("accept", "text/event-stream").header("authorization", auth);
+    /// An answer that arrives bit by bit. Ends if the server is silent for too long.
+    pub fn stream(url: &str, query: &[(&str, String)], auth: &str) -> Result<Stream> {
+        let agent = Self::with_patience(Duration::from_secs(90)).0;
+        let req = agent.get(url).header("accept", "text/event-stream").header("authorization", auth);
         let res = query.iter().fold(req, |r, (k, v)| r.query(k, v)).call()?;
-        Ok((res.status().as_u16(), res.into_body().into_reader()))
+        let kind = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default();
+        Ok(Stream { status: res.status().as_u16(), is_events: kind.starts_with("text/event-stream"), body: res.into_body().into_reader() })
     }
+}
+#[cfg(not(target_family = "wasm"))]
+pub struct Stream {
+    pub status: u16,
+    pub is_events: bool,
+    pub body: ureq::BodyReader<'static>,
 }
 
 #[cfg(target_family = "wasm")]
@@ -44,15 +124,15 @@ pub struct Transport;
 
 #[cfg(target_family = "wasm")]
 impl Transport {
-    pub fn get(&self, url: &str) -> Result<(u16, Vec<u8>)> {
-        self.request("GET", url, &[], None)
+    pub fn get(&self, url: &str, auth: Option<&str>) -> Result<Answer> {
+        self.request("GET", url, &auth.map(|a| ("authorization", a)).into_iter().collect::<Vec<_>>(), None)
     }
-    pub fn post(&self, url: &str, content_type: &str, auth: Option<&str>, body: &[u8]) -> Result<(u16, Vec<u8>)> {
+    pub fn post(&self, url: &str, content_type: &str, auth: Option<&str>, body: &[u8]) -> Result<Answer> {
         let auth = auth.map(|a| ("authorization", a));
         let headers: Vec<(&str, &str)> = [("content-type", content_type)].into_iter().chain(auth).collect();
         self.request("POST", url, &headers, Some(body))
     }
-    fn request(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<(u16, Vec<u8>)> {
+    fn request(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<Answer> {
         use web_sys::{XmlHttpRequest, XmlHttpRequestResponseType::Arraybuffer};
         let run = || {
             let x = XmlHttpRequest::new()?;
@@ -60,8 +140,44 @@ impl Transport {
             x.set_response_type(Arraybuffer);
             headers.iter().try_for_each(|(k, v)| x.set_request_header(k, v))?;
             x.send_with_opt_u8_array(body)?;
-            Ok((x.status()?, js_sys::Uint8Array::new(&x.response()?).to_vec()))
+            let retry_after = x.get_response_header("retry-after")?;
+            Ok(Answer { status: x.status()?, body: js_sys::Uint8Array::new(&x.response()?).to_vec(), retry_after })
         };
         run().map_err(|e: wasm_bindgen::JsValue| anyhow::anyhow!("request failed: {e:?}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn when_to_come_back() {
+        let now = parse_iso("2026-10-21T07:27:30Z").unwrap();
+        for (v, secs) in
+            [("7", Some(7)), (" 0 ", Some(0)), ("Wed, 21 Oct 2026 07:28:00 GMT", Some(30)), ("Wed, 21 Oct 2020 07:28:00 GMT", Some(0))]
+        {
+            assert_eq!(retry_after(v, now).map(|d| d.as_secs()), secs, "{v}");
+        }
+        for v in ["", "-1", "NaN", "inf", "soon", "Wed, 21 Foo 2026 07:28:00 GMT"] {
+            assert_eq!(retry_after(v, now), None, "{v}");
+        }
+    }
+
+    #[test]
+    fn redirects_stay_at_the_server() {
+        let at = "https://Sync.example.com:443/tenant/sync";
+        assert_eq!(redirected(at, "/v2/x").unwrap(), "https://sync.example.com/v2/x");
+        assert_eq!(redirected(at, "https://sync.example.com/y").unwrap(), "https://sync.example.com/y");
+        for bad in [
+            "http://sync.example.com/",
+            "https://sync.example.com:8443/",
+            "//10.0.0.1/",
+            "https://sync.example.com@evil.org/",
+            "x",
+            "file:///etc",
+        ] {
+            assert!(redirected(at, bad).is_err(), "{bad}");
+        }
     }
 }

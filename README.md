@@ -170,6 +170,11 @@ this device. A device that a person certified counts like one the administrator 
 `transfer.rs` moves entries between any two `Peer`s: a store on this device, a server (`HttpClient`) or something of your own.
 `Db::pull_from` and `Db::push_to` use it, with `Options` for page and batch sizes, parallel requests, progress and cancelling.
 
+Clients that talk to the same tenant on the same server share one sign-in (`HttpClient::connect`; `login` signs in at once)
+and renew it when it expires. At most six requests to a server run at a time (`gate.rs`); a `429` pauses all of them. Large
+batches are split by the limit the server states or after a `413`. `HttpClient::subscribe` reports changes as they happen and
+connects again when the connection breaks. In a browser there are no threads: nothing is retried, and a pause is an error.
+
 - The place reached is kept for each pair of stores, so the next run starts there. When a side starts its order anew, the run
   reads everything again, also in the middle of a sync.
 - An entry the other side refuses does not stop the others. `Class` says whether offering it again can help.

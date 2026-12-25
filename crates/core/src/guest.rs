@@ -432,7 +432,8 @@ pub fn call_token(gateway: &str, tenant: &str, db: &str, call: &str, keys: &Iden
     let http = crate::transport::Transport::default();
     let post = |path: &str, body: Value| {
         let url = format!("{}/guest/{path}", gateway.trim_end_matches('/'));
-        let (status, answer) = http.post(&url, "application/json", None, body.to_string().as_bytes())?;
+        let crate::transport::Answer { status, body: answer, .. } =
+            http.post(&url, "application/json", None, body.to_string().as_bytes())?;
         let v: Value = serde_json::from_slice(&answer).unwrap_or_default();
         if !(200..300).contains(&status) {
             bail!(v["detail"].as_str().map_or_else(|| format!("media gateway refused ({status})"), String::from));

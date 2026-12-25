@@ -13,6 +13,13 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::Cell;
+#[cfg(not(target_family = "wasm"))]
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    sync::mpsc::{channel, RecvTimeoutError, Sender},
+    sync::Arc,
+    time::Duration,
+};
 
 /// Older ones are dropped, by the clock of the sender.
 pub const MAX_AGE: i64 = 60_000;
@@ -77,12 +84,12 @@ pub enum Event {
 pub struct StoreChange {
     pub db_id: String,
     pub store_kind: String,
-    pub epoch: String,
-    pub max_receipt_order: i64,
+    pub epoch: Option<String>,
+    pub max_receipt_order: Option<i64>,
 }
 
 /// What a server reports. `next` waits, but at most until the server sends a sign of life,
-/// twice a minute. Ends when the connection breaks.
+/// twice a minute. Ends when the connection breaks or the server is silent for too long.
 #[cfg(not(target_family = "wasm"))]
 pub struct Events(std::io::BufReader<ureq::BodyReader<'static>>);
 #[cfg(not(target_family = "wasm"))]
@@ -101,10 +108,11 @@ impl Iterator for Events {
                 if line.is_empty() {
                     break;
                 }
-                if let Some(k) = line.strip_prefix("event: ") {
-                    kind = k.into();
-                } else if let Some(d) = line.strip_prefix("data: ") {
-                    data = d.into();
+                if let Some(k) = line.strip_prefix("event:") {
+                    kind = k.trim().into();
+                } else if let Some(d) = line.strip_prefix("data:") {
+                    data.push_str(if data.is_empty() { "" } else { "\n" });
+                    data.push_str(d.trim_start());
                 }
             }
             let event = match kind.as_str() {
@@ -129,10 +137,12 @@ impl HttpClient {
                 body[name] = v.into();
             }
         }
-        self.post("sync/docs/publishLive", &body).map(|_| ())
+        self.post_once("sync/docs/publishLive", &body)
     }
-    #[cfg(not(target_family = "wasm"))]
-    pub fn listen(&self, o: &Listen) -> Result<Events> {
+}
+#[cfg(not(target_family = "wasm"))]
+impl HttpClient {
+    fn listen_query(&self, o: &Listen) -> Vec<(&'static str, String)> {
         let db = self.db_id();
         let mut query = vec![("dbId", db.to_string())];
         query.extend(o.stream.map(|s| ("client", s.to_string())));
@@ -142,7 +152,117 @@ impl HttpClient {
         if !o.channels.is_empty() {
             query.push(("livech", o.channels.iter().map(|c| format!("{db}|{c}")).collect::<Vec<_>>().join(",")));
         }
-        self.open_stream(&format!("sync/{}/events", self.kind().name()), &query).map(|r| Events(std::io::BufReader::new(r)))
+        query
+    }
+    /// One connection; `subscribe` renews it.
+    pub fn listen(&self, o: &Listen) -> Result<Events> {
+        self.events(&self.listen_query(o))
+    }
+    fn events(&self, query: &[(&'static str, String)]) -> Result<Events> {
+        self.open_stream(&format!("sync/{}/events", self.kind().name()), query).map(|r| Events(std::io::BufReader::new(r)))
+    }
+
+    /// Reports what happens on the server until the subscription is dropped. Connects
+    /// again whenever the connection breaks. `on` runs in a thread of its own.
+    pub fn subscribe(&self, o: &Listen, mut on: impl FnMut(News) + Send + 'static) -> Subscription {
+        let (tx, rx) = channel();
+        let subscription = Subscription { stopped: Arc::default(), wake: tx.clone() };
+        let (stopped, query, live) = (subscription.stopped.clone(), self.listen_query(o), o.messages || !o.channels.is_empty());
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let mut tell = |n: News| {
+                let go_on = !stopped.load(Ordering::SeqCst);
+                if go_on {
+                    on(n);
+                }
+                go_on
+            };
+            let (mut wait, mut stream) = (FIRST_WAIT, 0);
+            loop {
+                let c = me.capabilities();
+                if c.as_ref().is_ok_and(|c| !c.supports_change_events || live && !c.supports_live_channel) {
+                    tell(News::Unavailable);
+                    return;
+                }
+                if let Ok(events) = c.and_then(|_| me.events(&query)) {
+                    stream += 1;
+                    wait = FIRST_WAIT;
+                    if !tell(News::Connected) {
+                        return;
+                    }
+                    let (tx, now) = (tx.clone(), stream);
+                    // It notices only with the next sign of life that nobody listens any more.
+                    std::thread::spawn(move || {
+                        for e in events {
+                            if tx.send(Wake::Heard(e)).is_err() {
+                                return;
+                            }
+                        }
+                        _ = tx.send(Wake::Ended(now));
+                    });
+                    loop {
+                        let go_on = match rx.recv() {
+                            Ok(Wake::Heard(Event::Change(c))) => tell(News::Change(c)),
+                            Ok(Wake::Heard(Event::Live(l))) => tell(News::Live(l)),
+                            Ok(Wake::Heard(_)) => true,
+                            Ok(Wake::Ended(n)) if n == stream => break,
+                            Ok(Wake::Ended(_)) => true,
+                            Ok(Wake::Stop) | Err(_) => false,
+                        };
+                        if !go_on {
+                            return;
+                        }
+                    }
+                    if !tell(News::Lost) {
+                        return;
+                    }
+                }
+                // Nothing else comes in while there is no stream.
+                if !matches!(rx.recv_timeout(wait), Err(RecvTimeoutError::Timeout)) {
+                    return;
+                }
+                wait = (wait * 2).min(LONGEST_WAIT);
+            }
+        });
+        subscription
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+#[cfg(not(target_family = "wasm"))]
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum News {
+    /// Again, too, after `Lost`: what happened in between is not reported, so look for it.
+    Connected,
+    Change(StoreChange),
+    Live(LiveEvent),
+    /// It connects again soon.
+    Lost,
+    /// The server cannot do that. The subscription is over.
+    Unavailable,
+}
+#[cfg(not(target_family = "wasm"))]
+enum Wake {
+    Heard(Event),
+    /// The stream with this number.
+    Ended(u32),
+    Stop,
+}
+/// Nothing is reported any more once it is dropped, except for what is being reported
+/// at that moment.
+#[cfg(not(target_family = "wasm"))]
+pub struct Subscription {
+    stopped: Arc<AtomicBool>,
+    wake: Sender<Wake>,
+}
+#[cfg(not(target_family = "wasm"))]
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        _ = self.wake.send(Wake::Stop);
     }
 }
 

@@ -11,13 +11,13 @@ passes is what `cargo test` says.
 | 2 keys, identity, tenant | 39 | 331 | 293 |
 | 3 documents and attachments | 45 | 414 | 383 |
 | 4 directory, access control, quarantine | 74 | 558 | 537 |
-| 5 sync and transport | 35 | 283 | 98 |
+| 5 sync and transport | 35 | 283 | 152 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 86 | 80 |
 | 7 cache, materialization, history | 20 | 227 | 41 |
 | 8 queries, views, full text | 50 | 449 | 1 |
 | 9 server, join, guests, media | 25 | 267 | 248 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 358 | 2921 | 1820 |
+| **Total** | 358 | 2921 | 1874 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -37,7 +37,7 @@ AccessControlAdminApi 12/12, AccessControlSchema 32/32, AdminKeyWindows 7/7, App
 
 ## 5 sync and transport
 
-AuthChallenge 13/13, ChangeFeedEpoch 0/4, ChangefeedIndex 0/7, ChunkedPullIngest 0/6, DemoServerTwoUserSync 0/2, HttpTransport 0/18, IrohChangeFeed 0/7, IrohLiveNetwork 0/5, IrohLivePeerMesh 0/2, IrohMultiStream 0/3, IrohNetworkTransport 0/6, IrohNodeAdapter 0/1, IrohPeerMesh 0/7, IrohRpcArrayArgs 0/3, IrohServerRpc 0/5, LiveChannelHttp 1/1, NetworkSync 31/49, PeerDeviceDocuments 9/9, ReactiveSupport 0/14, RequestScheduler 0/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 0/22, SingleFlight 0/2, SqlRpc 0/11, SqlViewMixedLevelsRpc 0/3, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 0/10, SyncFastPaths 6/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 0/18, TokenExpiryHttp 0/1, UrlSafety 10/10, add-to-network 0/2
+AuthChallenge 13/13, ChangeFeedEpoch 0/4, ChangefeedIndex 0/7, ChunkedPullIngest 0/6, DemoServerTwoUserSync 0/2, HttpTransport 18/18, IrohChangeFeed 0/7, IrohLiveNetwork 0/5, IrohLivePeerMesh 0/2, IrohMultiStream 0/3, IrohNetworkTransport 0/6, IrohNodeAdapter 0/1, IrohPeerMesh 0/7, IrohRpcArrayArgs 0/3, IrohServerRpc 0/5, LiveChannelHttp 1/1, NetworkSync 49/49, PeerDeviceDocuments 9/9, ReactiveSupport 0/14, RequestScheduler 7/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 0/22, SingleFlight 0/2, SqlRpc 0/11, SqlViewMixedLevelsRpc 0/3, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 10/10, SyncFastPaths 6/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 0/18, TokenExpiryHttp 1/1, UrlSafety 10/10, add-to-network 0/2
 
 ## 6 sealed documents, recovery, purge, wipe
 

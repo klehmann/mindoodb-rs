@@ -110,6 +110,37 @@ impl std::fmt::Display for SignInRefused {
     }
 }
 impl std::error::Error for SignInRefused {}
+/// The server does not take the sign-in any more, not even a new one.
+#[derive(Debug)]
+pub struct InvalidToken(pub String);
+impl std::fmt::Display for InvalidToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for InvalidToken {}
+/// More than the server takes in one request.
+#[derive(Debug)]
+pub struct TooLarge(pub String);
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for TooLarge {}
+/// The server wants to be left alone for a while.
+#[derive(Debug)]
+pub struct RateLimited {
+    pub message: String,
+    /// How long, if it said so.
+    pub wait: Option<std::time::Duration>,
+}
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for RateLimited {}
 
 /// One side of a sync. Calls may come from several threads.
 pub trait Peer: Sync {

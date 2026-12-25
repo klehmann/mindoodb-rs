@@ -23,6 +23,7 @@ pub mod feed;
 pub mod fields;
 pub mod files;
 pub mod framing;
+pub mod gate;
 pub mod graph;
 pub mod guard;
 pub mod guest;

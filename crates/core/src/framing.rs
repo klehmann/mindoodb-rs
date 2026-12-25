@@ -81,3 +81,17 @@ impl Message {
         Ok(Self { header, entries })
     }
 }
+
+/// Bytes of a limit like `5mb`, `512kb` or `1000`.
+pub fn size(limit: &str) -> Option<usize> {
+    let limit = limit.trim().to_lowercase();
+    let digits = limit.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = match &limit[digits.len()..] {
+        "" | "b" => 1.0,
+        "kb" => 1024.0,
+        "mb" => 1024.0 * 1024.0,
+        "gb" => 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    digits.trim().parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| (n * unit) as usize)
+}

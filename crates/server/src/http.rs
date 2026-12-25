@@ -77,6 +77,8 @@ pub struct Options {
     /// How often devices of an address may ask for their tenants within a minute. Each time
     /// takes two requests.
     pub device_requests: u64,
+    /// How long a sign-in lasts, in milliseconds.
+    pub token_ms: i64,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -88,6 +90,7 @@ impl Default for Options {
             config_file: None,
             insecure_peers: false,
             device_requests: 10,
+            token_ms: 60 * 60_000,
         }
     }
 }
@@ -162,7 +165,8 @@ fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
 }
 
 impl Server {
-    pub fn new(hub: Hub, o: Options) -> Result<Self> {
+    pub fn new(mut hub: Hub, o: Options) -> Result<Self> {
+        hub.token_ms = o.token_ms;
         let config_file = ConfigFile(o.config_file.unwrap_or_else(|| hub.dir().join("config.json")));
         let config = config_file.load()?;
         let hub = Arc::new(hub);
@@ -172,7 +176,7 @@ impl Server {
         let index = Index::new(hub.dir().into(), Box::new(move || all.tenants()), Box::new(keys), Default::default());
         let ask = move |id: &str, key: &str| ask.host(id)?.deliver(key);
         Ok(Self {
-            max_body: bytes(&o.max_body).with_context(|| format!("{} is not a size", o.max_body))?,
+            max_body: mindoodb_core::framing::size(&o.max_body).with_context(|| format!("{} is not a size", o.max_body))?,
             max_body_text: o.max_body,
             origins: o.origins,
             proxies: o.proxies,
@@ -224,18 +228,6 @@ impl Server {
     }
 }
 
-fn bytes(limit: &str) -> Option<usize> {
-    let limit = limit.trim().to_lowercase();
-    let digits = limit.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let unit = match &limit[digits.len()..] {
-        "" | "b" => 1.0,
-        "kb" => 1024.0,
-        "mb" => 1024.0 * 1024.0,
-        "gb" => 1024.0 * 1024.0 * 1024.0,
-        _ => return None,
-    };
-    digits.trim().parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| (n * unit) as usize)
-}
 fn too_large() -> Fail {
     Fail(StatusCode::PAYLOAD_TOO_LARGE, None, "Request body too large".into())
 }
