@@ -7,7 +7,7 @@ use crate::keys::{KeyBag, PUBLIC_INFOS_KEY};
 use crate::person::{Half, Held};
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::sealed::SealedCache;
-use crate::store::{MemoryStores, SqliteStores, Stores};
+use crate::store::{Location, Stores};
 use crate::time::{TimeBasis, Until};
 use crate::trust::{norm, Directory, Docs, DIRECTORY_DB, HEAD};
 use crate::user::{KeyPair, PrivateUserId, PublicUserId, SELF_GRANT, USER_KEY};
@@ -103,9 +103,16 @@ impl DeviceAccessRevoked {
 impl Tenant {
     /// `user` works in the tenant and must not be its administrator: that key is
     /// only for changes to the directory.
-    pub fn open(id: &str, root_admin_pem: &str, user: &PrivateUserId, password: &str, keys: KeyBag, dir: Option<PathBuf>) -> Result<Self> {
+    pub fn open(
+        id: &str,
+        root_admin_pem: &str,
+        user: &PrivateUserId,
+        password: &str,
+        keys: KeyBag,
+        at: impl Into<Location>,
+    ) -> Result<Self> {
         ensure!(keys.get(id, PUBLIC_INFOS_KEY).is_some(), "Missing required directory access key {PUBLIC_INFOS_KEY} of tenant {id}");
-        Self::new(id, root_admin_pem, user, password, keys, dir, None)
+        Self::new(id, root_admin_pem, user, password, keys, at.into(), None)
     }
     /// For a server that cannot read the directory. Exactly these signing keys, and the
     /// administrator's, are trusted.
@@ -115,10 +122,10 @@ impl Tenant {
         user: &PrivateUserId,
         password: &str,
         keys: KeyBag,
-        dir: Option<PathBuf>,
+        at: impl Into<Location>,
         trusted: Vec<String>,
     ) -> Result<Self> {
-        Self::new(id, root_admin_pem, user, password, keys, dir, Some(Arc::new(Directory::of_keys(root_admin_pem, &trusted))))
+        Self::new(id, root_admin_pem, user, password, keys, at.into(), Some(Arc::new(Directory::of_keys(root_admin_pem, &trusted))))
     }
     fn new(
         id: &str,
@@ -126,7 +133,7 @@ impl Tenant {
         user: &PrivateUserId,
         password: &str,
         keys: KeyBag,
-        dir: Option<PathBuf>,
+        at: Location,
         listed: Option<Arc<Directory>>,
     ) -> Result<Self> {
         ensure!(
@@ -143,10 +150,7 @@ impl Tenant {
             ..Default::default()
         };
         let who = user.unlock(password)?;
-        let places: Box<dyn Stores> = match &dir {
-            Some(d) => Box::new(SqliteStores::encrypted(d, who.store_key(id))),
-            None => Box::new(MemoryStores),
-        };
+        let places = at.stores(|| who.store_key(id))?;
         Ok(Self {
             places,
             id: id.into(),
@@ -161,7 +165,7 @@ impl Tenant {
             verdicts: Default::default(),
             changing_readers: Mutex::default(),
             keys: Mutex::new(keys),
-            dir,
+            dir: at.dir,
             stores: Mutex::default(),
             signers: Mutex::new([norm(&user.user_signing_key_pair.public_key)].into()),
             directory: Mutex::default(),
@@ -263,16 +267,20 @@ impl Tenant {
             self.wipe_docs(&db)?;
             #[cfg(not(target_family = "wasm"))]
             self.wipe_summaries(&db)?;
+            #[cfg(not(target_family = "wasm"))]
+            self.wipe_texts(&db)?;
+            #[cfg(not(target_family = "wasm"))]
+            self.wipe_timelines(&db)?;
+            self.activities.clear(&format!("{}/{db}", self.id))?;
+            #[cfg(not(target_family = "wasm"))]
             if let Some(dir) = &self.dir {
-                for file in [crate::fulltext::FILE, crate::timeline::FILE, crate::activity::FILE] {
-                    crate::summary::delete_file(&dir.join(&db).join(file))?;
-                }
+                crate::sqlite::delete(&dir.join(&db).join(crate::activity::FILE))?;
             }
         }
         self.summaries.lock().unwrap().clear();
         self.texts.lock().unwrap().clear();
         self.timelines.lock().unwrap().clear();
-        self.activities.keys().iter().for_each(|k| self.activities.clear(k));
+        self.activities.keys().iter().try_for_each(|k| self.activities.clear(k))?;
         self.wipe_views()?;
         *self.directory.lock().unwrap() = None;
         *self.sealed.lock().unwrap() = Default::default();
@@ -373,7 +381,7 @@ impl Tenant {
     }
     fn close(&self, key: &str) -> bool {
         self.doc_caches.lock().unwrap().remove(&key.strip_suffix("::ephemeral").map_or(key.to_string(), |id| format!("ephemeral:{id}")));
-        self.activities.clear(&format!("{}/{}", self.id, key.replace("::", "/")));
+        self.activities.close(&format!("{}/{}", self.id, key.replace("::", "/")));
         let mut stores = self.stores.lock().unwrap();
         let mut open = false;
         for kind in [Kind::Docs, Kind::Attachments] {

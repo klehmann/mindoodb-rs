@@ -2,7 +2,7 @@ use super::{Cursor, Page, ScanFilter, Sizes, Stats};
 use crate::entry::{Entry, EntryMeta};
 use crate::time::Until;
 use anyhow::Result;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Changes of a document. A snapshot is none.
 const CHANGES: [&str; 4] = ["doc_create", "doc_change", "doc_delete", "doc_undelete"];
@@ -15,6 +15,9 @@ fn states() -> Vec<String> {
 fn is_change(m: &EntryMeta) -> bool {
     CHANGES.contains(&m.entry_type.as_str())
 }
+
+/// Documents with their places, and where to go on. None: that was all.
+pub type Part = (Vec<(String, i64)>, Option<i64>);
 
 /// Where the entries of one [`Store`](super::Store) lie. The counterpart of
 /// `ContentAddressedStore` in TypeScript, but without the rules: checking signatures, drafts,
@@ -136,6 +139,52 @@ pub trait Backend: Send {
         out.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
         Ok(out)
     }
+    /// The same in parts: looks at `limit` entries behind the place and returns the documents
+    /// whose place is among them, and where to go on. None: that was all.
+    fn changed_part(&self, after: i64, limit: usize) -> Result<Part> {
+        let from = Cursor { receipt_order: after, id: "\u{10ffff}".into() };
+        let page = self.scan(Some(&from), limit, &ScanFilter { entry_types: states(), ..Default::default() })?;
+        let all = page.entries.into_iter().map(|m| (m.doc_id, m.receipt_order.unwrap_or(0))).collect();
+        self.last_places(all, page.more)
+    }
+    /// Those of these entries that decide about the place of their document.
+    fn last_places(&self, entries: Vec<(String, i64)>, more: bool) -> Result<Part> {
+        let next = entries.last().filter(|_| more).map(|(_, place)| *place);
+        let mut places: HashMap<String, Option<i64>> = HashMap::new();
+        let mut out = vec![];
+        for (id, place) in entries {
+            let last = match places.get(&id) {
+                Some(last) => *last,
+                None => {
+                    let last = self.doc_place(&id)?;
+                    places.insert(id.clone(), last);
+                    last
+                }
+            };
+            if last == Some(place) {
+                out.push((id, place));
+            }
+        }
+        Ok((out, next))
+    }
+    /// The documents behind this id with their places, ordered by id, at most `limit`.
+    fn places(&self, after: &str, limit: usize) -> Result<Vec<(String, i64)>> {
+        let (mut out, mut after) = (vec![], after.to_string());
+        while out.is_empty() {
+            let ids = self.doc_ids(&after, limit)?;
+            let Some(last) = ids.last() else { break };
+            after.clone_from(last);
+            for id in ids {
+                out.extend(self.doc_place(&id)?.map(|p| (id, p)));
+            }
+        }
+        Ok(out)
+    }
+    /// A number that is another one after entries were removed or replaced, also by other
+    /// programs. None if there is none that is quick to find.
+    fn gaps(&self) -> Result<Option<i64>> {
+        Ok(None)
+    }
     /// All of them, in the order of arrival.
     fn each_id(&self, f: &mut dyn FnMut(&str)) -> Result<()> {
         each(self, None, &ScanFilter::default(), &mut |m| {
@@ -173,7 +222,12 @@ pub trait Backend: Send {
     }
 }
 
-fn each<B: Backend + ?Sized>(b: &B, from: Option<Cursor>, filter: &ScanFilter, f: &mut dyn FnMut(EntryMeta) -> Result<()>) -> Result<()> {
+pub(super) fn each<B: Backend + ?Sized>(
+    b: &B,
+    from: Option<Cursor>,
+    filter: &ScanFilter,
+    f: &mut dyn FnMut(EntryMeta) -> Result<()>,
+) -> Result<()> {
     let mut cursor = from;
     loop {
         let page = b.scan(cursor.as_ref(), PAGE, filter)?;

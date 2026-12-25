@@ -49,7 +49,7 @@ fn new_tenant<'a>(id_: &'a str, user: &'a PrivateUserId, keys: KeyBag) -> NewTen
         user,
         password: PW,
         keys,
-        dir: None,
+        at: None.into(),
         admin_adds_devices: false,
         accept_old_entries: false,
     }

@@ -212,7 +212,7 @@ impl Summary<'_> {
         uncovered(&c, a.group_by.iter().chain(a.totals.values().map(|t| &t.field)))?;
 
         let mut only = vec![Condition::id_prefixes(&prefixes)];
-        only.extend(scores.iter().map(|(scores, _)| Condition::ids(scores.keys().map(String::as_str))));
+        only.extend(scores.iter().map(|(scores, _)| Condition::hits(scores)));
         let (groups, total) = self.groups(&a.group_by, &a.totals, filter.as_ref(), only, &c)?;
         let groups = finish(groups, a, self.db().tenant().collation());
         let coverage = if complete { self.coverage() } else { Coverage::Rebuilding };

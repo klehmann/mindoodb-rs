@@ -14,6 +14,7 @@ use crate::people::Device;
 use crate::person::DeviceStatus;
 use crate::rescue::{whole, HelperPackage, Problem, Recovery, RecoveryError, RescueDevice};
 use crate::rights::USER_DIRECTORY_DB;
+use crate::store::Location;
 use crate::sync::HttpClient;
 use crate::transfer::SignInRefused;
 use crate::trust::{norm, DIRECTORY_DB, HEAD};
@@ -24,7 +25,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
-use std::path::PathBuf;
 
 const CONTACTS: (&str, &str) = ("rcv", "recoverycontacts");
 const PAPER: (&str, &str) = ("rpp", "paperrescue");
@@ -596,9 +596,9 @@ impl Tenant {
         user: &PrivateUserId,
         password: &str,
         keys: KeyBag,
-        dir: Option<PathBuf>,
+        at: impl Into<Location>,
     ) -> Result<(Self, Option<Welcome>)> {
-        let (t, welcome) = Self::from_delivery(d, user, password, keys, dir)?;
+        let (t, welcome) = Self::from_delivery(d, user, password, keys, at)?;
         for db in [DIRECTORY_DB, USER_DIRECTORY_DB] {
             let http = HttpClient::login(server, t.id(), db, &t.who)?;
             t.open_db(db)?.pull_from(&http, &Default::default())?;

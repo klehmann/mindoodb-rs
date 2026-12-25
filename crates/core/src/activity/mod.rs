@@ -7,7 +7,7 @@ mod rules;
 use crate::db::Db;
 use crate::store::{Cursor, Page};
 #[cfg(not(target_family = "wasm"))]
-use crate::summary::{delete_file, file, replace_file};
+use crate::summary::file;
 use crate::{clock, EntryMeta};
 use anyhow::Result;
 pub use feed::*;
@@ -109,14 +109,26 @@ impl<'a> ActivityIndex<'a> {
             page_size: 500,
         }
     }
-    pub fn query(&self, q: &ActivityQuery) -> ActivityPage {
+    pub fn query(&self, q: &ActivityQuery) -> Result<ActivityPage> {
         self.table.query(&ActivityQuery { feed_keys: Some(vec![self.key.clone()]), ..q.clone() })
     }
-    pub fn prune(&self, before: i64) -> usize {
+    pub fn prune(&self, before: i64) -> Result<usize> {
         self.table.prune(&self.key, before)
     }
     /// Takes in what is new in the source. If it fails, the next one goes on from there.
     pub fn update(&self) -> Result<ActivityUpdate> {
+        let done = self.run();
+        if done.is_err() {
+            let mut feeds = self.table.feeds();
+            if let Some(t) = feeds.get_mut(&self.key).filter(|t| t.is_damaged()) {
+                t.start_again()?;
+                drop(feeds);
+                return self.run();
+            }
+        }
+        done
+    }
+    fn run(&self) -> Result<ActivityUpdate> {
         let mut result = ActivityUpdate::default();
         self.source.prepare()?;
         let epoch = self.source.epoch()?;
@@ -125,29 +137,35 @@ impl<'a> ActivityIndex<'a> {
         let mut is_first = true;
         loop {
             let mut feeds = self.table.feeds();
-            let new =
-                || Feed { since: clock::now() - self.initial_window_ms, rules: rules.clone(), epoch: epoch.clone(), ..Default::default() };
-            let feed = feeds.entry(self.key.clone()).or_insert_with(new);
+            if !feeds.contains_key(&self.key) {
+                feeds.insert(self.key.clone(), Table::new(None)?);
+            }
+            let feed = feeds.get_mut(&self.key).expect("just made");
             if std::mem::take(&mut is_first) {
-                let mut again = epoch.is_some() && feed.epoch.is_some() && feed.epoch != epoch;
-                for k in &feed.no_keys {
+                let mut again = epoch.is_some() && feed.state.epoch.is_some() && feed.state.epoch != epoch;
+                for k in &feed.state.no_keys {
                     again |= self.source.has_key(k)?;
                 }
-                if again {
-                    // Entries that are in it already are known by their ids.
-                    (feed.cursor, feed.no_keys) = (None, BTreeSet::new());
-                }
-                feed.epoch.clone_from(&epoch);
-                if feed.rules != rules {
-                    feed.roles.clear();
-                    feed.rules.clone_from(&rules);
-                }
+                feed.write(|t| {
+                    if !std::mem::replace(&mut t.state.begun, true) {
+                        t.state.since = t.state.since.max(clock::now() - self.initial_window_ms);
+                    }
+                    if again {
+                        // Entries that are in it already are known by their ids.
+                        (t.state.cursor, t.state.no_keys) = (None, BTreeSet::new());
+                    }
+                    t.state.epoch.clone_from(&epoch);
+                    if t.state.rules != rules {
+                        t.forget_roles()?;
+                        t.state.rules.clone_from(&rules);
+                    }
+                    Ok(())
+                })?;
             }
-            let page = self.source.scan(feed.cursor.as_ref(), self.page_size.max(1))?;
+            let page = self.source.scan(feed.state.cursor.as_ref(), self.page_size.max(1))?;
             result.scanned += page.entries.len();
-            self.take_in(feed, &page.entries, &mut keys, &mut result)?;
             let more = page.more && page.next.is_some();
-            feed.cursor = page.next.or(feed.cursor.take());
+            self.take_in(feed, page, &mut keys, &mut result)?;
             if !more {
                 return Ok(result);
             }
@@ -155,19 +173,20 @@ impl<'a> ActivityIndex<'a> {
     }
 
     /// Asks the source for everything first, so that nothing is done by halves.
-    fn take_in(&self, feed: &mut Feed, metas: &[EntryMeta], keys: &mut HashMap<String, bool>, result: &mut ActivityUpdate) -> Result<()> {
+    fn take_in(&self, feed: &mut Table, page: Page, keys: &mut HashMap<String, bool>, result: &mut ActivityUpdate) -> Result<()> {
+        let metas = &page.entries;
         let mut no_keys = BTreeSet::new();
-        let (mut fresh, mut witnessed): (Vec<&EntryMeta>, Vec<&EntryMeta>) = (vec![], vec![]);
-        for m in metas.iter().filter(|m| base_verb(m).is_some() && !is_technical(&m.doc_id) && time(m) >= feed.since) {
+        let (mut fresh, mut witnessed): (Vec<&EntryMeta>, Vec<(&EntryMeta, Known)>) = (vec![], vec![]);
+        for m in metas.iter().filter(|m| base_verb(m).is_some() && !is_technical(&m.doc_id) && time(m) >= feed.state.since) {
             let key = &m.decryption_key_id;
             let readable = match keys.get(key) {
                 Some(r) => *r,
                 None => *keys.entry(key.clone()).or_insert(self.source.has_key(key)?),
             };
-            match feed.entries.get(&m.id) {
+            match feed.entry(&m.id)? {
                 _ if !readable => _ = no_keys.insert(key.clone()),
                 None => fresh.push(m),
-                Some(known) if m.received_at.is_some() && !known.trusted => witnessed.push(m),
+                Some(known) if m.received_at.is_some() && !known.trusted => witnessed.push((m, known)),
                 Some(_) => {}
             }
         }
@@ -175,9 +194,17 @@ impl<'a> ActivityIndex<'a> {
         // What the documents are.
         let read = |ids: &[String]| self.source.fields(ids);
         let docs: BTreeSet<&String> = fresh.iter().map(|m| &m.doc_id).collect();
-        let unknown: Vec<String> = docs.iter().filter(|id| !feed.roles.contains_key(**id)).map(|id| id.to_string()).collect();
+        let mut roles: HashMap<String, Option<Role>> = HashMap::new();
+        let mut unknown = vec![];
+        for id in &docs {
+            match feed.role(id)? {
+                Some(role) => _ = roles.insert(id.to_string(), role),
+                None => unknown.push(id.to_string()),
+            }
+        }
         let new_roles = if unknown.is_empty() { HashMap::new() } else { self.rules.roles(&unknown, &read)? };
-        let role = |id: &String| feed.roles.get(id).or_else(|| new_roles.get(id)).and_then(Option::as_ref);
+        roles.extend(new_roles.clone());
+        let role = |id: &String| roles.get(id).and_then(Option::as_ref);
         let subjects: BTreeSet<String> = docs.iter().filter_map(|id| Some(role(id)?.subject.clone())).collect();
         let subjects: Vec<String> = subjects.into_iter().collect();
         // As they are now. Those that were deleted are missing.
@@ -189,9 +216,16 @@ impl<'a> ActivityIndex<'a> {
                 }
             }
         }
-        let unseen: Vec<String> = subjects.iter().filter(|id| !feed.subjects.contains_key(*id)).cloned().collect();
-        let mut before = if unseen.is_empty() { HashMap::new() } else { self.source.fields_before(&unseen)? };
-        before.extend(subjects.iter().filter_map(|id| Some((id.clone(), feed.subjects.get(id)?.clone()))));
+        let (mut unseen, mut before) = (vec![], HashMap::new());
+        for id in &subjects {
+            match feed.subject(id)? {
+                Some(fields) => _ = before.insert(id.clone(), fields),
+                None => unseen.push(id.clone()),
+            }
+        }
+        if !unseen.is_empty() {
+            before.extend(self.source.fields_before(&unseen)?);
+        }
         let names = |id: &String| Some(&self.rules.parts[role(id).filter(|r| r.subject != *id)?.part?].fields).filter(|f| !f.is_empty());
         let parts: Vec<String> = docs.iter().filter(|id| names(id).is_some()).map(|id| id.to_string()).collect();
         let mut part_fields = if parts.is_empty() { HashMap::new() } else { read(&parts)? };
@@ -199,24 +233,28 @@ impl<'a> ActivityIndex<'a> {
             *fields = pick(fields, names(id).map_or(&[], |n| n));
         }
 
-        // From here on nothing can fail.
-        let mut touched: HashSet<String> = HashSet::new();
-        feed.roles.extend(new_roles);
-        feed.no_keys.extend(no_keys);
-        for m in witnessed {
-            let known = feed.entries.get_mut(&m.id).expect("known");
-            known.trusted = true;
-            if let Some(e) = feed.events.get_mut(&known.event) {
+        // Those that change. All of it is written down together.
+        let mut events: HashMap<String, ActivityEvent> = HashMap::new();
+        for (_, known) in &witnessed {
+            if !events.contains_key(&known.event) {
+                events.extend(feed.event(&known.event)?.map(|e| (e.id.clone(), e)));
+            }
+            if let Some(e) = events.get_mut(&known.event) {
                 e.untrusted = e.untrusted.saturating_sub(1);
                 e.trusted = e.untrusted == 0;
-                touched.insert(e.id.clone());
             }
         }
+        let mut entries: HashMap<&String, Known> = witnessed.into_iter().map(|(m, k)| (&m.id, Known { trusted: true, ..k })).collect();
+        let mut touched: HashSet<String> = events.keys().cloned().collect();
         let oldest = fresh.iter().map(|m| time(m)).min().unwrap_or(0) - self.session_gap_ms;
-        let is_near = |e: &&ActivityEvent| e.last_time >= oldest && subjects.binary_search(&e.subject_doc_id).is_ok();
-        let mut near: Vec<String> = feed.events.values().filter(is_near).map(|e| e.id.clone()).collect();
+        let mut near = vec![];
+        for e in feed.near(&subjects, oldest)? {
+            near.push(e.id.clone());
+            events.entry(e.id.clone()).or_insert(e);
+        }
+        near.sort_unstable();
         for m in &fresh {
-            let Some(role) = feed.roles.get(&m.doc_id).cloned().flatten() else { continue };
+            let Some(role) = roles.get(&m.doc_id).cloned().flatten() else { continue };
             let verb = role.verb.as_deref().filter(|_| role.subject != m.doc_id).or(base_verb(m)).unwrap_or("edit");
             if self.rules.subjects[role.rule].report.as_ref().is_some_and(|r| !r.iter().any(|v| v == verb)) {
                 continue;
@@ -230,23 +268,33 @@ impl<'a> ActivityIndex<'a> {
                     && t <= e.last_time + self.session_gap_ms
                     && t >= e.first_time - self.session_gap_ms
             };
-            let open = near.iter().filter_map(|id| feed.events.get(id)).filter(fits).max_by_key(|e| e.last_time);
+            let open = near.iter().filter_map(|id| events.get(id)).filter(fits).max_by_key(|e| e.last_time);
             let id = open.map_or_else(|| format!("{}|{}", self.key, m.id), |e| e.id.clone());
-            if !feed.events.contains_key(&id) {
-                feed.events.insert(id.clone(), self.event(&id, m, role.rule, &role, verb));
+            if !events.contains_key(&id) {
+                events.insert(id.clone(), self.event(&id, m, role.rule, &role, verb));
                 near.push(id.clone());
             }
-            let e = feed.events.get_mut(&id).expect("just made");
-            add(e, m, |dep| feed.entries.get(dep).is_some_and(|k| k.event == id));
+            let e = events.get_mut(&id).expect("just made");
+            let mut own = HashSet::new();
+            for dep in &m.dependency_ids {
+                let is_own = match entries.get(dep) {
+                    Some(k) => k.event == id,
+                    None => feed.entry(dep)?.is_some_and(|k| k.event == id),
+                };
+                if is_own {
+                    own.insert(dep);
+                }
+            }
+            add(e, m, |dep| own.contains(dep));
             if let Some(f) = now.get(&role.subject).map(|(_, f)| f).or_else(|| before.get(&role.subject)) {
                 e.fields = Some(f.clone());
             }
-            feed.entries.insert(m.id.clone(), Known { event: id.clone(), trusted: m.received_at.is_some() });
+            entries.insert(&m.id, Known { event: id.clone(), trusted: m.received_at.is_some() });
             touched.insert(id);
             result.added += 1;
         }
         for id in &touched {
-            for d in feed.events.get_mut(id).into_iter().flat_map(|e| &mut e.docs) {
+            for d in events.get_mut(id).into_iter().flat_map(|e| &mut e.docs) {
                 // One that was deleted meanwhile keeps what the event had.
                 if let Some(f) = part_fields.get(&d.doc_id) {
                     d.fields = Some(f.clone());
@@ -254,23 +302,31 @@ impl<'a> ActivityIndex<'a> {
             }
         }
 
-        for (id, (rule, fields)) in now {
-            let last = fresh.iter().rev().find(|m| feed.roles.get(&m.doc_id).and_then(Option::as_ref).is_some_and(|r| r.subject == id));
-            if let Some((before, m)) = before.get(&id).zip(last) {
-                for r in self.rules.subjects[rule].events.iter().filter(|r| r.when.is(before, &fields)) {
+        for (id, (rule, fields)) in &now {
+            let last = fresh.iter().rev().find(|m| role(&m.doc_id).is_some_and(|r| r.subject == *id));
+            if let Some((before, m)) = before.get(id).zip(last) {
+                for r in self.rules.subjects[*rule].events.iter().filter(|r| r.when.is(before, fields)) {
                     let event_id = format!("{}|{}#{}", self.key, m.id, r.id);
-                    let role = Role { subject: id.clone(), rule, verb: None, part: None };
-                    let mut e = self.event(&event_id, m, rule, &role, &r.id);
+                    let role = Role { subject: id.clone(), rule: *rule, verb: None, part: None };
+                    let mut e = self.event(&event_id, m, *rule, &role, &r.id);
                     add(&mut e, m, |_| false);
                     (e.fields, e.highlight) = (Some(fields.clone()), r.highlight);
                     touched.insert(event_id.clone());
-                    feed.events.insert(event_id, e);
+                    events.insert(event_id, e);
                 }
             }
-            feed.subjects.insert(id, fields);
         }
         result.events += touched.len();
-        Ok(())
+        feed.write(|t| {
+            t.state.no_keys.extend(no_keys);
+            if page.next.is_some() {
+                t.state.cursor.clone_from(&page.next);
+            }
+            new_roles.iter().try_for_each(|(id, r)| t.put_role(id, r))?;
+            entries.iter().try_for_each(|(id, k)| t.put_entry(id, k))?;
+            now.iter().try_for_each(|(id, (_, f))| t.put_subject(id, f))?;
+            touched.iter().filter_map(|id| events.get(id)).try_for_each(|e| t.put_event(e))
+        })
     }
     fn event(&self, id: &str, m: &EntryMeta, rule: usize, role: &Role, verb: &str) -> ActivityEvent {
         ActivityEvent {
@@ -335,16 +391,19 @@ impl<'a> Db<'a> {
     /// fields of the rules. `Tenant::activities` holds those of all databases.
     pub fn activity(&self, rules: ActivityRules) -> Result<ActivityIndex<'a>> {
         let key = self.activity_key();
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(path) = file(self, FILE).filter(|_| self.until.is_none() && !self.tenant.activities.feeds().contains_key(&key)) {
-            // One that cannot be read is built again.
-            let open = || -> Result<Feed> {
-                Ok(serde_json::from_slice(&self.tenant.open_cache(&std::fs::read(path)?, &format!("{}/activity", self.id))?)?)
-            };
-            if let Ok(feed) = open() {
-                self.tenant.activities.import(&key, feed);
+        let mut feeds = self.tenant.activities.feeds();
+        if !feeds.contains_key(&key) {
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(path) = self.activity_file() {
+                let key = self.tenant.cache_file_key(&format!("{}/activity", self.id));
+                // Without the file it is read again each time.
+                feeds.extend(Table::open(&path, &key).ok().map(|t| (self.activity_key(), t)));
+            }
+            if !feeds.contains_key(&key) {
+                feeds.insert(key.clone(), Table::new(self.loose_dir().as_deref())?);
             }
         }
+        drop(feeds);
         Ok(ActivityIndex::new(&key, DbSource(self.clone()), rules, &self.tenant.activities))
     }
     /// The tenant and the database.
@@ -357,22 +416,17 @@ impl<'a> Db<'a> {
         }
     }
     #[cfg(not(target_family = "wasm"))]
-    fn save_activity(&self) -> Result<()> {
-        let feed = self.tenant.activities.export(&self.activity_key());
-        if let Some((feed, path)) = feed.zip(file(self, FILE)) {
-            replace_file(&path, &self.tenant.seal_cache(&serde_json::to_vec(&feed)?, &format!("{}/activity", self.id))?)?;
-        }
-        Ok(())
+    fn activity_file(&self) -> Option<std::path::PathBuf> {
+        file(self, FILE).filter(|_| self.until.is_none())
     }
     /// The document was deleted for good.
     pub(crate) fn forget_activity(&self, doc_id: &str) -> Result<()> {
-        let is_open = self.tenant.activities.feeds().get_mut(&self.activity_key()).map(|f| f.forget(doc_id)).is_some();
+        let key = self.activity_key();
         #[cfg(not(target_family = "wasm"))]
-        if let Some(path) = file(self, FILE).filter(|p| p.exists()) {
-            return if is_open { self.save_activity() } else { delete_file(&path) };
+        if self.activity_file().is_some_and(|p| p.exists()) {
+            self.activity(ActivityRules::default())?;
         }
-        let _ = is_open;
-        Ok(())
+        self.tenant.activities.feeds().get_mut(&key).map_or(Ok(()), |t| t.forget(doc_id).and_then(|()| t.settle()))
     }
 }
 impl crate::Tenant {
@@ -382,10 +436,6 @@ impl crate::Tenant {
     }
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn save_activities(&self) -> Result<()> {
-        let prefix = format!("{}/", self.id());
-        for id in self.activities.keys().iter().filter_map(|k| k.strip_prefix(&prefix)).filter(|id| !id.contains('/')) {
-            self.open_db(id)?.save_activity()?;
-        }
-        Ok(())
+        self.activities.feeds().values().try_for_each(|t| t.settle())
     }
 }

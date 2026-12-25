@@ -1,24 +1,18 @@
-//! Which words are in which documents: a SQLite database in memory with an FTS5 table
-//! (reference: `FulltextTable.ts`, `TableSearchEngine.ts`). It is a cache: whatever is
-//! wrong with it, it can be built again.
+//! Which words are in which documents: a SQLite database with an FTS5 table, encrypted on
+//! disk or in memory (reference: `FulltextTable.ts`, `TableSearchEngine.ts`). It is a
+//! cache: whatever is wrong with it, it can be built again.
 use super::words::{distance, phrases};
+use super::Scores;
 use super::TextSearch;
+use crate::sqlite::{self, Kept};
 use crate::summary::Position;
 use anyhow::Result;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-/// Raise it when the tables change: older files are thrown away.
-const VERSION: u32 = 1;
-/// The words come in lower case already, and only spaces are between them.
-const SCHEMA: &str = r#"
-PRAGMA secure_delete=ON;
-CREATE TABLE doc (id INTEGER PRIMARY KEY, doc_id TEXT NOT NULL UNIQUE);
-CREATE VIRTUAL TABLE word USING fts5(tokens, content='', contentless_delete=1, tokenize="ascii tokenchars '._:,;'");
-CREATE TABLE state (json TEXT NOT NULL);
-"#;
-const VOCABULARY: &str = "CREATE VIRTUAL TABLE temp.vocabulary USING fts5vocab(main, word, row)";
+const VOCABULARY: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS temp.vocabulary USING fts5vocab(main, word, row)";
 /// Between the number of a field and a word of it.
 const OF: char = '\u{E000}';
 /// Between two fields, so that no phrase goes across.
@@ -35,10 +29,9 @@ pub struct TextHit {
     pub score: f64,
 }
 
-/// Goes into the file with the words.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Always written together with the words.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct State {
-    version: u32,
     /// How far the summary was followed. None: not at all.
     pub position: Option<Position>,
     /// The configuration of the words.
@@ -46,50 +39,28 @@ pub(super) struct State {
     /// All documents were read once since it was empty.
     pub complete: bool,
     /// By their numbers.
-    fields: Vec<String>,
+    pub fields: Vec<String>,
 }
-pub(super) struct Index {
-    db: Connection,
-    pub state: State,
-    /// Changes the file does not have.
-    pub unsaved: usize,
+impl sqlite::State for State {
+    const VERSION: u32 = 3;
+    /// The words come in lower case already, and only spaces are between them.
+    const SCHEMA: &'static str = r#"
+CREATE TABLE doc (id INTEGER PRIMARY KEY, doc_id TEXT NOT NULL UNIQUE);
+CREATE VIRTUAL TABLE word USING fts5(tokens, content='', contentless_delete=1, tokenize="ascii tokenchars '._:,;'");
+"#;
 }
-impl Index {
-    pub fn new() -> Result<Self> {
-        let db = Connection::open_in_memory()?;
-        db.execute_batch(SCHEMA)?;
-        db.execute_batch(VOCABULARY)?;
-        Ok(Self { db, state: State { version: VERSION, ..State::default() }, unsaved: 0 })
-    }
-    #[cfg(not(target_family = "wasm"))]
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let mut db = Connection::open_in_memory()?;
-        db.deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), false)?;
-        let json: String = db.query_row("SELECT json FROM state", [], |r| r.get(0))?;
-        let state: State = serde_json::from_str(&json)?;
-        anyhow::ensure!(state.version == VERSION, "an index of another version");
-        db.execute_batch("PRAGMA secure_delete=ON")?;
-        db.execute_batch(VOCABULARY)?;
-        Ok(Self { db, state, unsaved: 0 })
-    }
-    #[cfg(not(target_family = "wasm"))]
-    pub fn image(&mut self) -> Result<Vec<u8>> {
-        self.db.execute("DELETE FROM state", [])?;
-        self.db.execute("INSERT INTO state VALUES (?)", [serde_json::to_string(&self.state)?])?;
-        Ok(self.db.serialize(rusqlite::MAIN_DB)?.to_vec())
-    }
-    /// For a summary that was copied, too.
-    pub fn copy(&mut self, position: Position) -> Result<Self> {
-        let db = crate::sqlite::copy_memory(&mut self.db)?;
-        db.execute_batch("PRAGMA secure_delete=ON")?;
-        db.execute_batch(VOCABULARY)?;
-        Ok(Self { db, state: State { position: Some(position), ..self.state.clone() }, unsaved: 0 })
-    }
-    /// Empty, for this configuration.
+pub(super) type Index = Kept<State>;
+impl Kept<State> {
+    /// Empty, for this configuration. Inside of `write`.
     pub fn reset(&mut self, fingerprint: String) -> Result<()> {
-        *self = Self { unsaved: 1, ..Self::new()? };
-        self.state.fingerprint = fingerprint;
+        self.db.execute_batch("DELETE FROM doc; INSERT INTO word(word) VALUES('delete-all');")?;
+        self.state = State { fingerprint, ..State::default() };
         Ok(())
+    }
+    /// Whether this is anywhere in it, also where no search finds it.
+    #[cfg(test)]
+    pub fn contains(&mut self, text: &str) -> bool {
+        self.db.serialize(rusqlite::MAIN_DB).unwrap().windows(text.len()).any(|w| w == text.as_bytes())
     }
     pub fn len(&self) -> Result<usize> {
         Ok(self.db.query_row("SELECT count(*) FROM doc", [], |r| r.get::<_, i64>(0))? as usize)
@@ -106,7 +77,6 @@ impl Index {
             self.db.prepare_cached("DELETE FROM doc WHERE doc_id=? RETURNING id")?.query_row([doc_id], |r| r.get(0)).optional()?;
         let Some(id) = id else { return Ok(false) };
         self.db.prepare_cached("DELETE FROM word WHERE rowid=?")?.execute([id])?;
-        self.unsaved += 1;
         Ok(true)
     }
     /// So that nothing of what was removed is left, not even unseen.
@@ -140,7 +110,6 @@ impl Index {
             self.db
                 .prepare_cached("INSERT INTO word(rowid, tokens) VALUES (?,?)")?
                 .execute(params![self.db.last_insert_rowid(), tokens])?;
-            self.unsaved += 1;
         }
         Ok(())
     }
@@ -148,6 +117,7 @@ impl Index {
     /// Words like this one that are somewhere, the most similar first.
     fn similar(&self, word: &str, max: usize) -> Result<Vec<String>> {
         let own: Vec<char> = word.chars().collect();
+        self.db.execute_batch(VOCABULARY)?;
         let mut q = self.db.prepare_cached("SELECT term FROM vocabulary")?;
         let mut rows = q.query([])?;
         let mut found = vec![];
@@ -195,8 +165,25 @@ impl Index {
         }
         Ok(Some(parts.join(if s.any { " OR " } else { " AND " })))
     }
+    /// Of all documents, in no order.
+    pub fn scores(&self, s: &TextSearch) -> Result<Arc<Scores>> {
+        let expression = self.noting(self.expression(s))?;
+        Scores::collect(|add| {
+            let Some(expression) = expression else { return Ok(()) };
+            let sql = "SELECT d.doc_id, -bm25(word) FROM word JOIN doc d ON d.id=word.rowid WHERE word MATCH ?";
+            let mut q = self.db.prepare_cached(sql)?;
+            let mut rows = q.query([expression])?;
+            while let Some(r) = self.noting(rows.next().map_err(Into::into))? {
+                add(r.get_ref(0)?.as_str()?, r.get(1)?);
+            }
+            Ok(())
+        })
+    }
     /// The best ones first.
     pub fn search(&self, s: &TextSearch, limit: Option<usize>) -> Result<Vec<TextHit>> {
+        self.noting(self.hits(s, limit))
+    }
+    fn hits(&self, s: &TextSearch, limit: Option<usize>) -> Result<Vec<TextHit>> {
         let Some(expression) = self.expression(s)? else { return Ok(vec![]) };
         let sql = "SELECT d.doc_id, -bm25(word) AS score FROM word JOIN doc d ON d.id=word.rowid
                    WHERE word MATCH ? ORDER BY score DESC, d.doc_id LIMIT ?";

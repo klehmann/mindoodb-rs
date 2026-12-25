@@ -70,8 +70,8 @@ missing, move that. It sees only encrypted entries. A store, a server over HTTP 
 
 | Interface | For | What is there |
 |---|---|---|
-| `store::Backend` | where the entries of a database are (TypeScript: `ContentAddressedStore`) | `SqliteBackend`, `MemoryBackend`, one behind a link |
-| `store::Stores` | which backend a database gets (`ContentAddressedStoreFactory`) | `SqliteStores` (plain or encrypted), `MemoryStores`, `RemoteStores`, `OpfsStores` in a browser, `MovedStores` to change from one to another |
+| `store::Backend` | where the entries of a database are (TypeScript: `ContentAddressedStore`) | `SqliteBackend`, `FileBackend` (a file for each entry), `MemoryBackend`, one behind a link |
+| `store::Stores` | which backend a database gets (`ContentAddressedStoreFactory`) | `SqliteStores` (plain or encrypted), `FileStores`, `MemoryStores`, `MixedStores` (some databases in another way), `RemoteStores`, `OpfsStores` in a browser, `MovedStores` to change from one to another |
 | `store::Link` | what connects an app with stores in another process or thread | none; `store::Host` answers on the other side |
 | `transfer::Peer` | the other side of a sync | a store, `HttpClient`, `rpc::store` |
 | `rpc` streams | what carries a direct connection | `crates/iroh`, `rpc::loopback` |
@@ -105,20 +105,31 @@ People, not only devices, have keys (`person.rs`): documents for certain people 
 ```text
 <tenant>/<database>/docs/store.db    entries, SQLite with the tables of TypeScript
 <tenant>/<database>/docs/blobs/      contents of 64 KB and more, named by their hash
+<tenant>/<database>/docs/entries/    instead of these two: a file for each entry, and content/ for each payload
 <tenant>/<database>/attachments/     the same for files
 <tenant>/<database>/summary.cache    rows for queries, SQLite
 <tenant>/<database>/documents.cache  documents that were read, SQLite
 <tenant>/<database>/past/<time>.cache  summaries of a time in the past
-<tenant>/<database>/*.cache          full text, history and activity, each written as a whole
-<tenant>/views.cache                 rows of views
+<tenant>/<database>/fulltext.cache   words, SQLite with FTS5
+<tenant>/<database>/history.cache    values of fields over time, SQLite
+<tenant>/<database>/activity.cache   events, SQLite
+<tenant>/views.cache                 rows of views, SQLite
 ```
 
-A client opens `store.db` and `summary.cache` with SQLCipher and a key derived from the user's signing key. The other files are
-encrypted as a whole or value by value. A server leaves `store.db` as it is, see the README.
+A client opens these files with SQLCipher and keys derived from the user's signing key; `documents.cache` has values that are
+encrypted one by one. A server leaves `store.db` as it is, see the README.
 
-`summary.cache` is the one that has to be a real database on disk: queries sort and filter in it, and it can be large. A
-transaction moves its rows and the place in the store together, so it is always the state of some moment. Only one process writes to
-it, others work with a copy.
+All the caches are made the same way (`sqlite/`). `CacheFile` is a file that can be thrown away: it locks the file, so that only one
+process writes to it, and makes it again if it cannot be read. `Loose` is a database without a file of its own: in memory, or in a
+temporary encrypted file if the tenant has a directory; copies for a second process and for drafts are of this kind. `Kept` puts
+both together with a small state (JSON in a table), which says up to where in the store the tables are; full text, history and activity
+use it. A transaction moves rows and state together, so a file always has the state of some moment, and what was interrupted goes on
+from there.
+
+Bringing one of them up to date works the same everywhere: ask the store for the next part of what changed since the state
+(`Store::changed_part`), read those documents with several threads, write them down with the new place, go on. That something was
+removed from the store is seen by comparing how many numbers are missing in it (`Store::gaps`); only then all documents are compared,
+again in parts.
 
 ## Server
 

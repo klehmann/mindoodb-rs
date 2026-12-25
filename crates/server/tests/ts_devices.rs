@@ -303,7 +303,7 @@ impl Net {
             user,
             password: PW,
             keys: user.new_key_bag(PW).unwrap(),
-            dir: None,
+            at: None.into(),
             admin_adds_devices: false,
             accept_old_entries: false,
         })

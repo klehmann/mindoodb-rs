@@ -4,6 +4,7 @@
 use super::config::{is_indexable, SummaryConfig};
 use crate::collate::{self, Collation, Strength};
 use crate::expr::{compare, to_number, Expr, Op};
+use crate::fulltext::Scores;
 use crate::sort_key::value_key;
 use anyhow::{ensure, Result};
 use rusqlite::types::Value as Sql;
@@ -19,7 +20,7 @@ pub struct Condition {
     nullable: bool,
 }
 impl Condition {
-    fn new(sql: impl Into<String>, params: Vec<Sql>, exact: bool) -> Self {
+    pub fn new(sql: impl Into<String>, params: Vec<Sql>, exact: bool) -> Self {
         Self { sql: sql.into(), params, exact, nullable: false }
     }
     fn always() -> Self {
@@ -86,6 +87,13 @@ impl Condition {
     pub fn ids<'s>(ids: impl Iterator<Item = &'s str>) -> Self {
         let list = Value::from(ids.collect::<Vec<_>>()).to_string();
         Self::new("doc_id IN (SELECT value FROM json_each(?))", vec![Sql::Text(list)], true)
+    }
+    /// The documents with a text.
+    pub(crate) fn hits(scores: &Scores) -> Self {
+        match scores.ids() {
+            Some(ids) => Self::ids(ids.iter().map(String::as_str)),
+            None => Self::new("is_hit(doc_id,?)", vec![Sql::Integer(scores.number())], true),
+        }
     }
     /// Rows where the field has one of the values, or a list with one. May let more
     /// through. None if SQL cannot tell.
@@ -291,6 +299,40 @@ pub fn compile(e: &Expr, c: &SummaryConfig) -> Condition {
     }
 }
 
+/// Fields that have the same text in all rows the expression accepts.
+fn fixed<'e>(e: &'e Expr, c: &SummaryConfig, out: &mut Vec<(&'e str, &'e Value)>) {
+    let Expr::Operation { op, args, .. } = e else { return };
+    match (op, &args[..]) {
+        (Op::And, all) => all.iter().for_each(|e| fixed(e, c, out)),
+        (Op::Eq, [Expr::Field { path }, Expr::Literal { value: Some(v @ Value::String(_)) }])
+        | (Op::Eq, [Expr::Literal { value: Some(v @ Value::String(_)) }, Expr::Field { path }])
+            if matches!(column(path, c), Some(Column::Field(_))) =>
+        {
+            out.push((path, v));
+        }
+        _ => {}
+    }
+}
+/// What the filter means for the keys of an index that then has the rows in this order:
+/// without it SQLite reads all rows that match and sorts them. None if there is no such index.
+pub fn along(filter: &Expr, order: &[&str], c: &SummaryConfig, collation: Collation) -> Option<Condition> {
+    let mut known = vec![];
+    fixed(filter, c, &mut known);
+    let keys = |index: &Vec<String>| -> Option<Condition> {
+        let (before, sorted) = index.split_at(index.len().checked_sub(order.len()).filter(|n| *n > 0)?);
+        if !sorted.iter().map(String::as_str).eq(order.iter().copied()) {
+            return None;
+        }
+        let one = |f: &String| {
+            let (_, v) = known.iter().find(|(k, _)| k == f)?;
+            let key = Sql::Text(value_key(Some(v), collation));
+            Some(Condition::new(format!("{}=?", SortColumn::of(f, false, c)?.sql), vec![key], true))
+        };
+        before.iter().map(one).collect::<Option<Vec<_>>>().map(Condition::all)
+    };
+    c.indexes.iter().find_map(keys)
+}
+
 /// One of the values rows are sorted by.
 #[derive(Clone, Debug)]
 pub struct SortColumn {
@@ -336,12 +378,15 @@ pub fn after(columns: &[SortColumn], values: &[Value], doc_id: &str, itself: boo
         .collect();
     all.push(("doc_key", Sql::Text(doc_key(doc_id, c)), ">"));
     all.push(("doc_id", Sql::Text(doc_id.into()), if itself { ">=" } else { ">" }));
-    let (mut sql, mut params) = (vec![], vec![]);
+    // Tells SQLite where to begin in an index.
+    let (column, value, sign) = &all[0];
+    let begin = format!("{column}{}?", if all.len() > 1 { format!("{}=", &sign[..1]) } else { sign.to_string() });
+    let (mut sql, mut params) = (vec![], vec![value.clone()]);
     for (i, (column, value, sign)) in all.iter().enumerate() {
         let same: String = all[..i].iter().map(|(c, ..)| format!("{c}=? AND ")).collect();
         sql.push(format!("({same}{column}{sign}?)"));
         params.extend(all[..i].iter().map(|(_, v, _)| v.clone()));
         params.push(value.clone());
     }
-    Condition::new(sql.join(" OR "), params, true)
+    Condition::new(format!("{begin} AND ({})", sql.join(" OR ")), params, true)
 }

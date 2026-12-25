@@ -3,12 +3,13 @@
 //! many entries are below it and their totals, so reading a page touches only the page.
 use super::rows::{Layout, ViewRow};
 use crate::crypto::sha256_hex;
+use crate::sqlite;
 use anyhow::{Context as _, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Raise it when the tables change: older files are thrown away.
 const VERSION: i64 = 1;
@@ -28,75 +29,166 @@ CREATE INDEX cat_id ON cat(view, id);
 ";
 
 struct Tables {
-    db: Mutex<Connection>,
-    /// How often each view changed.
-    generations: Mutex<HashMap<i64, Arc<AtomicU64>>>,
-    /// Changes since it was written to a file.
-    unsaved: AtomicUsize,
+    db: Mutex<Db>,
+    /// How often each view changed, by its number, and what it is called.
+    open: Mutex<HashMap<i64, (String, Arc<AtomicU64>)>>,
+    /// How often all rows were lost.
+    losses: AtomicU64,
+    /// The file turned out to be broken.
+    damaged: AtomicBool,
+    /// None if it is gone when it is closed.
+    #[cfg(not(target_family = "wasm"))]
+    place: Option<(std::path::PathBuf, sqlite::Key)>,
+}
+struct Db {
+    db: Connection,
+    _loose: Option<sqlite::LooseFile>,
+    #[cfg(not(target_family = "wasm"))]
+    file: Option<sqlite::CacheFile>,
+}
+impl Db {
+    fn new(sqlite::Loose { db, file: _loose }: sqlite::Loose) -> Result<Self> {
+        let made = Self::made(&db)?;
+        db.set_prepared_statement_cache_capacity(64);
+        if !made {
+            let tx = db.unchecked_transaction()?;
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", VERSION)?;
+            tx.commit()?;
+        }
+        Ok(Self {
+            db,
+            _loose,
+            #[cfg(not(target_family = "wasm"))]
+            file: None,
+        })
+    }
+    /// Whether the tables are there. Fails for those of another version.
+    fn made(db: &Connection) -> Result<bool> {
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        anyhow::ensure!([0, VERSION].contains(&version), "views of another version");
+        Ok(version == VERSION)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    fn open(path: &std::path::Path, key: &sqlite::Key) -> Result<Self> {
+        match sqlite::CacheFile::open(path, key)? {
+            Some((file, db)) => Ok(Self { file: Some(file), ..Self::new(sqlite::Loose { db, file: None })? }),
+            None => Self::new(sqlite::CacheFile::copy(path, key)?),
+        }
+    }
+    /// One that cannot be read is made again. If that is not possible, nothing is kept.
+    #[cfg(not(target_family = "wasm"))]
+    fn open_or_new(path: &std::path::Path, key: &sqlite::Key) -> Result<Self> {
+        sqlite::CacheFile::open_or_new(path, || Self::open(path, key)).or_else(|_| Self::new(sqlite::Loose::new(path.parent())?))
+    }
 }
 /// A place for the rows of views, by the id of each. Its views and their navigators share it.
 #[derive(Clone)]
 pub struct Views(Arc<Tables>);
 impl Views {
     pub fn in_memory() -> Result<Self> {
-        let db = Connection::open_in_memory()?;
-        db.execute_batch(SCHEMA)?;
-        db.pragma_update(None, "user_version", VERSION)?;
-        Ok(Self::of(db))
+        Self::loose(None)
     }
-    fn of(db: Connection) -> Self {
-        db.set_prepared_statement_cache_capacity(64);
-        Self(Arc::new(Tables { db: Mutex::new(db), generations: Mutex::default(), unsaved: AtomicUsize::new(0) }))
+    /// For as long as it is open, see `Loose`.
+    pub(crate) fn loose(dir: Option<&std::path::Path>) -> Result<Self> {
+        Ok(Self(Arc::new(Tables {
+            db: Mutex::new(Db::new(sqlite::Loose::new(dir)?)?),
+            open: Mutex::default(),
+            losses: AtomicU64::new(0),
+            damaged: AtomicBool::new(false),
+            #[cfg(not(target_family = "wasm"))]
+            place: None,
+        })))
     }
+    /// Of a file, which is made if there is none or it cannot be read. If someone else has it
+    /// open, it is copied and changes are not kept.
     #[cfg(not(target_family = "wasm"))]
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let mut db = Connection::open_in_memory()?;
-        db.deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), false)?;
-        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        anyhow::ensure!(version == VERSION, "views of another version");
-        Ok(Self::of(db))
+    pub fn open(path: &std::path::Path, key: &sqlite::Key) -> Result<Self> {
+        Ok(Self(Arc::new(Tables {
+            db: Mutex::new(Db::open_or_new(path, key)?),
+            open: Mutex::default(),
+            losses: AtomicU64::new(0),
+            damaged: AtomicBool::new(false),
+            place: Some((path.into(), key.clone())),
+        })))
     }
-    /// None if nothing changed since the last time.
+    /// Puts the last changes where a loss of power cannot reach them, and leaves nothing of
+    /// the older ones.
     #[cfg(not(target_family = "wasm"))]
-    pub fn image(&self) -> Result<Option<Vec<u8>>> {
-        let mut db = self.lock();
-        if self.0.unsaved.swap(0, Ordering::Relaxed) == 0 {
-            return Ok(None);
+    pub(crate) fn settle(&self) -> Result<()> {
+        let db = self.0.db.lock().unwrap();
+        db.file.as_ref().map_or(Ok(()), |_| sqlite::CacheFile::settle(&db.db))
+    }
+    /// All views are empty from now on, and what is written next is not kept.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn leave_file(&self) -> Result<()> {
+        self.start_again(false)
+    }
+    /// Views that find another number than before have to begin again.
+    pub(crate) fn losses(&self) -> Result<u64> {
+        #[cfg(not(target_family = "wasm"))]
+        if self.0.damaged.load(Ordering::Relaxed) {
+            self.start_again(true)?;
         }
-        Ok(Some(db.serialize(rusqlite::MAIN_DB)?.to_vec()))
+        Ok(self.0.losses.load(Ordering::Relaxed))
     }
-    /// The last image could not be kept.
     #[cfg(not(target_family = "wasm"))]
-    pub fn not_saved(&self) {
-        self.0.unsaved.fetch_add(1, Ordering::Relaxed);
+    fn start_again(&self, in_file: bool) -> Result<()> {
+        let mut db = self.0.db.lock().unwrap();
+        let file = db.file.take();
+        // The connection has to be closed before the file is deleted.
+        *db = Db::new(sqlite::Loose::new(None)?)?;
+        if let Some(file) = file {
+            file.delete()?;
+            if let Some((path, key)) = self.0.place.as_ref().filter(|_| in_file) {
+                *db = Db::open_or_new(path, key)?;
+            }
+        }
+        for (n, (id, generation)) in self.0.open.lock().unwrap().iter() {
+            // Two views may have had the same name, one after the other.
+            db.db.execute("INSERT OR IGNORE INTO view (n, id, state) VALUES (?, ?, '')", params![n, id])?;
+            add_root(&db.db, *n)?;
+            generation.fetch_add(1, Ordering::Relaxed);
+        }
+        self.0.damaged.store(false, Ordering::Relaxed);
+        self.0.losses.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
-    fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.0.db.lock().unwrap()
+    fn with<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let done = f(&mut self.0.db.lock().unwrap().db);
+        if done.as_ref().is_err_and(sqlite::is_damaged) {
+            self.0.damaged.store(true, Ordering::Relaxed);
+        }
+        done
     }
     fn changed(&self, n: i64) {
-        self.generation(n).fetch_add(1, Ordering::Relaxed);
-        self.0.unsaved.fetch_add(1, Ordering::Relaxed);
+        if let Some((_, generation)) = self.0.open.lock().unwrap().get(&n) {
+            generation.fetch_add(1, Ordering::Relaxed);
+        }
     }
-    fn generation(&self, n: i64) -> Arc<AtomicU64> {
-        self.0.generations.lock().unwrap().entry(n).or_default().clone()
+    fn generation(&self, n: i64, id: &str) -> Arc<AtomicU64> {
+        self.0.open.lock().unwrap().entry(n).or_insert_with(|| (id.into(), Arc::default())).1.clone()
     }
 
     pub fn ids(&self) -> Result<Vec<String>> {
-        let db = self.lock();
-        let mut q = db.prepare_cached("SELECT id FROM view ORDER BY id")?;
-        let rows = q.query_map([], |r| r.get(0))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        self.with(|db| {
+            let mut q = db.prepare_cached("SELECT id FROM view ORDER BY id")?;
+            let rows = q.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
     }
     /// Returns whether it was there. An open one is empty from now on.
     pub fn remove(&self, id: &str) -> Result<bool> {
-        let mut db = self.lock();
-        let Some(n) = number(&db, id)? else { return Ok(false) };
-        let tx = db.transaction()?;
-        clear(&tx, n)?;
-        tx.execute("DELETE FROM view WHERE n=?", [n])?;
-        tx.commit()?;
-        self.changed(n);
-        Ok(true)
+        let removed = self.with(|db| {
+            let Some(n) = number(db, id)? else { return Ok(None) };
+            let tx = db.transaction()?;
+            clear(&tx, n)?;
+            tx.execute("DELETE FROM view WHERE n=?", [n])?;
+            tx.commit()?;
+            Ok(Some(n))
+        })?;
+        removed.iter().for_each(|n| self.changed(*n));
+        Ok(removed.is_some())
     }
     /// The id of a view as a draft shows it.
     pub fn draft_id(id: &str, draft: &str) -> String {
@@ -308,68 +400,79 @@ impl Deltas {
 
 impl Index {
     pub fn open(views: &Views, id: &str, layout: Layout) -> Result<Self> {
-        let db = views.lock();
-        db.execute("INSERT OR IGNORE INTO view (id, state) VALUES (?, '')", [id])?;
-        let n = number(&db, id)?.expect("just added");
-        add_root(&db, n)?;
-        drop(db);
-        Ok(Self { views: views.clone(), n, layout, generation: views.generation(n), reads: AtomicUsize::new(0) })
+        // Before anything of a broken one is read.
+        views.losses()?;
+        let n = views.with(|db| {
+            db.execute("INSERT OR IGNORE INTO view (id, state) VALUES (?, '')", [id])?;
+            let n = number(db, id)?.expect("just added");
+            add_root(db, n)?;
+            Ok(n)
+        })?;
+        Ok(Self { views: views.clone(), n, layout, generation: views.generation(n, id), reads: AtomicUsize::new(0) })
     }
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Relaxed)
     }
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.reads.fetch_add(1, Ordering::Relaxed);
-        self.views.lock()
+        self.views.with(|db| f(db))
     }
 
     // ---- writing
 
     /// Empty if nothing was written yet.
     pub fn state(&self) -> Result<String> {
-        let state = self.views.lock().query_row("SELECT state FROM view WHERE n=?", [self.n], |r| r.get(0)).optional()?;
+        let state = self.views.with(|db| Ok(db.query_row("SELECT state FROM view WHERE n=?", [self.n], |r| r.get(0)).optional()?))?;
         Ok(state.unwrap_or_default())
     }
     pub fn set_state(&self, state: &str) -> Result<()> {
-        let changed = self.views.lock().execute("UPDATE view SET state=? WHERE n=? AND state<>?", params![state, self.n, state])?;
-        self.views.0.unsaved.fetch_add(changed, Ordering::Relaxed);
-        Ok(())
+        self.views.with(|db| Ok(db.execute("UPDATE view SET state=? WHERE n=? AND state<>?", params![state, self.n, state])?)).map(|_| ())
+    }
+    /// All of it or nothing.
+    fn change<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.views.with(|db| {
+            let tx = db.transaction()?;
+            let done = f(&tx)?;
+            tx.commit()?;
+            Ok(done)
+        })
     }
     pub fn clear(&self) -> Result<()> {
-        let mut db = self.views.lock();
-        let tx = db.transaction()?;
-        clear(&tx, self.n)?;
-        add_root(&tx, self.n)?;
-        tx.execute("UPDATE view SET state='' WHERE n=?", [self.n])?;
-        tx.commit()?;
+        self.change(|db| {
+            clear(db, self.n)?;
+            add_root(db, self.n)?;
+            Ok(db.execute("UPDATE view SET state='' WHERE n=?", [self.n])?)
+        })?;
         self.views.changed(self.n);
         Ok(())
     }
     /// Takes over the rows and the state of another view with the same columns.
     pub fn copy_from(&self, id: &str) -> Result<()> {
-        let mut db = self.views.lock();
-        let Some(from) = number(&db, id)? else { return Ok(()) };
-        let tx = db.transaction()?;
-        clear(&tx, self.n)?;
-        for (table, columns) in [("row", DOC), ("cat", "key, parent, id, value, col, indent, cats, docs, all_cats, all_docs, totals")] {
-            tx.execute(&format!("INSERT INTO {table} (view, {columns}) SELECT ?, {columns} FROM {table} WHERE view=?"), [self.n, from])?;
-        }
-        tx.execute("UPDATE view SET state=(SELECT state FROM view WHERE n=?) WHERE n=?", [from, self.n])?;
-        tx.commit()?;
+        self.change(|db| {
+            let Some(from) = number(db, id)? else { return Ok(()) };
+            clear(db, self.n)?;
+            for (table, columns) in [("row", DOC), ("cat", "key, parent, id, value, col, indent, cats, docs, all_cats, all_docs, totals")] {
+                db.execute(
+                    &format!("INSERT INTO {table} (view, {columns}) SELECT ?, {columns} FROM {table} WHERE view=?"),
+                    [self.n, from],
+                )?;
+            }
+            db.execute("UPDATE view SET state=(SELECT state FROM view WHERE n=?) WHERE n=?", [from, self.n])?;
+            Ok(())
+        })?;
         self.views.changed(self.n);
         Ok(())
     }
     /// All of it or nothing, together with the state.
     pub fn apply(&self, c: &Change, state: Option<&str>) -> Result<Stats> {
-        let mut db = self.views.lock();
-        let tx = db.transaction()?;
-        add_root(&tx, self.n)?;
-        let stats = self.write(&tx, c)?;
-        if let Some(state) = state {
-            tx.execute("UPDATE view SET state=? WHERE n=?", params![state, self.n])?;
-            self.views.0.unsaved.fetch_add(1, Ordering::Relaxed);
-        }
-        tx.commit()?;
+        let stats = self.change(|db| {
+            add_root(db, self.n)?;
+            let stats = self.write(db, c)?;
+            if let Some(state) = state {
+                db.prepare_cached("UPDATE view SET state=? WHERE n=?")?.execute(params![state, self.n])?;
+            }
+            Ok(stats)
+        })?;
         if stats != Stats::default() {
             self.views.changed(self.n);
         }
@@ -528,39 +631,45 @@ impl Index {
     // ---- reading
 
     pub fn cat(&self, key: &str) -> Result<Option<Cat>> {
-        let db = self.db();
-        let mut q = db.prepare_cached(&format!("SELECT {CAT} FROM cat WHERE view=? AND key=?"))?;
-        q.query_row(params![self.n, key], cat).optional()?.map(read_cat).transpose()
+        self.read(|db| {
+            let mut q = db.prepare_cached(&format!("SELECT {CAT} FROM cat WHERE view=? AND key=?"))?;
+            q.query_row(params![self.n, key], cat).optional()?.map(read_cat).transpose()
+        })
     }
     pub fn cats(&self, parent: &str, s: Slice) -> Result<Vec<Cat>> {
-        let db = self.db();
-        let mut q = db.prepare_cached(&format!("SELECT {CAT} FROM cat WHERE view=? AND parent=?{}", s.sql("key")))?;
-        let n = self.n.to_string();
-        let rows = q.query_map(params_from_iter([n.as_str(), parent].into_iter().chain(s.from)), cat)?;
-        rows.map(|r| read_cat(r?)).collect()
+        self.read(|db| {
+            let mut q = db.prepare_cached(&format!("SELECT {CAT} FROM cat WHERE view=? AND parent=?{}", s.sql("key")))?;
+            let n = self.n.to_string();
+            let rows = q.query_map(params_from_iter([n.as_str(), parent].into_iter().chain(s.from)), cat)?;
+            rows.map(|r| read_cat(r?)).collect()
+        })
     }
     pub fn docs(&self, of: &str, s: Slice) -> Result<Vec<Doc>> {
-        let db = self.db();
-        let mut q = db.prepare_cached(&format!("SELECT {DOC} FROM row WHERE view=? AND cat=?{}", s.sql("sort")))?;
-        let n = self.n.to_string();
-        let rows = q.query_map(params_from_iter([n.as_str(), of].into_iter().chain(s.from)), doc)?;
-        rows.map(|r| read_doc(r?)).collect()
+        self.read(|db| {
+            let mut q = db.prepare_cached(&format!("SELECT {DOC} FROM row WHERE view=? AND cat=?{}", s.sql("sort")))?;
+            let n = self.n.to_string();
+            let rows = q.query_map(params_from_iter([n.as_str(), of].into_iter().chain(s.from)), doc)?;
+            rows.map(|r| read_doc(r?)).collect()
+        })
     }
     /// The one with so many before it.
     pub fn cat_at(&self, parent: &str, offset: usize) -> Result<Option<Cat>> {
-        let db = self.db();
-        let mut q = db.prepare_cached(&format!("SELECT {CAT} FROM cat WHERE view=? AND parent=? ORDER BY key LIMIT 1 OFFSET ?"))?;
-        q.query_row(params![self.n, parent, offset as i64], cat).optional()?.map(read_cat).transpose()
+        self.read(|db| {
+            let mut q = db.prepare_cached(&format!("SELECT {CAT} FROM cat WHERE view=? AND parent=? ORDER BY key LIMIT 1 OFFSET ?"))?;
+            q.query_row(params![self.n, parent, offset as i64], cat).optional()?.map(read_cat).transpose()
+        })
     }
     pub fn doc_at(&self, of: &str, offset: usize) -> Result<Option<Doc>> {
-        let db = self.db();
-        let mut q = db.prepare_cached(&format!("SELECT {DOC} FROM row WHERE view=? AND cat=? ORDER BY sort LIMIT 1 OFFSET ?"))?;
-        q.query_row(params![self.n, of, offset as i64], doc).optional()?.map(read_doc).transpose()
+        self.read(|db| {
+            let mut q = db.prepare_cached(&format!("SELECT {DOC} FROM row WHERE view=? AND cat=? ORDER BY sort LIMIT 1 OFFSET ?"))?;
+            q.query_row(params![self.n, of, offset as i64], doc).optional()?.map(read_doc).transpose()
+        })
     }
     pub fn doc(&self, of: &str, sort: &str) -> Result<Option<Doc>> {
-        let db = self.db();
-        let mut q = db.prepare_cached(&format!("SELECT {DOC} FROM row WHERE view=? AND cat=? AND sort=?"))?;
-        q.query_row(params![self.n, of, sort], doc).optional()?.map(read_doc).transpose()
+        self.read(|db| {
+            let mut q = db.prepare_cached(&format!("SELECT {DOC} FROM row WHERE view=? AND cat=? AND sort=?"))?;
+            q.query_row(params![self.n, of, sort], doc).optional()?.map(read_doc).transpose()
+        })
     }
     pub fn cats_before(&self, parent: &str, key: &str) -> Result<usize> {
         self.count("SELECT count(*) FROM cat WHERE view=? AND parent=? AND key<?", params![self.n, parent, key])
@@ -569,24 +678,36 @@ impl Index {
         self.count("SELECT count(*) FROM row WHERE view=? AND cat=? AND sort<?", params![self.n, of, sort])
     }
     fn count(&self, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<usize> {
-        Ok(self.db().prepare_cached(sql)?.query_row(params, |r| r.get::<_, i64>(0))? as usize)
+        self.read(|db| Ok(db.prepare_cached(sql)?.query_row(params, |r| r.get::<_, i64>(0))? as usize))
     }
     /// Where a document is: the categories, and its place in them.
     pub fn places(&self, origin: &str, doc: &str) -> Result<Vec<(String, String)>> {
-        let db = self.db();
-        let mut q = db.prepare_cached("SELECT cat, sort FROM row INDEXED BY row_doc WHERE view=? AND origin=? AND doc=? ORDER BY cat")?;
-        let rows = q.query_map(params![self.n, origin, doc], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        self.read(|db| {
+            let mut q =
+                db.prepare_cached("SELECT cat, sort FROM row INDEXED BY row_doc WHERE view=? AND origin=? AND doc=? ORDER BY cat")?;
+            let rows = q.query_map(params![self.n, origin, doc], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
     }
     pub fn has_docs(&self, origin: &str) -> Result<bool> {
         let sql = "SELECT EXISTS (SELECT 1 FROM row WHERE view=? AND origin=?)";
-        Ok(self.db().prepare_cached(sql)?.query_row(params![self.n, origin], |r| r.get(0))?)
+        self.read(|db| Ok(db.prepare_cached(sql)?.query_row(params![self.n, origin], |r| r.get(0))?))
+    }
+    /// The documents of an origin behind this one, by id. An empty list: that was all.
+    pub fn doc_ids_after(&self, origin: &str, last: &str) -> Result<Vec<String>> {
+        self.read(|db| {
+            let sql = "SELECT DISTINCT doc FROM row INDEXED BY row_doc WHERE view=? AND origin=? AND doc>? ORDER BY doc LIMIT 10000";
+            let mut q = db.prepare_cached(sql)?;
+            let rows = q.query_map(params![self.n, origin, last], |r| r.get(0))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
     }
     /// The documents of an origin with the keys they are encrypted with.
     pub fn doc_keys(&self, origin: &str) -> Result<Vec<(String, Option<String>)>> {
-        let db = self.db();
-        let mut q = db.prepare_cached("SELECT DISTINCT doc, key_id FROM row INDEXED BY row_doc WHERE view=? AND origin=?")?;
-        let rows = q.query_map(params![self.n, origin], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        self.read(|db| {
+            let mut q = db.prepare_cached("SELECT DISTINCT doc, key_id FROM row INDEXED BY row_doc WHERE view=? AND origin=?")?;
+            let rows = q.query_map(params![self.n, origin], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
     }
 }

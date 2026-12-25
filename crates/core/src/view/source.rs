@@ -377,9 +377,15 @@ impl<'a> Source<'a> {
             done += page.len();
             let is_last = page.len() < batch;
             if is_last && std::mem::take(&mut state.prune) {
-                for (id, _) in view.index.doc_keys(&self.origin)? {
-                    if !self.has_id(&id) || summary.get(&id)?.is_none() {
-                        change.removed.push(id);
+                let mut last = String::new();
+                loop {
+                    let ids = view.index.doc_ids_after(&self.origin, &last)?;
+                    let Some(id) = ids.last() else { break };
+                    last.clone_from(id);
+                    for id in ids {
+                        if !self.has_id(&id) || summary.get(&id)?.is_none() {
+                            change.removed.push(id);
+                        }
                     }
                 }
             }

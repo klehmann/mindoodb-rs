@@ -1,6 +1,8 @@
 //! Taking over stores of single files, as older Node servers have them. Ported from
 //! `ServerSqliteStore.test.ts`; where that server goes on with the files, this one reports it.
-use mindoodb_core::store::Cursor;
+//! And going on with such a store as it is.
+use mindoodb_core::store::{Cursor, FileBackend, FileStores, Stores};
+use mindoodb_core::tenant::Kind;
 use mindoodb_core::{Entry, Store};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -150,6 +152,144 @@ fn a_damaged_store_stays_as_it_is() {
     // With the file back everything is there.
     std::fs::write(missing, &all[5].data).unwrap();
     assert_same(&Store::open_dir(&d.0).unwrap(), &all);
+}
+
+fn files(d: &Dir) -> Store {
+    Store::new(Box::new(FileBackend::open(&d.0).unwrap())).unwrap()
+}
+fn ids(all: &[Entry]) -> Vec<String> {
+    all.iter().map(|e| e.meta.id.clone()).collect()
+}
+
+/// The files count, whatever became of the index and whoever changed them.
+#[test]
+// ts: BasicOnDiskContentAddressedStore › rebuilds index on restart when metadata segment is stale
+fn goes_on_with_single_files() {
+    let (d, all) = (Dir::new(), entries(60));
+    write_files(&d.0, &all[..40], true);
+    std::fs::write(d.0.join("store-epoch.json"), r#"{"epoch":"of-node"}"#).unwrap();
+    let mut s = files(&d);
+    assert_same(&s, &all[..40]);
+    // Nothing is touched before the first change.
+    assert_eq!((order(&s), s.epoch.as_str(), d.has("metadata-index.json")), (ids(&all[..40]), "of-node", true));
+    s.put(&all[40..50]).unwrap();
+    assert!(!d.has("metadata-index.json") && !d.has("store-backend.json"));
+    let written = d.json(&format!("entries/{}.json", all[45].meta.id));
+    assert_eq!((&written["receiptOrder"], &written["signature"]), (&json!(46), &json!("AQIDBA==")));
+    assert!(std::fs::read(d.0.join(format!("content/{}.bin", all[40].meta.content_hash))).unwrap() == all[40].data);
+    drop(s);
+
+    // Someone else deletes one, changes one and writes one.
+    let file = |i: usize| d.0.join(format!("entries/{}.json", all[i].meta.id));
+    std::fs::remove_file(file(3)).unwrap();
+    let mut meta = json!(all[4].meta);
+    (meta["receiptOrder"], meta["receivedAt"]) = (json!(51), json!(77));
+    std::fs::write(d.0.join("new"), meta.to_string()).unwrap();
+    std::fs::rename(d.0.join("new"), file(4)).unwrap();
+    let mut meta = json!(all[50].meta);
+    meta["receiptOrder"] = json!(52);
+    std::fs::write(file(50), meta.to_string()).unwrap();
+    std::fs::write(d.0.join(format!("content/{}.bin", all[50].meta.content_hash)), &all[50].data).unwrap();
+    let mut expected = ids(&all[..50]);
+    let changed = expected.remove(4);
+    expected.remove(3);
+    expected.extend([changed, all[50].meta.id.clone()]);
+    let check = || {
+        let mut s = files(&d);
+        assert_eq!((order(&s), s.epoch.as_str()), (expected.clone(), "of-node"));
+        let changed = s.get(std::slice::from_ref(&all[4].meta.id)).unwrap().remove(0);
+        assert!(changed.meta.received_at == Some(77) && changed.data == all[4].data);
+        // The next one gets the next number.
+        s.put(&all[51..52]).unwrap();
+        assert_eq!(d.json(&format!("entries/{}.json", all[51].meta.id))["receiptOrder"], 53);
+        s.delete(std::slice::from_ref(&all[51].meta.id)).unwrap();
+        assert!(!file(51).exists() && !d.has(&format!("content/{}.bin", all[51].meta.content_hash)));
+    };
+    check();
+    // Node gives a number again if that entry is gone.
+    let mut meta = json!(all[52].meta);
+    meta["receiptOrder"] = json!(53);
+    std::fs::write(file(52), meta.to_string()).unwrap();
+    std::fs::write(d.0.join(format!("content/{}.bin", all[52].meta.content_hash)), &all[52].data).unwrap();
+    let mut s = files(&d);
+    assert_eq!((order(&s).len(), s.epoch == "of-node"), (expected.len() + 1, false));
+    s.delete(std::slice::from_ref(&all[52].meta.id)).unwrap();
+    drop(s);
+    std::fs::write(d.0.join("store-epoch.json"), r#"{"epoch":"of-node"}"#).unwrap();
+    // Without the index, or with one that is damaged.
+    std::fs::remove_file(d.0.join("files-index.db")).unwrap();
+    check();
+    std::fs::write(d.0.join("files-index.db"), vec![7; 20_000]).unwrap();
+    check();
+    // The numbers mean something else with another epoch.
+    std::fs::write(d.0.join("store-epoch.json"), r#"{"epoch":"another"}"#).unwrap();
+    assert_eq!((files(&d).epoch.as_str(), order(&files(&d))), ("another", expected));
+}
+
+#[test]
+fn single_files_without_numbers_get_some() {
+    let (d, all) = (Dir::new(), entries(20));
+    write_files(&d.0, &all, false);
+    std::fs::write(d.0.join("store-epoch.json"), r#"{"epoch":"of-node"}"#).unwrap();
+    let s = files(&d);
+    assert_eq!(order(&s), all.iter().rev().map(|e| e.meta.id.clone()).collect::<Vec<_>>());
+    assert_eq!((s.epoch == "of-node", d.json(&format!("entries/{}.json", all[19].meta.id))["receiptOrder"].as_i64()), (false, Some(1)));
+}
+
+/// A directory that is in SQLite stays there.
+#[test]
+fn stores_of_single_files() {
+    let (d, all) = (Dir::new(), entries(12));
+    Store::open_dir(d.0.join("old/docs")).unwrap().put(&all).unwrap();
+    let stores = FileStores::new(&d.0);
+    let open = |id: &str| Store::new(stores.open(id, Kind::Docs).unwrap()).unwrap();
+    assert_same(&open("old"), &all);
+    open("new").put(&all).unwrap();
+    assert!(d.has("new/docs/entries") && !d.has("old/docs/entries"));
+    assert_eq!(stores.db_ids().unwrap().into_iter().collect::<Vec<_>>(), ["new", "old"]);
+    // And can be moved there later.
+    let moved = Store::open_dir(d.0.join("new/docs")).unwrap();
+    assert_same(&moved, &all);
+    assert!(d.has("new/docs/store-backend.json") && !d.has("new/docs/entries"));
+}
+
+/// Node and Rust take turns in the same directory.
+#[test]
+#[ignore = "needs MINDOODB_DIR with a build, and node"]
+fn in_turns_with_typescript() {
+    let d = Dir::new();
+    let store = d.0.join("main/docs");
+    let open = || Store::new(Box::new(FileBackend::open(&store).unwrap())).unwrap();
+    let all = entries(60);
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../interop/store-file.cjs");
+    let node = |expected: &Store| {
+        let ids = order(expected);
+        let done = std::process::Command::new("node").args([script, "--turn", d.0.to_str().unwrap(), &ids.join(",")]).output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        serde_json::from_slice::<Value>(&done.stdout).unwrap()
+    };
+    let mut s = open();
+    for turn in 0..3 {
+        s.put(&all[turn * 20..(turn + 1) * 20]).unwrap();
+        s.delete(std::slice::from_ref(&all[turn * 20 + 3].meta.id)).unwrap();
+        let epoch = s.epoch.clone();
+        let (before, last) = (order(&s), s.max_order());
+        drop(s);
+        // It checks what is there, adds two, gives one a receipt and deletes the first one.
+        let answer = node(&open());
+        s = open();
+        assert_eq!((answer["epoch"].as_str().unwrap(), s.epoch.as_str()), (epoch.as_str(), epoch.as_str()));
+        let mut expected = before[1..].to_vec();
+        let confirmed = expected.remove(0);
+        expected.extend([format!("n_d_{last}a"), format!("n_d_{last}b"), confirmed.clone()]);
+        assert_eq!(order(&s), expected);
+        let got = s.get(&expected).unwrap();
+        assert_eq!(got.last().unwrap().meta.received_at, Some(4711));
+        assert!(got
+            .iter()
+            .filter(|e| e.meta.id.starts_with("n_"))
+            .all(|e| mindoodb_core::crypto::sha256_hex(&e.data) == e.meta.content_hash));
+    }
 }
 
 /// MDB_FILES_DIR: filled by `interop/store-file.cjs --write-files`.

@@ -22,7 +22,7 @@ pub use related::{Figures, Related, RelatedEntries, Require};
 use crate::db::Db;
 use crate::doc::Document;
 use crate::expr::{parse, Context, Expr, Op};
-use crate::fulltext::TextSearch;
+use crate::fulltext::{Scores, TextSearch};
 use crate::sort_key::value_key;
 use crate::summary::extract::{evaluation_doc, field_value};
 use crate::summary::sql::{self, Condition, SortColumn};
@@ -33,7 +33,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The query itself is wrong, or this database cannot answer it.
 #[derive(Clone, Debug, PartialEq)]
@@ -410,12 +411,12 @@ struct Order<'q> {
     /// Only rows behind this one. True: also the row itself.
     after: Option<(cursor::Cursor, bool)>,
     /// Of the documents with the text.
-    scores: HashMap<String, f64>,
+    scores: Option<Arc<Scores>>,
     collation: crate::collate::Collation,
 }
 impl<'q> Order<'q> {
     fn new(db: &Db, keys: &'q [SortKey], limit: Option<usize>, offset: usize) -> Self {
-        Self { keys, limit, offset, after: None, scores: HashMap::new(), collation: db.tenant().collation() }
+        Self { keys, limit, offset, after: None, scores: None, collation: db.tenant().collation() }
     }
     fn of(db: &Db, query: &'q Query) -> Self {
         Self::new(db, &query.sort_by, query.limit, query.offset)
@@ -428,26 +429,60 @@ impl<'q> Order<'q> {
         }
     }
     fn hit(&self, doc_id: &str, c: &Context, figures: Option<&related::RowFigures>) -> Hit {
-        let score = self.scores.get(doc_id).copied().unwrap_or(0.0);
+        let score = self.score(doc_id).unwrap_or(0.0);
         let values = sort_values(self.keys, c, score, figures);
         Hit { place: self.place(&values, doc_id), values }
     }
-    fn page(&self, mut hits: Vec<Hit>) -> Page {
-        let total = hits.len();
-        if let Some((a, itself)) = &self.after {
-            let anchor = self.place(&a.s, &a.d);
-            hits.retain(|h| h.place > anchor || (*itself && h.place == anchor));
+    fn score(&self, doc_id: &str) -> Option<f64> {
+        self.scores.as_ref()?.get(doc_id)
+    }
+    fn end(&self) -> usize {
+        self.limit.map_or(usize::MAX, |l| self.offset.saturating_add(l))
+    }
+}
+/// Finds the page among all hits, without keeping them all.
+struct Finder<'o, 'q> {
+    order: &'o Order<'q>,
+    /// The row to begin behind; true: also the row itself.
+    after: Option<(Place, bool)>,
+    hits: Vec<Hit>,
+    total: usize,
+    more: bool,
+}
+impl<'o, 'q> Finder<'o, 'q> {
+    /// So many more than the page are kept before they are sorted out.
+    const SPARE: usize = 1000;
+    fn new(order: &'o Order<'q>) -> Self {
+        let after = order.after.as_ref().map(|(a, itself)| (order.place(&a.s, &a.d), *itself));
+        Self { order, after, hits: vec![], total: 0, more: false }
+    }
+    fn push(&mut self, h: Hit) {
+        self.total += 1;
+        if self.after.as_ref().is_some_and(|(a, itself)| h.place < *a || (!itself && h.place == *a)) {
+            return;
         }
-        let end = self.limit.map_or(hits.len(), |l| self.offset.saturating_add(l)).min(hits.len());
+        self.hits.push(h);
+        if self.hits.len() >= self.order.end().saturating_mul(2).saturating_add(Self::SPARE) {
+            self.cut();
+        }
+    }
+    fn cut(&mut self) {
+        let end = self.order.end();
+        if end >= self.hits.len() {
+            return;
+        }
         // Only the page itself needs an order.
-        if end < hits.len() && end > 0 {
-            hits.select_nth_unstable_by(end - 1, |a, b| a.place.cmp(&b.place));
+        if end > 0 {
+            self.hits.select_nth_unstable_by(end - 1, |a, b| a.place.cmp(&b.place));
         }
-        let more = end < hits.len();
-        hits.truncate(end);
-        hits.sort_unstable_by(|a, b| a.place.cmp(&b.place));
-        hits.drain(..self.offset.min(end));
-        Page { more: more && !hits.is_empty(), hits, total }
+        self.hits.truncate(end);
+        self.more = true;
+    }
+    fn page(mut self) -> Page {
+        self.cut();
+        self.hits.sort_unstable_by(|a, b| a.place.cmp(&b.place));
+        self.hits.drain(..self.order.offset.min(self.hits.len()));
+        Page { more: self.more && !self.hits.is_empty(), hits: self.hits, total: self.total }
     }
 }
 fn after(query: &Query) -> Result<Option<(cursor::Cursor, bool)>> {
@@ -478,10 +513,9 @@ impl<'a> Db<'a> {
         self.summary()?.query(query, &o.update)
     }
     /// The documents with the text, if one is asked for.
-    fn scores(&self, text: Option<&TextSearch>, o: &UpdateOptions) -> Result<Option<(HashMap<String, f64>, Coverage)>> {
+    fn scores(&self, text: Option<&TextSearch>, o: &UpdateOptions) -> Result<Option<(Arc<Scores>, Coverage)>> {
         let Some(text) = text else { return Ok(None) };
-        let r = self.fulltext()?.matches(text, o, "Query")?;
-        Ok(Some((r.hits.into_iter().map(|h| (h.doc_id, h.score)).collect(), r.coverage)))
+        self.fulltext()?.scores(text, o).map(Some)
     }
     fn plan<'q>(&self, query: &'q Query<'q>, full_scan: bool) -> Result<Plan<'q>> {
         no_as_of(query.as_of)?;
@@ -522,10 +556,10 @@ impl<'a> Db<'a> {
         let plan = self.plan(query, true)?;
         let scores = self.scores(query.text.as_ref(), o)?.map(|(scores, _)| scores);
         let is_search = scores.is_some();
-        let order = Order { after: after(query)?, scores: scores.unwrap_or_default(), ..Order::of(self, query) };
+        let order = Order { after: after(query)?, scores, ..Order::of(self, query) };
         let origin = self.origin();
         let secrets: Vec<(String, Option<Expr>)> = plan.expressions().flat_map(|e| e.needs().decrypted).collect();
-        let mut hits = vec![];
+        let mut hits = Finder::new(&order);
         let docs = self.changes_since(0)?.with_prefixes(&plan.prefixes.iter().map(String::as_str).collect::<Vec<_>>());
         let total = docs.len();
         for (i, change) in docs.enumerate() {
@@ -534,7 +568,7 @@ impl<'a> Db<'a> {
             if !o.progress.is_none_or(|go| go(p)) {
                 return fail("Query cancelled by progress callback during full scan.");
             }
-            if change.deleted || !change.readable || (is_search && !order.scores.contains_key(&change.doc_id)) {
+            if change.deleted || !change.readable || (is_search && order.score(&change.doc_id).is_none()) {
                 continue;
             }
             let doc = self.get(&change.doc_id)?;
@@ -544,13 +578,13 @@ impl<'a> Db<'a> {
                 hits.push(order.hit(&doc.id, &c, None));
             }
         }
-        let page = order.page(hits);
+        let page = hits.page();
         let next_cursor = next_cursor(query, page.hits.last(), page.more)?;
         let mut rows = vec![];
         for h in &page.hits {
             let doc = self.get(&h.place.doc_id)?;
             let row = Row::new(&doc.id, project(doc.to_json()?, query.fields.as_deref()), doc.last_modified);
-            rows.push(Row { text_score: order.scores.get(&doc.id).copied(), ..row });
+            rows.push(Row { text_score: order.score(&doc.id), ..row });
         }
         Ok(QueryResult { rows, total: page.total, coverage: Coverage::FullScan, next_cursor })
     }
@@ -594,8 +628,8 @@ impl<'a> Summary<'a> {
         self.check(&fields, &plan.prefixes, &config)?;
         let (related, mut coverage) = self.related(&query.related, &query.sort_by, o)?;
         coverage = coverage.and(if complete { self.coverage() } else { Coverage::Rebuilding });
-        let text = scores.as_ref().map(|(scores, _)| Condition::ids(scores.keys().map(String::as_str)));
-        let (scores, searched) = scores.unwrap_or((HashMap::new(), Coverage::Full));
+        let text = scores.as_ref().map(|(scores, _)| Condition::hits(scores));
+        let (scores, searched) = scores.map_or((None, Coverage::Full), |(s, c)| (Some(s), c));
         coverage = coverage.and(searched);
         let decides = related::decide(&query.related, &query.sort_by);
         let order = Order { after, scores, ..Order::of(self.db(), query) };
@@ -611,11 +645,15 @@ impl<'a> Summary<'a> {
         let columns: Option<Vec<SortColumn>> = order.keys.iter().map(column).collect();
         // Nothing changes until the rows are read.
         let table = self.read();
-        let mut hits = vec![];
         let page = match columns.filter(|_| exact && !decides && !by_evaluation()) {
             Some(columns) => {
                 let total = table.count(&found)?;
+                let mut hits = vec![];
                 let mut parts = vec![found];
+                let sorted: Option<Vec<&str>> =
+                    order.keys.iter().map(|k| if let SortBy::Field(f) = &k.by { Some(f.as_str()) } else { None }).collect();
+                let filter = plan.filter.as_ref().zip(sorted);
+                parts.extend(filter.and_then(|(f, sorted)| sql::along(f, &sorted, &config, order.collation)));
                 parts.extend(order.after.as_ref().map(|(a, itself)| sql::after(&columns, &a.s, &a.d, *itself, order.collation)));
                 let one_more = query.limit.map(|l| l.saturating_add(1));
                 let select = Select { order: Some(sql::order_by(&columns)), limit: one_more, offset: query.offset };
@@ -629,16 +667,17 @@ impl<'a> Summary<'a> {
             }
             None => {
                 let early = if decides { &related[..] } else { &[] };
+                let mut hits = Finder::new(&order);
                 table.select(&found, &Select::default(), |e| {
                     let seen = seen(&e);
                     let c = seen.context(&origin);
                     if plan.filter.as_ref().is_none_or(|f| f.test(&c)) {
                         let figures = related::row_figures(early, &e)?;
-                        hits.extend(figures.map(|f| order.hit(&e.doc_id, &c, Some(&f))));
+                        figures.into_iter().for_each(|f| hits.push(order.hit(&e.doc_id, &c, Some(&f))));
                     }
                     Ok(true)
                 })?;
-                order.page(hits)
+                hits.page()
             }
         };
         let entries: Vec<SummaryEntry> = page.hits.iter().filter_map(|h| table.get(&h.place.doc_id).transpose()).collect::<Result<_>>()?;
@@ -650,7 +689,7 @@ impl<'a> Summary<'a> {
             rows.push((
                 hit,
                 Row {
-                    text_score: order.scores.get(&e.doc_id).copied(),
+                    text_score: order.score(&e.doc_id),
                     includes: (!include.is_empty()).then_some(slots),
                     related: related::row_figures(&related, e)?.filter(|_| !related.is_empty()),
                     ..Row::new(&e.doc_id, project(seen(e).doc, query.fields.as_deref()), e.last_modified)

@@ -5,12 +5,12 @@ use crate::guests::Desk;
 use crate::host::{Host, Memory};
 use crate::join_requests::Inbox;
 use crate::purges::Purges;
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use mindoodb_core::crypto::{sha256_hex, Witness};
 use mindoodb_core::keys::{KeyBag, WrappingKey, PUBLIC_INFOS_KEY};
 use mindoodb_core::log;
 use mindoodb_core::login::{admin_key_user, same_key, Known, LegacySignatures, Logins};
-use mindoodb_core::store::SqliteStores;
+use mindoodb_core::store::{FileStores, MemoryStores, MixedStores, SqliteStores, Stores};
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{now_ms, validate, Identity, Tenant};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -96,6 +96,48 @@ pub struct TenantConfig {
     pub other: Map<String, Value>,
 }
 
+/// How the entries of a database are kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum StoreType {
+    /// Also for a tenant that does not say it.
+    #[default]
+    Sqlite,
+    /// One file for each entry, as older Node servers did it.
+    Files,
+    /// Gone when the server stops.
+    Memory,
+}
+impl StoreType {
+    pub fn of(name: Option<&str>) -> Result<Self> {
+        Ok(match name {
+            None | Some("sqlite") => Self::Sqlite,
+            Some("file") => Self::Files,
+            Some("inmemory") => Self::Memory,
+            Some(other) => bail!("Unknown store type: {other}"),
+        })
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite",
+            Self::Files => "file",
+            Self::Memory => "inmemory",
+        }
+    }
+    /// From MINDOODB_DEFAULT_STORE_TYPE.
+    pub fn from_env(value: Option<&str>) -> Result<Self> {
+        let given = value.map(|v| v.trim().to_lowercase()).filter(|v| !v.is_empty());
+        let wrong = || format!("MINDOODB_DEFAULT_STORE_TYPE must be one of file, sqlite, inmemory, got \"{}\"", value.unwrap_or_default());
+        Self::of(given.as_deref()).ok().with_context(wrong)
+    }
+    fn stores(self, dir: PathBuf) -> Box<dyn Stores> {
+        match self {
+            Self::Sqlite => Box::new(SqliteStores::plain(dir)),
+            Self::Files => Box::new(FileStores::new(dir)),
+            Self::Memory => Box::new(MemoryStores),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Place {
     host: Option<Arc<Host>>,
@@ -125,6 +167,8 @@ pub struct Hub {
     /// Encrypts the stores with a key made from the server's identity. A Node server cannot
     /// use them any more. Only for tenants opened from now on.
     pub encrypt_stores: bool,
+    /// Of tenants that are registered from now on.
+    pub new_tenants: StoreType,
     /// Join requests that wait, in all open tenants.
     join_requests: Arc<AtomicUsize>,
 }
@@ -150,6 +194,7 @@ impl Hub {
             legacy: Arc::default(),
             token_ms: Logins::default().token_ms,
             encrypt_stores: false,
+            new_tenants: StoreType::default(),
             join_requests: Arc::default(),
         })
     }
@@ -245,13 +290,16 @@ impl Hub {
             signing_key: config.admin_signing_public_key.clone(),
             encryption_key: config.admin_encryption_public_key,
         };
-        let in_memory = config.default_store_type.as_deref() == Some("inmemory");
-        let stores = (!in_memory).then(|| dir.join("stores"));
+        let kind = StoreType::of(config.default_store_type.as_deref())?;
+        let by_db = config.other.get("databaseStores").and_then(Value::as_object).into_iter().flatten();
+        let by_db = by_db.filter_map(|(db, c)| Some((db.clone(), StoreType::of(Some(c["storeType"].as_str()?)))));
+        let by_db = by_db.map(|(db, kind)| Ok((db, kind?))).collect::<Result<Vec<_>>>()?;
+        let in_memory = kind == StoreType::Memory || by_db.iter().any(|(_, k)| *k == StoreType::Memory);
+        let stores = (kind != StoreType::Memory).then(|| dir.join("stores"));
         let (root, keys) = (&config.admin_signing_public_key, self.keys()?);
         let mut logins = Logins::default();
         logins.token_ms = self.token_ms;
         logins.known.push(admin);
-        let plain = stores.clone().filter(|_| !self.encrypt_stores).map(SqliteStores::plain);
         let mut tenant = if keys.get(id, PUBLIC_INFOS_KEY).is_some() {
             Tenant::open(id, root, &self.identity, &self.password, keys, stores)?
         } else {
@@ -260,8 +308,15 @@ impl Hub {
             let trusted = users.into_iter().map(|u| u.signing_key).collect();
             Tenant::open_listed(id, root, &self.identity, &self.password, keys, stores, trusted)?
         };
-        if let Some(plain) = plain {
-            tenant = tenant.with_stores(Box::new(plain));
+        if self.encrypt_stores {
+            ensure!(by_db.is_empty(), "databaseStores cannot be used with MINDOODB_ENCRYPT_STORES");
+            if kind == StoreType::Files {
+                log!(Warn, "tenant {id} has the store type \"file\", but only SQLite can be encrypted");
+            }
+        } else {
+            let open = |k: StoreType| k.stores(dir.join("stores"));
+            let others = by_db.into_iter().map(|(db, k)| (db, open(k))).collect();
+            tenant = tenant.with_stores(Box::new(MixedStores { usual: open(kind), others }));
         }
         logins.servers = self.known_servers.clone();
         logins.legacy = self.legacy.clone();

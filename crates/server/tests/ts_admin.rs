@@ -3,7 +3,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{HeaderMap, Request};
 use axum::Router;
 use mdb_server::config::{backup_time, iso, tenant_in, Config};
-use mdb_server::hub::Hub;
+use mdb_server::hub::{Hub, StoreType};
 use mdb_server::limits::AllowList;
 use mdb_server::{http, peer_url};
 use mindoodb_core::crypto::{b64, challenge_bytes, seal_for, unb64};
@@ -847,4 +847,49 @@ fn idle_tenants_are_unloaded() {
     // Not after a change of the tenant.
     hub.set_store_type("idle", "inmemory").unwrap();
     assert_eq!(head("idle", &token), 401);
+}
+
+/// Like the Node server: the type of the tenant, another one for some databases, and what is in
+/// SQLite already stays there.
+#[test]
+fn stores_as_the_tenant_wants_them() {
+    let p = people();
+    let lab = Lab::made(Some(rules(json!({}))), http::Options::default(), |h| h.new_tenants = StoreType::Files);
+    let system = lab.admin();
+    assert_eq!(lab.create(&system, "files", &p.admin, 1).0, 201);
+    let file = "files/config.json";
+    assert_eq!(lab.file(file)["defaultStoreType"], json!("file"));
+    let hub = lab.server.hub.clone();
+    let has = |db: &str, name: &str| lab.dir.join(format!("files/stores/{db}/docs/{name}")).exists();
+    let open = |db: &str| drop(hub.host("files").unwrap().store(db, Kind::Docs).unwrap());
+    open("old");
+    assert!(has("old", "entries") && !has("old", "store.db"));
+
+    hub.set_store_type("files", "sqlite").unwrap();
+    open("old");
+    assert!(has("old", "store.db") && has("old", "legacy-file-store/entries"));
+    hub.set_store_type("files", "file").unwrap();
+    let change = |stores: Value| {
+        let mut config = lab.file(file);
+        config["databaseStores"] = stores;
+        std::fs::write(lab.dir.join(file), config.to_string()).unwrap();
+    };
+    change(json!({ "small": { "storeType": "sqlite" }, "short": { "storeType": "inmemory" } }));
+    ["old", "new", "small", "short"].into_iter().for_each(open);
+    assert!(has("old", "store.db") && !has("old", "entries"));
+    assert!(has("new", "entries") && !has("new", "store.db"));
+    assert!(has("small", "store.db") && !lab.dir.join("files/stores/short").exists());
+    // One of them would be lost.
+    assert!(hub.unload_idle(0).is_empty());
+    // The setting of the tenant does not take the others away.
+    hub.set_store_type("files", "sqlite").unwrap();
+    assert_eq!(lab.file(file)["databaseStores"]["short"]["storeType"], json!("inmemory"));
+    change(json!({ "small": { "storeType": "paper" } }));
+    hub.set_store_type("files", "file").unwrap();
+    assert!(format!("{:#}", hub.host("files").err().unwrap()).contains("Unknown store type: paper"));
+
+    let of = |v| StoreType::from_env(v);
+    assert_eq!((of(None).unwrap(), of(Some(" File ")).unwrap()), (StoreType::Sqlite, StoreType::Files));
+    let e = of(Some("tape")).unwrap_err().to_string();
+    assert_eq!(e, "MINDOODB_DEFAULT_STORE_TYPE must be one of file, sqlite, inmemory, got \"tape\"");
 }

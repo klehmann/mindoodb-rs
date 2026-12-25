@@ -5,7 +5,7 @@
 //! MINDOODB_SERVER_PASSWORD_FILE, MINDOODB_JSON_BODY_LIMIT, MINDOODB_CORS_ORIGIN,
 //! MINDOODB_TRUST_PROXY, MINDOODB_ADMIN_ALLOWED_IPS, MINDOODB_ALLOW_INSECURE_SYNC_URLS,
 //! MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES, MINDOODB_TSA_PROVIDERS,
-//! MINDOODB_TENANT_IDLE_MINUTES. MINDOODB_ENCRYPT_STORES=on is only for this server: it
+//! MINDOODB_TENANT_IDLE_MINUTES, MINDOODB_DEFAULT_STORE_TYPE. MINDOODB_ENCRYPT_STORES=on is only for this server: it
 //! encrypts the stores with SQLCipher.
 //!
 //! With `"iroh": { "enabled": true }` in config.json others can also connect directly,
@@ -14,8 +14,9 @@
 //!
 //! NOT for production yet, see README.
 use anyhow::{bail, Context, Result};
+use mdb_server::hub::{Hub, StoreType};
 use mdb_server::limits::{AllowList, TrustProxy};
-use mdb_server::{http, hub::Hub, timestamps};
+use mdb_server::{http, timestamps};
 use mindoodb_core::log;
 use mindoodb_core::login::LegacySignatures;
 use std::net::SocketAddr;
@@ -72,6 +73,7 @@ fn main() -> Result<()> {
     let mut hub = Hub::open(&a[1], &password()?)?;
     hub.legacy = LegacySignatures::new(env("MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES").as_deref()).into();
     hub.encrypt_stores = env("MINDOODB_ENCRYPT_STORES").is_some_and(|v| v == "on");
+    hub.new_tenants = StoreType::from_env(env("MINDOODB_DEFAULT_STORE_TYPE").as_deref())?;
     let insecure_peers = env("MINDOODB_ALLOW_INSECURE_SYNC_URLS").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let options = http::Options {
         max_body: env("MINDOODB_JSON_BODY_LIMIT").unwrap_or_else(|| "5mb".into()),

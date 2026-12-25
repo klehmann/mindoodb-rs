@@ -450,12 +450,9 @@ fn mail() {
 }
 
 // ts: FulltextHtml › keeps no index in memory above the limit, and builds it below
-// ts: FulltextHtml › removes the persisted index as well
 #[test]
 fn too_many_documents() {
-    let dir = Dir::new("text-limit");
-    let file = dir.0.join("mail/fulltext.cache");
-    let t = new_in(&dir);
+    let t = tenant();
     let db = t.open_db("mail").unwrap();
     let limit = |max_memory_documents| {
         let c = TextConfig { max_memory_documents, ..TextConfig::on().including(&["subject"]) };
@@ -464,17 +461,64 @@ fn too_many_documents() {
     limit(2);
     create(&db, json!({ "subject": "eins" }));
     assert_eq!(hits(&db, "eins").len(), 1);
-    t.save_caches().unwrap();
-    assert!(file.exists());
     // The setup document counts.
     create(&db, json!({ "subject": "zwei" }));
     not_enabled(db.search("eins"));
     not_enabled(db.query(&Query::default().text("eins")));
-    assert!(db.fulltext().unwrap().is_empty().unwrap() && !file.exists());
-    t.save_caches().unwrap();
-    assert!(!file.exists());
+    assert!(db.fulltext().unwrap().is_empty().unwrap());
     limit(10);
     assert_eq!((hits(&db, "eins").len(), hits(&db, "zwei").len()), (1, 1));
+}
+
+// ts: FulltextHtml › removes the persisted index as well
+#[test]
+fn a_file_has_room_for_all_until_nobody_wants_it() {
+    let dir = Dir::new("text-limit");
+    let file = dir.0.join("mail/fulltext.cache");
+    let t = new_in(&dir);
+    let db = t.open_db("mail").unwrap();
+    let setup = |c: TextConfig| db.set_text_setup(Some(&c)).unwrap();
+    let on = TextConfig { max_memory_documents: 2, ..TextConfig::on().including(&["subject"]) };
+    setup(on.clone());
+    for s in ["eins", "zwei", "drei"] {
+        create(&db, json!({ "subject": s }));
+    }
+    assert_eq!((hits(&db, "eins").len(), hits(&db, "drei").len()), (1, 1));
+    assert!(file.exists());
+    setup(TextConfig { enabled: false, ..on.clone() });
+    not_enabled(db.search("eins"));
+    let left = || std::fs::read_dir(file.parent().unwrap()).unwrap().any(|e| e.unwrap().file_name().to_str().unwrap().contains("fulltext"));
+    assert!(db.fulltext().unwrap().is_empty().unwrap() && !left());
+    t.save_caches().unwrap();
+    assert!(!left());
+    setup(on);
+    assert_eq!((hits(&db, "eins").len(), hits(&db, "zwei").len()), (1, 1));
+    assert!(file.exists());
+}
+
+/// Damage inside of the file is found when that part is read. It is built again.
+#[test]
+fn a_damaged_file_is_built_again() {
+    let dir = Dir::new("text-damaged");
+    let file = dir.0.join("notes/fulltext.cache");
+    {
+        let t = new_in(&dir);
+        let db = t.open_db("notes").unwrap();
+        let docs: Vec<_> = (0..500)
+            .map(|i| json!({ "body": format!("note number{i} {}", (0..20).map(|w| format!("w{i}x{w} ")).collect::<String>()) }))
+            .collect();
+        docs.into_iter().for_each(|d| _ = create(&db, d));
+        db.fulltext_with(TextConfig::on()).unwrap().update().unwrap();
+        t.save_caches().unwrap();
+    }
+    damage(&file);
+    let t = open_dir(&dir);
+    let db = t.open_db("notes").unwrap();
+    let f = db.fulltext_with(TextConfig::on()).unwrap();
+    if f.search(&"note".into(), None).is_err() {
+        f.update().unwrap();
+    }
+    assert_eq!((f.len().unwrap(), found(&f, "note").len(), found(&f, "number77").len()), (500, 500, 1));
 }
 
 // ts: FulltextTable › indexes, searches, follows changes and restores without indexing again

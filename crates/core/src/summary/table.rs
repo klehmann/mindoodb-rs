@@ -11,15 +11,15 @@ use rusqlite::types::ValueRef;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 /// Raise it when the tables change: older files are thrown away.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const SCHEMA: &str = "
 CREATE TABLE row (
-  doc_id TEXT PRIMARY KEY NOT NULL, doc_key TEXT NOT NULL, place INTEGER NOT NULL, seq INTEGER NOT NULL,
+  doc_id TEXT NOT NULL UNIQUE, doc_key TEXT NOT NULL, place INTEGER NOT NULL, seq INTEGER NOT NULL,
   last_modified INTEGER NOT NULL, created_at INTEGER NOT NULL, key_id TEXT NOT NULL,
-  fields TEXT NOT NULL, sort_keys TEXT NOT NULL) WITHOUT ROWID;
+  fields TEXT NOT NULL, sort_keys TEXT NOT NULL);
 CREATE INDEX row_seq ON row(seq);
 CREATE INDEX row_key ON row(key_id);
 CREATE TABLE removed (seq INTEGER PRIMARY KEY, doc_id TEXT NOT NULL);
@@ -96,7 +96,12 @@ pub(crate) struct State {
     /// Numbers that were given out and then lost, because the program ended before the
     /// file was written: behind the first, up to the second.
     lost: Vec<(i64, i64)>,
+    /// Of the store when the rows were compared with it, see `Backend::gaps`.
+    #[serde(default)]
+    pub gaps: Option<i64>,
 }
+/// So many counts are kept until something changes.
+const COUNTS: usize = 16;
 pub(crate) struct Table {
     pub db: Connection,
     pub state: State,
@@ -107,12 +112,15 @@ pub(crate) struct Table {
     pub copied_at: Option<Position>,
     /// The next number must be far behind the last one in the file.
     loaded: bool,
-    /// None in memory.
+    _loose: Option<sqlite::LooseFile>,
+    /// None if it is gone when it is closed.
     #[cfg(not(target_family = "wasm"))]
     file: Option<sqlite::CacheFile>,
     /// The file turned out to be broken.
     damaged: Cell<bool>,
     collation: Collation,
+    /// How many rows meet these conditions, as of this position.
+    counts: RefCell<(Position, Vec<(Condition, usize)>)>,
 }
 
 /// Which rows, and in which order. Without an order they come as they lie.
@@ -144,21 +152,22 @@ impl State {
     }
 }
 impl Table {
-    pub fn new() -> Result<Self> {
-        let t = Self::with(Connection::open_in_memory()?, State::new());
+    /// For as long as it is open, see `Loose`.
+    pub fn new(dir: Option<&std::path::Path>) -> Result<Self> {
+        let t = Self::with(sqlite::Loose::new(dir)?, State::new())?;
         t.create()?;
         Ok(t)
     }
-    /// Of a file, which is made if there is none. In memory if someone else has it open.
+    /// Of a file, which is made if there is none. A copy if someone else has it open.
     /// Fails for one of another version.
     #[cfg(not(target_family = "wasm"))]
     pub fn open(path: &std::path::Path, key: &sqlite::Key) -> Result<Self> {
         let Some((file, db)) = sqlite::CacheFile::open(path, key)? else {
-            let mut t = Self::with(sqlite::CacheFile::copy(path, key)?, State::new());
+            let mut t = Self::with(sqlite::CacheFile::copy(path, key)?, State::new())?;
             t.load()?;
             return Ok(t);
         };
-        let mut t = Self { file: Some(file), ..Self::with(db, State::new()) };
+        let mut t = Self { file: Some(file), ..Self::with(sqlite::Loose { db, file: None }, State::new())? };
         if t.db.prepare("SELECT 1 FROM sqlite_master")?.exists([])? {
             t.load()?;
         } else {
@@ -166,10 +175,12 @@ impl Table {
         }
         Ok(t)
     }
-    fn with(db: Connection, state: State) -> Self {
+    fn with(db: sqlite::Loose, state: State) -> Result<Self> {
         let collation = Collation::of(&state.collation);
-        Self {
-            db,
+        crate::fulltext::Scores::register(&db.db)?;
+        Ok(Self {
+            db: db.db,
+            _loose: db.file,
             state,
             removals: None,
             keys: None,
@@ -179,7 +190,8 @@ impl Table {
             file: None,
             damaged: Cell::new(false),
             collation,
-        }
+            counts: RefCell::default(),
+        })
     }
     fn create(&self) -> Result<()> {
         self.db.execute_batch(SCHEMA)?;
@@ -236,27 +248,23 @@ impl Table {
     #[cfg(not(target_family = "wasm"))]
     pub fn leave_file(&mut self, keep: bool) -> Result<()> {
         let Some(file) = &self.file else { return Ok(()) };
+        let dir = file.dir();
         if keep {
-            self.db = file.to_memory()?;
+            let copy = sqlite::Loose::copy(&mut self.db, dir)?;
+            (self.db, self._loose) = (copy.db, copy.file);
         } else {
-            *self = Self { file: self.file.take(), ..Self::new()? };
+            let new = Self::new(dir)?;
+            *self = Self { file: self.file.take(), ..new };
         }
         self.file.take().map_or(Ok(()), sqlite::CacheFile::delete)
     }
-    /// The same rows in memory, to be changed independently.
-    pub fn copy(&mut self) -> Result<Self> {
-        #[cfg(not(target_family = "wasm"))]
-        let from_file = self.file.as_ref().map(sqlite::CacheFile::to_memory).transpose()?;
-        #[cfg(target_family = "wasm")]
-        let from_file = None;
-        let db = match from_file {
-            Some(db) => db,
-            None => sqlite::copy_memory(&mut self.db)?,
-        };
+    /// The same rows, to be changed independently.
+    pub fn copy(&mut self, dir: Option<&std::path::Path>) -> Result<Self> {
+        let db = sqlite::Loose::copy(&mut self.db, dir)?;
         // From now on both give out numbers independently.
         let position = Position { generation: ids::uuid_v4(), ..self.state.position.clone() };
         let state = State { position: position.clone(), ..self.state.clone() };
-        let t = Self { removals: self.removals, keys: self.keys.clone(), copied_at: Some(position), ..Self::with(db, state) };
+        let t = Self { removals: self.removals, keys: self.keys.clone(), copied_at: Some(position), ..Self::with(db, state)? };
         t.keep()?;
         Ok(t)
     }
@@ -360,25 +368,20 @@ impl Table {
             .prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'by\\_%' ESCAPE '\\'")?
             .query_map([], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
-        let tx = &self.db;
         for name in old {
-            tx.execute_batch(&format!("DROP INDEX {name}"))?;
+            self.db.execute_batch(&format!("DROP INDEX {name}"))?;
         }
         (self.collation, self.state.collation) = (collation, collation.name().into());
         self.state.indexes.clone_from(&c.indexes);
-        let mut keys: Vec<(String, String, String)> = vec![];
-        {
-            let mut q = tx.prepare("SELECT doc_id, fields FROM row")?;
-            let mut rows = q.query([])?;
-            while let Some(r) = rows.next()? {
-                let (id, fields): (String, String) = (r.get(0)?, r.get(1)?);
-                let sort_keys = self.sort_keys(&serde_json::from_str(&fields)?);
-                keys.push((doc_key(&id, collation), sort_keys, id));
-            }
-        }
-        for (key, sort_keys, id) in keys {
-            tx.prepare_cached("UPDATE row SET doc_key=?, sort_keys=? WHERE doc_id=?")?.execute([key, sort_keys, id])?;
-        }
+        self.each_id_of("row", |t, id| {
+            let old = "SELECT fields FROM row WHERE doc_id=?";
+            let Some(fields) = t.db.prepare_cached(old)?.query_row([id], |r| r.get::<_, String>(0)).optional()? else { return Ok(()) };
+            let sort_keys = t.sort_keys(&serde_json::from_str(&fields)?);
+            let new = "UPDATE row SET doc_key=?, sort_keys=? WHERE doc_id=?";
+            t.db.prepare_cached(new)?.execute([&doc_key(id, collation), &sort_keys, id])?;
+            Ok(())
+        })?;
+        let tx = &self.db;
         for (i, fields) in c.indexes.iter().enumerate() {
             let sorted: Vec<SortColumn> = fields.iter().filter_map(|f| SortColumn::of(f, false, c)).collect();
             let columns: String = sorted.iter().map(|s| format!("{}, ", s.column())).collect();
@@ -395,9 +398,44 @@ impl Table {
         Ok(())
     }
 
+    /// Asked for again with every page of a list, so the last ones are kept.
     pub fn count(&self, c: &Condition) -> Result<usize> {
+        let mut counts = self.counts.borrow_mut();
+        if counts.0 != self.state.position {
+            *counts = (self.state.position.clone(), vec![]);
+        }
+        if let Some((_, n)) = counts.1.iter().find(|(o, _)| o == c) {
+            return Ok(*n);
+        }
         let mut q = self.db.prepare_cached(&format!("SELECT count(*) FROM row WHERE {}", c.sql))?;
-        self.noting(q.query_row(params_from_iter(&c.params), |r| r.get::<_, i64>(0)).map_err(Into::into)).map(|n| n as usize)
+        let n = self.noting(q.query_row(params_from_iter(&c.params), |r| r.get::<_, i64>(0)).map_err(Into::into))? as usize;
+        if counts.1.len() >= COUNTS {
+            counts.1.remove(0);
+        }
+        counts.1.push((c.clone(), n));
+        Ok(n)
+    }
+    /// All ids, also of what cannot be read. In parts, so that `f` can change the rows.
+    pub fn each_id(&mut self, mut f: impl FnMut(&mut Self, &str) -> Result<()>) -> Result<()> {
+        ["row", "missing"].into_iter().try_for_each(|table| self.each_id_of(table, &mut f))
+    }
+    /// Ordered.
+    pub fn each_id_of(&mut self, table: &str, mut f: impl FnMut(&mut Self, &str) -> Result<()>) -> Result<()> {
+        let mut last = String::new();
+        loop {
+            let ids: Vec<String> = {
+                let mut q = self.db.prepare_cached(&format!("SELECT doc_id FROM {table} WHERE doc_id>? ORDER BY doc_id LIMIT 1000"))?;
+                let rows = q.query_map([&last], |r| r.get(0))?;
+                rows.collect::<Result<_, _>>()?
+            };
+            let Some(id) = ids.last() else { return Ok(()) };
+            last.clone_from(id);
+            ids.iter().try_for_each(|id| f(self, id))?;
+        }
+    }
+    /// The place of a row, or None if there is none.
+    pub fn place(&self, id: &str) -> Result<Option<i64>> {
+        Ok(self.db.prepare_cached("SELECT place FROM row WHERE doc_id=?")?.query_row([id], |r| r.get(0)).optional()?)
     }
     /// Until `f` returns false.
     pub fn select(&self, c: &Condition, s: &Select, mut f: impl FnMut(SummaryEntry) -> Result<bool>) -> Result<()> {

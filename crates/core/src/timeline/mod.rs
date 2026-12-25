@@ -1,22 +1,22 @@
 //! Which values a few fields of all documents had when (reference:
 //! `history/HistoryIndex.ts` and `HistoryTable.ts`).
 //!
-//! The setup document says which fields. The index is one structure in memory, kept in one
-//! encrypted file next to the summary, and brought up to date when someone asks. For the
+//! The setup document says which fields. The index is an encrypted SQLite file next to the
+//! summary, and brought up to date when someone asks. For the
 //! fields it tracks it gives the same answers as opening the database at a time of the past.
 mod buckets;
 mod build;
 mod config;
 mod queries;
-use crate::attribution::Attribution;
+mod table;
 use crate::clock;
 use crate::db::Db;
 use crate::draft::DraftNotAllowed;
+use crate::parallel;
 use crate::query::{canonical, fail};
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
-use crate::summary::is_storage;
-#[cfg(not(target_family = "wasm"))]
-use crate::summary::{delete_file, replace_file};
+use crate::sqlite::Kept;
+use crate::summary::{is_storage, Places};
 use crate::tenant::SharedStore;
 use crate::time::{TimeBasis, Until};
 use crate::trust::DIRECTORY_DB;
@@ -28,17 +28,14 @@ pub use config::{HistoryConfig, SETUP_FIELD};
 pub use queries::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::hash::Hash;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use table::{Index, State};
 
 pub(crate) const FILE: &str = "history.cache";
-/// Change it when the file or what is in it changes.
-const VERSION: u32 = 1;
-/// So many documents may be built again after a crash.
-#[cfg(not(target_family = "wasm"))]
-const UNSAVED: usize = 200;
+/// So many changes of the store are looked at at once.
+const PART: usize = 10_000;
 
 /// The document had these values from `from` on, before `to`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,14 +80,8 @@ pub(crate) struct Run {
     pub entries: usize,
     pub confirmed: bool,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Timeline {
-    /// Where in the feed its last change was.
-    place: i64,
-    key_id: String,
     versions: Vec<Version>,
-    runs: Vec<Run>,
-    spans: usize,
 }
 /// While a field keeps its value.
 #[derive(Clone, Copy, Debug)]
@@ -132,110 +123,13 @@ impl Timeline {
         }
         spans
     }
-    fn at(&self, t: i64) -> Option<&Version> {
-        self.versions.iter().find(|v| v.from < t && v.to.is_none_or(|to| to >= t))
+    /// The number of the version.
+    fn at(&self, t: i64) -> Option<usize> {
+        self.versions.iter().position(|v| v.from < t && v.to.is_none_or(|to| to >= t))
     }
     /// Only the last of several changes that were made one is known.
     fn is_blurred(&self, t: i64) -> bool {
         self.versions.iter().any(|v| v.run_from.is_some_and(|f| f < t && v.from >= t))
-    }
-}
-
-/// Texts that come up again and again, by number.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Names<T: Eq + Hash> {
-    all: Vec<T>,
-    #[serde(skip, default = "HashMap::new")]
-    ids: HashMap<T, u32>,
-}
-impl<T: Eq + Hash> Default for Names<T> {
-    fn default() -> Self {
-        Self { all: vec![], ids: HashMap::new() }
-    }
-}
-impl<T: Eq + Hash + Clone> Names<T> {
-    fn id(&mut self, name: T) -> u32 {
-        if self.ids.len() != self.all.len() {
-            self.ids = self.all.iter().cloned().zip(0..).collect();
-        }
-        *self.ids.entry(name).or_insert_with_key(|n| {
-            self.all.push(n.clone());
-            self.all.len() as u32 - 1
-        })
-    }
-    fn get(&self, id: u32) -> &T {
-        &self.all[id as usize]
-    }
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct Index {
-    version: u32,
-    config: Resolved,
-    epoch: String,
-    /// Everything before is in here.
-    cursor: i64,
-    covered_until: Option<i64>,
-    /// To be read again, whatever their place.
-    dirty: BTreeSet<String>,
-    /// Without a key, by their place.
-    unreadable: BTreeMap<String, i64>,
-    docs: BTreeMap<String, Timeline>,
-    authors: Names<String>,
-    agents: Names<Attribution>,
-    /// Keys and removals when it was last compared with the store. New after a start.
-    #[serde(skip)]
-    keys: Option<String>,
-    #[serde(skip)]
-    removals: Option<u64>,
-    #[serde(skip)]
-    unsaved: usize,
-}
-impl Index {
-    fn new(config: Resolved, epoch: String) -> Self {
-        Self { version: VERSION, config, epoch, ..Self::default() }
-    }
-    fn place(&self, id: &str) -> Option<i64> {
-        self.docs.get(id).map(|d| d.place).or_else(|| self.unreadable.get(id).copied())
-    }
-    fn put(&mut self, id: &str, place: i64, outcome: Outcome) {
-        self.remove(id);
-        match outcome {
-            Outcome::Nothing => {}
-            Outcome::Unreadable => {
-                self.unreadable.insert(id.into(), place);
-            }
-            Outcome::Built(b) => {
-                let versions = b.versions.into_iter().map(|(v, author, agent)| Version {
-                    author: self.authors.id(author),
-                    agent: agent.map(|a| self.agents.id(a)),
-                    ..v
-                });
-                let versions = versions.collect();
-                let runs = b.runs.into_iter().map(|(r, author)| Run { author: self.authors.id(author), ..r }).collect();
-                let mut t = Timeline { place, key_id: b.key_id, versions, runs, spans: 0 };
-                t.spans = self.count_spans(&t);
-                self.docs.insert(id.into(), t);
-            }
-        }
-    }
-    fn count_spans(&self, t: &Timeline) -> usize {
-        (0..self.config.fields.len()).map(|f| t.spans(f).len()).sum()
-    }
-    fn remove(&mut self, id: &str) {
-        self.unsaved += 1;
-        self.dirty.remove(id);
-        self.unreadable.remove(id);
-        self.docs.remove(id);
-    }
-    fn forget_before(&mut self, t: i64) {
-        for d in self.docs.values_mut() {
-            d.versions.retain(|v| v.to.is_none_or(|to| to > t));
-            d.runs.retain(|r| r.to > t);
-        }
-        self.docs.retain(|_, d| !d.versions.is_empty() || !d.runs.is_empty());
-        let fields = self.config.fields.len();
-        self.docs.values_mut().for_each(|d| d.spans = (0..fields).map(|f| d.spans(f).len()).sum());
     }
 }
 
@@ -311,6 +205,13 @@ pub struct HistoryIndex<'a> {
     shared: Arc<Shared>,
 }
 
+/// A document to read.
+struct Work {
+    id: String,
+    place: i64,
+    changes: usize,
+}
+
 /// A document as it was at a time, with the fields of the index.
 pub(crate) struct RowAt {
     pub doc_id: String,
@@ -336,10 +237,11 @@ impl<'a> Db<'a> {
         if let Some(shared) = all.get(&key).filter(|s| s.is_of(&self.store)) {
             return Ok(HistoryIndex { db: self.clone(), shared: shared.clone() });
         }
+        let index = Index::new(Kept::new(self.loose_dir().as_deref())?);
         let shared = Arc::new(Shared {
             store: self.store.clone(),
             updating: Mutex::default(),
-            index: Mutex::default(),
+            index: Mutex::new(index),
             status: Mutex::default(),
             replayed: AtomicUsize::new(0),
         });
@@ -385,22 +287,21 @@ impl<'a> Db<'a> {
         let covered = |t: i64| status.covered_from.is_none_or(|f| t >= f) && status.covered_until.is_some_and(|u| t <= u);
         let exact = status.state == HistoryState::Ready
             && times.iter().all(|t| covered(*t))
-            && fields.all(|f| index.config.fields.contains(f))
-            && filter.is_none_or(|f| queries::Matcher::new(f, &index.config).is_ok());
+            && fields.all(|f| index.table.state.config.fields.contains(f))
+            && filter.is_none_or(|f| queries::Matcher::new(f, &index.table.state.config).is_ok());
         drop(index);
         Ok(exact.then_some(h))
     }
     pub(crate) fn forget_history(&self, doc_id: &str) -> Result<()> {
-        let shared = self.tenant.timelines.lock().unwrap().get(&self.summary_key().0).cloned();
-        if let Some(shared) = &shared {
-            shared.index.lock().unwrap().remove(doc_id);
-        }
+        let mut is_kept = self.tenant.timelines.lock().unwrap().contains_key(&self.summary_key().0);
         #[cfg(not(target_family = "wasm"))]
-        if let Some(path) = self.history_file().filter(|p| p.exists()) {
-            match shared {
-                Some(shared) => HistoryIndex { db: self.clone(), shared }.save()?,
-                None => delete_file(&path)?,
-            }
+        if self.draft.is_none() {
+            is_kept |= self.history_file().is_some_and(|p| p.exists());
+        }
+        if is_kept && self.has_history_index() {
+            let h = self.history_index()?;
+            h.remove(doc_id)?;
+            h.save()?;
         }
         Ok(())
     }
@@ -439,16 +340,30 @@ impl HistoryIndex<'_> {
         })
     }
     fn follow(&self, o: &HistoryUpdate) -> Result<HistoryStatus> {
+        let done = self.run(o);
+        if done.is_ok() || !self.replace_damaged()? {
+            done
+        } else {
+            self.run(o)
+        }
+    }
+    fn replace_damaged(&self) -> Result<bool> {
+        let mut index = self.index();
+        if !index.table.is_damaged() {
+            return Ok(false);
+        }
+        index.table.start_again()?;
+        *index = Index::new(std::mem::replace(&mut index.table, Kept::new(None)?));
+        Ok(true)
+    }
+    fn run(&self, o: &HistoryUpdate) -> Result<HistoryStatus> {
         let db = &self.db;
         let of_summary = || db.summary_setup().ok().flatten().map(|c| c.include).unwrap_or_default();
         let config = db.history_setup()?.unwrap_or_default().resolve(of_summary);
         self.set_status(|s| (s.fields, s.time_basis, s.last_error) = (config.fields.clone(), config.basis, None));
         if !config.enabled || config.fields.is_empty() {
-            *self.index() = Index::default();
-            #[cfg(not(target_family = "wasm"))]
-            if let Some(path) = db.history_file() {
-                delete_file(&path)?;
-            }
+            self.index().reset(State::default())?;
+            self.index().table.leave_file()?;
             let why = "No fields to track: set historySetup.fields or summarySetup.include.";
             return Ok(self.set_status(|s| {
                 let last_error = config.enabled.then(|| why.to_string());
@@ -461,126 +376,197 @@ impl HistoryIndex<'_> {
                 };
             }));
         }
+        if std::mem::take(&mut self.index().table.left) {
+            self.open_file();
+        }
         // What is written from here on is for the next time.
         let now = clock::now();
         let end = db.settle()?;
-        let work = self.work(&config)?;
-        let mut left = Vec::with_capacity(work.len());
-        for (id, place) in work {
-            let n = db.store().count_changes(&id)?;
-            left.push((id, place, n));
-        }
-        let first = self.index().covered_until.is_none();
+        self.compare(&config)?;
+        let (first, cursor) = {
+            let index = self.index();
+            (index.table.state.covered_until.is_none(), index.table.state.cursor)
+        };
+        let (mut docs, mut entries) = (0, 0);
+        self.each_part(&config, cursor, |work, _| {
+            docs += work.len();
+            entries += work.iter().map(|w| w.changes).sum::<usize>();
+            Ok(true)
+        })?;
         let mut status = self.set_status(|s| {
             s.state = if first { HistoryState::Building } else { HistoryState::CatchingUp };
             (s.entries_done, s.docs_done) = (0, 0);
-            (s.entries_total, s.docs_total) = (left.iter().map(|(.., n)| n).sum(), left.len());
+            (s.entries_total, s.docs_total) = (entries, docs);
         });
-        let mut left = &left[..];
-        loop {
-            if !o.progress.is_none_or(|f| f(&status)) && !left.is_empty() {
-                return Ok(self.set_status(|s| s.state = HistoryState::Paused));
-            }
-            let mut entries = 0;
-            let mut fits = |(_, _, n): &(String, i64, usize)| {
-                let fits = entries == 0 || entries + n <= o.batch;
-                entries += n;
-                fits
-            };
-            let size = left.iter().map_while(|d| fits(d).then_some(())).count();
-            let (batch, rest) = left.split_at(size);
-            if batch.is_empty() {
-                break;
-            }
-            for (id, place, _) in batch {
-                let outcome = match build::build(db, id, &config) {
-                    Ok(o) => o,
-                    Err(e) if is_storage(&e) => return Err(e),
-                    // It will not get better by trying again.
-                    Err(_) => Outcome::Unreadable,
+        let went_on = self.each_part(&config, cursor, |work, next| {
+            let mut left = work;
+            while !left.is_empty() {
+                if !o.progress.is_none_or(|f| f(&status)) {
+                    return Ok(false);
+                }
+                let mut entries = 0;
+                let fits = |w: &&Work| {
+                    let fits = entries == 0 || entries + w.changes <= o.batch;
+                    entries += w.changes;
+                    fits
                 };
-                let mut index = self.index();
-                // Somebody may have purged it meanwhile.
-                let is_there = db.store().doc_place(id)?.is_some();
-                index.put(id, *place, if is_there { outcome } else { Outcome::Nothing });
+                let size = left.iter().take_while(fits).count();
+                let (batch, rest) = left.split_at(size);
+                self.take_in(batch, &config)?;
+                status = self.set_status(|s| {
+                    s.docs_done += batch.len();
+                    s.entries_done += batch.iter().map(|w| w.changes).sum::<usize>();
+                });
+                left = rest;
             }
-            status = self.set_status(|s| {
-                s.docs_done += batch.len();
-                s.entries_done += batch.iter().map(|(.., n)| n).sum::<usize>();
-            });
-            left = rest;
+            if let Some(next) = next {
+                self.index().write(|t| {
+                    t.state.cursor = next;
+                    Ok(())
+                })?;
+            }
+            Ok(true)
+        })?;
+        if !went_on {
+            return Ok(self.set_status(|s| s.state = HistoryState::Paused));
         }
         {
             let mut index = self.index();
-            (index.cursor, index.covered_until) = (end, Some(now));
-            if let Some(keep) = config.retention {
-                index.forget_before(now - keep);
-            }
+            index.write(|t| {
+                (t.state.cursor, t.state.covered_until) = (end, Some(now));
+                config.retention.map_or(Ok(()), |keep| t.forget_before(now - keep))
+            })?;
+            let state = &index.table.state;
             status = self.set_status(|s| {
                 s.state = HistoryState::Ready;
                 (s.covered_from, s.covered_until) = (config.retention.map(|r| now - r), Some(now));
-                s.docs = index.docs.len();
-                s.versions = index.docs.values().map(|d| d.versions.len()).sum();
-                s.spans = index.docs.values().map(|d| d.spans).sum();
+                (s.docs, s.versions, s.spans) = (state.docs, state.versions, state.spans);
             });
         }
-        self.save_file(false)?;
         if let Some(progress) = o.progress {
             progress(&status);
         }
         Ok(status)
     }
-    /// The documents to read, with their places in the feed, by id.
-    fn work(&self, config: &Resolved) -> Result<Vec<(String, i64)>> {
+    /// Reads these documents.
+    fn take_in(&self, batch: &[Work], config: &Resolved) -> Result<()> {
+        let built = parallel::map(batch, |w| match build::build(&self.db, &w.id, config) {
+            Err(e) if is_storage(&e) => Err(e),
+            // It will not get better by trying again.
+            built => Ok(built.unwrap_or(Outcome::Unreadable)),
+        });
+        self.index().write(|t| {
+            for (w, outcome) in batch.iter().zip(built) {
+                let outcome = outcome?;
+                // Somebody may have purged it meanwhile.
+                let is_there = self.db.store().doc_place(&w.id)?.is_some();
+                t.put(&w.id, w.place, if is_there { outcome } else { Outcome::Nothing })?;
+            }
+            Ok(())
+        })
+    }
+    /// The documents to read, a part at a time: first those that are to be read again, then
+    /// what is behind this place in the feed. With where the feed goes on; `f` says whether to.
+    fn each_part(&self, config: &Resolved, cursor: i64, mut f: impl FnMut(&[Work], Option<i64>) -> Result<bool>) -> Result<bool> {
+        let work = |id: String, place: i64| -> Result<Work> {
+            let changes = self.db.store().count_changes(&id)?;
+            Ok(Work { id, place, changes })
+        };
+        let mut last = String::new();
+        loop {
+            let ids = self.index().table.ids_after("dirty", &last)?;
+            let Some(id) = ids.last() else { break };
+            last.clone_from(id);
+            let mut part = vec![];
+            for id in ids {
+                let place = self.db.store().doc_place(&id)?;
+                match place.filter(|_| config.wants(&id)) {
+                    Some(place) => part.push(work(id, place)?),
+                    None => self.index().write(|t| t.remove(&id))?,
+                }
+            }
+            if !f(&part, None)? {
+                return Ok(false);
+            }
+        }
+        let mut from = Some(cursor);
+        while let Some(at) = from {
+            let (changed, next) = self.db.store().changed_part(at, None, PART)?;
+            let mut part = vec![];
+            for (id, place) in changed.into_iter().filter(|(id, _)| config.wants(id)) {
+                // Those that an update that was stopped had done already have their place.
+                let index = self.index();
+                if !index.table.is_dirty(&id)? && index.table.place(&id)? != Some(place) {
+                    drop(index);
+                    part.push(work(id, place)?);
+                }
+            }
+            if !f(&part, next)? {
+                return Ok(false);
+            }
+            from = next;
+        }
+        Ok(true)
+    }
+    /// The feed does not say when entries were removed, or when keys came and went.
+    fn compare(&self, config: &Resolved) -> Result<()> {
         let db = &self.db;
-        let (epoch, removals) = {
+        let mut index = self.index();
+        let (epoch, removals, gaps) = {
             let s = db.store();
-            (s.epoch.clone(), s.removals())
+            let gaps = if index.removals == Some(s.removals()) { None } else { s.gaps()? };
+            (s.epoch.clone(), s.removals(), gaps)
         };
         let keys = format!("{} {}", db.tenant.keys().cursor(), db.tenant.key_state()?);
-        let mut index = self.index();
-        if index.version != VERSION || index.config != *config || index.epoch != epoch {
-            *index = Index::new(config.clone(), epoch);
+        if index.table.state.config != *config || index.table.state.epoch != epoch {
+            index.reset(State { config: config.clone(), epoch, ..State::default() })?;
         }
-        let mut work: BTreeMap<String, i64>;
-        if index.removals == Some(removals) || index.covered_until.is_none() {
-            work = db.store().changed_docs(index.cursor, None)?.into_iter().collect();
-        } else {
-            work = db.store().changed_docs(0, None)?.into_iter().collect();
-            let gone: Vec<String> =
-                index.docs.keys().chain(index.unreadable.keys()).filter(|id| !work.contains_key(*id)).cloned().collect();
-            gone.iter().for_each(|id| index.remove(id));
+        let state = &index.table.state;
+        let has_all = state.cursor == 0 || index.removals == Some(removals) || (gaps.is_some() && state.gaps == gaps);
+        if !has_all {
+            index.write(|t| {
+                for table in ["doc", "missing"] {
+                    let (mut places, mut last) = (Places::of(db)?, String::new());
+                    loop {
+                        let ids = t.ids_after(table, &last)?;
+                        let Some(id) = ids.last() else { break };
+                        last.clone_from(id);
+                        for id in ids {
+                            match places.of_doc(&id)? {
+                                None => t.remove(&id)?,
+                                Some(now) if now <= t.state.cursor && t.place(&id)? != Some(now) => t.set_dirty(&id)?,
+                                Some(_) => {}
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        if index.table.state.gaps != gaps && gaps.is_some() {
+            index.write(|t| {
+                t.state.gaps = gaps;
+                Ok(())
+            })?;
         }
         index.removals = Some(removals);
         if index.keys.as_ref() != Some(&keys) {
-            let used: BTreeSet<String> = index.docs.values().map(|d| d.key_id.clone()).collect();
+            let used = index.table.used_keys()?;
             let ring = db.ring(used.iter().map(String::as_str))?;
-            let mut again: Vec<String> = index.unreadable.keys().cloned().collect();
-            again.extend(index.docs.iter().filter(|(_, d)| !ring.has(&d.key_id)).map(|(id, _)| id.clone()));
-            index.dirty.extend(again);
+            index.write(|t| t.keys_changed(|k| ring.has(k), &used))?;
             index.keys = Some(keys);
         }
-        for id in index.dirty.clone() {
-            match db.store().doc_place(&id)? {
-                Some(place) => work.insert(id, place),
-                None => {
-                    index.remove(&id);
-                    work.remove(&id)
-                }
-            };
-        }
-        // Those that an update that was stopped had done already have their place.
-        work.retain(|id, place| config.wants(id) && (index.dirty.contains(id) || index.place(id) != Some(*place)));
-        Ok(work.into_iter().collect())
+        Ok(())
     }
     /// Takes a document out until it changes, or all are looked at again.
-    pub fn remove(&self, doc_id: &str) {
-        self.index().remove(doc_id);
+    pub fn remove(&self, doc_id: &str) -> Result<()> {
+        self.index().write(|t| t.remove(doc_id))
     }
     /// Throws everything away. The next update reads every document.
-    pub fn clear(&self) {
-        *self.index() = Index::default();
+    pub fn clear(&self) -> Result<()> {
+        self.index().reset(State::default())?;
         self.set_status(|s| *s = HistoryStatus::default());
+        Ok(())
     }
 
     /// How many documents had to be read for questions about a time, because changes on both
@@ -588,40 +574,47 @@ impl HistoryIndex<'_> {
     pub fn replayed(&self) -> usize {
         self.shared.replayed.load(Ordering::Relaxed)
     }
-    /// The documents as they were before `t`.
-    pub(crate) fn rows_at(&self, t: i64, filter: Option<&crate::expr::Expr>, prefixes: &[String]) -> Result<Vec<RowAt>> {
-        let (mut rows, mut again) = (vec![], vec![]);
-        let (config, basis) = {
-            let index = self.index();
-            for (id, d) in index.docs.iter().filter(|(id, _)| prefixes.is_empty() || prefixes.iter().any(|p| crate::ids::has_prefix(id, p)))
-            {
-                if d.is_blurred(t) {
-                    again.push(id.clone());
-                } else if let Some(v) = d.at(t) {
-                    rows.push(RowAt { doc_id: id.clone(), values: v.values.clone(), last_modified: v.from });
-                }
+    /// The documents as they were before `t`, in no order.
+    pub(crate) fn each_at(
+        &self,
+        t: i64,
+        filter: Option<&crate::expr::Expr>,
+        prefixes: &[String],
+        mut f: impl FnMut(RowAt) -> Result<()>,
+    ) -> Result<()> {
+        let mut again = vec![];
+        let config = self.index().table.state.config.clone();
+        let matcher = filter.map(|f| queries::Matcher::new(f, &config)).transpose()?;
+        let mut tell = |r: RowAt| {
+            let fits = matcher.as_ref().is_none_or(|m| m.test(&r.values, &r.doc_id, r.last_modified));
+            if fits {
+                f(r)
+            } else {
+                Ok(())
             }
-            (index.config.clone(), index.config.basis)
         };
-        let past = Db { until: Some(Until { before: t, basis }), ..self.db.clone() };
+        self.index().each(prefixes, None, None, |id, mut d| {
+            if d.is_blurred(t) {
+                again.push(id);
+            } else if let Some(i) = d.at(t) {
+                let v = d.versions.swap_remove(i);
+                tell(RowAt { doc_id: id, values: v.values, last_modified: v.from })?;
+            }
+            Ok(())
+        })?;
+        let past = Db { until: Some(Until { before: t, basis: config.basis }), ..self.db.clone() };
         for id in &again {
             match past.load(id, past.until) {
-                Ok(d) if !d.deleted => {
-                    rows.push(RowAt { doc_id: id.clone(), values: build::values(&d, &config.fields)?, last_modified: t });
-                }
+                Ok(d) if !d.deleted => tell(RowAt { doc_id: id.clone(), values: build::values(&d, &config.fields)?, last_modified: t })?,
                 Err(e) if is_storage(&e) => return Err(e),
                 _ => {}
             }
         }
-        if let Some(f) = filter {
-            let m = queries::Matcher::new(f, &config)?;
-            rows.retain(|r| m.test(&r.values, &r.doc_id, r.last_modified));
-        }
         self.shared.replayed.fetch_add(again.len(), Ordering::Relaxed);
-        Ok(rows)
+        Ok(())
     }
     pub(crate) fn fields(&self) -> Vec<String> {
-        self.index().config.fields.clone()
+        self.index().table.state.config.fields.clone()
     }
     /// The index for a query, up to date.
     fn ready(&self) -> Result<(MutexGuard<'_, Index>, HistoryStatus)> {
@@ -634,52 +627,32 @@ impl HistoryIndex<'_> {
 
     // ---- the file
 
-    /// One that cannot be read is built again.
     #[cfg(not(target_family = "wasm"))]
     fn open_file(&self) {
         let Some(path) = self.db.history_file() else { return };
-        let open =
-            || -> Result<Index> { Ok(serde_json::from_slice(&self.db.tenant.open_cache(&std::fs::read(path)?, &self.sealed_for())?)?) };
-        if let Ok(index) = open() {
-            *self.index() = index;
+        let key = self.db.tenant.cache_file_key(&format!("{}/history", self.db.id));
+        if let Ok(table) = Kept::open(&path, &key) {
+            *self.index() = Index::new(table);
         }
-    }
-    #[cfg(not(target_family = "wasm"))]
-    fn sealed_for(&self) -> String {
-        format!("{}/history", self.db.id)
-    }
-    /// Encrypted for this user. Without `now` only if many documents changed.
-    #[cfg(not(target_family = "wasm"))]
-    fn save_file(&self, now: bool) -> Result<()> {
-        let Some(path) = self.db.history_file() else { return Ok(()) };
-        let mut index = self.index();
-        let few = index.unsaved < UNSAVED || index.unsaved < index.docs.len() / 10;
-        if index.unsaved == 0 || index.version == 0 || (few && !now) {
-            return Ok(());
-        }
-        replace_file(&path, &self.db.tenant.seal_cache(&serde_json::to_vec(&*index)?, &self.sealed_for())?)?;
-        index.unsaved = 0;
-        Ok(())
     }
     #[cfg(target_family = "wasm")]
     fn open_file(&self) {}
-    #[cfg(target_family = "wasm")]
-    fn save_file(&self, _now: bool) -> Result<()> {
-        Ok(())
-    }
-    /// Writes the index to disk, so that the next start need not read the documents. Does
-    /// nothing for a tenant in memory.
+    /// What was read is on disk at once. This puts the last of it where a loss of power cannot
+    /// reach it, and leaves nothing of what was there before.
     pub fn save(&self) -> Result<()> {
-        self.save_file(true)
+        self.index().table.settle()
     }
 }
 impl crate::Tenant {
     pub(crate) fn save_timelines(&self) -> Result<()> {
-        let open: Vec<_> = self.timelines.lock().unwrap().iter().map(|(k, s)| (k.clone(), s.clone())).collect();
-        // What must not stay here has a colon.
-        for (id, shared) in open.into_iter().filter(|(id, _)| !id.contains(':')) {
-            HistoryIndex { db: self.db(&id, shared.store.clone(), false), shared }.save()?;
+        let open: Vec<_> = self.timelines.lock().unwrap().values().cloned().collect();
+        open.iter().try_for_each(|s| s.index.lock().unwrap().table.settle())
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn wipe_timelines(&self, db_id: &str) -> Result<()> {
+        if let Some(shared) = self.timelines.lock().unwrap().get(db_id) {
+            shared.index.lock().unwrap().table.leave_file()?;
         }
-        Ok(())
+        self.dir.as_ref().map_or(Ok(()), |dir| crate::sqlite::delete(&dir.join(db_id).join(FILE)))
     }
 }

@@ -3,7 +3,8 @@
 //!
 //!   cargo test --release -p mindoodb-core --test benches -- --ignored --nocapture --test-threads 1 [name]
 //!
-//! BENCH_DOCS sets the number of documents. The data are those of the TypeScript benchmarks of
+//! BENCH_DOCS sets the number of documents. In the directory BENCH_KEEP they are left for the
+//! next time, because creating them takes longest. The data are those of the TypeScript benchmarks of
 //! the same names, with the same random numbers.
 use mindoodb_core::attribution::Attribution;
 use mindoodb_core::db::{Db, NewDoc};
@@ -12,10 +13,11 @@ use mindoodb_core::expr::v;
 use mindoodb_core::fulltext::{TextConfig, TextSearch};
 use mindoodb_core::query::*;
 use mindoodb_core::summary::SummaryConfig;
+use mindoodb_core::tenant::Tenant;
 use mindoodb_core::time::TimeBasis;
 use mindoodb_core::timeline::*;
 use mindoodb_core::value::{atomic, iso};
-use mindoodb_core::view::{Column, Order, TotalMode, View};
+use mindoodb_core::view::{Column, Order, TotalMode, View, ViewSource};
 use mindoodb_core::{clock, path};
 use serde_json::{json, Map, Value};
 use std::time::Instant;
@@ -58,6 +60,42 @@ fn size_of(path: &std::path::Path) -> f64 {
     let own = |m: std::fs::Metadata| if m.is_dir() { 0.0 } else { m.len() as f64 / 1e6 };
     let below = std::fs::read_dir(path).into_iter().flatten().map(|e| size_of(&e.unwrap().path())).sum::<f64>();
     own(path.metadata().unwrap()) + below
+}
+/// Where the documents of a measurement are. With BENCH_KEEP a copy of them stays there, for
+/// the next time.
+struct Place(std::path::PathBuf, #[allow(dead_code)] Dir, Option<std::path::PathBuf>);
+impl Place {
+    fn of(name: &str, docs: usize) -> Self {
+        let dir = Dir::new(&format!("bench-{name}"));
+        let keep = std::env::var("BENCH_KEEP").ok();
+        Self(dir.0.clone(), dir, keep.map(|k| std::path::Path::new(&k).join(format!("{name}-{docs}"))))
+    }
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        // Takes no room where the file system can share the blocks.
+        let how = if cfg!(target_os = "macos") { "-Rc" } else { "-R" };
+        let done = std::process::Command::new("cp").arg(how).args([from, to]).status().unwrap();
+        assert!(done.success());
+    }
+    fn fill(&self, f: impl FnOnce(&Tenant)) {
+        if let Some(kept) = self.2.as_ref().filter(|k| k.exists()) {
+            _ = std::fs::remove_dir_all(&self.0);
+            return Self::copy(kept, &self.0);
+        }
+        let t = open_in(Some(self.0.clone()));
+        t.register_user(&people().admin_key, &people().me.to_public(), Some("desktop")).unwrap();
+        f(&t);
+        drop(t);
+        if let Some(kept) = &self.2 {
+            Self::copy(&self.0, kept);
+        }
+    }
+}
+impl Place {
+    fn keep_done(&self) {
+        if let Some(done) = self.2.as_ref().map(|k| k.with_extension("done")).filter(|d| !d.exists()) {
+            Self::copy(&self.0, &done);
+        }
+    }
 }
 fn values(v: Value) -> Map<String, Value> {
     v.as_object().unwrap().clone()
@@ -119,15 +157,10 @@ fn inbox(offset: usize) -> Query<'static> {
 #[ignore = "a measurement"]
 fn a_large_database() {
     let docs = number("BENCH_DOCS", 10_000);
-    let dir = Dir::new("bench-large");
+    let dir = Place::of("mail", docs);
     let open = || open_in(Some(dir.0.clone()));
-    let t = open();
-    t.register_user(&people().admin_key, &people().me.to_public(), Some("desktop")).unwrap();
     println!("{docs} mails, {:.0} MB before", memory());
-    let db = t.open_db("mail").unwrap();
-    timed("create", || seed(&db, docs, false));
-    drop(db);
-    drop(t);
+    dir.fill(|t| timed("create", || seed(&t.open_db("mail").unwrap(), docs, false)));
     println!("stores {:.0} MB", size_of(&dir.0));
 
     // Nothing is derived from the documents yet.
@@ -165,18 +198,162 @@ fn a_large_database() {
     for words in ["meeting project", "invoice", "lorem ipsum dolor"] {
         median(&format!("search \"{words}\""), || db.search(TextSearch::of(words)).unwrap());
     }
+    let many = Query { text: Some(TextSearch::of("invoice")), ..large };
+    median("size > 8000 with \"invoice\", 50 rows", || db.query(&many).unwrap());
     db.change(&mut db.get(one).unwrap(), &[("subject", json!("unique zebra subject"))]).unwrap();
     assert_eq!(timed("search after a change", || db.search("zebra").unwrap()).doc_ids(), [one]);
     timed("save the caches", || t.save_caches().unwrap());
     println!("with caches {:.0} MB", size_of(&dir.0));
     drop(db);
     drop(t);
-
-    let t = timed("open the tenant again", open);
-    let db = t.open_db("mail").unwrap();
-    assert_eq!(timed("first query after opening", || db.query(&inbox(0)).unwrap()).total, all + 1);
-    assert_eq!(timed("first search after opening", || db.search("zebra").unwrap()).doc_ids(), [one]);
+    dir.keep_done();
+    open_again(&dir, docs);
 }
+fn open_again(dir: &Place, docs: usize) {
+    let t = timed("open the tenant again", || open_in(Some(dir.0.clone())));
+    let db = t.open_db("mail").unwrap();
+    assert_eq!(timed("first query after opening", || db.query(&inbox(0)).unwrap()).total, docs.div_ceil(10) + 1);
+    timed("the same again", || db.query(&inbox(0)).unwrap());
+    assert_eq!(timed("first search after opening", || db.search("zebra").unwrap()).hits.len(), 1);
+    let q = Query { text: Some(TextSearch::of("invoice")), limit: Some(50), ..Default::default() }.sorted([SortKey::down("receivedAt")]);
+    timed("query with a text that most have", || db.query(&q).unwrap());
+}
+/// With what `a_large_database` left with BENCH_KEEP.
+#[test]
+#[ignore = "a measurement"]
+fn a_large_database_again() {
+    let docs = number("BENCH_DOCS", 10_000);
+    let mut dir = Place::of("mail", docs);
+    if let Some(done) = dir.2.take().map(|k| k.with_extension("done")).filter(|d| d.exists()) {
+        _ = std::fs::remove_dir_all(&dir.0);
+        Place::copy(&done, &dir.0);
+        open_again(&dir, docs);
+    }
+}
+
+/// Views with categories, and queries over two databases.
+#[test]
+#[ignore = "a measurement"]
+fn views_and_joins() {
+    let docs = number("BENCH_DOCS", 10_000);
+    let customers = (docs / 20).max(10);
+    let dir = Place::of("shop", docs);
+    let open = || open_in(Some(dir.0.clone()));
+    println!("{docs} invoices of {customers} customers, {:.0} MB before", memory());
+    dir.fill(|t| {
+        let rnd = &mut Dice(42);
+        let all: Vec<NewDoc> = (0..customers).map(|i| new(json!({ "number": i, "name": atomic(format!("Customer {i:06}")), "country": atomic(rnd.one(&COUNTRIES)) }))).collect();
+        let db = t.open_db("customers").unwrap();
+        let ids: Vec<String> = all.chunks(500).flat_map(|c| db.create_docs(c).unwrap()).map(|d| d.id).collect();
+        let db = t.open_db("invoices").unwrap();
+        timed("create", || {
+            for from in (0..docs).step_by(500) {
+                let part: Vec<NewDoc> = (from..docs.min(from + 500))
+                    .map(|i| {
+                        let c = (rnd.next() * customers as f64) as usize;
+                        new(json!({
+                            "customerId": atomic(ids[c].clone()), "country": atomic(COUNTRIES[c % COUNTRIES.len()]), "month": atomic(format!("20{:02}-{:02}", i % 10 + 15, i % 12 + 1)),
+                            "status": atomic(rnd.one(&["open", "paid", "paid", "paid", "late"])), "amount": (rnd.next() * 100_000.0).round() / 100.0, "title": atomic(format!("Invoice {i:07}")),
+                        }))
+                    })
+                    .collect();
+                db.create_docs(&part).unwrap();
+            }
+        });
+    });
+    let t = open();
+    let (invoices, customers_db) = (t.open_db("invoices").unwrap(), t.open_db("customers").unwrap());
+    let config = SummaryConfig::from_json(&json!({ "indexes": ["title", "customerId"] })).unwrap();
+    invoices.set_summary_setup(Some(&config)).unwrap();
+    timed("build the summary", || invoices.summary().unwrap().update().unwrap());
+    timed("build the summary of the customers", || customers_db.summary().unwrap().update().unwrap());
+
+    let columns = || {
+        [
+            Column::category("country"),
+            Column::category("month"),
+            Column::sorted("title", Order::Ascending),
+            Column::display("status"),
+            Column::total("amount", TotalMode::Sum),
+        ]
+    };
+    let stored = |t: &Tenant, db: &Db| {
+        let mut v = View::of(columns()).from(db).stored(&t.views().unwrap(), "by-country", "1").build().unwrap();
+        v.update().unwrap();
+        assert_eq!(v.root().unwrap().counts.descendant_documents, docs as u64);
+    };
+    timed("build a view, by country and month", || stored(&t, &invoices));
+    let mut v = View::of(columns()).from(&invoices).stored(&t.views().unwrap(), "by-country", "1").build().unwrap();
+    v.update().unwrap();
+    median("open two categories, 50 rows from the middle", || {
+        let mut n = v.nav();
+        let country = n.children(None).unwrap()[3].clone();
+        let month = n.children(Some(&country)).unwrap()[5].clone();
+        n.expand(&country.entry_id());
+        n.expand(&month.entry_id());
+        let place: Vec<String> = month.position.iter().map(|n| n.to_string()).chain([(docs / 1000).max(1).to_string()]).collect();
+        assert!(n.go_to(&place.join(".")).unwrap());
+        n.forward().take(50).map(|e| e.unwrap()).collect::<Vec<_>>().len()
+    });
+    let one =
+        invoices.query(&Query { limit: Some(1), ..Default::default() }.sorted([SortKey::up("title")])).unwrap().rows[0].doc_id.clone();
+    timed("change one and update the view", || {
+        invoices.change(&mut invoices.get(&one).unwrap(), &[("country", json!(atomic("Iceland")))]).unwrap();
+        assert_eq!(v.update().unwrap(), mindoodb_core::view::Stats { added: 1, removed: 0 });
+    });
+    timed("a view that is not stored", || _ = invoices.view(columns()).unwrap().root().unwrap());
+    timed("one with a filter", || {
+        let late = ViewSource::from(&invoices).filter(v::eq(v::field("status"), "late"));
+        let mut v = View::of(columns()).from(late).build().unwrap();
+        v.update().unwrap();
+    });
+
+    let customer = || Include { db: Some(customers_db.clone()), ..Include::one("customerId").fields(&["name"]) };
+    let page = Query { limit: Some(50), ..Default::default() };
+    let q = page.clone().sorted([SortKey::up("title")]).with("customer", customer());
+    let r = median("50 invoices, each with its customer", || invoices.query(&q).unwrap());
+    assert!(r.rows.iter().all(|r| r.includes.as_ref().unwrap()["customer"].one().is_some()));
+    let of_customer = || v::eq(v::field("customerId"), v::parent_doc_id());
+    let last =
+        Include { db: Some(invoices.clone()), limit: Some(5), sort_by: vec![SortKey::down("title")], ..Include::many(of_customer()) };
+    let q = page.clone().sorted([SortKey::up("name")]).with("invoices", last);
+    median("50 customers, each with its last 5 invoices", || customers_db.query(&q).unwrap());
+    let figures = |require| Related {
+        db: Some(invoices.clone()),
+        filter: Some(v::and([v::eq(v::field("status"), "open"), of_customer()]).into()),
+        totals: [("open".to_string(), Total::of(TotalOp::Sum, "amount"))].into(),
+        require,
+        ..Default::default()
+    };
+    fn with<'a>(q: Query<'a>, r: Related<'a>) -> Query<'a> {
+        Query { related: [("invoices".to_string(), r)].into(), ..q }
+    }
+    timed("customers with what is open, first time", || customers_db.query(&with(page.clone(), figures(None))).unwrap());
+    median("the same again", || customers_db.query(&with(page.clone(), figures(None))).unwrap());
+    let by_open = [SortKey { by: SortBy::Related { name: "invoices".into(), total: Some("open".into()) }, descending: true }];
+    let q = with(page.clone().sorted(by_open), figures(Some(Require::Some)));
+    let r = median("only those with open invoices, highest sum first", || customers_db.query(&q).unwrap());
+    assert_eq!(r.rows.len(), 50.min(r.total));
+    let spain = Related {
+        db: Some(customers_db.clone()),
+        local_key: Some("customerId".into()),
+        filter: Some(v::eq(v::field("country"), "Spain").into()),
+        require: Some(Require::Some),
+        ..Default::default()
+    };
+    let q = with(page.clone().sorted([SortKey::up("title")]), spain);
+    median("invoices of customers in Spain", || invoices.query(&q).unwrap());
+    let q = page.sorted([SortKey::down("amount")]);
+    median("invoices, highest amount first, without an index", || invoices.query(&q).unwrap());
+    timed("save the caches", || t.save_caches().unwrap());
+    drop(v);
+    drop((invoices, customers_db));
+    drop(t);
+    let t = open();
+    let db = t.open_db("invoices").unwrap();
+    timed("open the view again", || stored(&t, &db));
+}
+const COUNTRIES: [&str; 8] = ["Austria", "Brazil", "Canada", "Denmark", "France", "Germany", "Japan", "Spain"];
 
 // ts: SummaryStoreMemoryBench › reports heap per summary entry
 #[test]

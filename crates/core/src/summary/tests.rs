@@ -52,7 +52,7 @@ fn conditions_agree_with_the_evaluation() {
     let literals = list(json!([0, 1, 2.5, 100, -1, "", "a", "b", "100", "abc", "Ä", "z", "😀", "\u{e000}", true, false, null]));
     let r = &mut Random(4711);
     let c = SummaryConfig::from_json(&json!({ "include": ["nested.x"], "indexes": ["f"] })).unwrap().resolved();
-    let mut table = Table::new().unwrap();
+    let mut table = Table::new(None).unwrap();
     table.index(&c, Collation::Root).unwrap();
     let mut rows = vec![];
     for i in 0..160 {

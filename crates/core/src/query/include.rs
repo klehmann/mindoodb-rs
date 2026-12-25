@@ -2,14 +2,14 @@
 //! (reference: `executeQueryInclude.ts`). One pass over the related documents finds
 //! those of all rows.
 use super::aggregate::{identity, side_values, Join, Side};
-use super::{check_expressions, fail, project, seen, Filter, Order, Row, SortBy, SortKey};
+use super::{check_expressions, fail, project, seen, Filter, Finder, Order, Row, SortBy, SortKey};
 use crate::db::Db;
 use crate::summary::sql::{self, Condition};
 use crate::summary::{Coverage, Select, Summary, SummaryConfig, SummaryEntry, UpdateOptions};
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Includes inside includes.
 const DEPTH: usize = 3;
@@ -181,9 +181,9 @@ impl<'a> Summary<'a> {
             }
         }
         let order = Order::new(child.db(), &p.include.sort_by, Some(p.include.limit.unwrap_or(LIMIT)), 0);
-        let mut found: Vec<SummaryEntry> = vec![];
-        let mut hits: Vec<Vec<super::Hit>> = parents.iter().map(|_| vec![]).collect();
-        let mut place: HashMap<String, usize> = HashMap::new();
+        let mut hits: Vec<Finder> = parents.iter().map(|_| Finder::new(&order)).collect();
+        // Nothing changes until the related documents are read.
+        let table = child.read();
         if !values.is_empty() {
             let few = |f: &String| if values.len() > VALUES { None } else { Condition::joins(f, &values.iter().collect::<Vec<_>>(), &c) };
             let mut parts = match &p.join.child {
@@ -192,7 +192,7 @@ impl<'a> Summary<'a> {
             };
             parts.extend(p.join.filter.as_ref().map(|f| sql::compile(f, &c)));
             let origin = child.db().origin();
-            child.read().select(&Condition::all(parts), &Select::default(), |e| {
+            table.select(&Condition::all(parts), &Select::default(), |e| {
                 let seen = seen(&e);
                 let context = seen.context(&origin);
                 if p.join.filter.as_ref().is_some_and(|f| !f.test(&context)) {
@@ -205,35 +205,30 @@ impl<'a> Summary<'a> {
                 for i in &of {
                     hits[*i].push(order.hit(&e.doc_id, &context, None));
                 }
-                if !of.is_empty() {
-                    drop(seen);
-                    place.insert(e.doc_id.clone(), found.len());
-                    found.push(e);
-                }
                 Ok(true)
             })?;
         }
         // Only what is shown gets includes of its own.
         let mut pages = vec![];
         for (parent, hits) in parents.iter().zip(hits) {
-            if !p.include.many && hits.len() > 1 {
-                let some: Vec<&str> = hits.iter().take(3).map(|h| h.place.doc_id.as_str()).collect();
+            if !p.include.many && hits.total > 1 {
+                let some: Vec<&str> = hits.hits.iter().take(3).map(|h| h.place.doc_id.as_str()).collect();
                 return fail(format!(
                     "{} expects one related document, but {} match for \"{}\" ({}{}). Use cardinality \"many\" or a filter that \
                      matches one.",
                     p.what,
-                    hits.len(),
+                    hits.total,
                     parent.doc_id,
                     some.join(", "),
-                    if hits.len() > 3 { ", …" } else { "" }
+                    if hits.total > 3 { ", …" } else { "" }
                 ));
             }
-            pages.push(order.page(hits).hits);
+            pages.push(hits.page().hits);
         }
-        let mut shown: Vec<usize> = pages.iter().flatten().map(|h| place[&h.place.doc_id]).collect();
-        shown.sort_unstable();
-        shown.dedup();
-        let entries: Vec<&SummaryEntry> = shown.iter().map(|i| &found[*i]).collect();
+        let shown: BTreeSet<&str> = pages.iter().flatten().map(|h| h.place.doc_id.as_str()).collect();
+        let found: Vec<SummaryEntry> = shown.into_iter().filter_map(|id| table.get(id).transpose()).collect::<Result<_>>()?;
+        drop(table);
+        let entries: Vec<&SummaryEntry> = found.iter().collect();
         let (inner, below) = child.include(&p.inner, &entries, o)?;
         coverage = coverage.and(below);
         let mut rows: HashMap<&str, Row> = HashMap::new();

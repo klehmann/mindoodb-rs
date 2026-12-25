@@ -2,7 +2,7 @@
 //! implementations can open the file.
 #[cfg(not(target_family = "wasm"))]
 use super::single_files;
-use super::{Backend, Cursor, Page, ScanFilter, Sizes, Stats};
+use super::{Backend, Cursor, Page, Part, ScanFilter, Sizes, Stats};
 use crate::entry::{Entry, EntryMeta};
 use crate::schema::{self, Step};
 use crate::sqlite::{self, Key};
@@ -30,10 +30,33 @@ fn marks(n: usize) -> String {
     vec!["?"; n].join(",")
 }
 
+/// Where payloads are files, named by their hash.
+#[derive(Clone)]
+pub(super) enum Blobs {
+    /// Two levels of directories, only for large ones.
+    Nested(PathBuf),
+    /// All in this directory, see `files.rs`.
+    Flat(PathBuf),
+}
+impl Blobs {
+    fn root(&self) -> &Path {
+        let (Self::Nested(root) | Self::Flat(root)) = self;
+        root
+    }
+    fn path(&self, hash: &str) -> Result<PathBuf> {
+        // Hashes come from other machines and must not become arbitrary paths.
+        ensure!(hash.len() >= 4 && hash.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), "invalid content hash");
+        Ok(match self {
+            Self::Nested(root) => root.join(&hash[..2]).join(&hash[2..4]).join(hash),
+            Self::Flat(root) => root.join(format!("{hash}.bin")),
+        })
+    }
+}
+
 pub struct SqliteBackend {
-    db: Connection,
-    /// Where large payloads live, for a store that is a directory.
-    blobs: Option<PathBuf>,
+    pub(super) db: Connection,
+    /// For a store that is a directory.
+    blobs: Option<Blobs>,
     next_order: i64,
 }
 
@@ -60,13 +83,64 @@ impl SqliteBackend {
         let db = sqlite::open(&dir.join("store.db"), key)?;
         // Only takes effect before the first table exists.
         db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
-        Self::init(db, Some(dir.join("blobs")), key.is_some())
+        Self::init(db, Some(Blobs::Nested(dir.join("blobs"))), key.is_some())
+    }
+    /// The descriptions of entries whose payloads are all in files.
+    pub(super) fn open_with(path: &Path, blobs: Blobs) -> Result<Self> {
+        Self::init(sqlite::open(path, None)?, Some(blobs), false)
+    }
+    /// The file of a payload.
+    pub(super) fn blob(&self, hash: &str) -> Result<PathBuf> {
+        self.blobs.as_ref().context("this store has no files")?.path(hash)
+    }
+    /// Entries that are in files already, with their numbers, and the name and state of each file.
+    pub(super) fn adopt(&mut self, entries: &[(EntryMeta, String, String)]) -> Result<()> {
+        let tx = write(&mut self.db)?;
+        let mut next = self.next_order;
+        for (m, name, stamp) in entries {
+            let order = m.receipt_order.unwrap_or(0);
+            next = next.max(order + 1);
+            let json = serde_json::to_string(m)?;
+            let there = tx
+                .prepare_cached("UPDATE entries SET metadata_json=?, receipt_order=?, created_at=? WHERE id=?")?
+                .execute(params![json, order, m.created_at, m.id])?;
+            if there == 0 {
+                tx.prepare_cached(
+                    "INSERT INTO entries(id,doc_id,entry_type,created_at,content_hash,receipt_order,metadata_json) VALUES(?,?,?,?,?,?,?)",
+                )?
+                .execute(params![m.id, m.doc_id, m.entry_type, m.created_at, m.content_hash, order, json])?;
+                tx.prepare_cached(
+                    "INSERT INTO content(content_hash,bytes,ref_count) VALUES(?,x'',1)
+                     ON CONFLICT(content_hash) DO UPDATE SET ref_count=ref_count+1",
+                )?
+                .execute([&m.content_hash])?;
+                tx.prepare_cached("INSERT OR IGNORE INTO content_external VALUES(?)")?.execute([&m.content_hash])?;
+            }
+            tx.prepare_cached("INSERT OR REPLACE INTO file VALUES(?,?)")?.execute([name, stamp])?;
+        }
+        set_next(&tx, next)?;
+        tx.commit()?;
+        self.next_order = next;
+        Ok(())
+    }
+    /// Without the files.
+    pub(super) fn reset(&mut self, epoch: &str) -> Result<()> {
+        let tx = write(&mut self.db)?;
+        tx.execute_batch("DELETE FROM entries; DELETE FROM content; DELETE FROM store_meta;")?;
+        if self.blobs.is_some() {
+            tx.execute("DELETE FROM content_external", [])?;
+        }
+        tx.execute("INSERT INTO store_meta VALUES('epoch',?)", [epoch])?;
+        set_next(&tx, 1)?;
+        tx.commit()?;
+        self.next_order = 1;
+        Ok(())
     }
     pub fn in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?, None, false)
     }
 
-    fn init(db: Connection, blobs: Option<PathBuf>, encrypted: bool) -> Result<Self> {
+    fn init(db: Connection, blobs: Option<Blobs>, encrypted: bool) -> Result<Self> {
         // Fixed upper bounds: 2 MB page cache, no mmap.
         db.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=-2000; PRAGMA mmap_size=0;
@@ -93,9 +167,9 @@ impl SqliteBackend {
     }
     fn entry(&self, json: &str, mut data: Vec<u8>) -> Result<Entry> {
         let meta: EntryMeta = serde_json::from_str(json)?;
-        if let (true, Some(root)) = (data.is_empty(), &self.blobs) {
+        if let (true, Some(blobs)) = (data.is_empty(), &self.blobs) {
             if self.db.prepare_cached("SELECT 1 FROM content_external WHERE content_hash=?")?.exists([&meta.content_hash])? {
-                data = std::fs::read(blob_path(root, &meta.content_hash)?).with_context(|| format!("payload file of {}", meta.id))?;
+                data = std::fs::read(blobs.path(&meta.content_hash)?).with_context(|| format!("payload file of {}", meta.id))?;
             }
         }
         Ok(Entry { meta, data })
@@ -149,10 +223,10 @@ impl Backend for SqliteBackend {
                 let mut m = e.meta.clone();
                 m.receipt_order = Some(order);
                 match &blobs {
-                    Some(root) if e.data.len() >= BLOB_BYTES => {
+                    Some(blobs) if e.data.len() >= BLOB_BYTES => {
                         // The file first: a crash leaves an unused file, never a row without its payload.
                         if !tx.prepare_cached("SELECT 1 FROM content WHERE content_hash=?")?.exists([&m.content_hash])? {
-                            write_blob(root, &m.content_hash, &e.data)?;
+                            write_file(&blobs.path(&m.content_hash)?, &e.data)?;
                         }
                         content.execute(params![m.content_hash, [0u8; 0]])?;
                         tx.execute("INSERT OR IGNORE INTO content_external VALUES(?)", [&m.content_hash])?;
@@ -163,10 +237,7 @@ impl Backend for SqliteBackend {
                 order += 1;
                 added += 1;
             }
-            tx.execute(
-                "INSERT INTO store_meta(key,value) VALUES('nextReceiptOrder',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                [order.to_string()],
-            )?;
+            set_next(&tx, order)?;
         }
         tx.commit()?;
         self.next_order = order;
@@ -180,7 +251,7 @@ impl Backend for SqliteBackend {
             tx.execute("UPDATE entries SET metadata_json=?, receipt_order=? WHERE id=?", params![serde_json::to_string(&m)?, order, m.id])?;
             order += 1;
         }
-        tx.execute("UPDATE store_meta SET value=? WHERE key='nextReceiptOrder'", [order.to_string()])?;
+        set_next(&tx, order)?;
         tx.commit()?;
         self.next_order = order;
         Ok(())
@@ -202,9 +273,9 @@ impl Backend for SqliteBackend {
             }
         }
         tx.commit()?;
-        if let Some(root) = &self.blobs {
+        if let Some(blobs) = &self.blobs {
             for h in files {
-                match std::fs::remove_file(blob_path(root, &h)?) {
+                match std::fs::remove_file(blobs.path(&h)?) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                     _ => {}
                 }
@@ -213,16 +284,8 @@ impl Backend for SqliteBackend {
         Ok(n)
     }
     fn clear(&mut self) -> Result<()> {
-        let epoch = crate::ids::uuid_v4();
-        let tx = write(&mut self.db)?;
-        tx.execute_batch("DELETE FROM entries; DELETE FROM content; DELETE FROM store_meta;")?;
-        if self.blobs.is_some() {
-            tx.execute("DELETE FROM content_external", [])?;
-        }
-        tx.execute("INSERT INTO store_meta VALUES('epoch',?),('nextReceiptOrder','1')", [&epoch])?;
-        tx.commit()?;
-        self.next_order = 1;
-        match self.blobs.as_ref().map(std::fs::remove_dir_all) {
+        self.reset(&crate::ids::uuid_v4())?;
+        match self.blobs.as_ref().map(|b| std::fs::remove_dir_all(b.root())) {
             Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
@@ -347,6 +410,32 @@ impl Backend for SqliteBackend {
         let rows = q.query_map(params![after, until.map(|u| u.before), crate::clock::now()], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+    fn changed_part(&self, after: i64, limit: usize) -> Result<Part> {
+        let mut q = self.db.prepare_cached(
+            "SELECT doc_id, receipt_order FROM entries INDEXED BY idx_entries_scan WHERE receipt_order>?
+               AND entry_type IN ('doc_create','doc_change','doc_delete','doc_undelete','doc_snapshot') ORDER BY receipt_order LIMIT ?",
+        )?;
+        let one_more = i64::try_from(limit).unwrap_or(i64::MAX).saturating_add(1);
+        let rows = q.query_map([after, one_more], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut all = rows.collect::<Result<Vec<_>, _>>()?;
+        let more = all.len() > limit;
+        all.truncate(limit);
+        self.last_places(all, more)
+    }
+    fn places(&self, after: &str, limit: usize) -> Result<Vec<(String, i64)>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT doc_id, coalesce(max(CASE WHEN entry_type<>'doc_snapshot' THEN receipt_order END), max(receipt_order))
+             FROM entries INDEXED BY idx_entries_doc WHERE doc_id>?
+               AND entry_type IN ('doc_create','doc_change','doc_delete','doc_undelete','doc_snapshot')
+             GROUP BY doc_id ORDER BY doc_id LIMIT ?",
+        )?;
+        let rows = q.query_map(params![after, i64::try_from(limit).unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+    /// Each entry got a number of its own, so every one that is missing was removed or moved.
+    fn gaps(&self) -> Result<Option<i64>> {
+        Ok(Some(self.last_order() - self.count()?))
+    }
     /// How many changes a document has, without snapshots.
     fn count_changes(&self, doc_id: &str) -> Result<usize> {
         let mut q = self.db.prepare_cached(
@@ -380,11 +469,11 @@ impl Backend for SqliteBackend {
         let sql = "SELECT (SELECT total(length(bytes)) FROM content), (SELECT total(octet_length(metadata_json)) FROM entries)";
         let mut sizes =
             self.db.query_row(sql, [], |r| Ok(Sizes { contents: r.get::<_, f64>(0)? as u64, descriptions: r.get::<_, f64>(1)? as u64 }))?;
-        if let Some(root) = &self.blobs {
+        if let Some(blobs) = &self.blobs {
             let mut q = self.db.prepare("SELECT content_hash FROM content_external")?;
             for hash in q.query_map([], |r| r.get::<_, String>(0))? {
                 // Purged a moment ago by another process, it takes up nothing.
-                sizes.contents += std::fs::metadata(blob_path(root, &hash?)?).map_or(0, |m| m.len());
+                sizes.contents += std::fs::metadata(blobs.path(&hash?)?).map_or(0, |m| m.len());
             }
         }
         Ok(sizes)
@@ -398,24 +487,35 @@ fn write(db: &mut Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
     db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
 }
 
-fn blob_path(root: &Path, hash: &str) -> Result<PathBuf> {
-    // Hashes come from other machines and must not become arbitrary paths.
-    ensure!(hash.len() >= 4 && hash.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), "invalid content hash");
-    Ok(root.join(&hash[..2]).join(&hash[2..4]).join(hash))
+fn set_next(db: &Connection, order: i64) -> Result<()> {
+    db.prepare_cached(
+        "INSERT INTO store_meta(key,value) VALUES('nextReceiptOrder',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    )?
+    .execute([order.to_string()])?;
+    Ok(())
 }
 
-/// Durable before the row that names it is committed.
-fn write_blob(root: &Path, hash: &str, data: &[u8]) -> Result<()> {
+/// All of it or nothing. Durable once the directory is synced.
+pub(super) fn write_file_only(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
-    let path = blob_path(root, hash)?;
-    let dir = path.parent().expect("blob path has a directory");
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{hash}.tmp-{}", crate::ids::uuid_v4()));
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(data)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, &path)?;
-    // Not every platform can sync a directory; the rename stays atomic.
-    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    let name = path.file_name().context("no name of a file")?.to_string_lossy();
+    let tmp = path.with_file_name(format!("{name}.tmp-{}", crate::ids::uuid_v4()));
+    let written = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(data).and_then(|()| f.sync_all()));
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("writing {}", path.display()));
+    }
     Ok(())
+}
+/// Durable before the row that names it is committed.
+fn write_file(path: &Path, data: &[u8]) -> Result<()> {
+    let dir = path.parent().context("no directory")?;
+    std::fs::create_dir_all(dir)?;
+    write_file_only(path, data)?;
+    sync_dir(dir);
+    Ok(())
+}
+/// Not every platform can sync a directory; a rename stays atomic.
+pub(super) fn sync_dir(dir: &Path) {
+    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
 }

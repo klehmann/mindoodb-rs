@@ -6,6 +6,7 @@ use crate::crypto::{b64, challenge_bytes, rsa_wrap, seal_for, unb64, EncryptedPr
 use crate::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use crate::people::Device;
 use crate::personal::PersonalRights;
+use crate::store::Location;
 use crate::transport::{Answer, Transport};
 use crate::trust::norm;
 use crate::user::{PrivateUserId, PublicUserId};
@@ -13,7 +14,6 @@ use crate::{clock, names, now_ms, uri, validate, Tenant};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
 
 const REQUEST: &str = "join-request";
 const RESPONSE: &str = "join-response";
@@ -290,7 +290,7 @@ pub struct NewTenant<'a> {
     pub password: &'a str,
     /// With the keys of other tenants if the user has some.
     pub keys: KeyBag,
-    pub dir: Option<PathBuf>,
+    pub at: Location,
     /// The user must ask an administrator for each further device of theirs.
     pub admin_adds_devices: bool,
     /// Accepts entries of clients from before entries were signed as a whole.
@@ -330,7 +330,7 @@ impl Tenant {
         let now = now_ms();
         keys.create(n.id, DEFAULT_KEY, Some(now))?;
         keys.create(n.id, PUBLIC_INFOS_KEY, Some(now))?;
-        let t = Self::open(n.id, &admin.signing_public_pem, n.user, n.password, keys, n.dir)?;
+        let t = Self::open(n.id, &admin.signing_public_pem, n.user, n.password, keys, n.at)?;
         let name = &n.user.username;
         t.register_user(&admin, &n.user.to_public(), Some("First device"))?;
         if let Some(pair) = n.user.device_self_grant_key_pair.as_ref().filter(|_| !n.admin_adds_devices) {
@@ -458,7 +458,7 @@ impl Tenant {
         password: &str,
         mut keys: KeyBag,
         share_password: Option<&str>,
-        dir: Option<PathBuf>,
+        at: impl Into<Location>,
     ) -> Result<Self> {
         ensure!(matches!(r.v, 2 | 3), "Invalid join response: expected a v2 or v3 encryptedDocKeys payload");
         let has = r.encrypted_doc_keys.iter().any(|k| k.key_id == PUBLIC_INFOS_KEY);
@@ -478,7 +478,7 @@ impl Tenant {
                 keys.import(&r.tenant_id, &k.key_id, &sealed, share)?;
             }
         }
-        Self::open_as(&r.tenant_id, &r.admin_signing_public_key, user, r.username.as_deref(), password, keys, dir)
+        Self::open_as(&r.tenant_id, &r.admin_signing_public_key, user, r.username.as_deref(), password, keys, at)
     }
     /// Opens it under the name on the grant: under another nothing would be allowed.
     fn open_as(
@@ -488,11 +488,11 @@ impl Tenant {
         name: Option<&str>,
         password: &str,
         keys: KeyBag,
-        dir: Option<PathBuf>,
+        at: impl Into<Location>,
     ) -> Result<Self> {
         let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&user.username);
         let user = PrivateUserId { username: name.into(), ..user.clone() };
-        Self::open(id, admin, &user, password, keys, dir)
+        Self::open(id, admin, &user, password, keys, at)
     }
     /// The same with what a server handed out. Sync the directory next.
     pub fn from_delivery(
@@ -500,7 +500,7 @@ impl Tenant {
         user: &PrivateUserId,
         password: &str,
         mut keys: KeyBag,
-        dir: Option<PathBuf>,
+        at: impl Into<Location>,
     ) -> Result<(Self, Option<Welcome>)> {
         let whole = !d.tenant_id.is_empty() && !d.wrapped_public_infos_key.is_empty();
         ensure!(whole, "Invalid device delivery: tenantId and wrappedPublicInfosKey are required");
@@ -517,6 +517,6 @@ impl Tenant {
         let open = |w: &str| -> Result<Welcome> { Ok(serde_json::from_slice(&who.open_sealed(&unb64(w)?)?)?) };
         let welcome = sealed.map(open).transpose().with_context(|| not_for_us("unwrap device join bootstrap"))?;
         let name = welcome.as_ref().map(|w| w.username.as_str());
-        Ok((Self::open_as(&d.tenant_id, &d.admin_signing_public_key, user, name, password, keys, dir)?, welcome))
+        Ok((Self::open_as(&d.tenant_id, &d.admin_signing_public_key, user, name, password, keys, at)?, welcome))
     }
 }

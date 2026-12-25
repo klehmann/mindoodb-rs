@@ -131,7 +131,7 @@ fn index(s: &Source, r: ActivityRules) -> ActivityIndex<'static> {
 }
 fn events(i: &ActivityIndex) -> Vec<ActivityEvent> {
     i.update().unwrap();
-    i.query(&ActivityQuery::default()).events
+    i.query(&ActivityQuery::default()).unwrap().events
 }
 
 // ts: ActivityIndex › folds chunk edits of one sitting into one event of the Word document
@@ -319,7 +319,7 @@ fn what_is_too_old() {
     s.edit("e2", "doc1-c2", T0 + 120 * MIN, &[]);
     let feed = index(&s, word_and_deal());
     assert_eq!(events(&feed).len(), 2);
-    assert_eq!(feed.prune(T0 + 60 * MIN), 1);
+    assert_eq!(feed.prune(T0 + 60 * MIN).unwrap(), 1);
     s.renumbered();
     assert_eq!(events(&feed).iter().map(|e| e.first_time).collect::<Vec<_>>(), [T0 + 120 * MIN]);
 }
@@ -353,7 +353,7 @@ fn several_databases() {
     let mut seen = vec![];
     let mut q = ActivityQuery { feed_keys: Some(vec!["t1/a".into(), "t2/b".into()]), limit: Some(3), ..Default::default() };
     loop {
-        let page = table.query(&q);
+        let page = table.query(&q).unwrap();
         seen.extend(page.events.iter().map(|e| format!("{}:{}", e.feed_key, e.subject_doc_id)));
         q.after = page.next_cursor;
         if q.after.is_none() {
@@ -363,7 +363,7 @@ fn several_databases() {
     let expected: Vec<String> = (0..5).rev().flat_map(|i| [format!("t2/b:d{i}"), format!("t1/a:d{i}")]).collect();
     assert_eq!(seen, expected);
     let q = json!({ "feedKeys": ["t1/a"], "excludeActorKeys": [ANNA] });
-    assert_eq!(table.query(&serde_json::from_value(q).unwrap()).events, []);
+    assert_eq!(table.query(&serde_json::from_value(q).unwrap()).unwrap().events, []);
 }
 
 // ts: ActivityIndex › classifies again when the rules change
@@ -388,12 +388,12 @@ fn copied() {
     s.add("e1", "doc1", "doc_create", T0, &[]);
     let feed = index(&s, word_and_deal());
     let all = events(&feed);
-    let json = serde_json::to_string(&feed.table.export("t1/crm").unwrap()).unwrap();
+    let json = serde_json::to_string(&feed.table.export("t1/crm").unwrap().unwrap()).unwrap();
     let copy = Activities::default();
-    copy.import("t1/crm", serde_json::from_str(&json).unwrap());
-    assert_eq!(copy.query(&ActivityQuery::default()).events, all);
-    assert_eq!((copy.export("t1/crm"), copy.export("unknown")), (feed.table.export("t1/crm"), None));
-    copy.clear("t1/crm");
+    copy.import("t1/crm", serde_json::from_str(&json).unwrap()).unwrap();
+    assert_eq!(copy.query(&ActivityQuery::default()).unwrap().events, all);
+    assert_eq!((copy.export("t1/crm").unwrap(), copy.export("unknown").unwrap()), (feed.table.export("t1/crm").unwrap(), None));
+    copy.clear("t1/crm").unwrap();
     assert!(copy.keys().is_empty());
 }
 
@@ -412,7 +412,7 @@ fn pause() {
     std::thread::sleep(std::time::Duration::from_millis(5));
 }
 fn verbs(i: &ActivityIndex) -> Vec<String> {
-    let mut all: Vec<String> = i.query(&ActivityQuery::default()).events.into_iter().map(|e| e.verb).collect();
+    let mut all: Vec<String> = i.query(&ActivityQuery::default()).unwrap().events.into_iter().map(|e| e.verb).collect();
     all.sort();
     all
 }
@@ -446,7 +446,7 @@ fn a_text() {
     pause();
     write("Absatz eins, final");
     feed.update().unwrap();
-    let edits = feed.query(&ActivityQuery { verbs: Some(vec!["edit".into()]), ..Default::default() }).events;
+    let edits = feed.query(&ActivityQuery { verbs: Some(vec!["edit".into()]), ..Default::default() }).unwrap().events;
     let d = &edits[0].docs[0];
     assert_eq!(d.before, first.after);
     assert_eq!((text(&d.before), text(&d.after)), (json!("Absatz eins, überarbeitet"), json!("Absatz eins, final")));
@@ -501,7 +501,7 @@ fn fields_in_fields() {
         feed.update().unwrap();
     }
     assert_eq!(verbs(&feed), ["create", "edit", "edit", "reopened", "won"]);
-    let all = feed.query(&ActivityQuery::default()).events;
+    let all = feed.query(&ActivityQuery::default()).unwrap().events;
     let won = all.iter().find(|e| e.verb == "won").unwrap();
     assert_eq!((won.highlight, json!(won.fields)), (true, json!({ "subject": "Rollout", "deal.status": "won" })));
 }
@@ -549,14 +549,46 @@ fn stays_on_disk() {
     let t = open();
     let db = t.open_db("crm").unwrap();
     let feed = db.activity(text_and_chunks()).unwrap();
-    assert_eq!(feed.query(&ActivityQuery::default()).events, before);
+    assert_eq!(feed.query(&ActivityQuery::default()).unwrap().events, before);
     assert_eq!(feed.update().unwrap(), ActivityUpdate::default());
     // Gone for good, also here.
     db.purge(&word).unwrap();
     drop(feed);
     drop(t);
     let t = open();
-    let left = t.open_db("crm").unwrap().activity(text_and_chunks()).unwrap().query(&ActivityQuery::default()).events;
+    let left = t.open_db("crm").unwrap().activity(text_and_chunks()).unwrap().query(&ActivityQuery::default()).unwrap().events;
     assert_eq!((before.len(), left.len()), (2, 1));
     assert!(left[0].subject_doc_id != word);
+}
+
+#[test]
+fn a_damaged_file_is_built_again() {
+    let dir = Dir::new("activity-damaged");
+    let open = || open_in(Some(dir.0.clone()));
+    let before = {
+        let t = open();
+        t.register_user(&people().admin_key, &people().me.to_public(), None).unwrap();
+        let db = t.open_db("crm").unwrap();
+        for i in 0..100 {
+            create(&db, json!({ "type": "word", "title": format!("Document {i}") }));
+        }
+        let all = ActivityQuery { limit: Some(500), ..Default::default() };
+        let feed = db.activity(text_and_chunks()).unwrap();
+        feed.update().unwrap();
+        let before = feed.query(&all).unwrap().events;
+        t.save_caches().unwrap();
+        before
+    };
+    assert_eq!(before.len(), 100);
+    damage(&dir.0.join("crm/activity.cache"));
+    let t = open();
+    let db = t.open_db("crm").unwrap();
+    create(&db, json!({ "type": "word", "title": "one more" }));
+    let feed = db.activity(text_and_chunks()).unwrap();
+    feed.update().unwrap();
+    let all = ActivityQuery { limit: Some(500), ..Default::default() };
+    if feed.query(&all).is_err() {
+        feed.update().unwrap();
+    }
+    assert_eq!(feed.query(&all).unwrap().events.len(), 101);
 }

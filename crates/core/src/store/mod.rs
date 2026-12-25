@@ -13,15 +13,21 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 mod backend;
+#[cfg(not(target_family = "wasm"))]
+mod files;
 mod memory;
 mod places;
 mod remote;
 #[cfg(not(target_family = "wasm"))]
 mod single_files;
 mod sqlite;
-pub use backend::Backend;
+pub use backend::{Backend, Part};
+#[cfg(not(target_family = "wasm"))]
+pub use files::FileBackend;
 pub use memory::MemoryBackend;
-pub use places::{MemoryStores, MovedStores, SqliteStores, Stores};
+#[cfg(not(target_family = "wasm"))]
+pub use places::FileStores;
+pub use places::{Location, MemoryStores, MixedStores, MovedStores, SqliteStores, Storage, Stores};
 pub use remote::{Host, Link, RemoteStores};
 pub use sqlite::SqliteBackend;
 
@@ -490,6 +496,25 @@ impl Store {
         let live = b.max_order();
         out.extend(own.into_iter().map(|(id, place)| (id, place * DRAFT + live)));
         Ok(out)
+    }
+    /// See `Backend::changed_part`. For a draft and the past all of them at once.
+    pub fn changed_part(&self, after: i64, until: Option<Until>, limit: usize) -> Result<Part> {
+        if until.is_some() || self.is_draft() {
+            return Ok((self.changed_docs(after, until)?, None));
+        }
+        self.own.changed_part(after, limit)
+    }
+    /// See `Backend::places`. Not for drafts.
+    pub(crate) fn places(&self, after: &str, limit: usize) -> Result<Vec<(String, i64)>> {
+        self.own.places(after, limit)
+    }
+    /// See `Backend::gaps`. None for drafts.
+    pub(crate) fn gaps(&self) -> Result<Option<i64>> {
+        if self.is_draft() {
+            Ok(None)
+        } else {
+            self.own.gaps()
+        }
     }
     /// The live entries, then those of the draft. The cursor is a place in both, so that
     /// a later scan finds what has arrived in either.

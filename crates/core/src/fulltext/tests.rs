@@ -119,7 +119,7 @@ fn words() {
 // ts: DocumentFullTextIndex › handles previously unseen field names (transparent rebuild)
 #[test]
 fn an_index() {
-    let mut i = Index::new().unwrap();
+    let mut i = Index::new(None).unwrap();
     i.put("doc-1", &texts(json!({ "title": "Zen and the Art of Motorcycle Maintenance" }))).unwrap();
     i.put("doc-2", &texts(json!({ "title": "The Art of Computer Programming" }))).unwrap();
     assert_eq!(found(&i, "art"), ["doc-1", "doc-2"]);
@@ -141,7 +141,7 @@ fn an_index() {
 
 #[test]
 fn similar_words() {
-    let mut i = Index::new().unwrap();
+    let mut i = Index::new(None).unwrap();
     for (id, text) in [("a", "invoice"), ("b", "invoce"), ("c", "voice"), ("d", "invoices")] {
         i.put(id, &texts(json!({ "t": text }))).unwrap();
     }
@@ -181,7 +181,7 @@ fn matches(fields: &BTreeMap<String, String>, s: &TextSearch) -> bool {
 // ts: FulltextTable › matches the same documents as the in-memory engine
 #[test]
 fn finds_what_matches() {
-    let mut i = Index::new().unwrap();
+    let mut i = Index::new(None).unwrap();
     let mut all: BTreeMap<&str, BTreeMap<String, String>> = BTreeMap::new();
     let saturday = ("d2", json!({ "subject": "Lunch on Saturday", "body": "Pizza. The report can wait." }));
     for (id, v) in docs().into_iter().chain([saturday]) {
@@ -231,13 +231,23 @@ fn finds_what_matches() {
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn comes_back() {
-    let mut i = Index::new().unwrap();
-    for (id, v) in docs() {
-        i.put(id, &texts(v)).unwrap();
-    }
-    i.state.fingerprint = "x".into();
-    let image = i.image().unwrap();
-    let mut i = Index::from_bytes(&image).unwrap();
+    let dir = std::env::temp_dir().join(format!("mdbrs-text-{}", crate::ids::uuid_v4()));
+    let (path, key) = (dir.join("index"), crate::sqlite::Key::new([1; 32]));
+    let mut i = Index::open(&path, &key).unwrap();
+    i.write(|i| {
+        i.state.fingerprint = "x".into();
+        docs().into_iter().try_for_each(|(id, v)| i.put(id, &texts(v)))
+    })
+    .unwrap();
+    // What fails leaves nothing.
+    let failed: anyhow::Result<()> = i.write(|i| {
+        i.put("d9", &texts(json!({ "other": "nowhere" })))?;
+        i.state.fingerprint = "y".into();
+        anyhow::bail!("no")
+    });
+    assert!(failed.is_err() && found(&i, "nowhere").is_empty() && !i.fields().contains(&"other".into()));
+    drop(i);
+    let mut i = Index::open(&path, &key).unwrap();
     assert_eq!((i.len().unwrap(), i.state.fingerprint.as_str()), (7, "x"));
     assert_eq!(found(&i, TextSearch::of("report").fields(&["title"])), Vec::<String>::new());
     assert_eq!(found(&i, TextSearch::of("title").fields(&["body"])), Vec::<String>::new());
@@ -249,13 +259,26 @@ fn comes_back() {
     assert_eq!(found(&i, TextSearch::of("fresh").fields(&["body"])), Vec::<String>::new());
     assert_eq!(found(&i, "revenue"), Vec::<String>::new());
 
-    let has = |image: &[u8], word: &str| image.windows(word.len()).any(|w| w == word.as_bytes());
-    assert!(has(&i.image().unwrap(), "pizza"));
-    i.remove("d2").unwrap();
-    i.clean().unwrap();
-    let image = i.image().unwrap();
-    assert!(!has(&image, "pizza") && has(&image, "gesperrt"));
-    assert!(Index::from_bytes(b"no database").is_err());
+    // Whoever comes second has a copy. It goes its own way.
+    let mut second = Index::open(&path, &key).unwrap();
+    second.write(|i| i.put("d9", &texts(json!({ "title": "elsewhere" })))).unwrap();
+    assert_eq!((found(&second, "pizza"), found(&second, "elsewhere")), (vec!["d2".to_string()], vec!["d9".to_string()]));
+    assert_eq!(found(&i, "elsewhere"), Vec::<String>::new());
+
+    let has = |i: &mut Index, word: &str| {
+        let mut copy = i.copy(i.state.clone(), Some(&dir)).unwrap();
+        copy.contains(word)
+    };
+    assert!(has(&mut i, "pizza"));
+    i.write(|i| i.remove("d2").and_then(|_| i.clean())).unwrap();
+    assert!(!has(&mut i, "pizza") && has(&mut i, "gesperrt"));
+    i.settle().unwrap();
+    drop((i, second));
+    let files: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(files.iter().all(|f| f.starts_with("index")), "{files:?}");
+    std::fs::write(&path, b"no database").unwrap();
+    assert_eq!(Index::open(&path, &key).unwrap().len().unwrap(), 0, "it is built again");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // ts: FulltextHtml › keeps the text and separates blocks, not inline elements

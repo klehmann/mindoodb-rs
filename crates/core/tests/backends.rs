@@ -1,8 +1,10 @@
 //! What every `Backend` has to do: SQLite in a file, encrypted in a directory and in memory, the
-//! one without SQLite, and one behind a link answer the same after the same random changes.
+//! one without SQLite, one behind a link and one of single files answer the same after the same random changes.
 use mindoodb_core::entry::{Entry, EntryMeta};
 use mindoodb_core::sqlite::Key;
-use mindoodb_core::store::{Backend, Cursor, Host, Link, MemoryBackend, MemoryStores, RemoteStores, ScanFilter, SqliteBackend, Stores};
+use mindoodb_core::store::{
+    Backend, Cursor, FileBackend, Host, Link, MemoryBackend, MemoryStores, RemoteStores, ScanFilter, SqliteBackend, Stores,
+};
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::time::{TimeBasis, Until};
 use serde_json::json;
@@ -67,6 +69,27 @@ fn answers(b: &dyn Backend, r: &mut Numbers) -> Vec<String> {
     }
     let after = r.below(b.last_order() as usize + 1) as i64;
     say("changed_docs", format!("{:?}", b.changed_docs(after, None).unwrap()));
+    // In parts it is the same.
+    let (mut parts, mut at, limit) = (vec![], Some(after), 1 + r.below(20));
+    while let Some(after) = at {
+        let (part, next) = b.changed_part(after, limit).unwrap();
+        parts.extend(part);
+        assert!(next.is_none_or(|n| n > after));
+        at = next;
+    }
+    assert_eq!(parts, b.changed_docs(after, None).unwrap());
+    let (mut places, limit) = (vec![], 1 + r.below(4));
+    loop {
+        let part = b.places(places.last().map_or("", |(id, _): &(String, i64)| id), limit).unwrap();
+        if part.is_empty() {
+            break;
+        }
+        places.extend(part);
+    }
+    let mut all = b.changed_docs(0, None).unwrap();
+    all.sort();
+    assert_eq!(places, all);
+    assert!(b.gaps().unwrap().is_none_or(|g| g == b.last_order() - b.count().unwrap()));
     for basis in [TimeBasis::Author, TimeBasis::Trusted] {
         let until = Until { before: 1000 + r.below(10) as i64, basis };
         say("changed_docs until", format!("{until:?} {:?}", b.changed_docs(after, Some(until)).unwrap()));
@@ -101,12 +124,14 @@ fn all_backends_do_the_same() {
     for seed in 0..12 {
         let open_file = || SqliteBackend::open(dir.0.join(format!("{seed}.db")), None).unwrap();
         let open_dir = || SqliteBackend::open_dir(dir.0.join(format!("{seed}")), Some(&Key::new([7; 32]))).unwrap();
-        let mut all: [Box<dyn Backend>; 5] = [
+        let open_files = || FileBackend::open(dir.0.join(format!("{seed}-files"))).unwrap();
+        let mut all: [Box<dyn Backend>; 6] = [
             Box::new(MemoryBackend::default()),
             Box::new(SqliteBackend::in_memory().unwrap()),
             Box::new(open_file()),
             Box::new(open_dir()),
             remote(),
+            Box::new(open_files()),
         ];
         let mut r = Numbers(seed);
         for step in 0..40 {
@@ -140,9 +165,10 @@ fn all_backends_do_the_same() {
             assert!(done.iter().all(|d| *d == done[0]), "seed {seed}, step {step}: {what} {done:?}");
             if step == 20 {
                 // They also keep it.
-                let epochs = [all[2].epoch().unwrap(), all[3].epoch().unwrap()];
-                (all[2], all[3]) = (Box::new(open_file()), Box::new(open_dir()));
-                assert_eq!([all[2].epoch().unwrap(), all[3].epoch().unwrap()], epochs);
+                let epochs = [2, 3, 5].map(|i| all[i].epoch().unwrap());
+                [2, 3, 5].iter().for_each(|i| all[*i] = Box::new(MemoryBackend::default()));
+                (all[2], all[3], all[5]) = (Box::new(open_file()), Box::new(open_dir()), Box::new(open_files()));
+                assert_eq!([2, 3, 5].map(|i| all[i].epoch().unwrap()), epochs);
             }
             let state = r.0;
             let mut expected = vec![];

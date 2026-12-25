@@ -3,6 +3,7 @@ use mdb_server::{http, hub::Hub};
 use mindoodb_core::app::App;
 use mindoodb_core::invitations::{LinkKind, NewInvitation};
 use mindoodb_core::server_admin::ServerAdmin;
+use mindoodb_core::store::Storage;
 use mindoodb_core::user::PrivateUserId;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -127,4 +128,32 @@ fn two_devices() {
     tablet.sync(&[]).unwrap();
     ben.sync(&[]).unwrap();
     assert_eq!(titles(&ben), ["From the tablet", "Oat milk"]);
+}
+
+/// An app chooses how its entries are kept before it has a tenant.
+#[test]
+fn other_kinds_of_storage() {
+    let dir = Dir::new("app-storage");
+    for (kind, name) in [(Storage::Encrypted, "encrypted"), (Storage::Plain, "plain"), (Storage::Files, "files")] {
+        let at = dir.0.join(name);
+        App::set_storage(&at, kind).unwrap();
+        let app = App::create(&at, "team", "cn=anna/o=team", "anna-pass").unwrap();
+        let note = app.create_doc("notes", &json!({ "title": "Milk" }).to_string()).unwrap();
+        let file = app.add_file("notes", &note, "a.txt", "text/plain", b"what is in it").unwrap();
+        app.pause().unwrap();
+        drop(app);
+        let app = App::open(&at, "anna-pass").unwrap();
+        assert_eq!((titles(&app), app.file("notes", &note, &file).unwrap()), (vec!["Milk".to_string()], b"what is in it".to_vec()));
+        let store = |n: &str| at.join("data/notes/docs").join(n);
+        let sqlite = std::fs::read(store("store.db")).ok().map(|b| b.starts_with(b"SQLite format 3"));
+        let expected = match kind {
+            Storage::Encrypted => (Some(false), false),
+            Storage::Plain => (Some(true), false),
+            Storage::Files => (None, true),
+        };
+        assert_eq!((sqlite, store("entries").exists()), expected);
+        assert_eq!(App::storage(&at).unwrap(), kind);
+        let other = if kind == Storage::Plain { Storage::Encrypted } else { Storage::Plain };
+        assert!(App::set_storage(&at, other).is_err() && App::set_storage(&at, kind).is_ok());
+    }
 }

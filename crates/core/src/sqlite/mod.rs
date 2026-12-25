@@ -1,16 +1,21 @@
 //! SQLite files, encrypted with SQLCipher where there is a key. In the format of version 4,
 //! as every other program with SQLCipher and the key would write them.
 use anyhow::{ensure, Result};
+pub(crate) use kept::{Kept, State};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
 #[cfg(not(target_family = "wasm"))]
 #[allow(unsafe_op_in_unsafe_fn)]
 mod cipher;
+mod kept;
 
 /// So much of a cache is in memory at most.
 #[cfg(not(target_family = "wasm"))]
 const CACHE_KB: usize = 8 * 1024;
+/// Pages in the write-ahead log before they move into the file. Fewer are slower when a file
+/// is built: each time waits for the disk.
+const CHECKPOINT: usize = 8000;
 /// Behind the name of a file that says who has it.
 const LOCK: &str = ".lock";
 const PLAIN: &[u8] = b"SQLite format 3\0";
@@ -117,42 +122,56 @@ pub(crate) fn delete(path: &Path) -> Result<()> {
 #[cfg(not(target_family = "wasm"))]
 pub(crate) struct CacheFile {
     path: PathBuf,
-    key: Key,
     /// Locked as long as it is open.
     _lock: std::fs::File,
 }
 #[cfg(not(target_family = "wasm"))]
 impl CacheFile {
+    fn lock(path: &Path) -> Result<Option<std::fs::File>> {
+        let lock = std::fs::File::create(with_end(path, LOCK))?;
+        match lock.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            locked => Ok(locked.map(|()| Some(lock))?),
+        }
+    }
+    /// With `open` for one that may turn out to be no good: then it is made again, unless it is
+    /// someone else's.
+    pub fn open_or_new<T>(path: &Path, open: impl Fn() -> Result<T>) -> Result<T> {
+        open().or_else(|e| {
+            let Some(_lock) = Self::lock(path)? else { return Err(e) };
+            delete(path)?;
+            drop(_lock);
+            open()
+        })
+    }
     /// None if someone else has it.
     pub fn open(path: &Path, key: &Key) -> Result<Option<(Self, Connection)>> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let lock = std::fs::File::create(with_end(path, LOCK))?;
-        match lock.try_lock() {
-            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-            locked => locked?,
-        }
+        let Some(lock) = Self::lock(path)? else { return Ok(None) };
         let db = open(path, Some(key))?;
         db.execute_batch(&format!(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
-             PRAGMA cache_size=-{CACHE_KB}; PRAGMA journal_size_limit=4194304;"
+             PRAGMA cache_size=-{CACHE_KB}; PRAGMA journal_size_limit=4194304; PRAGMA wal_autocheckpoint={CHECKPOINT};"
         ))?;
-        Ok(Some((Self { path: path.into(), key: key.clone(), _lock: lock }, db)))
+        Ok(Some((Self { path: path.into(), _lock: lock }, db)))
     }
-    /// All of it as it is now, in memory.
-    pub fn copy(path: &Path, key: &Key) -> Result<Connection> {
-        let db = Connection::open_in_memory()?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
+    /// All of it as it is now, beside the file.
+    pub fn copy(path: &Path, key: &Key) -> Result<Loose> {
         ensure!(path.exists(), "there is no {}", path.display());
-        let from = path.to_str().ok_or_else(|| anyhow::anyhow!("{} is no text", path.display()))?;
-        db.execute(&format!("ATTACH ? AS file KEY \"{}\"", key.literal()), [from])?;
+        let loose = Loose::new(path.parent())?;
+        let db = &loose.db;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.execute(&format!("ATTACH ? AS file KEY \"{}\"", key.literal()), [text(path)?])?;
         db.query_row("SELECT sqlcipher_export('main', 'file')", [], |_| Ok(()))?;
-        db.execute_batch("DETACH file")?;
-        Ok(db)
+        let version: i64 = db.query_row("PRAGMA file.user_version", [], |r| r.get(0))?;
+        // Tables like those of FTS5 are only written down: the connection has to read that.
+        db.execute_batch(&format!("PRAGMA user_version={version}; DETACH file; PRAGMA writable_schema=RESET;"))?;
+        Ok(loose)
     }
-    pub fn to_memory(&self) -> Result<Connection> {
-        Self::copy(&self.path, &self.key)
+    pub fn dir(&self) -> Option<&Path> {
+        self.path.parent()
     }
     /// Close the connection before.
     pub fn delete(self) -> Result<()> {
@@ -163,12 +182,88 @@ impl CacheFile {
         Ok(db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
     }
 }
-/// Another database in memory with the same content.
-pub(crate) fn copy_memory(from: &mut Connection) -> Result<Connection> {
-    let bytes = from.serialize(rusqlite::MAIN_DB)?;
-    let mut db = Connection::open_in_memory()?;
-    db.deserialize_read_exact(rusqlite::MAIN_DB, &bytes[..], bytes.len(), false)?;
-    Ok(db)
+/// A database for as long as it is open. In a file that only this program can read, so that
+/// it may be large, or in memory where there is no place for one.
+pub(crate) struct Loose {
+    pub db: Connection,
+    pub file: Option<LooseFile>,
+}
+/// Deleted with it.
+pub(crate) struct LooseFile(PathBuf);
+impl Drop for LooseFile {
+    fn drop(&mut self) {
+        // Already gone, except on Windows.
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+const LOOSE: &str = ".loose-";
+impl Loose {
+    fn in_memory() -> Result<Self> {
+        Ok(Self { db: Connection::open_in_memory()?, file: None })
+    }
+    /// Somewhere in this directory.
+    pub fn new(dir: Option<&Path>) -> Result<Self> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(dir) = dir {
+            let (path, key) = Self::place(dir)?;
+            return Self::open(path, &key);
+        }
+        let _ = dir;
+        Self::in_memory()
+    }
+    #[cfg(not(target_family = "wasm"))]
+    fn place(dir: &Path) -> Result<(PathBuf, Key)> {
+        std::fs::create_dir_all(dir)?;
+        // Those of programs that ended too early. One in use cannot be deleted there.
+        #[cfg(windows)]
+        for e in std::fs::read_dir(dir)?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(LOOSE)) {
+            let _ = std::fs::remove_file(e.path());
+        }
+        Ok((dir.join(format!("{LOOSE}{}", crate::ids::uuid_v4())), Key::new(crate::crypto::random())))
+    }
+    #[cfg(not(target_family = "wasm"))]
+    fn open(path: PathBuf, key: &Key) -> Result<Self> {
+        let db = open(&path, Some(key));
+        // Nobody else needs its name, and nothing is left if the program ends.
+        #[cfg(unix)]
+        std::fs::remove_file(&path)?;
+        let (db, file) = (db?, LooseFile(path));
+        db.execute_batch(&format!(
+            "PRAGMA main.locking_mode=EXCLUSIVE; PRAGMA main.journal_mode=MEMORY; PRAGMA main.synchronous=OFF; PRAGMA main.cache_size=-{CACHE_KB};"
+        ))?;
+        Ok(Self { db, file: Some(file) })
+    }
+    /// With the same content as another one.
+    pub fn copy(from: &mut Connection, dir: Option<&Path>) -> Result<Self> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(dir) = dir {
+            let (path, key) = Self::place(dir)?;
+            let copy = || -> Result<()> {
+                from.execute(&format!("ATTACH ? AS copy KEY \"{}\"", key.literal()), [text(&path)?])?;
+                let version: i64 = from.query_row("PRAGMA main.user_version", [], |r| r.get(0))?;
+                let done = from
+                    .execute_batch("PRAGMA copy.synchronous=OFF")
+                    .and_then(|()| from.query_row("SELECT sqlcipher_export('copy', 'main')", [], |_| Ok(())))
+                    .and_then(|()| from.execute_batch(&format!("PRAGMA copy.user_version={version}")));
+                from.execute_batch("DETACH copy")?;
+                Ok(done?)
+            };
+            if let Err(e) = copy() {
+                delete(&path)?;
+                return Err(e);
+            }
+            return Self::open(path, &key);
+        }
+        let _ = dir;
+        let bytes = from.serialize(rusqlite::MAIN_DB)?;
+        let mut to = Self::in_memory()?;
+        to.db.deserialize_read_exact(rusqlite::MAIN_DB, &bytes[..], bytes.len(), false)?;
+        Ok(to)
+    }
+}
+#[cfg(not(target_family = "wasm"))]
+fn text(path: &Path) -> Result<&str> {
+    path.to_str().ok_or_else(|| anyhow::anyhow!("{} is no text", path.display()))
 }
 /// The file is broken, not what was asked of it.
 pub(crate) fn is_damaged(e: &anyhow::Error) -> bool {

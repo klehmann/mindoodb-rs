@@ -66,18 +66,16 @@ server for the comparison is the image from `../mindoodb/src/node/server/Dockerf
 A Rust test names its original in a comment, `// ts: <File> › <title>`. `node interop/parity.cjs` counts
 them into `PARITY.md` and fails when TypeScript has no such test (any more).
 
-Rust keeps entries in SQLite or in memory. Tests of the TypeScript file store count when they describe behaviour (restart,
-cursors, purge) and stay open when they describe its segment files. The browser store tests run in a browser, see below. `Store::open_dir` uses the server's directory layout (`store.db`, `blobs/`);
+Tests of the TypeScript file store count when they describe behaviour (restart, cursors, purge) and stay open when they
+describe its segment files, which Rust does not have. The browser store tests run in a browser, see below. `Store::open_dir` uses the server's directory layout (`store.db`, `blobs/`);
 `interop/store-file.cjs` checks it in both directions.
-Older Node servers kept a store in single files. The first time it is opened, it is moved into SQLite as the Node server
-does it; the files stay in `legacy-file-store`. If something is wrong with them, opening fails and they stay as they are.
 
 ## Where entries are
 
 `store::Store` has the rules: drafts over a base, who is told about a change, what a sync still needs. Below it is the trait
 `store::Backend`, which only keeps entries and lists them. Thirteen methods are required, the others have a default built from
 those and are there for a backend that can do better. `SqliteBackend` is what everybody uses, `MemoryBackend` has nothing but
-the required methods. `tests/backends.rs` compares all of them with random operations, and all other tests pass on each.
+the required methods, and `FileBackend` has a file for each entry. `tests/backends.rs` compares all of them with random operations, and all other tests pass on each.
 `store::Stores` says which backend a database gets. An app brings its own with `Tenant::with_stores`.
 
 Files of a client are encrypted with SQLCipher (`sqlite`), in the format of version 4, with a key derived from the user's signing
@@ -85,6 +83,23 @@ key. Another program can read them with that key. A plain file, for example of a
 opened, and TypeScript cannot open it any more. Encrypted payloads of 64 KB and more stay files of their own, named by their hash.
 `mdb-server` keeps plain files, because a Node server may use the same directory; payloads in them are encrypted anyway.
 `MINDOODB_ENCRYPT_STORES=on` encrypts these, too.
+
+Both formats of the Node server can be used, by one program at a time, and changed at any time between the two programs:
+
+- **SQLite**, `store.db` and `blobs/`. This is what a server uses unless told otherwise.
+- **Single files**, `entries/<id>.json` and `content/<hash>.bin` (`store/files.rs`, `BasicOnDiskContentAddressedStore` in TypeScript).
+  The files are what counts. An index beside them, `files-index.db`, keeps the memory small; it is brought up to date when the store
+  is opened and made again if it is lost. Every entry is at least one file that has to be written safely, so this is the slower one.
+
+A server follows `defaultStoreType` and `databaseStores` in a tenant's `config.json` (`sqlite`, `file`, `inmemory`), and
+`MINDOODB_DEFAULT_STORE_TYPE` for new tenants. With `sqlite`, a store of single files is moved into SQLite when it is opened, as the Node
+server does it; the files stay in `legacy-file-store`. If something is wrong with them, opening fails and they stay as they are. There is
+no way back: with `file`, a store that is in SQLite stays there. One difference: a tenant without a type is in SQLite here, and only in
+memory with Node.
+
+An app can choose the same before it has a tenant: `App::set_storage` (`setStorage` in Swift and Kotlin) with `Plain` or `Files` instead
+of `Encrypted`, for example when a program in TypeScript uses the same directory. Others can then read who wrote when and in
+which document, but no content. The keys, and everything derived from documents, stay encrypted in any case.
 
 The cryptography is `sqlite/cipher.rs`, from the crates that the core uses anyway: no OpenSSL. SQLCipher learns of it by a
 compiler flag in `.cargo/config.toml`. A workspace that uses `crates/core` needs the same line.
@@ -159,24 +174,40 @@ refused. Once it has ended, handles that are still around cannot write any more.
 
 ## Queries, views and full text
 
-`expr` is the expression language with its formula syntax. `summary` keeps a few fields of every document in a SQLite
-file per database (`<db>/summary.cache`, encrypted with SQLCipher, 8 MB of it in memory at most), `query` answers queries, aggregations and joins from it, `view` builds categorized views over one or several
-databases, `filing.rs` files documents in folders. All of them are brought up to date when someone asks (`next(timeout)` waits
-for a change); nothing runs in the background. One process at a time writes to the file of a summary, others work with a copy in
-memory.
+`expr` is the expression language with its formula syntax. `summary` keeps a few fields of every document, `query` answers
+queries, aggregations and joins from it, `view` builds categorized views over one or several databases, `filing.rs` files
+documents in folders. All of them are brought up to date when someone asks (`next(timeout)` waits for a change); nothing runs
+in the background.
 
-- `fulltext`: one index per database in memory (SQLite's FTS5), kept encrypted in `<db>/fulltext.cache`. It is built when
-  somebody searches for the first time, if the setup document or `fulltext_with` turns it on. Queries, aggregations and views
-  take a `text`. A draft starts with copies of the live summary and index, in memory, so only its own changes are read. Languages without spaces are found by consecutive characters.
+Everything that grows with the number of documents is in SQLite files, encrypted with SQLCipher, each with at most 8 MB in
+memory: summary, full text, views, history and activity. Listing, comparing, querying and joining go through them in parts, so
+the memory depends on what is asked for and not on how much there is (see `MEASUREMENTS.md`). A file that turns out to be
+damaged is thrown away and built again. One process at a time writes to a file, others work with a copy. Tenants without a
+directory and browsers keep these tables in memory.
+
+These still take memory for each document they are about, roughly 100 bytes:
+
+- a view that shows only the hits of a full-text search, for each hit; a query with a `text` takes 24 bytes for each
+- `related` with `localKey`, for each document on the other side that fits its filter; the usual direction takes memory for each
+  group only
+- the list of documents in `documents.cache`, for each document that was opened once
+- drafts and views of the past, which list all changed documents at once
+
+More:
+
+- `fulltext`: one index per database (SQLite's FTS5) in `<db>/fulltext.cache`. It is built when somebody searches for the
+  first time, if the setup document or `fulltext_with` turns it on. Queries, aggregations and views take a `text`. A draft
+  starts with copies of the live summary and index, so only its own changes are read. Languages without spaces are found by
+  consecutive characters.
 - `query/at.rs`: `as_of` in a query or an aggregation answers from the state of that time, `compare_at` compares two or more.
   The summaries of the last three times stay open (`Db::kept` keeps one until `forget_past`). `Tenant::open_db_at` opens a
   database as it was before a time. The clock is that of the authors or, with `TimeBasis`, that of the servers' receipts.
 - `timeline`: the history index, for the fields that `historySetup` in the setup document or `history_index` names. It answers
   trends, how long documents were in a state, changes from one state to another, and what agents did, without replaying
-  documents each time. In memory, kept encrypted in `<db>/history.cache`.
+  documents each time. In `<db>/history.cache`.
 - `activity`: who did what to which document, as people see it. `Db::activity` takes the rules of an app: which documents are a
   subject, which belong to one, and which changes of a field are an event of their own. What one person did without a longer
-  break is one event. In memory, kept encrypted in `<db>/activity.cache`; several feeds can be read as one.
+  break is one event. In `<db>/activity.cache`; several feeds can be read as one.
 - Purging a document also takes it out of these files.
 
 ## Documents that were read before

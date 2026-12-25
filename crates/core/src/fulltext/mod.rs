@@ -6,6 +6,7 @@ mod config;
 mod extract;
 mod html;
 mod index;
+mod scores;
 #[cfg(test)]
 mod tests;
 mod words;
@@ -17,6 +18,7 @@ pub use index::TextHit;
 pub use words::phrases;
 
 use index::Index;
+pub(crate) use scores::Scores;
 
 use crate::db::Db;
 use crate::doc::Document;
@@ -24,9 +26,9 @@ use crate::draft::SETUP_DOC;
 use crate::parallel;
 use crate::query::QueryError;
 use crate::store::SharedStore;
-use crate::summary::sql::Condition;
 #[cfg(not(target_family = "wasm"))]
-use crate::summary::{self, delete_file, replace_file};
+use crate::summary;
+use crate::summary::sql::Condition;
 use crate::summary::{is_storage, Coverage, Position, Progress, Select, Summary, UpdateOptions};
 use crate::value::{clip, utf16_len};
 use anyhow::Result;
@@ -43,9 +45,6 @@ const EXTRACTION_FIELD: &str = "extractionSetup";
 pub const ATTACHMENTS: &str = "_attachments";
 /// Larger files are not read for their text.
 const MAX_FILE: u64 = 16 * 1024 * 1024;
-/// The file is written on its own after so many changes, and a tenth of the documents.
-#[cfg(not(target_family = "wasm"))]
-const UNSAVED: usize = 1000;
 pub(crate) const NOT_ENABLED: &str = "fulltext-not-enabled";
 
 /// Words to look for.
@@ -142,7 +141,7 @@ impl<'a> Db<'a> {
         let shared = Arc::new(Shared {
             store: self.store.clone(),
             updating: Mutex::default(),
-            index: Mutex::new(Index::new()?),
+            index: Mutex::new(Index::new(self.loose_dir().as_deref())?),
             rules: Mutex::default(),
             extractors: Mutex::default(),
         });
@@ -192,15 +191,13 @@ impl<'a> Db<'a> {
         };
         if let Some(shared) = &shared {
             let mut index = shared.index.lock().unwrap();
-            if index.remove(doc_id)? {
-                index.clean()?;
-            }
+            index.write(|i| if i.remove(doc_id)? { i.clean() } else { Ok(()) })?;
         }
         #[cfg(not(target_family = "wasm"))]
         if let Some(path) = self.text_file().filter(|p| p.exists()) {
             match shared {
                 Some(shared) => FullText { db: self.clone(), shared }.save()?,
-                None => delete_file(&path)?,
+                None => crate::sqlite::delete(&path)?,
             }
         }
         Ok(())
@@ -261,13 +258,13 @@ impl<'a> FullText<'a> {
     }
     /// Takes a document out before the feed says so.
     pub fn remove(&self, doc_id: &str) -> Result<()> {
-        self.index().remove(doc_id).map(|_| ())
+        self.index().write(|i| i.remove(doc_id)).map(|_| ())
     }
     /// Throws everything away. The next search reads every document.
     pub fn reset(&self) -> Result<()> {
         let mut index = self.index();
         let fingerprint = index.state.fingerprint.clone();
-        index.reset(fingerprint)
+        index.write(|i| i.reset(fingerprint))
     }
 
     /// The best ones first.
@@ -280,19 +277,32 @@ impl<'a> FullText<'a> {
         let complete = self.update_with(o)?;
         self.found(s, None, complete, &format!("{who} has a text clause, but full-text indexing is not enabled for this database"))
     }
-    fn found(&self, s: &TextSearch, limit: Option<usize>, complete: bool, no: &str) -> Result<TextResult> {
+    /// The same without an order, for many documents.
+    pub(crate) fn scores(&self, s: &TextSearch, o: &UpdateOptions) -> Result<(Arc<Scores>, Coverage)> {
+        let complete = self.update_with(o)?;
+        self.needs_enabled("Query has a text clause, but full-text indexing is not enabled for this database")?;
+        let scores = self.index().scores(s)?;
+        Ok((scores, if complete { self.coverage() } else { Coverage::Rebuilding }))
+    }
+    fn needs_enabled(&self, no: &str) -> Result<()> {
         if !self.is_enabled()? {
             let message = format!("{no}. Enable it with set_text_setup, or fulltext_with on this device.");
             return Err(QueryError { message, code: Some(NOT_ENABLED) }.into());
         }
+        Ok(())
+    }
+    fn found(&self, s: &TextSearch, limit: Option<usize>, complete: bool, no: &str) -> Result<TextResult> {
+        self.needs_enabled(no)?;
         let hits = self.index().search(s, limit)?;
         Ok(TextResult { hits, coverage: if complete { self.coverage() } else { Coverage::Rebuilding } })
     }
-    /// Whether the configuration wants an index, and the database is not too large.
+    /// Whether the configuration wants an index, and the database is not too large for one
+    /// in memory. On disk every one has room.
     pub fn is_enabled(&self) -> Result<bool> {
         let c = self.config()?;
         let too_large = || Ok::<_, anyhow::Error>(self.db.store().changed_docs(0, self.db.until)?.len() > c.max_memory_documents);
-        Ok(c.enabled && (c.max_memory_documents == 0 || !too_large()?))
+        let in_memory = self.db.loose_dir().is_none() || cfg!(target_family = "wasm");
+        Ok(c.enabled && (!in_memory || c.max_memory_documents == 0 || !too_large()?))
     }
     pub fn update(&self) -> Result<()> {
         self.update_with(&UpdateOptions::default()).map(|_| ())
@@ -301,6 +311,22 @@ impl<'a> FullText<'a> {
     /// from there.
     pub fn update_with(&self, o: &UpdateOptions) -> Result<bool> {
         let _one = self.shared.updating.lock().unwrap();
+        self.replace_damaged()?;
+        let done = self.run(o);
+        if done.is_err() && self.replace_damaged()? {
+            return self.run(o);
+        }
+        done
+    }
+    /// Returns whether it was. The new one is empty and has to follow from the beginning.
+    fn replace_damaged(&self) -> Result<bool> {
+        if !self.index().is_damaged() {
+            return Ok(false);
+        }
+        self.index().start_again()?;
+        Ok(true)
+    }
+    fn run(&self, o: &UpdateOptions) -> Result<bool> {
         let mut done = 0;
         loop {
             let config = self.config()?;
@@ -309,15 +335,17 @@ impl<'a> FullText<'a> {
             {
                 let mut index = self.index();
                 if index.state.fingerprint != print || (!enabled && index.state.position.is_some()) {
-                    index.reset(print.clone())?;
+                    index.write(|i| i.reset(print.clone()))?;
                 }
             }
             if !enabled {
-                #[cfg(not(target_family = "wasm"))]
-                if let Some(path) = self.db.text_file() {
-                    delete_file(&path)?;
-                }
+                self.index().leave_file()?;
                 return Ok(true);
+            }
+            if self.index().left {
+                self.open_file();
+                self.index().left = false;
+                continue;
             }
             let summary = self.db.all_docs()?;
             if !summary.update_with(o)? {
@@ -334,7 +362,6 @@ impl<'a> FullText<'a> {
                 break;
             }
         }
-        self.save_file(false)?;
         Ok(true)
     }
     /// A draft starts with the live index. What the live database changed since the summary was
@@ -349,7 +376,8 @@ impl<'a> FullText<'a> {
         let mut from = live.index();
         let mut index = self.index();
         if from.state.complete && from.state.fingerprint == index.state.fingerprint {
-            *index = from.copy(at)?;
+            let state = index::State { position: Some(at), ..from.state.clone() };
+            *index = from.copy(state, self.db.loose_dir().as_deref())?;
         }
         Ok(true)
     }
@@ -362,16 +390,19 @@ impl<'a> FullText<'a> {
             _ => {
                 let mut index = self.index();
                 let print = index.state.fingerprint.clone();
-                index.reset(print)?;
+                index.write(|i| i.reset(print))?;
                 0
             }
         };
         {
             let mut index = self.index();
-            for id in removed.into_iter().flatten() {
-                index.remove(&id)?;
-            }
-            index.state.position = Some(Position { seq: at, ..now.clone() });
+            index.write(|index| {
+                for id in removed.into_iter().flatten() {
+                    index.remove(&id)?;
+                }
+                index.state.position = Some(Position { seq: at, ..now.clone() });
+                Ok(())
+            })?;
         }
         let total = if o.progress.is_some() { *done + summary.count(&Condition::since(at))? } else { 0 };
         let batch = o.batch.max(1);
@@ -382,15 +413,16 @@ impl<'a> FullText<'a> {
             let is_last = page.len() < batch;
             {
                 let mut index = self.index();
-                for (e, fields) in page.iter().zip(read) {
-                    index.put(&e.doc_id, &fields)?;
-                    at = e.seq;
-                }
-                let seq = if is_last { at.max(now.seq) } else { at };
-                index.state.position = Some(Position { seq, ..now.clone() });
-                if is_last && !std::mem::replace(&mut index.state.complete, true) {
-                    index.unsaved += 1;
-                }
+                index.write(|index| {
+                    for (e, fields) in page.iter().zip(read) {
+                        index.put(&e.doc_id, &fields)?;
+                        at = e.seq;
+                    }
+                    let seq = if is_last { at.max(now.seq) } else { at };
+                    index.state.position = Some(Position { seq, ..now.clone() });
+                    index.state.complete |= is_last;
+                    Ok(())
+                })?;
             }
             *done += page.len();
             let origin = self.db.origin();
@@ -443,47 +475,31 @@ impl<'a> FullText<'a> {
     #[cfg(not(target_family = "wasm"))]
     fn open_file(&self) {
         let Some(path) = self.db.text_file() else { return };
-        let open = || -> Result<Index> { Index::from_bytes(&self.db.tenant.open_cache(&std::fs::read(path)?, &self.sealed_for())?) };
-        if let Ok(index) = open() {
+        let key = self.db.tenant.cache_file_key(&format!("{}/fulltext", self.db.id));
+        let index = Index::open(&path, &key);
+        if let Ok(index) = index {
             *self.index() = index;
         }
     }
-    #[cfg(not(target_family = "wasm"))]
-    fn sealed_for(&self) -> String {
-        format!("{}/fulltext", self.db.id)
-    }
-    /// Encrypted for this user. Without `now` only if many documents changed.
-    #[cfg(not(target_family = "wasm"))]
-    fn save_file(&self, now: bool) -> Result<()> {
-        let Some(path) = self.db.text_file() else { return Ok(()) };
-        {
-            let index = self.index();
-            let few = index.unsaved < UNSAVED || index.unsaved < index.len()? / 10;
-            if index.unsaved == 0 || index.state.position.is_none() || (few && !now) {
-                return Ok(());
-            }
-        }
-        // The position is one in the summary, and worth nothing without it.
-        self.db.all_docs()?.save()?;
-        let mut index = self.index();
-        let sealed = self.db.tenant.seal_cache(&index.image()?, &self.sealed_for())?;
-        replace_file(&path, &sealed)?;
-        index.unsaved = 0;
-        Ok(())
-    }
     #[cfg(target_family = "wasm")]
     fn open_file(&self) {}
-    #[cfg(target_family = "wasm")]
-    fn save_file(&self, _now: bool) -> Result<()> {
-        Ok(())
-    }
-    /// Writes the index to disk, so that the next start need not read the documents. Does
-    /// nothing for a tenant in memory.
+    /// The words are on disk as soon as they are known. This puts the last ones where a loss
+    /// of power cannot reach them, and leaves nothing of the older ones.
     pub fn save(&self) -> Result<()> {
-        self.save_file(true)
+        self.index().settle()?;
+        Ok(())
     }
 }
 impl crate::Tenant {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn wipe_texts(&self, db_id: &str) -> Result<()> {
+        for ((id, _), shared) in self.texts.lock().unwrap().iter() {
+            if id == db_id {
+                shared.index.lock().unwrap().leave_file()?;
+            }
+        }
+        self.dir.as_ref().map_or(Ok(()), |dir| crate::sqlite::delete(&dir.join(db_id).join(FILE)))
+    }
     pub(crate) fn save_texts(&self) -> Result<()> {
         let open: Vec<_> = self.texts.lock().unwrap().iter().map(|(k, s)| (k.clone(), s.clone())).collect();
         for ((id, until), shared) in open {

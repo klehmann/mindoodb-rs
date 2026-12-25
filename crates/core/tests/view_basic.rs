@@ -1,4 +1,5 @@
 //! Views without a database: categories, totals, places, and keeping them.
+use mindoodb_core::sqlite::Key;
 use mindoodb_core::view::{Change, Column, Entry, EntryId, Navigator, Order, Stats, TotalMode, View, Views, VIEW};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -444,35 +445,44 @@ fn merges_what_is_in_categories_below() {
 // ts: VirtualViewCache › should mark view dirty after applyChanges
 #[test]
 fn is_kept() {
-    let views = Views::in_memory().unwrap();
+    let dir = std::env::temp_dir().join(format!("mdbrs-views-{}", mindoodb_core::ids::uuid_v4()));
+    let (path, key) = (dir.join("views"), Key::new([1; 32]));
+    let views = Views::open(&path, &key).unwrap();
     let open_in = |views: &Views, version: &str| View::of(by_name()).stored(views, "by-dept", version).build().unwrap();
     let mut v = open_in(&views, "v1");
     assert_eq!(v.root().unwrap().children(), 0);
     let docs = [("doc1", "Engineering", "Alice"), ("doc2", "Engineering", "Bob"), ("doc3", "Sales", "Charlie")];
-    views.image().unwrap();
-    assert!(views.image().unwrap().is_none(), "nothing new");
     add(&mut v, &docs.map(|(i, c, n)| (i, json!({ "category": c, "name": n }))));
-    let image = views.image().unwrap().expect("something new");
-    assert!(views.image().unwrap().is_none());
-    views.not_saved();
-    assert!(views.image().unwrap().is_some());
+    // Someone else has a copy, and changes only that.
+    let copy = Views::open(&path, &key).unwrap();
+    let mut other = open_in(&copy, "v1");
+    add(&mut other, &[("doc5", json!({ "category": "Sales", "name": "Eve" }))]);
+    assert_eq!((all(&mut open(&other)).len(), all(&mut open(&v)).len()), (6, 5));
+    drop((other, copy));
+    let (root, before) = (v.root().unwrap(), all(&mut open(&v)));
+    drop((v, views));
 
-    let views = Views::from_bytes(&image).unwrap();
+    let views = Views::open(&path, &key).unwrap();
     let mut again = open_in(&views, "v1");
-    assert_eq!(again.root().unwrap(), v.root().unwrap());
-    assert_eq!(all(&mut open(&again)), all(&mut open(&v)));
+    assert_eq!(again.root().unwrap(), root);
+    assert_eq!(all(&mut open(&again)), before);
     assert_eq!(all(&mut open(&again)), ["Engineering", "doc1", "doc2", "Sales", "doc3"]);
     add(&mut again, &[("doc4", json!({ "category": "Marketing", "name": "Diana" }))]);
     assert_eq!((again.root().unwrap().children(), again.root().unwrap().counts.descendant_documents), (3, 4));
     drop(again);
     assert_eq!(open_in(&views, "v2").root().unwrap().children(), 0);
-    assert!(Views::from_bytes(b"no database").is_err());
+    drop(views);
+    std::fs::write(&path, b"no database").unwrap();
+    assert!(Views::open(&path, &key).unwrap().ids().unwrap().is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // ts: VirtualViewMemoryBench › reports heap per entry
 #[test]
 fn needs_little_room() {
-    let views = Views::in_memory().unwrap();
+    let dir = std::env::temp_dir().join(format!("mdbrs-views-{}", mindoodb_core::ids::uuid_v4()));
+    let path = dir.join("views");
+    let views = Views::open(&path, &Key::new([1; 32])).unwrap();
     let columns = [
         Column::category("folder"),
         Column::sorted("receivedAt", Order::Descending),
@@ -491,7 +501,10 @@ fn needs_little_room() {
     });
     v.apply(&change).unwrap();
     assert_eq!(v.root().unwrap().counts.descendant_documents, n as u64);
-    let size = views.image().unwrap().unwrap().len() / n;
+    // The last one to close it leaves everything in the file itself.
+    drop((v, views));
+    let size = std::fs::metadata(&path).unwrap().len() as usize / n;
+    std::fs::remove_dir_all(&dir).unwrap();
     println!("{size} bytes for each document");
     assert!(size < 1500, "{size}");
 }

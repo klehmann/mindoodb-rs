@@ -316,7 +316,7 @@ impl<'a> Summary<'a> {
         Ok(s)
     }
     fn make(db: &Db<'a>, is_main: bool) -> Result<Self> {
-        let table = Table::new()?;
+        let table = Table::new(db.loose_dir().as_deref())?;
         let shared = Shared {
             store: db.store.clone(),
             updating: Mutex::default(),
@@ -357,10 +357,8 @@ impl<'a> Summary<'a> {
                 t.state.fingerprint = print;
                 // An empty one has nothing to read again.
                 t.state.backfill = (t.state.cursor > 0 || t.len()? > 0).then_some(0);
-                for id in t.strings("SELECT doc_id FROM row UNION SELECT doc_id FROM missing")? {
-                    if !rules.config.has_doc(&id) {
-                        t.remove(&id)?;
-                    }
+                if !rules.config.id_prefixes.is_empty() {
+                    t.each_id(|t, id| if rules.config.has_doc(id) { Ok(()) } else { t.remove(id) })?;
                 }
             }
             t.index(&rules.config, self.db.tenant.collation())
@@ -482,7 +480,7 @@ impl<'a> Summary<'a> {
         done
     }
     fn follow(&self, o: &UpdateOptions) -> Result<bool> {
-        let mut done = 0;
+        let mut progress = Count::default();
         loop {
             let now = self.db.settle()?;
             let rules = self.rules()?;
@@ -498,7 +496,6 @@ impl<'a> Summary<'a> {
                 let t = self.shared.table();
                 (t.state.cursor, t.strings("SELECT doc_id FROM redo ORDER BY doc_id")?)
             };
-            let new = self.db.store().changed_docs(cursor, self.db.until)?;
             // A draft counts otherwise: its places do not say how far it was read.
             let ordered = !self.db.store().is_draft();
             let again = {
@@ -506,13 +503,9 @@ impl<'a> Summary<'a> {
                 let place = |id: String| store.doc_place(&id).map(|p| (id, p.unwrap_or(0)));
                 redo.into_iter().map(place).collect::<Result<Vec<_>>>()?
             };
-            let steps: [(Vec<(String, i64)>, Mark); 2] = [(again, |_, _| {}), (new, |s, at| s.cursor = at)];
-            let mut step = Step::Done;
-            for (work, mark) in steps {
-                step = self.work(&rules, &work, o, &mut done, ordered.then_some(mark))?;
-                if !matches!(step, Step::Done) {
-                    break;
-                }
+            let mut step = self.work(&rules, &again, o, &mut progress, None)?;
+            if matches!(step, Step::Done) {
+                step = self.work_from(&rules, cursor, o, &mut progress, ordered.then_some(|s, at| s.cursor = at))?;
             }
             match step {
                 Step::Stopped => return Ok(false),
@@ -534,8 +527,7 @@ impl<'a> Summary<'a> {
                 t.state.backfill
             };
             let Some(from) = backfill else { break };
-            let work = self.db.store().changed_docs(from, self.db.until)?;
-            match self.work(&rules, &work, o, &mut done, ordered.then_some(|s, at| s.backfill = Some(at)))? {
+            match self.work_from(&rules, from, o, &mut progress, ordered.then_some(|s, at| s.backfill = Some(at)))? {
                 Step::Stopped => return Ok(false),
                 Step::Changed => continue,
                 Step::Done => {}
@@ -550,8 +542,8 @@ impl<'a> Summary<'a> {
             }
         }
         self.shared.written.lock().unwrap().clear();
-        if let Some(progress) = o.progress {
-            progress(Progress { processed: done, total: done, origin: &self.db.origin(), what: "summary" });
+        if let Some(tell) = o.progress {
+            tell(Progress { processed: progress.done, total: progress.done, origin: &self.db.origin(), what: "summary" });
         }
         Ok(true)
     }
@@ -578,7 +570,7 @@ impl<'a> Summary<'a> {
         {
             return Ok(Step::Done);
         }
-        let mut t = from.copy()?;
+        let mut t = from.copy(self.db.loose_dir().as_deref())?;
         drop(from);
         t.write(|t| {
             t.state.epoch = epoch;
@@ -588,45 +580,76 @@ impl<'a> Summary<'a> {
         *self.shared.table() = t;
         Ok(Step::Changed)
     }
+    /// Looks at everything that changed behind this place.
+    fn work_from(&self, rules: &Rules, from: i64, o: &UpdateOptions, count: &mut Count, mark: Option<Mark>) -> Result<Step> {
+        let mut from = Some(from);
+        while let Some(at) = from {
+            let (work, next) = self.db.store().changed_part(at, self.db.until, PART)?;
+            if next.is_some() && o.progress.is_some() && count.total == 0 {
+                // How many there are in all is only known at the end.
+                let s = self.db.store();
+                count.total = s.stats()?.docs.min(s.max_order() - at) as usize;
+            }
+            from = next;
+            let step = self.work(rules, &work, o, count, mark)?;
+            if !matches!(step, Step::Done) {
+                return Ok(step);
+            }
+        }
+        Ok(Step::Done)
+    }
     /// Looks at documents in batches and writes down how far it got.
-    fn work(&self, rules: &Rules, work: &[(String, i64)], o: &UpdateOptions, done: &mut usize, mark: Option<Mark>) -> Result<Step> {
-        let (origin, total) = (self.db.origin(), *done + work.len());
+    fn work(&self, rules: &Rules, work: &[(String, i64)], o: &UpdateOptions, count: &mut Count, mark: Option<Mark>) -> Result<Step> {
+        let origin = self.db.origin();
+        let total = count.total.max(count.done + work.len());
+        let mut read = vec![];
         for batch in work.chunks(o.batch.max(1)) {
             self.db.read_ahead(&batch.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
-            let read = parallel::map(batch, |(id, place)| Ok((id, *place, self.look(id, *place, rules)?)));
-            let read = read.into_iter().collect::<Result<Vec<_>>>()?;
-            {
-                let mut t = self.shared.table();
-                if self.shared.rules.lock().unwrap().as_ref().is_none_or(|r| r.serial != rules.serial) {
-                    return Ok(Step::Changed);
-                }
-                t.write(|t| {
-                    for (id, place, found) in read {
-                        if t.set(id, place, found)? {
-                            // Whoever got the key of a group can read what is sealed for it.
-                            t.db.prepare_cached("INSERT OR IGNORE INTO redo SELECT doc_id FROM missing WHERE key_id=?")?
-                                .execute([sealed::key_id(id)])?;
-                        }
-                        if let Some(mark) = mark {
-                            mark(&mut t.state, place);
-                        }
-                    }
-                    Ok(())
-                })?;
+            let found = parallel::map(batch, |(id, place)| self.look(id, *place, rules));
+            for ((id, place), found) in batch.iter().zip(found) {
+                read.push((id.as_str(), *place, found?));
             }
-            *done += batch.len();
-            if !rules.fixed && batch.iter().any(|(id, _)| id == SETUP_DOC) {
+            count.done += batch.len();
+            let go = |f: &dyn Fn(Progress) -> bool| f(Progress { processed: count.done, total, origin: &origin, what: "summary" });
+            let is_setup = !rules.fixed && batch.iter().any(|(id, _)| id == SETUP_DOC);
+            let goes_on = is_setup || o.progress.is_none_or(go);
+            if (read.len() >= WRITE || is_setup || !goes_on) && !self.write_down(rules, std::mem::take(&mut read), mark)? {
+                return Ok(Step::Changed);
+            }
+            if is_setup {
                 let config = self.db.summary_setup()?.unwrap_or_default();
                 if self.apply_rules(config, false)?.serial != rules.serial {
                     return Ok(Step::Changed);
                 }
             }
-            let go = |f: &dyn Fn(Progress) -> bool| f(Progress { processed: *done, total, origin: &origin, what: "summary" });
-            if !o.progress.is_none_or(go) {
+            if !goes_on || is_setup && !o.progress.is_none_or(go) {
                 return Ok(Step::Stopped);
             }
         }
-        Ok(Step::Done)
+        Ok(if self.write_down(rules, read, mark)? { Step::Done } else { Step::Changed })
+    }
+    /// False: the rules are other ones by now.
+    fn write_down(&self, rules: &Rules, read: Vec<(&str, i64, Found)>, mark: Option<Mark>) -> Result<bool> {
+        let mut t = self.shared.table();
+        if self.shared.rules.lock().unwrap().as_ref().is_none_or(|r| r.serial != rules.serial) {
+            return Ok(false);
+        }
+        if read.is_empty() {
+            return Ok(true);
+        }
+        t.write(|t| {
+            for (id, place, found) in read {
+                if t.set(id, place, found)? {
+                    // Whoever got the key of a group can read what is sealed for it.
+                    t.db.prepare_cached("INSERT OR IGNORE INTO redo SELECT doc_id FROM missing WHERE key_id=?")?
+                        .execute([sealed::key_id(id)])?;
+                }
+                if let Some(mark) = mark {
+                    mark(&mut t.state, place);
+                }
+            }
+            Ok(true)
+        })
     }
     fn look(&self, id: &str, place: i64, rules: &Rules) -> Result<Found> {
         if id == SETUP_DOC || !rules.config.has_doc(id) {
@@ -648,15 +671,17 @@ impl<'a> Summary<'a> {
     }
     /// The feed does not say when entries were removed, or when keys came and went.
     fn compare_with_store(&self) -> Result<()> {
-        let (epoch, removals, is_draft) = {
+        let (epoch, removals, gaps, is_draft) = {
             let s = self.db.store();
-            (s.epoch.clone(), s.removals(), s.is_draft())
+            // Counting takes a moment, so only if something may have been removed.
+            let gaps = if self.shared.table().removals == Some(s.removals()) { None } else { s.gaps()? };
+            (s.epoch.clone(), s.removals(), gaps.filter(|_| self.db.until.is_none()), s.is_draft())
         };
         let budget = load::budget();
         let keys = format!("{} {} {budget:?}", self.db.tenant.keys().cursor(), self.db.tenant.key_state()?);
-        self.shared.table().write(|t| self.compare(t, epoch, removals, is_draft, keys))
+        self.shared.table().write(|t| self.compare(t, epoch, (removals, gaps), is_draft, keys))
     }
-    fn compare(&self, t: &mut Table, epoch: String, removals: u64, is_draft: bool, keys: String) -> Result<()> {
+    fn compare(&self, t: &mut Table, epoch: String, (removals, gaps): (u64, Option<i64>), is_draft: bool, keys: String) -> Result<()> {
         if t.state.epoch != epoch {
             if !t.state.epoch.is_empty() {
                 t.reset()?;
@@ -667,17 +692,21 @@ impl<'a> Summary<'a> {
             // Something was discarded or committed: from the live rows again.
             t.reset()?;
             t.state.epoch = self.db.store().epoch.clone();
-        } else if t.state.cursor > 0 && t.removals != Some(removals) {
-            let known: HashMap<String, i64> = self.db.store().changed_docs(0, self.db.until)?.into_iter().collect();
-            for id in t.strings("SELECT doc_id FROM row UNION SELECT doc_id FROM missing")? {
-                if !known.contains_key(&id) {
-                    t.remove(&id)?;
-                } else if t.get(&id)?.is_some_and(|e| e.place != known[&id] && known[&id] <= t.state.cursor) {
-                    t.db.prepare_cached("INSERT OR IGNORE INTO redo VALUES (?)")?.execute([&id])?;
-                }
+        } else if t.state.cursor > 0 && t.removals != Some(removals) && (gaps.is_none() || t.state.gaps != gaps) {
+            for table in ["row", "missing"] {
+                let mut places = Places::of(&self.db)?;
+                t.each_id_of(table, |t, id| match places.of_doc(id)? {
+                    None => t.remove(id),
+                    Some(now) if now <= t.state.cursor && t.place(id)?.is_some_and(|p| p != now) => {
+                        t.db.prepare_cached("INSERT OR IGNORE INTO redo VALUES (?)")?.execute([id])?;
+                        Ok(())
+                    }
+                    Some(_) => Ok(()),
+                })?;
             }
         }
         t.removals = Some(removals);
+        t.state.gaps = gaps.or(t.state.gaps);
         if t.keys.as_ref() != Some(&keys) {
             t.db.execute("INSERT OR IGNORE INTO redo SELECT doc_id FROM missing", [])?;
             let used = t.strings("SELECT DISTINCT key_id FROM row")?;
@@ -705,10 +734,7 @@ impl<'a> Summary<'a> {
     fn open_file(&self) {
         let Some(path) = self.file() else { return };
         let key = self.db.tenant.cache_file_key(&self.sealed_for());
-        let table = Table::open(&path, &key).or_else(|_| {
-            crate::sqlite::delete(&path)?;
-            Table::open(&path, &key)
-        });
+        let table = crate::sqlite::CacheFile::open_or_new(&path, || Table::open(&path, &key));
         if let Ok(t) = table {
             *self.shared.table() = t;
         }
@@ -738,6 +764,45 @@ impl<'a> Summary<'a> {
     }
 }
 type Mark = fn(&mut State, i64);
+/// So many entries of the store are looked at for documents that changed.
+const PART: usize = 10_000;
+/// So many documents are written at once: each time costs a moment.
+const WRITE: usize = 1000;
+/// Documents of an update.
+#[derive(Default)]
+struct Count {
+    done: usize,
+    /// As far as it is known.
+    total: usize,
+}
+
+/// The places of documents in the store, for whoever asks in the order of their ids.
+pub(crate) struct Places<'d, 'a> {
+    db: &'d Db<'a>,
+    page: std::iter::Peekable<std::vec::IntoIter<(String, i64)>>,
+    /// The last id of the page. None: there is no other page.
+    last: Option<String>,
+}
+impl<'d, 'a> Places<'d, 'a> {
+    pub fn of(db: &'d Db<'a>) -> Result<Self> {
+        let is_whole = db.until.is_some() || db.store().is_draft();
+        let mut all = if is_whole { db.store().changed_docs(0, db.until)? } else { vec![] };
+        all.sort_unstable();
+        Ok(Self { db, page: all.into_iter().peekable(), last: (!is_whole).then(String::new) })
+    }
+    pub fn of_doc(&mut self, id: &str) -> Result<Option<i64>> {
+        loop {
+            while self.page.next_if(|(i, _)| i.as_str() < id).is_some() {}
+            if let Some((i, place)) = self.page.peek() {
+                return Ok((i == id).then_some(*place));
+            }
+            let Some(last) = &self.last else { return Ok(None) };
+            let page = self.db.store().places(last, 1000)?;
+            self.last = page.last().map(|(id, _)| id.clone());
+            self.page = page.into_iter().peekable();
+        }
+    }
+}
 
 /// Where something built from a database is kept. None for drafts, what must not stay
 /// here, and the past unless someone wants it.
@@ -833,7 +898,7 @@ impl Tenant {
     }
     /// Another one for each file, so that they cannot be exchanged.
     #[cfg(not(target_family = "wasm"))]
-    fn cache_file_key(&self, db: &str) -> crate::sqlite::Key {
+    pub(crate) fn cache_file_key(&self, db: &str) -> crate::sqlite::Key {
         self.who.cache_file_key(&self.cache_context(db))
     }
     #[cfg(not(target_family = "wasm"))]

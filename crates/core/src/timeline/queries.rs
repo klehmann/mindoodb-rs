@@ -1,16 +1,17 @@
 //! What can be asked about the past (reference: `history/historyQueries.ts`).
-use super::{buckets, Bucket, HistoryState, HistoryStatus, Index, Resolved, Run, Span, Timeline, Values};
+use super::{buckets, Bucket, HistoryState, HistoryStatus, Index, Resolved, Run, Span, Values};
 use crate::attribution::Attribution;
 use crate::db::Db;
 use crate::expr::{Context, Expr};
-use crate::ids::has_prefix;
 use crate::query::{asks_witness, canonical, check_expressions, fail, parsed, Filter, Sums, Totals};
+use crate::summary::sql::Condition;
 use crate::summary::{self, evaluation_doc};
 use crate::time::point;
 use anyhow::Result;
+use rusqlite::types::Value as Sql;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 /// Whether the index knows the whole time that was asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -416,54 +417,50 @@ fn percentile(sorted: &[i64], percent: usize) -> i64 {
 }
 
 impl Index {
-    fn docs<'i>(&'i self, prefixes: &'i [String], only: Option<&'i String>) -> impl Iterator<Item = (&'i String, &'i Timeline)> {
-        let one = only.map(|id| self.docs.get_key_value(id));
-        let all = only.is_none().then(|| self.docs.iter());
-        let wanted = |id: &str| prefixes.is_empty() || prefixes.iter().any(|p| has_prefix(id, p));
-        one.flatten().into_iter().chain(all.into_iter().flatten()).filter(move |(id, _)| wanted(id))
-    }
-    fn agent(&self, id: Option<u32>) -> Option<&Attribution> {
-        id.map(|a| self.agents.get(a))
-    }
-    /// The values that `wanted` says yes to, with their documents.
-    fn spans<'i>(
-        &'i self,
+    /// The values that `wanted` says yes to, with their documents. `changed` as in `each`.
+    fn spans(
+        &self,
         fields: &[usize],
-        prefixes: &'i [String],
+        prefixes: &[String],
         filter: Option<&Matcher>,
+        changed: Option<i64>,
         wanted: impl Fn(&Span) -> bool,
-    ) -> Vec<(&'i String, usize, Span<'i>)> {
-        let mut out = vec![];
-        for (id, d) in self.docs(prefixes, None) {
-            for &f in fields {
-                let spans = d.spans(f).into_iter().filter(|s| wanted(s));
-                let spans = spans.filter(|s| filter.is_none_or(|m| m.test(&s.version.values, id, s.from)));
-                out.extend(spans.map(|s| (id, f, s)));
+        mut f: impl FnMut(&str, usize, Span) -> Result<()>,
+    ) -> Result<()> {
+        self.each(prefixes, None, changed, |id, d| {
+            for &field in fields {
+                let spans = d.spans(field).into_iter().filter(|s| wanted(s));
+                for s in spans.filter(|s| filter.is_none_or(|m| m.test(&s.version.values, &id, s.from))) {
+                    f(&id, field, s)?;
+                }
             }
-        }
-        out
+            Ok(())
+        })
+    }
+    fn config(&self) -> &Resolved {
+        &self.table.state.config
     }
     fn positions(&self, fields: Option<&Vec<String>>) -> Result<Vec<usize>> {
         match fields {
-            None => Ok((0..self.config.fields.len()).collect()),
-            Some(all) => all.iter().map(|f| self.config.position(f)).collect(),
+            None => Ok((0..self.config().fields.len()).collect()),
+            Some(all) => all.iter().map(|f| self.config().position(f)).collect(),
         }
     }
-    fn combine(&self, run: String, mut parts: Vec<(&String, &Run)>) -> AgentRun {
-        parts.sort_by_key(|(id, r)| (r.from, *id));
+    fn combine(&self, run: String, mut parts: Vec<(String, Run)>) -> Result<AgentRun> {
+        parts.sort_by(|(a, r), (b, s)| (r.from, a).cmp(&(s.from, b)));
         let mut tools: Vec<String> = vec![];
         for t in parts.iter().flat_map(|(_, r)| &r.tools) {
             if !tools.contains(t) {
                 tools.push(t.clone());
             }
         }
-        let (_, first) = parts[0];
-        AgentRun {
+        let (_, first) = parts.first().ok_or_else(|| anyhow::anyhow!("a run without documents"))?;
+        Ok(AgentRun {
             run,
             run_id: first.run_id.clone(),
             from: first.from,
             to: parts.iter().map(|(_, r)| r.to).max().unwrap_or(first.to),
-            author: self.authors.get(first.author).clone(),
+            author: self.author(first.author)?,
             via: first.via.clone(),
             app: first.app.clone(),
             model: first.model.clone(),
@@ -471,17 +468,65 @@ impl Index {
             entries: parts.iter().map(|(_, r)| r.entries).sum(),
             confirmed: parts.iter().all(|(_, r)| r.confirmed),
             docs: parts
-                .iter()
-                .map(|(id, r)| RunDoc {
-                    doc_id: id.to_string(),
+                .into_iter()
+                .map(|(doc_id, r)| RunDoc {
+                    doc_id,
                     from: r.from,
                     to: r.to,
-                    fields: r.fields.iter().cloned().collect(),
-                    tools: r.tools.clone(),
+                    fields: r.fields.into_iter().collect(),
+                    tools: r.tools,
                     entries: r.entries,
                 })
                 .collect(),
+        })
+    }
+}
+
+/// The first of many, without keeping them all.
+struct First<T> {
+    limit: usize,
+    all: Vec<T>,
+    total: usize,
+}
+impl<T: Ord> First<T> {
+    fn new(limit: usize) -> Self {
+        Self { limit, all: vec![], total: 0 }
+    }
+    fn push(&mut self, t: T) {
+        self.total += 1;
+        self.all.push(t);
+        if self.all.len() >= self.limit.saturating_mul(2).saturating_add(1000) {
+            self.cut();
         }
+    }
+    fn cut(&mut self) {
+        if self.limit < self.all.len() {
+            self.all.select_nth_unstable(self.limit);
+            self.all.truncate(self.limit);
+        }
+    }
+    fn sorted(mut self) -> Vec<T> {
+        self.cut();
+        self.all.sort_unstable();
+        self.all
+    }
+}
+/// A row by its place.
+struct Placed((i64, String, usize), HistoryRow);
+impl PartialEq for Placed {
+    fn eq(&self, o: &Self) -> bool {
+        self.0 == o.0
+    }
+}
+impl Eq for Placed {}
+impl PartialOrd for Placed {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Placed {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.0.cmp(&o.0)
     }
 }
 
@@ -493,29 +538,36 @@ impl Db<'_> {
         let h = self.history_index()?;
         let (index, status) = h.ready()?;
         let fields = index.positions(q.fields.as_ref())?;
-        let filter = Matcher::of(q.filter.as_ref(), &index.config)?;
+        let filter = Matcher::of(q.filter.as_ref(), index.config())?;
         let prefixes = summary::prefixes(&q.id_prefixes);
-        let mut found: Vec<(i64, &String, &String, Span)> = vec![];
-        for (id, d) in index.docs(&prefixes, q.doc_id.as_ref()) {
+        // By their names.
+        let names = &index.config().fields;
+        let mut order: Vec<usize> = (0..names.len()).collect();
+        order.sort_unstable_by_key(|f| &names[*f]);
+        let end = q.limit.map_or(usize::MAX, |l| q.offset.saturating_add(l));
+        let mut found = First::new(end);
+        index.each(&prefixes, q.doc_id.as_ref(), None, |id, d| {
             for &f in &fields {
                 let spans = d.spans(f).into_iter().filter(|s| q.time.has(s.from, s.to) && q.agent.is_none_or(|a| a == s.agent.is_some()));
-                let spans = spans.filter(|s| filter.as_ref().is_none_or(|m| m.test(&s.version.values, id, s.from)));
-                let order = |at: i64| if q.descending { -at } else { at };
-                found.extend(spans.map(|s| (order(s.from), id, &index.config.fields[f], s)));
+                for s in spans.filter(|s| filter.as_ref().is_none_or(|m| m.test(&s.version.values, &id, s.from))) {
+                    let place = (if q.descending { -s.from } else { s.from }, id.clone(), order.iter().position(|o| *o == f).unwrap_or(0));
+                    let row = HistoryRow {
+                        doc_id: id.clone(),
+                        field: names[f].clone(),
+                        value: s.value.clone(),
+                        valid_from: s.from,
+                        valid_to: s.to,
+                        author: index.author(s.author)?,
+                        agent: index.agent(s.agent)?,
+                    };
+                    found.push(Placed(place, row));
+                }
             }
-        }
-        found.sort_by_key(|(at, id, field, _)| (*at, *id, *field));
-        let row = |(_, id, field, s): &(i64, &String, &String, Span)| HistoryRow {
-            doc_id: id.to_string(),
-            field: field.to_string(),
-            value: s.value.clone(),
-            valid_from: s.from,
-            valid_to: s.to,
-            author: index.authors.get(s.author).clone(),
-            agent: index.agent(s.agent).cloned(),
-        };
-        let rows = found.iter().skip(q.offset).take(q.limit.unwrap_or(usize::MAX)).map(row).collect();
-        Ok(HistoryResult { rows, total: found.len(), coverage: coverage(&status, from, to) })
+            Ok(())
+        })?;
+        let total = found.total;
+        let rows = found.sorted().into_iter().skip(q.offset).map(|p| p.1).collect();
+        Ok(HistoryResult { rows, total, coverage: coverage(&status, from, to) })
     }
 
     pub fn trend(&self, q: &TrendQuery) -> Result<Trend> {
@@ -523,19 +575,19 @@ impl Db<'_> {
         let buckets = buckets(a, b, q.bucket, q.utc_offset_minutes)?;
         let h = self.history_index()?;
         let (index, status) = h.ready()?;
-        let group = q.group_by.as_ref().map(|f| index.config.position(f)).transpose()?;
-        let summed: Vec<usize> = q.totals.values().map(|t| index.config.position(&t.field)).collect::<Result<_>>()?;
-        let filter = Matcher::of(q.filter.as_ref(), &index.config)?;
+        let group = q.group_by.as_ref().map(|f| index.config().position(f)).transpose()?;
+        let summed: Vec<usize> = q.totals.values().map(|t| index.config().position(&t.field)).collect::<Result<_>>()?;
+        let filter = Matcher::of(q.filter.as_ref(), index.config())?;
         let prefixes = summary::prefixes(&q.id_prefixes);
 
         // Versions that are there at the end of the same buckets together, then over all
         // of these: there are far fewer.
         let mut together: HashMap<(usize, usize, String), (Value, Sums)> = HashMap::new();
-        for (id, d) in index.docs(&prefixes, None) {
+        index.each(&prefixes, None, None, |id, d| {
             for v in &d.versions {
                 let first = buckets.partition_point(|(_, end, _)| *end <= v.from);
                 let end = v.to.map_or(buckets.len(), |to| buckets.partition_point(|(_, end, _)| *end <= to));
-                if first >= end || !filter.as_ref().is_none_or(|m| m.test(&v.values, id, v.from)) {
+                if first >= end || !filter.as_ref().is_none_or(|m| m.test(&v.values, &id, v.from)) {
                     continue;
                 }
                 let value = |f: usize| v.values[f].clone().unwrap_or(Value::Null);
@@ -544,7 +596,8 @@ impl Db<'_> {
                 let sums = together.entry((first, end, canonical(&key))).or_insert_with(|| (key, Sums::default()));
                 sums.1.add(&q.totals, &values);
             }
-        }
+            Ok(())
+        })?;
         type Groups<'g> = BTreeMap<&'g String, (&'g Value, Sums)>;
         let mut each: Vec<Groups> = vec![BTreeMap::new(); buckets.len()];
         for ((first, end, id), (key, sums)) in &together {
@@ -571,27 +624,38 @@ impl Db<'_> {
         let (a, b) = check(q.range, "durations")?;
         let h = self.history_index()?;
         let (index, status) = h.ready()?;
-        let field = index.config.position(&q.field)?;
-        let filter = Matcher::of(q.filter.as_ref(), &index.config)?;
+        let field = index.config().position(&q.field)?;
+        let filter = Matcher::of(q.filter.as_ref(), index.config())?;
         let prefixes = summary::prefixes(&q.id_prefixes);
         let ms = |s: &Span| s.to.map_or(b, |to| to.min(b)) - s.from.max(a);
-        let mut groups: BTreeMap<String, (&Value, Vec<i64>, BTreeSet<&String>)> = BTreeMap::new();
-        for (id, _, s) in index.spans(&[field], &prefixes, filter.as_ref(), |s| ms(s) > 0) {
-            let g = groups.entry(canonical(s.value)).or_insert_with(|| (s.value, vec![], BTreeSet::new()));
-            g.1.push(ms(&s));
-            g.2.insert(id);
-        }
-        let one = |(value, mut all, docs): (&Value, Vec<i64>, BTreeSet<&String>)| {
+        // With how many documents, and the last one of them: one comes after the other.
+        let mut groups: BTreeMap<String, (Value, Vec<i64>, usize, String)> = BTreeMap::new();
+        index.spans(
+            &[field],
+            &prefixes,
+            filter.as_ref(),
+            None,
+            |s| ms(s) > 0,
+            |id, _, s| {
+                let g = groups.entry(canonical(s.value)).or_insert_with(|| (s.value.clone(), vec![], 0, String::new()));
+                g.1.push(ms(&s));
+                if g.3 != id {
+                    (g.2, g.3) = (g.2 + 1, id.into());
+                }
+                Ok(())
+            },
+        )?;
+        let one = |(value, mut all, docs, _): (Value, Vec<i64>, usize, String)| {
             all.sort_unstable();
             let total: i64 = all.iter().sum();
             Duration {
-                value: value.clone(),
+                value,
                 count: all.len(),
                 total_ms: total,
                 avg_ms: total as f64 / all.len() as f64,
                 min_ms: all[0],
                 max_ms: all[all.len() - 1],
-                docs: docs.len(),
+                docs,
                 median_ms: percentile(&all, 50),
                 p90_ms: percentile(&all, 90),
             }
@@ -603,18 +667,20 @@ impl Db<'_> {
         let (a, b) = check(q.range, "transitions")?;
         let h = self.history_index()?;
         let (index, status) = h.ready()?;
-        let field = index.config.position(&q.field)?;
-        let filter = Matcher::of(q.filter.as_ref(), &index.config)?;
+        let field = index.config().position(&q.field)?;
+        let filter = Matcher::of(q.filter.as_ref(), index.config())?;
         let prefixes = summary::prefixes(&q.id_prefixes);
         // None comes first.
         let mut groups: BTreeMap<(Option<String>, String), (Transition, i64)> = BTreeMap::new();
-        for (_, _, s) in index.spans(&[field], &prefixes, filter.as_ref(), |s| (a..b).contains(&s.from)) {
+        let wanted = |s: &Span| (a..b).contains(&s.from);
+        index.spans(&[field], &prefixes, filter.as_ref(), Some(a), wanted, |_, _, s| {
             let before = s.previous.map(|(_, v)| v);
             let new = || (Transition { from: before.cloned(), to: s.value.clone(), count: 0, avg_after_ms: None }, 0);
             let (t, after) = groups.entry((before.map(canonical), canonical(s.value))).or_insert_with(new);
             t.count += 1;
             *after += s.previous.map_or(0, |(since, _)| s.from - since);
-        }
+            Ok(())
+        })?;
         let one = |(t, after): (Transition, i64)| Transition { avg_after_ms: t.from.as_ref().map(|_| after as f64 / t.count as f64), ..t };
         Ok(Transitions { transitions: groups.into_values().map(one).collect(), coverage: coverage(&status, Some(a), Some(b)) })
     }
@@ -625,25 +691,27 @@ impl Db<'_> {
         let h = self.history_index()?;
         let (index, status) = h.ready()?;
         let fields = index.positions(q.fields.as_ref())?;
-        let filter = Matcher::of(q.filter.as_ref(), &index.config)?;
+        let filter = Matcher::of(q.filter.as_ref(), index.config())?;
         let prefixes = summary::prefixes(&q.id_prefixes);
-        let mut groups: HashMap<&str, ChangeStat> = HashMap::new();
-        for (id, field, s) in index.spans(&fields, &prefixes, filter.as_ref(), |s| (a..b).contains(&s.from)) {
-            let agent = index.agent(s.agent);
-            let label = |get: fn(&Attribution) -> &Option<String>| agent.and_then(|a| get(a).as_deref()).unwrap_or("");
+        let mut groups: HashMap<String, ChangeStat> = HashMap::new();
+        let wanted = |s: &Span| (a..b).contains(&s.from);
+        index.spans(&fields, &prefixes, filter.as_ref(), Some(a), wanted, |id, field, s| {
+            let label =
+                |get: fn(Attribution) -> Option<String>| Ok::<_, anyhow::Error>(index.agent(s.agent)?.and_then(get).unwrap_or_default());
             let key = match q.group_by {
-                ChangesBy::Author => index.authors.get(s.author),
-                ChangesBy::DocId => id,
-                ChangesBy::Field => &index.config.fields[field],
-                ChangesBy::Agent => agent.map_or("user", |_| "agent"),
-                ChangesBy::App => label(|a| &a.app),
-                ChangesBy::Tool => label(|a| &a.tool),
-                ChangesBy::RunId => label(|a| &a.run_id),
+                ChangesBy::Author => index.author(s.author)?,
+                ChangesBy::DocId => id.into(),
+                ChangesBy::Field => index.config().fields[field].clone(),
+                ChangesBy::Agent => s.agent.map_or("user", |_| "agent").into(),
+                ChangesBy::App => label(|a| a.app)?,
+                ChangesBy::Tool => label(|a| a.tool)?,
+                ChangesBy::RunId => label(|a| a.run_id)?,
             };
-            let g = groups.entry(key).or_insert_with(|| ChangeStat { key: key.into(), ..Default::default() });
+            let g = groups.entry(key).or_insert_with_key(|key| ChangeStat { key: key.clone(), ..Default::default() });
             g.sets += 1;
             g.changes += usize::from(s.previous.is_some());
-        }
+            Ok(())
+        })?;
         let mut stats: Vec<ChangeStat> = groups.into_values().collect();
         stats.sort_by(|x, y| (y.changes, y.sets, &x.key).cmp(&(x.changes, x.sets, &y.key)));
         stats.truncate(q.limit.unwrap_or(usize::MAX));
@@ -660,26 +728,22 @@ impl Db<'_> {
         let h = self.history_index()?;
         let (index, status) = h.ready()?;
         let prefixes = summary::prefixes(&q.id_prefixes);
-        let wanted = |r: &Run| {
-            range.is_none_or(|(a, b)| r.from < b && r.to >= a)
-                && q.via.as_ref().is_none_or(|v| *v == r.via)
-                && q.app.as_ref().is_none_or(|a| r.app.as_ref() == Some(a))
-        };
-        let mut by_run: HashMap<&String, Vec<(&String, &Run)>> = HashMap::new();
-        for (id, d) in index.docs(&prefixes, q.doc_id.as_ref()) {
-            for r in d.runs.iter().filter(|r| wanted(r)) {
-                by_run.entry(&r.run).or_default().push((id, r));
-            }
+        let is = |sql: &str, v: Sql| Condition::new(sql, vec![v], true);
+        let mut wanted = vec![Condition::id_prefixes(&prefixes)];
+        wanted.extend(q.doc_id.iter().map(|id| is("doc_id=?", Sql::Text(id.clone()))));
+        wanted.extend(q.via.iter().map(|v| is("via=?", Sql::Text(v.clone()))));
+        wanted.extend(q.app.iter().map(|a| is("app=?", Sql::Text(a.clone()))));
+        if let Some((a, b)) = range {
+            wanted.extend([is("since<?", Sql::Integer(b)), is("until>=?", Sql::Integer(a))]);
         }
-        let end = |parts: &[(&String, &Run)]| parts.iter().map(|(_, r)| r.to).max().unwrap_or(0);
-        let mut order: Vec<(i64, &String)> = by_run.iter().map(|(run, parts)| (end(parts), *run)).collect();
-        order.retain(|at| after.as_ref().is_none_or(|(to, run)| *at < (*to, run)));
-        order.sort_unstable_by(|a, b| b.cmp(a));
+        let wanted = Condition::all(wanted);
         let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+        let mut order = index.runs(&wanted, after.as_ref(), limit + 1)?;
         let more = order.len() > limit;
         order.truncate(limit);
         let next_cursor = order.last().filter(|_| more).map(|(to, run)| json!([to, run]).to_string());
-        let runs = order.iter().map(|(_, run)| index.combine(run.to_string(), by_run.remove(run).unwrap_or_default())).collect();
+        let one = |(_, run): (i64, String)| index.combine(run.clone(), index.parts(&run, &wanted)?);
+        let runs = order.into_iter().map(one).collect::<Result<_>>()?;
         Ok(AgentRuns { runs, next_cursor, coverage: coverage(&status, range.map(|r| r.0), range.map(|r| r.1)) })
     }
 }

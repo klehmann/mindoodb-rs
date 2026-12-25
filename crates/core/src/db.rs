@@ -16,7 +16,6 @@ use crate::{ids, plan, value, Entry, EntryMeta, KeyRing, Store};
 use anyhow::{bail, ensure, Result};
 use automerge::ChangeHash;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
 use std::sync::{Arc, MutexGuard};
 
 /// Clones see the same data.
@@ -148,6 +147,10 @@ impl Db<'_> {
     /// Whether only administrators may write: in the directory, however it is opened.
     pub fn is_admin_only(&self) -> bool {
         self.id == crate::trust::DIRECTORY_DB
+    }
+    /// Where files may lie that nobody finds again. None for what must not touch the disk.
+    pub(crate) fn loose_dir(&self) -> Option<std::path::PathBuf> {
+        self.tenant.dir.as_ref().filter(|_| !self.ephemeral).map(|d| d.join(&self.id))
     }
     pub fn is_ephemeral(&self) -> bool {
         self.ephemeral
@@ -295,29 +298,31 @@ impl Db<'_> {
     fn walk(&self, prefixes: &[&str], until: Option<Until>) -> Result<(Vec<Listed>, Vec<Unreadable>)> {
         let mut court = Court::new(self)?;
         let wanted = |id: &str| prefixes.is_empty() || prefixes.iter().any(|p| ids::has_prefix(id, p));
-        let mut docs: BTreeMap<String, Vec<EntryMeta>> = BTreeMap::new();
-        let mut cursor = None;
-        loop {
-            let (page, next) = self.store().scan(cursor.as_ref(), 1000)?;
-            if page.is_empty() {
-                break;
-            }
-            cursor = next;
-            for m in page.into_iter().filter(|m| is_state(m) && until.is_none_or(|t| t.has(m)) && wanted(&m.doc_id)) {
-                docs.entry(m.doc_id.clone()).or_default().push(m);
-            }
-        }
-        let keys = self.ring(docs.values().flatten().map(|m| m.decryption_key_id.as_str()))?;
         let (mut out, mut unreadable) = (vec![], vec![]);
-        for (id, entries) in docs {
-            let entries = plan::grounded(court.sift(Some(&keys), entries, until.is_none())?.metas);
-            let Some(first) = entries.iter().min_by_key(|m| m.created_at) else { continue };
-            let created_at = first.created_at;
-            if self.can_read(&keys, &entries) {
-                out.push(Listed { id, created_at, deleted: plan::is_deleted(entries.iter().filter(|m| m.is_replay())) });
-            } else {
-                let (key_id, author) = (first.decryption_key_id.clone(), first.created_by_public_key.clone());
-                unreadable.push(Unreadable { id, created_at, key_id, author });
+        let mut last = String::new();
+        // A page at a time: there may be more entries than there is room for.
+        loop {
+            let docs: Vec<(String, Vec<EntryMeta>)> = {
+                let store = self.store();
+                let ids = store.doc_ids(&last, 1000)?;
+                let Some(id) = ids.last() else { break };
+                last.clone_from(id);
+                let metas = |id: String| store.doc_metas(&id).map(|m| (id, m));
+                ids.into_iter().filter(|id| wanted(id)).map(metas).collect::<Result<_>>()?
+            };
+            let has = |m: &EntryMeta| is_state(m) && until.is_none_or(|t| t.has(m));
+            let docs: Vec<_> = docs.into_iter().map(|(id, l)| (id, l.into_iter().filter(has).collect::<Vec<_>>())).collect();
+            let keys = self.ring(docs.iter().flat_map(|(_, l)| l).map(|m| m.decryption_key_id.as_str()))?;
+            for (id, entries) in docs {
+                let entries = plan::grounded(court.sift(Some(&keys), entries, until.is_none())?.metas);
+                let Some(first) = entries.iter().min_by_key(|m| m.created_at) else { continue };
+                let created_at = first.created_at;
+                if self.can_read(&keys, &entries) {
+                    out.push(Listed { id, created_at, deleted: plan::is_deleted(entries.iter().filter(|m| m.is_replay())) });
+                } else {
+                    let (key_id, author) = (first.decryption_key_id.clone(), first.created_by_public_key.clone());
+                    unreadable.push(Unreadable { id, created_at, key_id, author });
+                }
             }
         }
         out.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));

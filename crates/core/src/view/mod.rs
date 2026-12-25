@@ -132,7 +132,7 @@ impl<'a> ViewBuilder<'a> {
         let collation = sources.first().map(|s| s.db.tenant().collation()).unwrap_or_default();
         let layout = Layout::new(&self.columns, self.categories_first, collation)?;
         let index = match &self.stored {
-            None => Index::open(&Views::in_memory()?, "view", layout)?,
+            None => Index::open(&own_views(&sources)?, "view", layout)?,
             Some(s) => Index::open(&s.views, &s.id, layout)?,
         };
         let version = self.stored.as_ref().map_or("", |s| &s.version);
@@ -153,6 +153,7 @@ impl<'a> ViewBuilder<'a> {
         Ok(View {
             columns: self.columns,
             categories_first: self.categories_first,
+            losses: index.views.losses()?,
             index: Arc::new(index),
             sources,
             filing: self.filing,
@@ -161,6 +162,12 @@ impl<'a> ViewBuilder<'a> {
             watch: None,
         })
     }
+}
+/// For one that is not stored. Beside the first database that may be on disk.
+fn own_views(sources: &[Source]) -> Result<Views> {
+    // What must not touch the disk must not be in a view there, either.
+    let dirs: Option<Vec<_>> = sources.iter().map(|s| s.db.loose_dir()).collect();
+    Views::loose(dirs.and_then(|d| d.into_iter().next()).as_deref())
 }
 fn read_state(index: &Index) -> Result<ViewState> {
     let state = index.state()?;
@@ -202,6 +209,8 @@ pub struct View<'a> {
     columns: Vec<Column>,
     categories_first: bool,
     index: Arc<Index>,
+    /// See `Views::losses`.
+    losses: u64,
     sources: Vec<Source<'a>>,
     filing: Vec<(String, Filing<'a>)>,
     summary_only: bool,
@@ -231,6 +240,23 @@ impl<'a> View<'a> {
         Ok(self.follow(Some(origin), &UpdateOptions::default())?.0)
     }
     fn follow(&mut self, only: Option<&str>, o: &UpdateOptions) -> Result<(Stats, bool)> {
+        self.is_lost()?;
+        let done = self.run(only, o);
+        if done.is_err() && self.is_lost()? {
+            return self.run(only, o);
+        }
+        done
+    }
+    /// Whether the rows were lost since the last time. Then it begins again.
+    fn is_lost(&mut self) -> Result<bool> {
+        let losses = self.index.views.losses()?;
+        let lost = std::mem::replace(&mut self.losses, losses) != losses;
+        if lost {
+            self.clear()?;
+        }
+        Ok(lost)
+    }
+    fn run(&mut self, only: Option<&str>, o: &UpdateOptions) -> Result<(Stats, bool)> {
         for (name, f) in &self.filing {
             f.update()?;
             let changed = f.changed_since(self.state.filing.get(name))?;
@@ -294,7 +320,8 @@ impl<'a> View<'a> {
             ensure_summary(&self.sources, &columns)?;
         }
         let layout = Layout::new(&columns, self.categories_first, self.index.layout.collation)?;
-        self.index = Arc::new(Index::open(&Views::in_memory()?, "view", layout)?);
+        self.index = Arc::new(Index::open(&own_views(&self.sources)?, "view", layout)?);
+        self.losses = self.index.views.losses()?;
         self.columns = columns;
         self.state = ViewState::default();
         self.update().map(|_| ())

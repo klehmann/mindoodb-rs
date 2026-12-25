@@ -21,11 +21,25 @@ pub struct People {
 pub fn people() -> &'static People {
     static P: OnceLock<People> = OnceLock::new();
     P.get_or_init(|| {
-        let new = |name: &str| PrivateUserId::create(name, PW).unwrap();
+        let new = |name: &str| kept(name).unwrap_or_else(|| PrivateUserId::create(name, PW).unwrap());
         let (admin, me) = (new("CN=admin/O=testtenant"), new("CN=testuser/O=testtenant"));
         let wrapping = WrappingKey::derive(&me.user_encryption_key_pair.private_key, PW).unwrap();
         People { admin_key: admin.unlock(PW).unwrap(), admin, me, other: new("CN=otheruser/O=testtenant"), wrapping }
     })
+}
+/// The same people the next time, for measurements that leave their stores in BENCH_KEEP.
+fn kept(name: &str) -> Option<PrivateUserId> {
+    let dir = PathBuf::from(std::env::var("BENCH_KEEP").ok()?);
+    let file = dir.join(format!("{}.json", name.replace(['=', '/'], "-")));
+    if !file.exists() {
+        std::fs::create_dir_all(&dir).unwrap();
+        let new = dir.join(mindoodb_core::ids::uuid_v4());
+        std::fs::write(&new, serde_json::to_vec(&PrivateUserId::create(name, PW).unwrap()).unwrap()).unwrap();
+        // Another program may have been faster.
+        let _ = std::fs::hard_link(&new, &file);
+        std::fs::remove_file(new).unwrap();
+    }
+    Some(serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap())
 }
 pub fn bag() -> KeyBag {
     let mut b = KeyBag::new(people().wrapping.clone());
@@ -123,4 +137,12 @@ impl Drop for Dir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Breaks a file, except for its first pages, which have what is needed to open it.
+pub fn damage(file: &std::path::Path) {
+    let mut bytes = std::fs::read(file).unwrap();
+    assert!(bytes.len() > 32768, "{} bytes", bytes.len());
+    bytes[16384..].iter_mut().for_each(|b| *b ^= 1);
+    std::fs::write(file, bytes).unwrap();
 }

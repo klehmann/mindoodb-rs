@@ -10,6 +10,7 @@ use crate::keys::{KeyBag, WrappingKey};
 use crate::person::State;
 use crate::query::Query;
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
+use crate::store::{Location, Storage};
 use crate::sync::HttpClient;
 use crate::tenant::Kind;
 use crate::transfer::{Options, Outcome};
@@ -26,6 +27,7 @@ use std::sync::Mutex;
 const ACCOUNT: &str = "account.json";
 const KEYS: &str = "keys.bag";
 const REQUEST: &str = "request.json";
+const STORAGE: &str = "storage.json";
 
 /// The private keys in it are encrypted with the password.
 #[derive(Serialize, Deserialize)]
@@ -77,6 +79,21 @@ impl App {
     pub fn is_in(dir: &Path) -> bool {
         dir.join(ACCOUNT).exists()
     }
+    /// How the entries will be kept in this directory, before there is a tenant in it. The keys
+    /// and what is derived from documents are encrypted in any case.
+    pub fn set_storage(dir: &Path, storage: Storage) -> Result<()> {
+        if Self::storage(dir)? == storage {
+            return Ok(());
+        }
+        ensure!(!Self::is_in(dir), "the tenant in {} is kept in another way already", dir.display());
+        write(&dir.join(STORAGE), &serde_json::to_vec(&storage)?)
+    }
+    pub fn storage(dir: &Path) -> Result<Storage> {
+        Ok(read(&dir.join(STORAGE))?.unwrap_or_default())
+    }
+    fn location(dir: &Path) -> Result<Location> {
+        Ok(Location { dir: Some(dir.join("data")), storage: Self::storage(dir)? })
+    }
     /// Founds a tenant. This device is its administrator, and nothing leaves it.
     pub fn create(dir: &Path, tenant: &str, name: &str, password: &str) -> Result<Self> {
         ensure!(!Self::is_in(dir), "there is a tenant in {} already", dir.display());
@@ -90,7 +107,7 @@ impl App {
             user: &user,
             password,
             keys: user.new_key_bag(password)?,
-            dir: Some(data(dir)),
+            at: Self::location(dir)?,
             admin_adds_devices: false,
             accept_old_entries: false,
         })?;
@@ -101,7 +118,7 @@ impl App {
         let user = &account.user;
         let wrapping = WrappingKey::derive(&user.user_encryption_key_pair.private_key, password)?;
         let keys = KeyBag::load(wrapping, &std::fs::read(dir.join(KEYS))?)?;
-        let tenant = Tenant::open(&account.tenant, &account.admin_key, user, password, keys, Some(data(dir)))?;
+        let tenant = Tenant::open(&account.tenant, &account.admin_key, user, password, keys, Self::location(dir)?)?;
         let admin = account.admin.as_ref().map(|a| a.unlock(password)).transpose()?;
         let saved = Mutex::new(tenant.keys().cursor());
         Ok(Self { tenant, dir: dir.into(), account: Mutex::new(account), admin, saved, syncing: Mutex::default() })
@@ -131,7 +148,7 @@ impl App {
         let here = |d: &Delivery| d.tenant_id.eq_ignore_ascii_case(&w.tenant);
         let Some(found) = discover(&w.server, &w.user.unlock(password)?)?.into_iter().find(here) else { return Ok(None) };
         let keys = w.user.new_key_bag(password)?;
-        let (t, _) = Tenant::enter(&w.server, &found, &w.user, password, keys, Some(data(dir)))?;
+        let (t, _) = Tenant::enter(&w.server, &found, &w.user, password, keys, Self::location(dir)?)?;
         let app = Self::keep(t, dir, password, None, Some(w.server))?;
         crate::summary::delete_file(&dir.join(REQUEST))?;
         Ok(Some(app))
@@ -337,9 +354,6 @@ impl App {
 fn code(fingerprint: &str) -> String {
     let digits: Vec<char> = fingerprint.chars().filter(char::is_ascii_hexdigit).take(12).collect();
     digits.chunks(4).map(String::from_iter).collect::<Vec<_>>().join("-")
-}
-fn data(dir: &Path) -> PathBuf {
-    dir.join("data")
 }
 fn object(json: &str) -> Result<Map<String, Value>> {
     serde_json::from_str(json).context("the fields must be a JSON object")

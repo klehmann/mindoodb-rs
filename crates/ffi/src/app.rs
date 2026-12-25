@@ -2,6 +2,7 @@
 //! `Dispatchers.IO`.
 use crate::{err, MindooError, SyncResult};
 use mindoodb_core::app::App;
+use mindoodb_core::store;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -30,6 +31,27 @@ pub struct Mindoo(App);
 #[uniffi::export]
 pub fn has_tenant(dir: String) -> bool {
     App::is_in(Path::new(&dir))
+}
+/// How entries are kept. The keys and what is derived from documents are encrypted in any case.
+#[derive(uniffi::Enum)]
+pub enum Storage {
+    /// In encrypted SQLite files, which is the default.
+    Encrypted,
+    /// In SQLite files that MindooDB for Node.js can use too. Others can read who wrote when, but no
+    /// content.
+    Plain,
+    /// The same as single files.
+    Files,
+}
+/// Before there is a tenant in this directory.
+#[uniffi::export]
+pub fn set_storage(dir: String, storage: Storage) -> Result<(), MindooError> {
+    let storage = match storage {
+        Storage::Encrypted => store::Storage::Encrypted,
+        Storage::Plain => store::Storage::Plain,
+        Storage::Files => store::Storage::Files,
+    };
+    App::set_storage(Path::new(&dir), storage).map_err(err)
 }
 /// Asks to be let into a tenant. Returns a code to compare with the administrator. Then
 /// `enter` until it returns something.

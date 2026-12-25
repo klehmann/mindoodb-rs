@@ -399,7 +399,7 @@ fn follows() {
     assert_eq!(stages()[1], (won, Some(clock.0), "proposal".into()));
 
     let h = db.history_index().unwrap();
-    h.remove(&id);
+    h.remove(&id).unwrap();
     assert_eq!(stages(), []);
     let other = create(&db, json!({ "stage": "lead" }));
     assert_eq!(stages().len(), 1);
@@ -446,6 +446,56 @@ fn stays_on_disk() {
     db.set_history_setup(None).unwrap();
     db.history_index().unwrap().update().unwrap();
     assert!(!file.exists());
+}
+
+#[test]
+fn a_damaged_file_and_what_others_removed() {
+    let dir = Dir::new("history-damaged");
+    let mut clock = Clock::at(T0);
+    let open = || open_in(Some(dir.0.clone()));
+    let all = HistoryQuery::default();
+    let (ids, before): (Vec<String>, _) = {
+        let t = open();
+        t.register_user(&people().admin_key, &people().me.to_public(), None).unwrap();
+        let db = t.open_db("deals").unwrap();
+        db.set_history_setup(Some(&setup(&["stage", "amount"], Author))).unwrap();
+        let ids = (0..300).map(|i| create(&db, json!({ "stage": format!("stage {i}"), "amount": i }))).collect();
+        clock.advance(MIN);
+        let rows = db.query_history(&all).unwrap().rows;
+        t.save_caches().unwrap();
+        (ids, rows)
+    };
+    assert_eq!(before.len(), 600);
+    // Two at once: the second one has a copy.
+    let (t, other) = (open(), open());
+    let (db, there) = (t.open_db("deals").unwrap(), other.open_db("deals").unwrap());
+    assert_eq!(db.query_history(&all).unwrap().rows, before);
+    assert_eq!(there.query_history(&all).unwrap().rows, before);
+    change(&there, &ids[1], json!({ "stage": "won" }));
+    assert_eq!((there.query_history(&all).unwrap().total, db.query_history(&all).unwrap().total), (601, 601));
+    drop((t, other));
+    // Nobody told the index.
+    let entries = {
+        let t = open();
+        let store = t.store("deals", mindoodb_core::tenant::Kind::Docs).unwrap();
+        let mut store = store.lock().unwrap();
+        let entries: Vec<String> = store.doc_metas(&ids[0]).unwrap().into_iter().map(|m| m.id).collect();
+        store.delete(&entries).unwrap();
+        entries.len()
+    };
+    assert_eq!(entries, 1);
+    let t = open();
+    let db = t.open_db("deals").unwrap();
+    let now = db.query_history(&all).unwrap().rows;
+    assert!(now.len() == 599 && now.iter().all(|r| r.doc_id != ids[0]));
+    assert_eq!(db.history_index().unwrap().status().unwrap().docs_total, 0, "nothing else was read again");
+    t.save_caches().unwrap();
+    drop(t);
+    damage(&dir.0.join("deals/history.cache"));
+    let t = open();
+    let db = t.open_db("deals").unwrap();
+    let again = db.query_history(&all).or_else(|_| db.query_history(&all)).unwrap();
+    assert_eq!(again.rows, now);
 }
 
 #[test]
@@ -937,7 +987,7 @@ fn what_agents_did() {
             assert_eq!(stats(by).into_iter().map(|s| (s.key, s.sets)).collect::<BTreeMap<_, _>>(), expected);
         }
 
-        db.history_index().unwrap().remove(&one);
+        db.history_index().unwrap().remove(&one).unwrap();
         let left = all(AgentRunsQuery::default());
         assert!(!left.is_empty() && !left.iter().any(|r| r.docs.iter().any(|d| d.doc_id == one)));
     }

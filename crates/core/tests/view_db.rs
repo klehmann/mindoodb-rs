@@ -746,10 +746,6 @@ fn starts_again_and_again() {
         }
         if save {
             t.save_caches().unwrap();
-        } else {
-            // The rows of the view are saved, but not those of the summary.
-            let image = t.views().unwrap().image().unwrap();
-            assert!(image.is_some());
         }
         (written.added + written.removed, names(&v))
     };
@@ -779,7 +775,14 @@ fn starts_again_and_again() {
     edit(&|db| drop(create(db, json!({ "name": "e" }))));
     assert_eq!(run(true, &[]).1, ["b4", "c", "d", "e"]);
     assert_eq!(run(true, &[]).0, 0);
-    // A new summary, and only an older image of the view.
+    // An older summary, as after a loss of power, and a newer view.
+    let summary = PathBuf::from(&dir.0).join("people/summary.cache");
+    let before = std::fs::read(&summary).unwrap();
+    run(true, &more);
+    std::fs::write(&summary, &before).unwrap();
+    assert_eq!(run(true, &[]).1, ["b4", "c", "d", "e"]);
+    assert_eq!(run(true, &[]).0, 0);
+    // A new summary, and only an older state of the view.
     let old = std::fs::read(PathBuf::from(&dir.0).join("views.cache")).unwrap();
     for n in ["b5", "b6"] {
         run(true, &[&|db: &Db| change(db, &ids[1], json!({ "name": n }))]);
@@ -816,18 +819,51 @@ fn two_of_the_same_stored_view() {
         // Both show the same rows.
         assert_eq!(names(&b), ["m0 changed", "m1"]);
         assert_eq!(b.update().unwrap(), Stats::default());
-        // No room for the file: what is there is still to be written.
-        let place = PathBuf::from(&dir.0).join("views.new");
-        std::fs::create_dir(&place).unwrap();
-        assert!(t.save_caches().is_err());
-        std::fs::remove_dir(&place).unwrap();
-        t.save_caches().unwrap();
     }
     let t = open_dir(&dir);
     let db = t.open_db("main").unwrap();
     let mut v = View::of([name()]).from(&db).stored(&t.views().unwrap(), "shared", "").build().unwrap();
     assert_eq!(names(&v), ["m0 changed", "m1"]);
     assert_eq!(v.update().unwrap(), Stats::default());
+}
+
+/// Damage inside of the file is found when that part is read. All views in it are built again.
+#[test]
+fn a_damaged_file_is_built_again() {
+    let dir = Dir::new("view-damaged");
+    let path = PathBuf::from(&dir.0).join("views.cache");
+    let docs: Vec<(String, Value)> =
+        (0..600).map(|i| (format!("p_{i:03}"), json!({ "name": format!("{i:03}{}", "x".repeat(300)) }))).collect();
+    let open = |t: &Tenant, id: &str, at: &dyn Fn(View)| {
+        let db = t.open_db("main").unwrap();
+        at(View::of([name()]).from(&db).stored(&t.views().unwrap(), id, "").build().unwrap());
+    };
+    {
+        let t = new_in(&dir);
+        create_as(&t.open_db("main").unwrap(), &docs.iter().map(|(id, v)| (id.as_str(), v.clone())).collect::<Vec<_>>());
+        for id in ["one", "two"] {
+            open(&t, id, &|mut v| assert_eq!(v.update().unwrap().added, 600));
+        }
+        t.save_caches().unwrap();
+    }
+    let mut bytes = std::fs::read(&path).unwrap();
+    let from = bytes.len() / 2;
+    bytes[from..].iter_mut().for_each(|b| *b ^= 1);
+    std::fs::write(&path, bytes).unwrap();
+    let t = open_dir(&dir);
+    let whole = |v: &View| v.nav().children(None).unwrap().len();
+    for id in ["one", "two"] {
+        open(&t, id, &|mut v| {
+            let _ = v.nav().children(None);
+            v.update().unwrap();
+            assert_eq!((size(&v), whole(&v)), (600, 600));
+        });
+    }
+    // The first one is empty again if the damage was found in the second.
+    open(&t, "one", &|mut v| {
+        v.update().unwrap();
+        assert_eq!(whole(&v), 600);
+    });
 }
 
 // ts: SummaryDeltaViewJournal.bench › `incremental update and cache flush over ${N} documents`

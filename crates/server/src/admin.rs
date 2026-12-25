@@ -2,7 +2,7 @@
 //! (reference: `SystemAdminAuth.ts`, `MindooDBServerCore.ts`).
 use crate::config::{backup_time, tenant_in, Config};
 use crate::http::{at_most_chars, blocking, login_field, Fail, Meter, Server, R, S};
-use crate::hub::{Registered, ServerInfo, TenantConfig, TrustedServer};
+use crate::hub::{Registered, ServerInfo, StoreType, TenantConfig, TrustedServer};
 use crate::peer_url;
 use crate::peers::Settings;
 use axum::body::Body;
@@ -170,10 +170,9 @@ fn existing(app: &Server, id: &str) -> R<String> {
     }
     Ok(id)
 }
-/// This server always uses SQLite, but keeps the setting for the Node server.
 fn store_type(body: &Value) -> R<Option<String>> {
     let kind = optional(body, "defaultStoreType")?;
-    if kind.as_deref().is_some_and(|k| !["inmemory", "file", "sqlite"].contains(&k)) {
+    if StoreType::of(kind.as_deref()).is_err() {
         return Err(Fail::invalid("defaultStoreType must be inmemory, file or sqlite"));
     }
     Ok(kind)
@@ -198,7 +197,7 @@ async fn register(State(app): S, Path(id): Path<String>, body: Body) -> R<Respon
             admin_signing_public_key: key("adminSigningPublicKey")?,
             admin_encryption_public_key: key("adminEncryptionPublicKey")?,
             admin_username: optional(&body, "adminUsername")?,
-            default_store_type: Some(store_type(&body)?.unwrap_or_else(|| "sqlite".into())),
+            default_store_type: Some(store_type(&body)?.unwrap_or_else(|| app.hub.new_tenants.name().into())),
             users: Some(vec![]),
             other: Map::new(),
         };

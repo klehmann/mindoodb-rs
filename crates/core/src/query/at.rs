@@ -5,7 +5,7 @@ use super::{canonical, fail, json, Aggregate, AggregateResult, Filter, Query, Ro
 use crate::db::Db;
 use crate::summary::{self, field_value, Coverage};
 use crate::time::{AsOf, Rounding, TimeBasis, Until};
-use crate::timeline::{HistoryIndex, RowAt};
+use crate::timeline::RowAt;
 use crate::{clock, Tenant};
 use anyhow::Result;
 use serde::Serialize;
@@ -113,13 +113,18 @@ impl<'a> Db<'a> {
             if let Some(h) = self.exact_history(&[from.before, end], from.basis, fields.iter(), filter.as_ref())? {
                 let prefixes = summary::prefixes(&c.id_prefixes);
                 let rows = |t| -> Result<Vec<Row>> {
-                    let all = h.rows_at(t, filter.as_ref(), &prefixes)?;
                     let names = h.fields();
+                    let mut rows = vec![];
                     let row = |r: RowAt| {
                         let of_row = names.iter().zip(r.values).filter(|(f, _)| fields.contains(f));
                         Row::new(&r.doc_id, of_row.filter_map(|(f, v)| Some((f.clone(), v?))).collect(), r.last_modified)
                     };
-                    Ok(all.into_iter().map(row).collect())
+                    h.each_at(t, filter.as_ref(), &prefixes, |r| {
+                        rows.push(row(r));
+                        Ok(())
+                    })?;
+                    rows.sort_unstable_by(|a, b| a.doc_id.cmp(&b.doc_id));
+                    Ok(rows)
                 };
                 return Ok(difference(c, (rows(from.before)?, rows(end)?), Coverage::Full, from.before, to.map(|t| t.before)));
             }
@@ -137,22 +142,20 @@ impl<'a> Db<'a> {
             let filter = a.filter.as_ref().map(|f| f.parsed("Query filter")).transpose()?;
             let fields = a.group_by.iter().chain(a.totals.values().map(|t| &t.field));
             if let Some(h) = self.exact_history(&[until.before], until.basis, fields, filter.as_ref())? {
-                let rows = h.rows_at(until.before, filter.as_ref(), &summary::prefixes(&a.id_prefixes))?;
-                return self.groups_of(&h, &a, &rows);
+                let names = h.fields();
+                let used = a.group_by.iter().chain(a.totals.values().map(|t| &t.field));
+                let places: Vec<Option<usize>> = used.map(|f| names.iter().position(|n| n == f)).collect();
+                let (mut groups, mut total) = (Groups::new(), 0);
+                h.each_at(until.before, filter.as_ref(), &summary::prefixes(&a.id_prefixes), |r| {
+                    let value = |p: &Option<usize>| p.and_then(|p| r.values[p].clone()).unwrap_or(Value::Null);
+                    tally(&mut groups, a.group_by.len(), &a.totals, &places.iter().map(value).collect::<Vec<_>>());
+                    total += 1;
+                    Ok(())
+                })?;
+                return Ok(AggregateResult { groups: finish(groups, &a, self.tenant().collation()), total, coverage: Coverage::Full });
             }
         }
         self.past(until).aggregate(&a)
-    }
-    fn groups_of(&self, h: &HistoryIndex, a: &Aggregate, rows: &[RowAt]) -> Result<AggregateResult> {
-        let names = h.fields();
-        let used = a.group_by.iter().chain(a.totals.values().map(|t| &t.field));
-        let places: Vec<Option<usize>> = used.map(|f| names.iter().position(|n| n == f)).collect();
-        let mut groups = Groups::new();
-        for r in rows {
-            let values: Vec<Value> = places.iter().map(|p| p.and_then(|p| r.values[p].clone()).unwrap_or(Value::Null)).collect();
-            tally(&mut groups, a.group_by.len(), &a.totals, &values);
-        }
-        Ok(AggregateResult { groups: finish(groups, a, self.tenant().collation()), total: rows.len(), coverage: Coverage::Full })
     }
 }
 impl Tenant {
