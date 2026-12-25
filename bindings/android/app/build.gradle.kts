@@ -26,7 +26,7 @@ android {
 }
 kotlin { jvmToolchain(21) }
 dependencies {
-    implementation("net.java.dev.jna:jna:5.18.1@aar")
+    implementation(project(":mindoodb"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.material3:material3:1.4.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")

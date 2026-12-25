@@ -1,0 +1,130 @@
+package de.mindoo.mindoodb
+
+import java.io.File
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import uniffi.mindoodb_ffi.Mindoo
+
+@PublishedApi internal val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+/** A document in the result of a query. */
+@Serializable data class Row<T>(val docId: String, val fields: T)
+@Serializable @PublishedApi internal data class Rows<T>(val rows: List<Row<T>>)
+@Serializable data class Hit(val docId: String, val score: Double)
+/** A file of a document. */
+@Serializable data class Attachment(val attachmentId: String, val fileName: String, val mimeType: String, val size: Long)
+/** A change of a document. [at] is in milliseconds; [by] is empty if the device is not known here. */
+@Serializable data class Change(val id: String, val kind: String, val at: Long, val by: String, val deleted: Boolean)
+/** [next]: where the next page starts. */
+@Serializable data class History(val changes: List<Change>, val next: Int?)
+
+/** Of a view, for [ViewPage.toggled]. */
+@Serializable data class EntryId(val origin: String, val id: String)
+/** Which rows of a view. */
+@Serializable data class ViewPage(
+    /** The categories somebody opened, or with [allOpen] those they closed. */
+    val toggled: Set<EntryId> = emptySet(),
+    val allOpen: Boolean = false,
+    /** Only what is below this category. */
+    val category: String? = null,
+    /** [ViewRows.next] of the page before. */
+    val after: String? = null,
+    val count: Int = 50,
+)
+@Serializable data class ViewRow(
+    val origin: String,
+    /** Of the document, or of the category. */
+    val id: String,
+    val isCategory: Boolean,
+    val isOpen: Boolean,
+    val level: Int,
+    /** Such as `2.1.4` */
+    val place: String,
+    /** Of a category. */
+    val value: JsonElement? = null,
+    val values: JsonObject,
+    val totals: Map<String, Double> = emptyMap(),
+    val children: Int,
+    val descendants: Int,
+) {
+    val entry get() = EntryId(origin, id)
+}
+@Serializable data class ViewRows(val rows: List<ViewRow>, val next: String?)
+
+/** One database of a tenant. */
+class Database internal constructor(@PublishedApi internal val core: Mindoo, val name: String) {
+    // ---- documents
+
+    /** Returns the id of the new document. */
+    suspend inline fun <reified T : Any> create(fields: T): String = inBackground { core.createDoc(name, json.encodeToString(fields)) }
+    /** Null if there is no such document. */
+    suspend inline fun <reified T : Any> document(id: String): T? = inBackground { core.doc(name, id)?.let { json.decodeFromString<T>(it) } }
+    /** Sets these fields and leaves the others alone. `null` takes one away. */
+    suspend fun update(id: String, fields: JsonObject) = inBackground { core.updateDoc(name, id, fields.toString()) }
+    /** Changes inside of fields, texts and lists, as `applyDocumentUpdate` of the TypeScript variant. */
+    suspend fun change(id: String, update: JsonObject) = inBackground { core.changeDoc(name, id, update.toString()) }
+    suspend fun delete(id: String) = inBackground { core.deleteDoc(name, id) }
+    suspend fun undelete(id: String) = inBackground { core.undeleteDoc(name, id) }
+
+    // ---- queries
+
+    /**
+     * As `queryDocuments` of the TypeScript variant, with `filter`, `sortBy`, `limit`, `include`,
+     * `related` and `text`.
+     */
+    suspend inline fun <reified T> query(query: JsonObject): List<Row<T>> =
+        inBackground { json.decodeFromString<Rows<T>>(core.query(name, query.toString())).rows }
+    /** The result now and after every change, for a list on the screen. */
+    inline fun <reified T> observe(query: JsonObject): Flow<List<Row<T>>> = merge(changes, flowOf(Unit)).conflate().map { query<T>(query) }
+    /** Something changed, here or by a sync. */
+    val changes: Flow<Unit> get() = changes { core.watch(name, it) }
+    /** Totals by groups. */
+    suspend fun aggregate(query: JsonObject): JsonObject = inBackground { json.decodeFromString(core.aggregate(name, query.toString())) }
+    /**
+     * A page of documents below categories. [design] is as in `queryView` of the TypeScript variant.
+     * The rows stay on this device under [named], so the next page is quick.
+     */
+    suspend fun view(design: JsonObject, named: String? = null, page: ViewPage = ViewPage()): ViewRows =
+        inBackground { json.decodeFromString(core.view(name, named, design.toString(), json.encodeToString(page))) }
+    /** Which fields can be searched on this device; none stands for all. To be said at each start. */
+    suspend fun enableSearch(vararg fields: String) =
+        inBackground { core.setSearch(name, JsonObject(mapOf("include" to JsonArray(fields.map(::JsonPrimitive)))).toString()) }
+    /** The best documents first. */
+    suspend fun search(words: String, limit: Int = 50): List<Hit> =
+        inBackground { json.decodeFromString(core.search(name, words, limit.coerceAtLeast(1).toUInt())) }
+
+    // ---- history
+
+    /** Changes of a document, the oldest first. */
+    suspend fun history(id: String, from: Int = 0, limit: Int = 50): History =
+        inBackground { json.decodeFromString(core.history(name, id, from.toUInt(), limit.toUInt())) }
+    /** The document as it was after a change. */
+    suspend inline fun <reified T : Any> documentAfter(id: String, change: Change): T? =
+        inBackground { core.docAfter(name, id, change.id)?.let { json.decodeFromString<T>(it) } }
+    /** The document reads as it did after a change. What came in between stays in its history. */
+    suspend fun restore(id: String, change: Change) = inBackground { core.restoreDoc(name, id, change.id) }
+
+    // ---- files
+
+    suspend fun files(id: String): List<Attachment> = inBackground { json.decodeFromString(core.files(name, id)) }
+    /** Of any size. Returns the id of the file. */
+    suspend fun addFile(id: String, file: File, mimeType: String, fileName: String = file.name): String =
+        inBackground { core.addFileFrom(name, id, fileName, mimeType, file.path) }
+    suspend fun addFile(id: String, bytes: ByteArray, mimeType: String, fileName: String): String =
+        inBackground { core.addFile(name, id, fileName, mimeType, bytes) }
+    suspend fun readFile(id: String, file: String): ByteArray = inBackground { core.file(name, id, file) }
+    /** Bytes [start] until [end]. */
+    suspend fun readFile(id: String, file: String, start: Long, end: Long): ByteArray =
+        inBackground { core.fileRange(name, id, file, start.toULong(), end.toULong()) }
+    suspend fun saveFile(id: String, file: String, to: File) = inBackground { core.saveFile(name, id, file, to.path) }
+    suspend fun removeFile(id: String, file: String) = inBackground { core.removeFile(name, id, file) }
+}

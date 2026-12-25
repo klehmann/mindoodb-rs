@@ -1,0 +1,99 @@
+package de.mindoo.mindoodb
+
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
+import uniffi.mindoodb_ffi.ChangeListener
+import uniffi.mindoodb_ffi.JoinRequest
+import uniffi.mindoodb_ffi.Mindoo
+import uniffi.mindoodb_ffi.OwnDevice
+import uniffi.mindoodb_ffi.Storage
+import uniffi.mindoodb_ffi.SyncResult
+import uniffi.mindoodb_ffi.hasTenant
+import uniffi.mindoodb_ffi.setStorage
+
+/** The library waits for the disk and the network, so its calls run on [Dispatchers.IO]. */
+@PublishedApi internal suspend fun <T> inBackground(work: () -> T): T = withContext(Dispatchers.IO) { work() }
+
+/** Changes that come faster than they are looked at count as one. */
+internal fun changes(start: (ChangeListener) -> AutoCloseable): Flow<Unit> = callbackFlow {
+    val subscription = start(object : ChangeListener {
+        override fun changed() { trySend(Unit) }
+    })
+    awaitClose { subscription.close() }
+}.conflate().flowOn(Dispatchers.IO)
+
+/**
+ * A tenant on this device: the databases that some people share, with the keys of one of them.
+ * Everything is in one directory.
+ *
+ * ```
+ * val team = Tenant.create(File(filesDir, "team"), "team", "cn=anna/o=team", password)
+ * val notes = team["notes"]
+ * val id = notes.create(buildJsonObject { put("title", "Milk") })
+ * ```
+ */
+class Tenant internal constructor(
+    /** The generated interface, whose calls wait. */
+    val core: Mindoo,
+) : AutoCloseable {
+    companion object {
+        fun exists(directory: File) = hasTenant(directory.path)
+        /** Founds a tenant, of which this device is the administrator. [storage] cannot be changed later. */
+        suspend fun create(directory: File, id: String, name: String, password: String, storage: Storage = Storage.ENCRYPTED) = inBackground {
+            setStorage(directory.path, storage)
+            Tenant(Mindoo.create(directory.path, id, name, password))
+        }
+        suspend fun open(directory: File, password: String) = inBackground { Tenant(Mindoo.open(directory.path, password)) }
+        /**
+         * Asks to be let into a tenant. Returns a code to compare with the administrator. Then
+         * [enter] until it returns something.
+         */
+        suspend fun askToJoin(
+            directory: File, link: String, name: String, password: String, device: String, storage: Storage = Storage.ENCRYPTED,
+        ): String = inBackground {
+            setStorage(directory.path, storage)
+            uniffi.mindoodb_ffi.askToJoin(directory.path, link, name, password, device)
+        }
+        /** The code of a request that is still waiting. */
+        suspend fun waitingCode(directory: File): String? = inBackground { uniffi.mindoodb_ffi.waitingCode(directory.path) }
+        /** Null as long as nobody let this device in. */
+        suspend fun enter(directory: File, password: String): Tenant? =
+            inBackground { uniffi.mindoodb_ffi.enter(directory.path, password)?.let(::Tenant) }
+    }
+
+    val id: String get() = core.tenantId()
+    operator fun get(database: String) = Database(core, database)
+    /** When the app goes to the background: the next start is quicker. */
+    suspend fun pause() = inBackground { core.pause() }
+    override fun close() = core.close()
+
+    // ---- the server
+
+    val server: String? get() = core.server()
+    val isAdmin: Boolean get() = core.isAdmin()
+    /** Puts the tenant on a server. [user] is the identity file of somebody who may create tenants there. */
+    suspend fun publish(url: String, user: String? = null, password: String? = null) = inBackground { core.publish(url, user, password) }
+    /** With the server: the databases that are here, and these. */
+    suspend fun sync(vararg databases: String): SyncResult = inBackground { core.sync(databases.toList()) }
+    /** Something is new on the server, or the connection is back: time for [sync]. */
+    val serverChanges: Flow<Unit> get() = changes { core.followServer(it) }
+
+    // ---- people and devices
+
+    /** A link with which people can ask to join. */
+    suspend fun invite(label: String? = null, days: Int = 7): String = inBackground { core.invite(label, days.coerceAtLeast(1).toUInt()) }
+    suspend fun joinRequests(): List<JoinRequest> = inBackground { core.joinRequests() }
+    suspend fun decide(request: JoinRequest, accept: Boolean) = inBackground { core.decideJoinRequest(request.id, accept) }
+    /** Whether this device has the keys of its person. A second device gets them from the first. */
+    suspend fun isApproved(): Boolean = inBackground { core.isApproved() }
+    /** For comparing before another device approves this one. */
+    val deviceCode: String get() = core.deviceCode()
+    suspend fun waitingDevices(): List<OwnDevice> = inBackground { core.waitingDevices() }
+    suspend fun decide(device: OwnDevice, approve: Boolean) = inBackground { core.decideDevice(device.id, approve) }
+}

@@ -17,8 +17,8 @@ bindings/ios/**/xcuserdata
 bindings/android/.gradle
 bindings/android/**/build
 bindings/android/local.properties
-bindings/android/app/src/main/jniLibs
-bindings/android/app/src/main/java/uniffi
+bindings/android/mindoodb/src/main/jniLibs
+bindings/android/mindoodb/src/main/java/uniffi
 !crates/core/src/sqlite/commoncrypto.db
 .env
 server.env
