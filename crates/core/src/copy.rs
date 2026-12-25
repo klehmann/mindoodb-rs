@@ -400,7 +400,7 @@ impl Db<'_> {
         };
         let same_tenant = self.tenant.id() == to.tenant.id() && norm(self.tenant.root_admin()) == norm(to.tenant.root_admin());
         let key_id = o.key_id.unwrap_or(if same_tenant { &source_key } else { DEFAULT_KEY }).to_string();
-        let same_store = same_tenant && self.id == to.id && self.draft == to.draft;
+        let same_store = std::sync::Arc::ptr_eq(&self.store, &to.store);
         let merges = to.store().has_doc(&doc_id)?;
 
         let checks = [

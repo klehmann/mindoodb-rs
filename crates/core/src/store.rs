@@ -22,8 +22,8 @@ pub struct Store {
     /// For the store of a draft: the live one behind it. Reading combines both, writing
     /// goes into this one.
     base: Option<SharedStore>,
-    /// Takes nothing any more, because its draft has ended.
-    pub(crate) closed: bool,
+    /// Takes nothing any more, and why.
+    pub(crate) closed: Option<&'static str>,
 }
 pub(crate) type SharedStore = Arc<Mutex<Store>>;
 
@@ -167,7 +167,7 @@ impl Store {
             // Reading on would return large payloads as empty.
             bail!("this store keeps payloads in files, open its directory instead");
         }
-        let mut s = Self { db, blobs, epoch: String::new(), next_order: 1, base: None, closed: false };
+        let mut s = Self { db, blobs, epoch: String::new(), next_order: 1, base: None, closed: None };
         s.next_order = s.meta("nextReceiptOrder")?.and_then(|v| v.parse().ok()).unwrap_or(1);
         s.epoch = match s.meta("epoch")? {
             Some(e) => e,
@@ -201,7 +201,9 @@ impl Store {
 
     /// Writes new entries in one transaction and returns how many were new.
     pub fn put(&mut self, entries: &[Entry]) -> Result<usize> {
-        ensure!(!self.closed, "the draft has ended (committed or discarded)");
+        if let Some(why) = self.closed {
+            bail!(why);
+        }
         let ids: Vec<String> = if self.base.is_some() { entries.iter().map(|e| e.meta.id.clone()).collect() } else { vec![] };
         let behind = self.behind().map(|b| b.present(&ids)).transpose()?.unwrap_or_default();
         let blobs = self.blobs.clone();

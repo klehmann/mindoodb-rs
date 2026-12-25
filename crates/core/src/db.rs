@@ -29,6 +29,8 @@ pub struct Db<'a> {
     pub(crate) message: Option<String>,
     /// The draft it belongs to; see `draft.rs`.
     pub(crate) draft: Option<String>,
+    /// Kept in memory only; see `Tenant::open_ephemeral_db`.
+    pub(crate) ephemeral: bool,
 }
 
 /// How to create a document. Everything has a default.
@@ -96,6 +98,9 @@ impl Db<'_> {
     /// Both see the same data.
     pub fn is_same(&self, other: &Db) -> bool {
         Arc::ptr_eq(&self.store, &other.store) && self.until == other.until
+    }
+    pub fn is_ephemeral(&self) -> bool {
+        self.ephemeral
     }
     pub fn is_read_only(&self) -> bool {
         self.until.is_some()
@@ -193,7 +198,17 @@ impl Db<'_> {
         let list = self.list_at(&[], Some(self.until.map_or(at, |u| u.min(at))))?;
         Ok(list.into_iter().filter(|d| !d.deleted).map(|d| d.id).collect())
     }
+    /// How many documents are here that cannot be read, because their key is not, also
+    /// deleted ones. No listing shows them, so a device that still waits for its keys
+    /// looks like an empty database.
+    pub fn unreadable_docs(&self) -> Result<usize> {
+        Ok(self.walk(&[], self.until)?.1)
+    }
     fn list_at(&self, prefixes: &[&str], until: Option<i64>) -> Result<Vec<Listed>> {
+        Ok(self.walk(prefixes, until)?.0)
+    }
+    /// The readable ones, and how many are not.
+    fn walk(&self, prefixes: &[&str], until: Option<i64>) -> Result<(Vec<Listed>, usize)> {
         let directory = self.tenant.directory()?;
         let keys = self.tenant.ring();
         let wanted = |id: &str| prefixes.is_empty() || prefixes.iter().any(|p| ids::has_prefix(id, p));
@@ -209,17 +224,19 @@ impl Db<'_> {
                 docs.entry(m.doc_id.clone()).or_default().push(m);
             }
         }
-        let mut out = vec![];
+        let (mut out, mut unreadable) = (vec![], 0);
         for (id, mut entries) in docs {
             sort_out(&mut entries, self.judge(&directory))?;
             let entries = plan::grounded(entries);
             let Some(created_at) = entries.iter().map(|m| m.created_at).min() else { continue };
             if entries.iter().all(|m| keys.has(&m.decryption_key_id)) {
                 out.push(Listed { id, created_at, deleted: plan::is_deleted(entries.iter().filter(|m| m.is_replay())) });
+            } else {
+                unreadable += 1;
             }
         }
         out.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-        Ok(out)
+        Ok((out, unreadable))
     }
     pub fn doc_ids(&self, prefixes: &[&str]) -> Result<Vec<String>> {
         Ok(self.list(prefixes)?.into_iter().filter(|d| !d.deleted).map(|d| d.id).collect())
@@ -448,6 +465,9 @@ impl Db<'_> {
         ensure!(!self.is_read_only(), "database \"{}\" is opened in time travel read-only mode", self.id);
         let files = self.files_store()?;
         crate::store::purge(&mut self.store(), &mut files.lock().unwrap(), doc_id)?;
+        if self.ephemeral {
+            return Ok(());
+        }
         self.tenant.purge_drafts(&self.id, doc_id)
     }
 

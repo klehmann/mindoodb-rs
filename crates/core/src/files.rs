@@ -441,6 +441,7 @@ impl Db<'_> {
     pub(crate) fn files_store(&self) -> Result<SharedStore> {
         match &self.draft {
             Some(draft) => self.tenant.draft_store(draft, &self.id, Kind::Attachments),
+            None if self.ephemeral => self.tenant.ephemeral_store(&self.id, Kind::Attachments),
             None => self.tenant.store(&self.id, Kind::Attachments),
         }
     }

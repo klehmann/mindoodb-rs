@@ -6,7 +6,7 @@
 use crate::db::Db;
 use crate::history::{states, Fold, Revision};
 use crate::store::{is_after, place_before};
-use crate::{clock, plan, EntryMeta};
+use crate::{clock, ids, plan, EntryMeta};
 use anyhow::Result;
 use std::collections::HashSet;
 
@@ -28,6 +28,12 @@ pub struct Changes<'a> {
     docs: std::vec::IntoIter<(String, i64)>,
 }
 impl Changes<'_> {
+    /// Keeps the documents whose id is a prefix or starts with one and `_`; none means all.
+    pub fn with_prefixes(mut self, prefixes: &[&str]) -> Self {
+        let wanted = |id: &str| prefixes.is_empty() || prefixes.iter().any(|p| ids::has_prefix(id, p));
+        self.docs = self.docs.filter(|(id, _)| wanted(id)).collect::<Vec<_>>().into_iter();
+        self
+    }
     fn look(&self, doc_id: String, cursor: i64) -> Result<Option<Change>> {
         let metas = plan::grounded(self.db.valid_metas(&doc_id)?);
         let Some(last_modified) = metas.iter().map(|m| (m.is_replay(), m.created_at)).max().map(|(_, at)| at) else { return Ok(None) };

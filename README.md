@@ -127,6 +127,17 @@ refused. Once it has ended, handles that are still around cannot write any more.
 - `Store` does the combining (`set_base`), so everything that reads works in a draft. A place in the change feed holds a place in
   both stores. Documents that leave a draft by `discard` do not come up in its feed.
 
+## Databases in memory, large documents
+
+- `Tenant::open_ephemeral_db` opens a database that never reaches the disk, apart from the live one of the same id;
+  `close_ephemeral_db` deletes it. `close_db` lets go of a live one's files.
+- `load.rs` sees from the length of a column how many operations a document has and estimates the memory for reading it.
+  `load::set_budget` sets a limit for the process, beyond which reading fails with `TooLarge` and everything else goes on.
+  Without a limit nothing is refused. Long histories are applied in steps, which keeps the peak low. The numbers were measured
+  with the TypeScript variant's Automerge in WebAssembly, not again here.
+- `Db::unreadable_docs` counts the documents whose key is not here. No listing shows them.
+- `fields.rs` reads and writes single encrypted fields.
+
 ## Trust
 
 `trust.rs` derives from the `directory` database who may sign: root admin key, delegated admins with

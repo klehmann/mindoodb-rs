@@ -358,7 +358,7 @@ impl<'a> TenantDraft<'a> {
                     return Ok(false);
                 }
             }
-            open.iter_mut().for_each(|s| s.closed = true);
+            open.iter_mut().for_each(|s| s.closed = Some("the draft has ended (committed or discarded)"));
         }
         self.tenant.infos()?.lock().unwrap().delete_meta(&format!("{INFO}{}", self.id))?;
         let ids: HashSet<String> = databases.iter().map(|db| store_id(&self.id, db)).collect();

@@ -1,0 +1,236 @@
+//! What a document costs in memory, and the limit on it. Counterpart of the TypeScript
+//! suites DocumentLoadGuard and DocumentLoadGuardDb.
+mod common;
+use automerge::transaction::{CommitOptions, Transactable};
+use automerge::{AutoCommit, ObjId, ObjType, ReadDoc, ScalarValue, ROOT};
+use common::*;
+use mindoodb_core::db::NewDoc;
+use mindoodb_core::load::*;
+use mindoodb_core::value;
+use serde_json::json;
+use std::sync::{Mutex, MutexGuard};
+
+/// The limit is one for the whole process.
+fn alone() -> (MutexGuard<'static, ()>, NoBudget) {
+    static ONE: Mutex<()> = Mutex::new(());
+    (ONE.lock().unwrap_or_else(|e| e.into_inner()), NoBudget)
+}
+struct NoBudget;
+impl Drop for NoBudget {
+    fn drop(&mut self) {
+        set_budget(None).unwrap();
+    }
+}
+
+type Step = Box<dyn Fn(&mut AutoCommit)>;
+fn text(d: &mut AutoCommit, key: &str, value: &str) -> ObjId {
+    let t = d.put_object(ROOT, key, ObjType::Text).unwrap();
+    d.splice_text(&t, 0, 0, value).unwrap();
+    t
+}
+fn changes(steps: Vec<Step>) -> (AutoCommit, Vec<Vec<u8>>) {
+    let mut d = AutoCommit::new();
+    for step in steps {
+        step(&mut d);
+        d.commit();
+    }
+    let all = d.get_changes(&[]).iter().map(|c| c.raw_bytes().to_vec()).collect();
+    (d, all)
+}
+fn texts(n: usize, length: usize) -> Vec<Vec<u8>> {
+    let step = |i: usize| Box::new(move |d: &mut AutoCommit| drop(text(d, &format!("p{i}"), &"x".repeat(length)))) as Step;
+    changes((0..n).map(step).collect()).1
+}
+fn load(snapshot: Option<&[u8]>, changes: &[Vec<u8>]) -> Load {
+    let mut l = Load::default();
+    snapshot.into_iter().for_each(|s| l.snapshot(s));
+    for c in changes {
+        l.change(c);
+    }
+    l
+}
+
+// ts: DocumentLoadGuard › counts the operations of a change exactly, without loading it
+#[test]
+fn operations_of_a_change() {
+    let (_, all) = changes(vec![
+        Box::new(|d| {
+            text(d, "title", "abc");
+            d.put(ROOT, "status", "x".repeat(50_000)).unwrap();
+            d.put(ROOT, "n", 1).unwrap();
+        }),
+        Box::new(|d| {
+            let list = d.put_object(ROOT, "list", ObjType::List).unwrap();
+            for (i, key) in ["a", "b"].into_iter().enumerate() {
+                let o = d.insert_object(&list, i, ObjType::Map).unwrap();
+                d.put(&o, key, "y").unwrap();
+            }
+            d.put(ROOT, "votes", ScalarValue::counter(0)).unwrap();
+        }),
+        Box::new(|d| {
+            d.delete(ROOT, "n").unwrap();
+            let (_, title) = d.get(ROOT, "title").unwrap().unwrap();
+            d.splice_text(&title, 1, 1, "XYZ").unwrap();
+        }),
+        // Nothing at all, with a message.
+        Box::new(|d| {
+            d.empty_change(CommitOptions::default().with_message("hello").with_time(-5));
+        }),
+    ]);
+    assert_eq!(all.len(), 4);
+    for c in all {
+        assert_eq!(count_ops(&c), Some(automerge::Change::from_bytes(c.clone()).unwrap().len() as u64));
+    }
+}
+
+// ts: DocumentLoadGuard › counts the operations of a saved document
+#[test]
+fn operations_of_a_document() {
+    let (mut d, _) = changes(vec![
+        Box::new(|d| drop(text(d, "body", &"z".repeat(20_000)))),
+        Box::new(|d| {
+            let (_, t) = d.get(ROOT, "body").unwrap().unwrap();
+            // The old text's operations stay.
+            d.splice_text(&t, 0, 20_000, &"rewritten ".repeat(500)).unwrap();
+        }),
+    ]);
+    assert_eq!(count_ops(&d.save()), Some(d.stats().num_ops));
+}
+
+// ts: DocumentLoadGuard › reads a saved document with thousands of mixed changes
+#[test]
+fn a_long_mixed_history() {
+    let mut d = AutoCommit::new();
+    let t = d.put_object(ROOT, "text", ObjType::Text).unwrap();
+    let items = d.put_object(ROOT, "items", ObjType::List).unwrap();
+    d.commit();
+    for i in 0..3000i64 {
+        match i % 3 {
+            0 => d.splice_text(&t, 0, 0, "ab").unwrap(),
+            1 => {
+                let o = d.insert_object(&items, d.length(&items), ObjType::Map).unwrap();
+                d.put(&o, "i", i).unwrap();
+                d.put(&o, "s", format!("v{i}")).unwrap();
+            }
+            _ => d.put(ROOT, format!("k{}", i % 50), i).unwrap(),
+        }
+        d.commit();
+    }
+    assert_eq!(count_ops(&d.save()), Some(d.stats().num_ops));
+}
+
+// ts: DocumentLoadGuard › tells collaborative text from an atomic string of the same size
+#[test]
+fn text_and_strings() {
+    let (_, atomic) = changes(vec![Box::new(|d| d.put(ROOT, "v", "t".repeat(100_000)).unwrap())]);
+    assert_eq!((load(None, &texts(1, 100_000)).ops(), load(None, &atomic).ops()), (100_001, 1));
+}
+
+// ts: DocumentLoadGuard › weighs snapshot ops, the ops that stay and the largest step by their measured costs
+#[test]
+fn snapshot_and_changes() {
+    let (mut d, _) = changes(vec![Box::new(|d| drop(text(d, "v", &"s".repeat(1000))))]);
+    let l = load(Some(&d.save()), &texts(1, 2000));
+    assert_eq!((l.ops(), l.largest_step_ops()), (1001 + 2001, 2001));
+    assert_eq!(l.bytes(), Some(1001 * SNAPSHOT_OP + 2001 * KEPT_OP + KEPT_CHANGE + 2001 * STEP_OP + STEP_CHANGE));
+}
+
+// ts: DocumentLoadGuard › charges a long history by what stays, and only its most expensive step at the step rate
+#[test]
+fn many_changes() {
+    let l = load(None, &texts(60, 9_999));
+    assert_eq!((l.ops(), l.largest_step_ops()), (600_000, STEP_MAX_OPS));
+    assert_eq!(l.bytes(), Some(600_000 * KEPT_OP + 60 * KEPT_CHANGE + STEP_MAX_OPS * STEP_OP + 50 * STEP_CHANGE));
+}
+
+// ts: DocumentLoadGuard › charges a single change above the step size as a step of its own
+#[test]
+fn one_huge_change() {
+    let (_, all) = changes(vec![
+        Box::new(|d| drop(text(d, "v", &"t".repeat(STEP_MAX_OPS as usize + 10_000)))),
+        Box::new(|d| drop(text(d, "w", "small"))),
+    ]);
+    let mut l = Load::default();
+    assert_eq!(all.iter().map(|c| l.change(c)).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(l.largest_step_ops(), STEP_MAX_OPS + 10_001);
+}
+
+// ts: DocumentLoadGuard › returns null for bytes it cannot read, so the guard does not block
+#[test]
+fn unreadable_bytes() {
+    let _one = alone();
+    set_budget(Some(1)).unwrap();
+    for bytes in [vec![1, 2, 3], vec![0; 64]] {
+        assert_eq!(count_ops(&bytes), None);
+        let l = load(None, &[bytes]);
+        assert!(l.bytes().is_none() && l.check("doc").is_ok());
+    }
+    // Neither cut off anywhere nor damaged does it do more than give up.
+    let good = texts(1, 300).remove(0);
+    for n in 0..good.len() {
+        let _ = count_ops(&good[..n]);
+        for b in [0, 0x7f, 0x80, 0xff] {
+            let mut bad = good.clone();
+            bad[n] = b;
+            let _ = count_ops(&bad);
+        }
+    }
+}
+
+// ts: DocumentLoadGuard › throws DocumentTooLargeError above the budget and passes below it
+#[test]
+fn above_and_below_the_budget() {
+    let _one = alone();
+    let l = load(None, &texts(1, 10_000));
+    assert!(budget().is_none() && l.check("doc1").is_ok());
+    set_budget(Some(10_001 * (KEPT_OP + STEP_OP) + KEPT_CHANGE + STEP_CHANGE)).unwrap();
+    assert!(l.check("doc1").is_ok());
+    set_budget(Some(1024 * 1024)).unwrap();
+    let e = l.check("doc1").unwrap_err();
+    let e = e.downcast_ref::<TooLarge>().unwrap();
+    assert_eq!((e.doc_id.as_str(), e.ops, e.budget), ("doc1", 10_001, 1024 * 1024));
+    assert_eq!(e.to_string(), "Document doc1 is too large to load here: about 5 MB of Automerge memory for 10001 operations, budget 1 MB");
+}
+
+// ts: DocumentLoadGuard › rejects a budget that is not a positive number
+#[test]
+fn no_budget_of_nothing() {
+    let _one = alone();
+    assert!(why(set_budget(Some(0))).contains("must be a positive number"));
+    assert!(budget().is_none());
+}
+
+// ts: DocumentLoadGuardDb › refuses a large text document and still loads an atomic one of the same size
+#[test]
+fn documents_beyond_the_budget() {
+    let _one = alone();
+    let t = tenant();
+    let db = t.open_db("test-db").unwrap();
+    let big = "x".repeat(200_000);
+    let new =
+        |value| db.create_doc(NewDoc { values: json!({ "body": value }).as_object().unwrap().clone(), ..Default::default() }).unwrap();
+    let mut doc = db.create(None, &[]).unwrap();
+    db.edit(&mut doc, |d| d.set("body", value::text(&big))).unwrap();
+    let atomic = new(json!(big)).id;
+    set_budget(Some(20 * 1024 * 1024)).unwrap();
+    let e = db.get(&doc.id).map(|_| ()).unwrap_err();
+    assert_eq!(e.downcast_ref::<TooLarge>().unwrap().doc_id, doc.id);
+    assert_eq!(db.get(&atomic).unwrap().get("body").unwrap(), Some(json!(big)));
+    // Listing them reads none.
+    assert_eq!(db.doc_ids(&[]).unwrap().len(), 2);
+    set_budget(None).unwrap();
+    assert_eq!(db.get(&doc.id).unwrap().get("body").unwrap(), Some(json!(big)));
+}
+
+/// More than one step, read piece by piece, is the same document.
+#[test]
+fn reading_in_steps() {
+    let _one = alone();
+    let t = tenant();
+    let db = t.open_db("test-db").unwrap();
+    let mut doc = db.create(None, &[]).unwrap();
+    for i in 0..3 {
+        db.edit(&mut doc, |d| d.set(format!("t{i}").as_str(), value::text("x".repeat(260_000)))).unwrap();
+    }
+    assert_eq!(db.get(&doc.id).unwrap().to_json().unwrap(), doc.to_json().unwrap());
+}

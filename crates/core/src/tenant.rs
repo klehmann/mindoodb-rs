@@ -122,16 +122,65 @@ impl Tenant {
         if let Some(why) = self.denies_db(&self.who.signing_public_pem, db_id)? {
             bail!(why);
         }
-        Ok(Db {
+        Ok(self.db(db_id, self.store(db_id, Kind::Docs)?, false))
+    }
+    fn db(&self, db_id: &str, store: SharedStore, ephemeral: bool) -> Db<'_> {
+        Db {
             tenant: self,
             id: db_id.into(),
-            store: self.store(db_id, Kind::Docs)?,
+            store,
             until: None,
             chunk: crate::files::CHUNK_BYTES,
             snapshots: Default::default(),
             message: None,
             draft: None,
-        })
+            ephemeral,
+        }
+    }
+    /// A database that is never written to disk, apart from the one of the same id, for
+    /// what must not stay on this device. The same one until `close_ephemeral_db`.
+    pub fn open_ephemeral_db(&self, db_id: &str) -> Result<Db<'_>> {
+        ensure!(db_id != DIRECTORY_DB, "ephemeral opens are not available for the directory");
+        // Opened without the live one, which would create its files.
+        validate::database_id(db_id)?;
+        if let Some(why) = self.denies_db(&self.who.signing_public_pem, db_id)? {
+            bail!(why);
+        }
+        Ok(self.db(db_id, self.ephemeral_store(db_id, Kind::Docs)?, true))
+    }
+    pub(crate) fn ephemeral_store(&self, db_id: &str, kind: Kind) -> Result<SharedStore> {
+        // No database id has a colon.
+        let key = (format!("{db_id}::ephemeral"), kind);
+        let mut stores = self.stores.lock().unwrap();
+        if let Some(s) = stores.get(&key) {
+            return Ok(s.clone());
+        }
+        let store = Arc::new(Mutex::new(Store::in_memory()?));
+        stores.insert(key, store.clone());
+        Ok(store)
+    }
+    /// Lets go of a database's files; it can be opened again. Nothing can be written with
+    /// what is still open of it. Returns whether it was open.
+    pub fn close_db(&self, db_id: &str) -> Result<bool> {
+        validate::database_id(db_id)?;
+        ensure!(db_id != DIRECTORY_DB, "the directory stays open as long as the tenant");
+        ensure!(self.dir.is_some(), "database {db_id:?} exists only in memory: closing would delete it");
+        Ok(self.close(db_id))
+    }
+    /// Deletes what is in it. Returns whether it was open.
+    pub fn close_ephemeral_db(&self, db_id: &str) -> bool {
+        self.close(&format!("{db_id}::ephemeral"))
+    }
+    fn close(&self, key: &str) -> bool {
+        let mut stores = self.stores.lock().unwrap();
+        let mut open = false;
+        for kind in [Kind::Docs, Kind::Attachments] {
+            if let Some(s) = stores.remove(&(key.to_string(), kind)) {
+                s.lock().unwrap().closed = Some("the database was closed");
+                open = true;
+            }
+        }
+        open
     }
     /// Read-only view of what authors had written until `at`.
     pub fn open_db_at(&self, db_id: &str, at: i64) -> Result<Db<'_>> {

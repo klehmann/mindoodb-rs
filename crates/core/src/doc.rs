@@ -4,6 +4,7 @@ use crate::edit::{self, At, DocumentUpdate, Draft, FieldType, Move, Path, RichSp
 use crate::entry::{AttachmentRef, Entry, EntryMeta};
 use crate::files::{self, Files};
 use crate::ids;
+use crate::load::Load;
 use crate::trust::{Reason, Trust};
 use crate::value::{self, As};
 use crate::{clock, plan, Store};
@@ -97,12 +98,13 @@ impl Document {
         metas.retain(is_state);
         let seen = metas.iter().filter(|m| m.is_replay()).map(|m| m.id.clone()).collect();
         let refused = sort_out(&mut metas, judge)?;
+        let mut load = Load::default();
         let (mut am, apply, snapshot) = loop {
             metas = plan::grounded(metas);
             ensure!(!metas.is_empty(), Gone::NotFound(doc_id.into()));
             let mut plan = plan::plan(doc_id, &metas);
             let Some(id) = plan.snapshot.take() else { break (AutoCommit::new(), plan.apply, None) };
-            match from_snapshot(store, keys, &id, &metas, &plan.apply) {
+            match from_snapshot(store, keys, &id, &metas, &plan.apply, &mut load)? {
                 Some(am) => break (am, plan.apply, metas.iter().find(|m| m.id == id).cloned()),
                 // Then without it. What only it could vouch for is out, too.
                 None => metas.retain(|m| m.id != id),
@@ -110,7 +112,13 @@ impl Document {
         };
         let mut buf = Vec::new();
         store.for_each(&apply, |e| {
-            buf.extend(keys.decrypt(&e.meta.decryption_key_id, &e.data)?);
+            let change = keys.decrypt(&e.meta.decryption_key_id, &e.data)?;
+            let full = load.change(&change);
+            load.check(doc_id)?;
+            if full {
+                am.load_incremental(&std::mem::take(&mut buf))?;
+            }
+            buf.extend(change);
             Ok(())
         })?;
         if !buf.is_empty() {
@@ -431,21 +439,38 @@ fn snapshot_heads(m: &EntryMeta) -> Vec<String> {
 }
 /// None if the snapshot is not what it claims to be. Its heads are not signed, so it
 /// must also hold every entry that is not replayed because of it.
-fn from_snapshot(store: &Store, keys: &KeyRing, id: &str, metas: &[EntryMeta], apply: &[String]) -> Option<AutoCommit> {
-    let e = store.get(&[id.to_string()]).ok()?.pop()?;
-    let mut am = AutoCommit::load(&keys.decrypt(&e.meta.decryption_key_id, &e.data).ok()?).ok()?;
+/// Fails only if it is too large.
+fn from_snapshot(
+    store: &Store,
+    keys: &KeyRing,
+    id: &str,
+    metas: &[EntryMeta],
+    apply: &[String],
+    load: &mut Load,
+) -> Result<Option<AutoCommit>> {
+    let Some(e) = store.get(&[id.to_string()]).ok().and_then(|mut found| found.pop()) else { return Ok(None) };
+    let Ok(plain) = keys.decrypt(&e.meta.decryption_key_id, &e.data) else { return Ok(None) };
+    load.snapshot(&plain);
+    load.check(&e.meta.doc_id)?;
+    let am = AutoCommit::load(&plain).ok().filter(|am| stands_for(am.clone(), &e.meta, metas, apply));
+    if am.is_none() {
+        *load = Load::default();
+    }
+    Ok(am)
+}
+fn stands_for(mut am: AutoCommit, snapshot: &EntryMeta, metas: &[EntryMeta], apply: &[String]) -> bool {
     let sorted = |mut v: Vec<String>| {
         v.sort();
         v
     };
     let heads = am.get_heads().iter().map(ToString::to_string).collect();
-    if sorted(heads) != sorted(snapshot_heads(&e.meta)) {
-        return None;
+    if sorted(heads) != sorted(snapshot_heads(snapshot)) {
+        return false;
     }
     let apply: HashSet<&str> = apply.iter().map(String::as_str).collect();
     let holds: HashSet<String> = am.get_changes_meta(&[]).iter().map(|c| c.hash.to_string()).collect();
     let left_out = metas.iter().filter(|m| m.is_replay() && !apply.contains(m.id.as_str()));
-    left_out.into_iter().all(|m| m.id.rsplit_once('_').is_some_and(|(_, h)| holds.contains(h))).then_some(am)
+    left_out.into_iter().all(|m| m.id.rsplit_once('_').is_some_and(|(_, h)| holds.contains(h)))
 }
 
 /// By time, without the entries that do not count. Returns those.

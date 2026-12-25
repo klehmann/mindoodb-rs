@@ -17,6 +17,13 @@ pub async fn use_opfs(directory: String) -> Result<(), JsError> {
     Ok(())
 }
 
+/// The most memory that reading one document may need. A browser gives a worker 4 GB, and
+/// whatever goes beyond that ends it.
+#[wasm_bindgen]
+pub fn set_document_budget(bytes: Option<f64>) -> Result<(), JsError> {
+    mindoodb_core::load::set_budget(bytes.map(|b| b as u64)).map_err(err)
+}
+
 #[wasm_bindgen]
 pub struct WebSession(Session);
 
