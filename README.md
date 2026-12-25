@@ -41,6 +41,8 @@ node interop/init-server.cjs DATA admin.json
 MINDOODB_SERVER_PASSWORD=server-pass node ../mindoodb/dist/node/server/server.js -d DATA -p 1891
 node interop/seed.cjs http://127.0.0.1:1891 admin.json fix.json 100 3
 MDB_TENANT=DIR cargo test -p mindoodb-core --test ts_tenant -- --ignored && node interop/directory.cjs DIR
+# Sealed documents both ways (see interop/sealed.cjs for the three steps):
+MDB_SEALED=DIR cargo test -p mindoodb-core --test ts_sealed -- --ignored sealed_for_typescript
 MDB_IDENTITY=FILE cargo test -p mindoodb-core --test ts_identity -- --ignored && node interop/identity.cjs FILE
 ./bindings/swift/build.sh && build/swift/swift-probe fix.json store.db
 ./bindings/web/build.sh && PLAYWRIGHT_DIR=... node bindings/web/probe.cjs fix.json chromium "Title"  # or webkit
@@ -138,6 +140,25 @@ refused. Once it has ended, handles that are still around cannot write any more.
 - `Db::unreadable_docs` counts the documents whose key is not here. No listing shows them.
 - `fields.rs` reads and writes single encrypted fields.
 
+## Sealed documents
+
+`sealed.rs`. `NewDoc::readers` names the people or devices who can read a document; everybody else, the server included, sees
+only that it exists. `add_readers`, `remove_readers` and `set_readers` change them, and removing someone starts a new key.
+A new reader sees the whole history or only what comes after (`without_history`, undone by `reveal_history`).
+
+- Documents can share the readers of another one (`NewDoc::group`). `create_deposit_key` lets people without access drop
+  documents into such a group. `Tenant::seal_value` seals single values.
+- Two devices that change the readers at the same time leave two keys. Both are kept, and `repair_readers` joins them.
+- The readers of an entry are taken only from entries that count, in TypeScript also from others.
+- Opened keys stay in memory only, so each start opens every sealed document once with RSA.
+- `interop/sealed.cjs` exchanges all of this in both directions.
+
+## People, devices and joining
+
+`person.rs` keeps one key per person next to the keys of the devices, `distribution.rs` hands out document keys to people and
+groups, `join.rs` creates tenants, answers join requests, reads and writes `mdb://` links and asks a server which tenants know
+this device. A device that a person certified counts like one the administrator registered.
+
 ## Trust
 
 `trust.rs` derives from the `directory` database who may sign: root admin key, delegated admins with
@@ -145,7 +166,7 @@ their windows, trusted witnesses, user grants and revocations. `Document::load` 
 everything built on them. `crates/core/tests/trust` holds cases written by the TypeScript implementation
 (`interop/trust.cjs`); both decide the same for every key at every checked time.
 
-Not supported yet and therefore refused: devices certified by a person, guest tickets, join requests.
+Not supported yet and therefore refused: guest tickets.
 The server checks tier 1 rules and the fixed rules of the built-in databases. Clients do not check them yet, nor tier 2.
 
 Two gaps in the format's rules, found while comparing (access control on, entry handed over without an honest server):

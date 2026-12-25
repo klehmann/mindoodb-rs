@@ -34,6 +34,7 @@ pub mod plan;
 pub mod receipt;
 pub mod rights;
 pub mod schema;
+pub mod sealed;
 pub mod session;
 pub mod settings;
 pub mod store;

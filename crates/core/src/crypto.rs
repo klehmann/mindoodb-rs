@@ -8,7 +8,7 @@ use getrandom::{rand_core::UnwrapErr, SysRng};
 use rsa::{Oaep, PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 pub fn b64(b: &[u8]) -> String {
@@ -41,11 +41,21 @@ pub fn aes_open(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
 
 /// Document keys by id; several versions per id, newest first.
 #[derive(Default, Clone)]
-pub struct KeyRing(HashMap<String, Vec<Vec<u8>>>);
+pub struct KeyRing(HashMap<String, Vec<Vec<u8>>>, HashSet<String>);
 
 impl KeyRing {
     pub fn add(&mut self, id: &str, key: Vec<u8>) {
         self.0.entry(id.into()).or_default().insert(0, key);
+    }
+    /// The key of a sealed document, newest first. `partial` if older versions are missing.
+    pub(crate) fn put_sealed(&mut self, id: &str, versions: Vec<Vec<u8>>, partial: bool) {
+        self.0.insert(id.into(), versions);
+        if partial {
+            self.1.insert(id.into());
+        }
+    }
+    pub(crate) fn is_partial(&self, id: &str) -> bool {
+        self.1.contains(id)
     }
     pub fn has(&self, id: &str) -> bool {
         self.0.contains_key(id)
@@ -163,9 +173,13 @@ fn open_with(sealed: &[u8], unwrap: impl FnOnce(&[u8]) -> Result<Vec<u8>>) -> Re
 }
 /// The same with an RSA key as PKCS#8.
 pub(crate) fn open_sealed_with(pkcs8: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
+    open_with(sealed, |wrapped| unwrap_with(pkcs8, wrapped))
+}
+/// `Identity::rsa_unwrap` with a key as PKCS#8.
+fn unwrap_with(pkcs8: &[u8], wrapped: &[u8]) -> Result<Vec<u8>> {
     use rsa::pkcs8::DecodePrivateKey as _;
     let key = RsaPrivateKey::from_pkcs8_der(pkcs8).map_err(|e| anyhow!("encryption key: {e}"))?;
-    open_with(sealed, |wrapped| Ok(key.decrypt_blinded(&mut UnwrapErr(SysRng), Oaep::<Sha256>::new(), wrapped)?))
+    Ok(key.decrypt_blinded(&mut UnwrapErr(SysRng), Oaep::<Sha256>::new(), wrapped)?)
 }
 
 pub(crate) fn pem(der: &[u8]) -> String {

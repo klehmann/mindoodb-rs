@@ -5,6 +5,7 @@ use crate::db::Db;
 use crate::keys::{KeyBag, PUBLIC_INFOS_KEY};
 use crate::person::{Half, Held};
 use crate::rights::USER_DIRECTORY_DB;
+use crate::sealed::SealedCache;
 use crate::trust::{norm, Directory, DIRECTORY_DB, HEAD};
 use crate::user::{KeyPair, PrivateUserId, PublicUserId, SELF_GRANT, USER_KEY};
 use crate::{validate, Store};
@@ -25,7 +26,9 @@ pub struct Tenant {
     /// With locked keys, for saving it again.
     pub(crate) identity: PrivateUserId,
     held: Mutex<Held>,
+    pub(crate) sealed: Mutex<SealedCache>,
     pub(crate) reconciling: Mutex<()>,
+    pub(crate) changing_readers: Mutex<()>,
     pub(crate) who: Identity,
     keys: Mutex<KeyBag>,
     /// None keeps everything in memory.
@@ -75,7 +78,9 @@ impl Tenant {
             who: user.unlock(password)?,
             identity: user.clone(),
             held: Mutex::new(held),
+            sealed: Mutex::default(),
             reconciling: Mutex::default(),
+            changing_readers: Mutex::default(),
             keys: Mutex::new(keys),
             dir,
             stores: Mutex::default(),
@@ -108,6 +113,7 @@ impl Tenant {
             open => Ok(open),
         }
     }
+    /// Without the keys of sealed documents; see `Db::ring`.
     pub(crate) fn ring(&self) -> KeyRing {
         self.keys().ring(&self.id)
     }
@@ -241,6 +247,15 @@ impl Tenant {
     /// Read-only view of what authors had written until `at`.
     pub fn open_db_at(&self, db_id: &str, at: i64) -> Result<Db<'_>> {
         Ok(Db { until: Some(at), ..self.open_db(db_id)? })
+    }
+
+    /// Changes whenever this device may have other keys of its person.
+    pub(crate) fn key_state(&self) -> Result<String> {
+        self.directory()?;
+        let at = self.directory.lock().unwrap().as_ref().map(|(at, _)| *at);
+        let held = self.held();
+        let own = held.user_key.as_ref().map(|k| (&k.public_key, k.private.is_some()));
+        Ok(format!("{at:?} {own:?} {} {}", held.fetched, held.opened))
     }
 
     /// Who is trusted, up to the last stored directory entry.

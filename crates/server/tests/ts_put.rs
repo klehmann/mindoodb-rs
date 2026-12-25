@@ -190,6 +190,8 @@ fn a_server_does_not_witness_itself() {
 // ts: ServerWitnessStamping › rejects an entry whose attachmentRefs were tampered after signing
 // ts: ServerWitnessStamping › accepts a sealed-recipient entry after a JSON wire round-trip
 // ts: ServerWitnessStamping › rejects a sealed-recipient entry whose recipients were dropped on the wire
+// ts: SealedRecipientNetworkSync › JSON wire codec keeps recipients so the server accepts the push
+// ts: SealedRecipientNetworkSync › dropping recipients on the wire produces 'invalid author signature'
 #[test]
 fn signatures() {
     let lab = Lab::new();
@@ -448,6 +450,7 @@ fn a_device_to_be_erased() {
 }
 
 // ts: UserDirectoryInvariant › rejects a forged change from the server even if the client check is skipped
+// ts: PersonalUserdirectoryDocuments › passes server ingest even though the server cannot decrypt it
 #[test]
 fn user_directory() {
     let lab = Lab::new();
@@ -475,6 +478,17 @@ fn user_directory() {
     let foreign = own.change(&ring, &lab.bob, &[("x", json!(1))]).unwrap();
     assert_refused(put(&lab.bob, std::slice::from_ref(&foreign)), Class::Policy, "owner could not be resolved");
     assert_eq!(classes(&put(&lab.alice, &[own_first, foreign])), [Class::Policy]);
+    // Also those the server cannot read.
+    let (key_id, mut ring) = ("$sealed:wks_2", bag().ring(T));
+    ring.add(key_id, vec![9; 32]);
+    let (mut hidden, created) = Document::create_as("wks_2", key_id, &ring, &lab.alice, &[]).unwrap();
+    let changed = hidden.change(&ring, &lab.alice, &[("tabs", json!({ "tab1": { "name": "First" } }))]).unwrap();
+    let ack = put(&lab.alice, &[created.clone(), changed]);
+    assert!(ack.rejected.is_empty() && ack.receipts.len() == 2);
+    let forged = altered(&created, &lab.bob, "x", |m| {
+        (m.entry_type, m.created_by_public_key) = ("doc_delete".into(), lab.bob.signing_public_pem.clone())
+    });
+    assert_refused(put(&lab.bob, &[forged]), Class::Policy, "only the owning person or the admin can delete");
 }
 
 // ts: DocHistoryPurgeServer › purges document history server-side and rejects re-pushes

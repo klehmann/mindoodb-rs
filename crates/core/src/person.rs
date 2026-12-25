@@ -407,24 +407,26 @@ impl Tenant {
         Ok(g.wrap(&self.my_fingerprint()).and_then(|w| self.open_wrap(w, "wrappedKey")))
     }
     /// All private keys to open what is encrypted for the person, newest first.
-    pub(crate) fn user_key_openers(&self) -> Result<Vec<Vec<u8>>> {
-        let mut out: Vec<Vec<u8>> = vec![];
+    /// With the fingerprint of the public half.
+    pub(crate) fn user_key_openers(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut out = vec![];
         if self.has_user_directory() {
             if let Some(own) = self.own_user_key()? {
-                for (epoch, _) in own.keys.newest_first() {
-                    out.extend(self.generation_bytes(&own.keys, epoch)?);
+                for (epoch, g) in own.keys.newest_first() {
+                    out.extend(self.generation_bytes(&own.keys, epoch)?.map(|b| (fingerprint(g.public_key()), b)));
                 }
             }
         }
         if out.is_empty() {
-            out.extend(self.user_key_bytes()?);
+            let public = self.local_user_key().unwrap_or_default();
+            out.extend(self.user_key_bytes()?.map(|b| (fingerprint(&public), b)));
         }
         Ok(out)
     }
     /// Opens what was encrypted for the person with [`seal_for`].
     pub fn open_as_person(&self, sealed: &[u8]) -> Result<Vec<u8>> {
         let keys = self.user_key_openers()?;
-        keys.iter().find_map(|k| open_sealed_with(k, sealed).ok()).ok_or_else(|| anyhow!("not encrypted for this person"))
+        keys.iter().find_map(|(_, k)| open_sealed_with(k, sealed).ok()).ok_or_else(|| anyhow!("not encrypted for this person"))
     }
 
     // ---- the key to add devices with
@@ -492,6 +494,11 @@ impl Tenant {
         hashes.extend(grants.iter().filter_map(|(_, g)| g["username_hash"].as_str().map(String::from)));
         let db = self.open_db(USER_DIRECTORY_DB)?;
         let check = |id: &str| -> Result<Option<Published>> {
+            // Reading a sealed one takes the very key that is looked for.
+            let first = db.store().doc_metas(id)?.into_iter().find(|m| m.entry_type == "doc_create");
+            if first.is_none_or(|m| m.decryption_key_id.starts_with(crate::copy::SEALED)) {
+                return Ok(None);
+            }
             let Some(doc) = db.find(id)? else { return Ok(None) };
             let Some(keys) = UserKeys::read(&doc.to_json()?).filter(|k| hashes.contains(&k.username_hash)) else { return Ok(None) };
             let metas = db.valid_metas(id)?;
@@ -506,7 +513,8 @@ impl Tenant {
             found.extend(check(&doc_id(id))?);
         }
         if found.is_empty() {
-            for id in db.doc_ids(&[])? {
+            let all = db.store().doc_ids("", usize::MAX >> 1)?;
+            for id in all {
                 found.extend(check(&id)?);
             }
         }

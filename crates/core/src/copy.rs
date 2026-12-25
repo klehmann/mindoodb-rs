@@ -537,7 +537,7 @@ impl Job<'_> {
             files
         };
         report.now.total += metas.len();
-        let (keys, new_keys) = (from.tenant.ring(), self.to.tenant.ring());
+        let (keys, new_keys) = (from.ring([self.source_key.as_str()])?, self.to.tenant.ring());
         let new_id = |id: &str| moved_id(id, self.source_id, &self.doc_id);
         // The last one is dated now and the others before it, so their order stays.
         let start = clock::now() - (metas.len() as i64 - 1);
@@ -751,7 +751,7 @@ impl Job<'_> {
     fn create(&self, fill: &dyn Fn(&mut Draft) -> Result<()>) -> Result<()> {
         let keys = self.to.tenant.ring();
         let files = self.to.files(&keys, self.who, &self.doc_id, &self.key_id)?;
-        let (_, entry) = Document::create_with(&self.doc_id, &self.key_id, self.to.by(&keys, self.who), Some(&files), fill)?;
+        let (_, entry) = Document::create_with(&self.doc_id, &self.key_id, self.to.by(&keys, self.who), Some(&files), None, fill)?;
         self.to.store().put(&[entry])?;
         Files::keep(files)
     }

@@ -121,7 +121,9 @@ impl Db<'_> {
 
     /// Every state the document was in. Changes whose content is gone are missing.
     pub fn history(&self, doc_id: &str) -> Result<History<'_>> {
-        Ok(History { fold: Fold { db: self, keys: self.tenant.ring(), doc: None }, events: self.events(doc_id)?.into_iter() })
+        let events = self.events(doc_id)?;
+        let keys = self.ring(events.iter().map(|e| e.entry.decryption_key_id.as_str()))?;
+        Ok(History { fold: Fold { db: self, keys, doc: None }, events: events.into_iter() })
     }
     /// `limit` changes from the one numbered `from` on, without reading the document.
     /// To know who else had a part in them, each one has to be decrypted.
@@ -130,7 +132,7 @@ impl Db<'_> {
         let end = from.saturating_add(limit.max(1)).min(all.len());
         let mut events: Vec<Event> = all.iter().take(end).skip(from).cloned().collect();
         if with_attribution {
-            let keys = self.tenant.ring();
+            let keys = self.ring(all.iter().map(|e| e.entry.decryption_key_id.as_str()))?;
             for e in &mut events {
                 e.attribution = self.plain(&keys, &e.entry).ok().and_then(|p| Attribution::of(&p));
             }

@@ -132,7 +132,7 @@ impl Db<'_> {
         let metas = plan::causal_by(metas, |m| m.receipt_order.unwrap_or(0));
         let hash = |m: &EntryMeta| m.id.rsplit_once('_').map(|(_, h)| (h.to_string(), m.id.clone()));
         let entries: HashMap<String, String> = metas.iter().filter_map(hash).collect();
-        let keys = self.tenant.ring();
+        let keys = self.ring_for(&metas)?;
         let mut am = AutoCommit::new();
         let mut open: Vec<Open> = vec![];
         for m in &metas {

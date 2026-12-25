@@ -303,7 +303,7 @@ impl Tenant {
             for v in d.versions.iter().filter(|v| !known.contains(&v.created_at)) {
                 let sealed = wraps.iter().filter_map(|w| unb64(w[&v.fingerprint].as_str()?).ok());
                 let open = |s: Vec<u8>| {
-                    let as_person = openers.iter().flatten().find_map(|k| open_sealed_with(k, &s).ok());
+                    let as_person = openers.iter().flatten().find_map(|(_, k)| open_sealed_with(k, &s).ok());
                     // Whoever wrote the document may not give out another key.
                     as_person.or_else(|| self.who.open_sealed(&s).ok()).filter(|k| sha256_hex(k) == v.fingerprint)
                 };

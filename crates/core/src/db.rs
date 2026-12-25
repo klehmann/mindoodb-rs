@@ -7,11 +7,12 @@ use crate::draft::DraftNotAllowed;
 use crate::edit::{DocumentUpdate, Draft};
 use crate::files::{Files, NewFile};
 use crate::keys::DEFAULT_KEY;
+use crate::sealed::{self, Block, Reader};
 use crate::store::Purged;
 use crate::tenant::{SharedStore, Tenant};
 use crate::trust::{Directory, Reason, DIRECTORY_DB, HEAD};
 use crate::{ids, plan, value, Entry, EntryMeta, KeyRing, Store};
-use anyhow::{anyhow, bail, ensure, Result};
+use anyhow::{bail, ensure, Result};
 use automerge::ChangeHash;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -45,6 +46,15 @@ pub struct NewDoc<'a> {
     /// `id` is random, so nobody else creates the same document. Saves an entry.
     pub assume_unique_id: bool,
     pub key_id: Option<&'a str>,
+    /// Only these can read it, and the user. An empty list means the user alone. See
+    /// `sealed.rs`.
+    pub readers: Option<Vec<Reader>>,
+    /// The user cannot read it either, once the tenant was closed.
+    pub without_me: bool,
+    /// Fails if a reader has no key yet. They are skipped otherwise.
+    pub strict: bool,
+    /// Whoever reads this sealed document reads the new one.
+    pub group: Option<&'a str>,
     /// First fields, as a JSON object. Names starting with `_` are left out.
     pub values: Map<String, Value>,
     /// Someone else than the tenant's user.
@@ -74,11 +84,31 @@ impl NewDoc<'_> {
             self.attachments.is_empty() || self.id.is_none() || self.assume_unique_id,
             "attachments are not supported together with a custom id; create the document, then add them"
         );
+        let sealed = self.readers.is_some() || self.group.is_some();
+        ensure!(self.readers.is_none() || self.key_id.is_none(), "createDocument: recipients and decryptionKeyId are mutually exclusive");
+        ensure!(
+            self.group.is_none() || (self.readers.is_none() && self.key_id.is_none()),
+            "createDocument: groupKeyDocId is mutually exclusive with recipients and decryptionKeyId"
+        );
+        ensure!(
+            !sealed || self.id.is_none() || self.assume_unique_id,
+            "createDocument: recipients is not supported together with a convergent custom id; pass assumeUniqueId"
+        );
         self.values.values().try_for_each(value::check)
     }
     fn fields(&self) -> Vec<(&str, Value)> {
         self.values.iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k.as_str(), v.clone())).collect()
     }
+}
+
+/// A document whose key is not on this device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unreadable {
+    pub id: String,
+    pub created_at: i64,
+    pub key_id: String,
+    /// Public signing key.
+    pub author: String,
 }
 
 /// A document in a listing.
@@ -164,19 +194,27 @@ impl Db<'_> {
     fn load(&self, doc_id: &str, until: Option<i64>) -> Result<Document> {
         // Before the store is locked: the directory may be this very store.
         let directory = self.tenant.directory()?;
-        let keys = self.tenant.ring();
-        let store = self.store();
-        Document::load_until(&store, &keys, doc_id, until, self.judge(&directory)).or_else(|e| {
-            let mut missing = self.metas(&store, doc_id)?.into_iter().map(|m| m.decryption_key_id).filter(|k| !keys.has(k));
-            Err(missing.next().map_or(e, |k| anyhow!("document {doc_id} not found: its key {k} is not on this device")))
+        let mut metas = self.store().doc_metas(doc_id)?;
+        let keys = self.ring_for(&metas)?;
+        metas.retain(|m| until.is_none_or(|t| m.created_at <= t));
+        let doc = Document::load_from(&self.store(), &keys, doc_id, metas, self.judge(&directory));
+        doc.or_else(|e| {
+            let metas = plan::grounded(self.valid_metas(doc_id)?);
+            match metas.first() {
+                Some(m) if !self.can_read(&keys, &metas) => {
+                    bail!("document {doc_id} not found: its key {} is not on this device", m.decryption_key_id)
+                }
+                _ => Err(e),
+            }
         })
     }
     /// The state that some of the entries make up; None if they make up nothing.
     pub(crate) fn load_some(&self, doc_id: &str, pick: impl FnOnce(Vec<EntryMeta>) -> Vec<EntryMeta>) -> Result<Option<Document>> {
         let directory = self.tenant.directory()?;
-        let keys = self.tenant.ring();
+        let metas = self.metas(&self.store(), doc_id)?;
+        let keys = self.ring_for(&metas)?;
+        let metas = pick(metas);
         let store = self.store();
-        let metas = pick(self.metas(&store, doc_id)?);
         none_if_gone(Document::load_from(&store, &keys, doc_id, metas, self.judge(&directory)))
     }
     pub(crate) fn metas(&self, store: &Store, doc_id: &str) -> Result<Vec<EntryMeta>> {
@@ -207,15 +245,18 @@ impl Db<'_> {
     /// deleted ones. No listing shows them, so a device that still waits for its keys
     /// looks like an empty database.
     pub fn unreadable_docs(&self) -> Result<usize> {
-        Ok(self.walk(&[], self.until)?.1)
+        Ok(self.unreadable(&[])?.len())
+    }
+    /// Which ones, as far as their entries tell.
+    pub fn unreadable(&self, prefixes: &[&str]) -> Result<Vec<Unreadable>> {
+        Ok(self.walk(prefixes, self.until)?.1)
     }
     fn list_at(&self, prefixes: &[&str], until: Option<i64>) -> Result<Vec<Listed>> {
         Ok(self.walk(prefixes, until)?.0)
     }
-    /// The readable ones, and how many are not.
-    fn walk(&self, prefixes: &[&str], until: Option<i64>) -> Result<(Vec<Listed>, usize)> {
+    /// The readable ones and the others.
+    fn walk(&self, prefixes: &[&str], until: Option<i64>) -> Result<(Vec<Listed>, Vec<Unreadable>)> {
         let directory = self.tenant.directory()?;
-        let keys = self.tenant.ring();
         let wanted = |id: &str| prefixes.is_empty() || prefixes.iter().any(|p| ids::has_prefix(id, p));
         let mut docs: BTreeMap<String, Vec<EntryMeta>> = BTreeMap::new();
         let mut cursor = None;
@@ -229,15 +270,18 @@ impl Db<'_> {
                 docs.entry(m.doc_id.clone()).or_default().push(m);
             }
         }
-        let (mut out, mut unreadable) = (vec![], 0);
+        let keys = self.ring(docs.values().flatten().map(|m| m.decryption_key_id.as_str()))?;
+        let (mut out, mut unreadable) = (vec![], vec![]);
         for (id, mut entries) in docs {
             sort_out(&mut entries, self.judge(&directory))?;
             let entries = plan::grounded(entries);
-            let Some(created_at) = entries.iter().map(|m| m.created_at).min() else { continue };
-            if entries.iter().all(|m| keys.has(&m.decryption_key_id)) {
+            let Some(first) = entries.iter().min_by_key(|m| m.created_at) else { continue };
+            let created_at = first.created_at;
+            if self.can_read(&keys, &entries) {
                 out.push(Listed { id, created_at, deleted: plan::is_deleted(entries.iter().filter(|m| m.is_replay())) });
             } else {
-                unreadable += 1;
+                let (key_id, author) = (first.decryption_key_id.clone(), first.created_by_public_key.clone());
+                unreadable.push(Unreadable { id, created_at, key_id, author });
             }
         }
         out.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
@@ -287,11 +331,21 @@ impl Db<'_> {
             n.check()?;
             self.check_writable(n.signer.unwrap_or(&self.tenant.who))?;
         }
-        let keys = self.tenant.ring();
-        let (mut out, mut entries, mut uploads) = (vec![], vec![], vec![]);
+        let mut keys = self.ring(new.iter().filter_map(|n| n.group).map(sealed::key_id).collect::<Vec<_>>().iter().map(String::as_str))?;
+        // All of it is decided before anything is written.
+        let mut sealings = vec![];
         for n in new {
+            let id = n.id.map_or_else(|| ids::doc_id(n.id_prefix), str::to_string);
+            let (key_id, sealing) = self.sealing(n, &id, n.signer.unwrap_or(&self.tenant.who))?;
+            if let Some(s) = &sealing {
+                keys.put_sealed(&key_id, vec![s.key.clone()], false);
+            }
+            sealings.push((id, key_id, sealing));
+        }
+        let (mut out, mut entries, mut uploads) = (vec![], vec![], vec![]);
+        for (n, (id, key_id, sealing)) in new.iter().zip(sealings) {
             let who = n.signer.unwrap_or(&self.tenant.who);
-            let (key_id, fields) = (n.key_id.unwrap_or(DEFAULT_KEY), n.fields());
+            let (key_id, fields) = (key_id.as_str(), n.fields());
             if let Some(id) = n.id {
                 if let Some(mut doc) = self.existing(who, id)? {
                     if !fields.is_empty() {
@@ -310,11 +364,12 @@ impl Db<'_> {
                     }
                     out.push(doc);
                 }
-                id => {
-                    let id = id.map_or_else(|| ids::doc_id(n.id_prefix), str::to_string);
+                _ => {
+                    let (block, list) = sealing.map(|s| (s.block, s.list)).unzip();
                     let files = (!n.attachments.is_empty()).then(|| self.files(&keys, who, &id, key_id)).transpose()?;
-                    let (doc, entry) = Document::create_with(&id, key_id, self.by(&keys, who), files.as_ref(), |d| {
+                    let (doc, entry) = Document::create_with(&id, key_id, self.by(&keys, who), files.as_ref(), block, |d| {
                         crate::edit::set_all(d, &fields)?;
+                        list.map_or(Ok(()), |l| d.set(sealed::READERS, l))?;
                         n.attachments.iter().try_for_each(|f| d.add_attachment(f.name, f.mime_type, f.data).map(|_| ()))
                     })?;
                     uploads.extend(files);
@@ -423,16 +478,44 @@ impl Db<'_> {
         base: Option<&[ChangeHash]>,
         f: impl FnOnce(&mut Draft) -> Result<()>,
     ) -> Result<()> {
+        let keys = self.ring([doc.key_id()])?;
+        self.write_with(&keys, who, doc, kind, base, None, f)
+    }
+    /// With other readers from here on, and a snapshot with it on request.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_with(
+        &self,
+        keys: &KeyRing,
+        who: &Identity,
+        doc: &mut Document,
+        kind: &str,
+        base: Option<&[ChangeHash]>,
+        seal: Option<(Block, bool)>,
+        f: impl FnOnce(&mut Draft) -> Result<()>,
+    ) -> Result<()> {
         doc.check_heads(&self.store())?;
         let before = doc.am.get_heads();
-        let keys = self.tenant.ring();
-        let files = self.files(&keys, who, &doc.id, doc.key_id())?;
-        let entry = doc.write(kind, self.by(&keys, who), base, Some(&files), f)?;
-        self.put(&[entry]).or_else(|e| doc.back_to(&before).and(Err(e)))?;
+        let files = self.files(keys, who, &doc.id, doc.key_id())?;
+        doc.next_block = seal.as_ref().map(|(b, _)| serde_json::to_value(b)).transpose()?;
+        let mut entries = vec![];
+        let done = doc.write(kind, self.by(keys, who), base, Some(&files), f).and_then(|e| {
+            entries.push(e);
+            if seal.as_ref().is_some_and(|(_, snapshot)| *snapshot) {
+                entries.push(doc.take_snapshot(self.by(keys, who))?);
+            }
+            self.put(&entries)
+        });
+        doc.next_block = None;
+        if let Err(e) = done {
+            return doc.back_to(&before).and(Err(e));
+        }
         files.keep()?;
+        if let Some((block, _)) = seal {
+            doc.block = Some(block);
+        }
         // The change is safe; a snapshot only makes reading faster.
         if doc.needs_snapshot(self.snapshots) {
-            let _ = self.snapshot(self.by(&keys, who), doc);
+            let _ = self.snapshot(self.by(keys, who), doc);
         }
         Ok(())
     }
@@ -490,11 +573,13 @@ impl Db<'_> {
     pub fn delete_all(&self, doc_ids: &[&str]) -> Result<()> {
         let who = &self.tenant.who;
         self.check_writable(who)?;
-        let keys = self.tenant.ring();
         let mut entries = vec![];
         for id in doc_ids {
             match self.load(id, None) {
-                Ok(mut d) if !d.deleted => entries.push(d.write("doc_delete", self.by(&keys, who), None, None, keep_attachments)?),
+                Ok(mut d) if !d.deleted => {
+                    let keys = self.ring([d.key_id()])?;
+                    entries.push(d.write("doc_delete", self.by(&keys, who), None, None, keep_attachments)?)
+                }
                 Err(e) if e.downcast_ref::<Gone>().is_none() => return Err(e),
                 _ => {}
             }

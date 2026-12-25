@@ -37,8 +37,7 @@ impl Changes<'_> {
     fn look(&self, doc_id: String, cursor: i64) -> Result<Option<Change>> {
         let metas = plan::grounded(self.db.valid_metas(&doc_id)?);
         let Some(last_modified) = metas.iter().map(|m| (m.is_replay(), m.created_at)).max().map(|(_, at)| at) else { return Ok(None) };
-        let keys = self.db.tenant.ring();
-        let readable = metas.iter().all(|m| keys.has(&m.decryption_key_id));
+        let readable = self.db.can_read(&self.db.ring_for(&metas)?, &metas);
         let deleted = plan::is_deleted(metas.iter().filter(|m| m.is_replay()));
         Ok(Some(Change { doc_id, deleted, last_modified, readable, cursor }))
     }
@@ -70,11 +69,11 @@ pub struct Revisions<'a> {
 impl<'a> Revisions<'a> {
     fn open(&mut self, doc_id: &str) -> Result<()> {
         let mut metas = plan::grounded(self.db.valid_metas(doc_id)?);
-        metas.retain(EntryMeta::is_replay);
-        let keys = self.db.tenant.ring();
-        if !metas.iter().all(|m| keys.has(&m.decryption_key_id)) {
+        let keys = self.db.ring_for(&metas)?;
+        if !self.db.can_read(&keys, &metas) {
             return Ok(());
         }
+        metas.retain(EntryMeta::is_replay);
         let metas = plan::by_trusted_time(metas, self.now);
         let is_new = |m: &EntryMeta| m.receipt_order.is_some_and(|o| is_after(o, self.after));
         let Some(first) = metas.iter().position(|(_, m)| is_new(m)) else { return Ok(()) };

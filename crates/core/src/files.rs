@@ -475,7 +475,10 @@ impl Db<'_> {
         let directory = self.tenant.directory()?;
         let store = self.files_store()?;
         let (chunks, skip) = walk(&store.lock().unwrap(), &file, start, end)?;
-        let (keys, db_id) = (self.tenant.ring(), self.id.clone());
+        // They have the key of the document, unless one was named for the file.
+        let first = file.last_chunk_id.as_str();
+        let key = store.lock().unwrap().get_meta(first)?.map(|m| m.decryption_key_id);
+        let (keys, db_id) = (self.ring(key.as_deref())?, self.id.clone());
         Ok(AttachmentReader { store, keys, directory, db_id, file, chunks, ready: VecDeque::new(), skip, left: end - start })
     }
 

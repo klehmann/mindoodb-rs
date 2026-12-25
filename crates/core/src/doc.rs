@@ -5,6 +5,7 @@ use crate::entry::{AttachmentRef, Entry, EntryMeta};
 use crate::files::{self, Files};
 use crate::ids;
 use crate::load::{Load, Steps};
+use crate::sealed::{self, Block};
 use crate::trust::{Reason, Trust};
 use crate::value::{self, As};
 use crate::{clock, plan, Store};
@@ -56,6 +57,10 @@ pub struct Document {
     /// The newest snapshot's time, and how many entries came after it.
     snapshot_at: Option<i64>,
     since_snapshot: usize,
+    /// Who can read it, if it is sealed; see `sealed.rs`.
+    pub(crate) block: Option<Block>,
+    /// For the next entry.
+    pub(crate) next_block: Option<Value>,
 }
 
 /// Who writes a change, with which keys.
@@ -98,6 +103,7 @@ impl Document {
         metas.retain(is_state);
         let seen = metas.iter().filter(|m| m.is_replay()).map(|m| m.id.clone()).collect();
         let refused = sort_out(&mut metas, judge)?;
+        let block = sealed::newest_block(&metas);
         let mut load = Load::default();
         let (mut am, apply, snapshot) = loop {
             metas = plan::grounded(metas);
@@ -136,6 +142,8 @@ impl Document {
             seen,
             since_snapshot: replay().filter(|m| snapshot_at.is_none_or(|t| m.created_at > t)).count(),
             snapshot_at,
+            block,
+            next_block: None,
         })
     }
     /// Nothing in it yet.
@@ -153,6 +161,8 @@ impl Document {
             seen: HashSet::new(),
             snapshot_at: None,
             since_snapshot: 0,
+            block: None,
+            next_block: None,
         }
     }
 
@@ -220,20 +230,23 @@ impl Document {
     }
 
     pub fn create_as(id: &str, key_id: &str, keys: &KeyRing, who: &Identity, fields: &[(&str, Value)]) -> Result<(Self, Entry)> {
-        Self::create_with(id, key_id, Author { keys, who, message: None }, None, |d| edit::set_all(d, fields))
+        Self::create_with(id, key_id, Author { keys, who, message: None }, None, None, |d| edit::set_all(d, fields))
     }
     pub(crate) fn create_with(
         id: &str,
         key_id: &str,
         by: Author,
         files: Option<&Files>,
+        block: Option<Value>,
         f: impl FnOnce(&mut Draft) -> Result<()>,
     ) -> Result<(Self, Entry)> {
         let mut d = Self::empty(id, key_id, clock::now());
+        d.next_block = block;
         let e = d.write("doc_create", by, None, files, |d| {
             d.set("_attachments", Value::Array(vec![]))?;
             f(d)
         })?;
+        d.block = Block::of(&e.meta);
         Ok((d, e))
     }
 
@@ -341,7 +354,7 @@ impl Document {
     }
     #[allow(clippy::too_many_arguments)]
     fn seal(
-        &self,
+        &mut self,
         kind: &str,
         by: Author,
         id: String,
@@ -377,7 +390,7 @@ impl Document {
                 received_date_signature: None,
                 attachment_refs,
                 provenance: None,
-                recipients: None,
+                recipients: self.next_block.take(),
                 extra: extra.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
             },
             data,
@@ -397,7 +410,8 @@ impl Document {
         let heads: Vec<String> = self.heads();
         let id = ids::doc_entry_id(&self.id, &format!("snapshot-{}", ids::uuid_v4()), &heads);
         let plain = self.am.save();
-        self.seal("doc_snapshot", by, id, &heads, &plain, clock::now(), files::refs(&self.am)?)
+        let refs = files::refs(&self.am)?;
+        self.seal("doc_snapshot", by, id, &heads, &plain, clock::now(), refs)
     }
     pub(crate) fn has_snapshot(&mut self, e: &EntryMeta) {
         (self.snapshot_at, self.since_snapshot) = (Some(e.created_at), 0);
