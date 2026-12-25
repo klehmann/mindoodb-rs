@@ -11,6 +11,7 @@ flowchart TB
   subgraph programs [Programs and bindings]
     ffi["ffi: Swift and Kotlin"]
     dart["dart: Flutter"]
+    rn["rn: React Native"]
     wasm["wasm: browser"]
     server["server: mdb-server"]
     cli["cli: mdb"]
@@ -26,7 +27,8 @@ flowchart TB
   end
   iroh["iroh: direct connections"]
   ffi --> app
-  dart --> db
+  dart --> app
+  rn --> app
   wasm --> db
   cli --> db
   server --> trust & sync & store
@@ -143,9 +145,12 @@ closed, which gives back its memory.
 `core::app::App` is the small interface for them: a directory, a password, documents and queries as JSON, `sync`. It covers a tenant from
 founding it or joining with an invitation up to views, full text, history and files. Two layers are around it:
 
-1. Generated: `crates/ffi` with UniFFI for Swift and Kotlin, `crates/dart` with flutter_rust_bridge. Calls block and JSON is text.
+1. Generated: `crates/ffi` with UniFFI for Swift and Kotlin, `crates/dart` with flutter_rust_bridge, `crates/rn` with an
+   older UniFFI for React Native. Calls block and JSON is text; in `rn` they are promises, as JavaScript has only one thread, and
+   nothing calls into JavaScript: it asks for the next change (`Changes::next`) and the next step of a sync (`SyncRun::next`).
 2. Written by hand, thin, and what apps use: `Tenant` and `Database` in `bindings/swift/Sources`, `bindings/android/mindoodb` and
-   `bindings/dart/lib`. Calls are asynchronous, rows are typed in Swift and Kotlin, changes are an `AsyncSequence`, a `Flow` or a `Stream`.
+   `bindings/dart/lib`, `bindings/react-native/src`. Calls are asynchronous, rows are typed in Swift and Kotlin, changes are an `AsyncSequence`, a `Flow`, a `Stream` or
+   a callback; `useQuery` is a hook on top of it.
 
 `App::create` makes the id of the tenant itself and takes a label for people; names of persons need an organization. Files go in and out
 whole, or piece by piece (`app/files.rs`): `FileWriter` hands the pieces to a thread that is inside of an `edit`, so a file belongs to
@@ -158,13 +163,14 @@ the SDKs only write such steps and filters in the way of their language.
 `sync_with` goes through the databases in steps and tells after each portion how far it is. `cancel_sync` ends it after the current one;
 what has arrived stays.
 
-Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs` and `crates/dart/src/api.rs`, and to the three `Database` or
+Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs`, `crates/dart/src/api.rs` and `crates/rn/src/lib.rs`, and to the four `Database` or
 `Tenant` classes. Each package has a test that goes through all of it.
 
 The library gets into an app as an xcframework, as an AAR with one `.so` per processor, and for Flutter by `hook/build.dart`, which
-picks the file for the platform out of `native/`.
+picks the file for the platform out of `native/`. For React Native it is a library that `@ubjs/react-native` opens; the same TypeScript
+runs in Node with `@ubjs/node`, which is how the tests run.
 
-The three notes apps in `bindings` are built the same way:
+The four notes apps in `bindings` are built the same way:
 
 - One object holds the notes on screen. `observe` fills it, now and after every change, whether the user or a sync made it.
 - Calls go to background threads by themselves, also while a sync is running.

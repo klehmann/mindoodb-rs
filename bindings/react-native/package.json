@@ -1,0 +1,56 @@
+{
+  "name": "mindoodb-react-native",
+  "version": "0.0.1",
+  "private": true,
+  "description": "MindooDB for React Native, an encrypted database that people share and that works offline.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./react": "./dist/react.js",
+    "./package.json": "./package.json"
+  },
+  "imports": {
+    "#core": {
+      "node": "./src/core/node.ts",
+      "default": "./dist/core/native.js"
+    }
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "check": "tsc",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@ubjs/core": "0.31.0-8"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@ubjs/node": "0.31.0-8",
+    "@ubjs/react-native": "0.31.0-8",
+    "react": "19.3.1",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2",
+    "uniffi-bindgen-react-native": "0.31.0-8"
+  },
+  "homepage": "https://mindoodb.com",
+  "author": "Mindoo GmbH",
+  "repository": {
+    "url": "https://mindoodb.com"
+  },
+  "peerDependencies": {
+    "@ubjs/react-native": "0.31.0-8",
+    "react": "*",
+    "react-native": "*"
+  },
+  "files": [
+    "dist",
+    "ios",
+    "android/build.gradle",
+    "android/src",
+    "*.podspec"
+  ]
+}

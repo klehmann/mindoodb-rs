@@ -1,0 +1,382 @@
+//! `core::app` for React Native. JavaScript has one thread, so whatever takes time is a promise
+//! here and runs on another one. Nothing calls into JavaScript: it asks for the next change or
+//! the next step of a sync, and gets it once there is one.
+use async_channel::{Receiver, Sender};
+use mindoodb_core::app::{self, App};
+use mindoodb_core::{live, store, watch};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)] // Which makes its text the `message` in JavaScript.
+pub enum MindooError {
+    #[error("{reason}")]
+    Failed { reason: String },
+}
+type Result<T> = std::result::Result<T, MindooError>;
+
+fn err(e: impl std::fmt::Display) -> MindooError {
+    MindooError::Failed { reason: format!("{e:#}") }
+}
+async fn aside<T: Send + 'static, E: std::fmt::Display + Send + 'static>(
+    f: impl FnOnce() -> std::result::Result<T, E> + Send + 'static,
+) -> Result<T> {
+    blocking::unblock(move || f().map_err(err)).await
+}
+
+/// How entries are kept. The keys and what is derived from documents are encrypted in any case.
+#[derive(uniffi::Enum)]
+pub enum Storage {
+    /// In encrypted SQLite files, which is the default.
+    Encrypted,
+    /// In SQLite files that MindooDB for Node.js can use too. Others can read who wrote when, but no
+    /// content.
+    Plain,
+    /// The same as single files.
+    Files,
+}
+#[derive(uniffi::Record)]
+pub struct SyncResult {
+    pub received: u32,
+    pub sent: u32,
+    /// What came goes on being there, and the next sync goes on from here.
+    pub cancelled: bool,
+}
+/// How far a sync is.
+#[derive(uniffi::Record)]
+pub struct SyncProgress {
+    /// Of all databases, from 0 to 1.
+    pub fraction: f64,
+    /// Which one it is at.
+    pub database: String,
+    /// Its files, not its documents.
+    pub is_files: bool,
+    pub is_sending: bool,
+    /// Transferred so far.
+    pub entries: f64,
+    pub bytes: f64,
+}
+/// A further device of the person at this one.
+#[derive(uniffi::Record)]
+pub struct OwnDevice {
+    pub id: String,
+    pub label: String,
+    /// What `deviceCode` says there.
+    pub code: String,
+}
+/// Somebody who asks to join.
+#[derive(uniffi::Record)]
+pub struct JoinRequest {
+    pub id: String,
+    pub name: String,
+    pub device: String,
+    /// To compare with what their device shows, unless `isProven`.
+    pub code: String,
+    /// It came through the link of this very person.
+    pub is_proven: bool,
+    /// Why it cannot be accepted. Empty if it can.
+    pub problems: Vec<String>,
+}
+
+/// Changes of a database or on the server, until `stop`.
+#[derive(uniffi::Object)]
+pub struct Changes {
+    news: Receiver<()>,
+    source: Mutex<Option<Source>>,
+}
+#[allow(dead_code)] // It tells as long as it exists.
+enum Source {
+    Watch(watch::Watch),
+    Server(live::Subscription),
+}
+struct Tell(Sender<()>);
+impl Tell {
+    fn changed(&self) {
+        // Room for one: whoever is told once looks at everything that changed so far.
+        let _ = self.0.try_send(());
+    }
+}
+impl Changes {
+    fn new(source: impl FnOnce(Tell) -> anyhow::Result<Source>) -> anyhow::Result<Arc<Self>> {
+        let (tell, news) = async_channel::bounded(1);
+        Ok(Arc::new(Self { news, source: Mutex::new(Some(source(Tell(tell))?)) }))
+    }
+}
+#[uniffi::export]
+impl Changes {
+    /// Waits for something new. False after `stop`.
+    pub async fn next(&self) -> bool {
+        self.news.recv().await.is_ok()
+    }
+    pub async fn stop(&self) {
+        self.news.close();
+        let source = self.source.lock().unwrap_or_else(|e| e.into_inner()).take();
+        blocking::unblock(move || drop(source)).await;
+    }
+}
+
+/// A sync that is running.
+#[derive(uniffi::Object)]
+pub struct SyncRun {
+    steps: Receiver<SyncProgress>,
+    end: Receiver<Result<SyncResult>>,
+}
+#[uniffi::export]
+impl SyncRun {
+    /// The newest step. None at the end.
+    pub async fn next(&self) -> Option<SyncProgress> {
+        self.steps.recv().await.ok()
+    }
+    /// Once.
+    pub async fn result(&self) -> Result<SyncResult> {
+        self.end.recv().await.map_err(|_| err("the sync broke off"))?
+    }
+}
+
+/// A file that is open for reading anywhere in it.
+#[derive(uniffi::Object)]
+pub struct FileReader(Arc<app::FileReader>);
+#[uniffi::export]
+impl FileReader {
+    pub fn size(&self) -> f64 {
+        self.0.size() as f64
+    }
+    /// At most `length` bytes from `start` on: fewer at the end of the file, none behind it.
+    pub async fn read(&self, start: f64, length: f64) -> Result<Vec<u8>> {
+        let file = self.0.clone();
+        aside(move || file.read(start as u64, length as u64)).await
+    }
+}
+/// Takes a file piece by piece. Without `finish` nothing of it stays.
+#[derive(uniffi::Object)]
+pub struct FileWriter(Arc<app::FileWriter>);
+#[uniffi::export]
+impl FileWriter {
+    pub async fn write(&self, bytes: Vec<u8>) -> Result<()> {
+        let file = self.0.clone();
+        aside(move || file.write(bytes)).await
+    }
+    /// Returns the id of the file.
+    pub async fn finish(&self) -> Result<String> {
+        let file = self.0.clone();
+        aside(move || file.finish()).await
+    }
+    pub async fn cancel(&self) {
+        let file = self.0.clone();
+        blocking::unblock(move || file.cancel()).await;
+    }
+}
+
+/// For a device where nobody types one: to be kept in its keychain.
+#[uniffi::export]
+pub fn new_password() -> String {
+    mindoodb_core::crypto::random::<32>().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether there is a tenant in this directory.
+#[uniffi::export]
+pub async fn has_tenant(dir: String) -> bool {
+    blocking::unblock(move || App::is_in(Path::new(&dir))).await
+}
+/// Before there is a tenant in this directory.
+#[uniffi::export]
+pub async fn set_storage(dir: String, storage: Storage) -> Result<()> {
+    let storage = match storage {
+        Storage::Encrypted => store::Storage::Encrypted,
+        Storage::Plain => store::Storage::Plain,
+        Storage::Files => store::Storage::Files,
+    };
+    aside(move || App::set_storage(Path::new(&dir), storage)).await
+}
+/// Asks to be let into a tenant. Returns a code to compare with the administrator. Then `enter`
+/// until it returns something.
+#[uniffi::export]
+pub async fn ask_to_join(dir: String, link: String, name: String, password: String, device: String) -> Result<String> {
+    aside(move || App::ask_to_join(Path::new(&dir), &link, &name, &password, &device)).await
+}
+/// The code of a request that is still waiting.
+#[uniffi::export]
+pub async fn waiting_code(dir: String) -> Result<Option<String>> {
+    aside(move || App::waiting(Path::new(&dir))).await
+}
+/// Founds a tenant that is only on this device. Its id is made here; `label` is for people.
+#[uniffi::export]
+pub async fn create_tenant(dir: String, label: String, name: String, password: String) -> Result<Arc<Mindoo>> {
+    Ok(Mindoo::of(aside(move || App::create(Path::new(&dir), &label, &name, &password)).await?))
+}
+#[uniffi::export]
+pub async fn open_tenant(dir: String, password: String) -> Result<Arc<Mindoo>> {
+    Ok(Mindoo::of(aside(move || App::open(Path::new(&dir), &password)).await?))
+}
+/// None as long as nobody let this device in.
+#[uniffi::export]
+pub async fn enter(dir: String, password: String) -> Result<Option<Arc<Mindoo>>> {
+    Ok(aside(move || App::enter(Path::new(&dir), &password)).await?.map(Mindoo::of))
+}
+
+#[derive(uniffi::Object)]
+pub struct Mindoo(Arc<App>);
+impl Mindoo {
+    fn of(app: App) -> Arc<Self> {
+        Arc::new(Self(Arc::new(app)))
+    }
+}
+
+/// Methods whose work is done aside.
+macro_rules! aside {
+    ($($(#[$doc:meta])* $name:ident($($arg:ident: $type:ty),*) -> $result:ty = |$app:ident| $work:expr;)*) => {
+        #[uniffi::export]
+        impl Mindoo {
+            $($(#[$doc])* pub async fn $name(&self, $($arg: $type),*) -> Result<$result> {
+                let $app = self.0.clone();
+                aside(move || $work).await
+            })*
+        }
+    };
+}
+aside! {
+    /// What people call the tenant.
+    label() -> String = |app| app.label();
+    /// `fields` is a JSON object. Returns the id.
+    create_doc(db: String, fields: String) -> String = |app| app.create_doc(&db, &fields);
+    /// As JSON.
+    doc(db: String, id: String) -> Option<String> = |app| app.doc(&db, &id);
+    /// Sets these fields and leaves the others alone. `null` takes one away.
+    update_doc(db: String, id: String, fields: String) -> () = |app| app.update_doc(&db, &id, &fields);
+    /// Inside of fields, parts of texts and lists, as `applyDocumentUpdate` in TypeScript has it.
+    change_doc(db: String, id: String, update: String) -> () = |app| app.change_doc(&db, &id, &update);
+    /// Several steps as one change, a list of `{ "do": "set", "field": .., .. }`. `since` is the
+    /// version of a `text` that somebody had on the screen.
+    edit_doc(db: String, id: String, steps: String, since: Option<String>) -> () =
+        |app| app.edit_doc(&db, &id, &steps, since.as_deref());
+    /// `{ "text": .., "spans": [..], "version": .. }` of a field, whose name or path is JSON.
+    text(db: String, id: String, field: String) -> Option<String> = |app| app.text(&db, &id, &field);
+    delete_doc(db: String, id: String) -> () = |app| app.delete_doc(&db, &id);
+    undelete_doc(db: String, id: String) -> () = |app| app.undelete_doc(&db, &id);
+    /// A query and its result as JSON, as `queryDocuments` in TypeScript has them.
+    query(db: String, query: String) -> String = |app| app.query(&db, &query);
+    /// Totals by groups.
+    aggregate(db: String, query: String) -> String = |app| app.aggregate(&db, &query);
+    /// A page of documents below categories, with totals. The rows stay on this device under
+    /// `name`. `{ "rows": [..], "next": place or null }`
+    view(db: String, name: Option<String>, design: String, page: String) -> String =
+        |app| app.view(&db, name.as_deref(), &design, &page);
+    /// Which fields can be searched on this device, `{}` for all. To be said at each start.
+    set_search(db: String, config: String) -> () = |app| app.set_search(&db, &config);
+    /// The best documents first.
+    search(db: String, words: String, limit: u32) -> String = |app| app.search(&db, &words, limit as usize);
+    /// The changes of a document, the oldest first. `{ "changes": [..], "next": number or null }`
+    history(db: String, id: String, from: u32, limit: u32) -> String = |app| app.history(&db, &id, from as usize, limit as usize);
+    /// The document as it was after a change.
+    doc_after(db: String, id: String, change: String) -> Option<String> = |app| app.doc_after(&db, &id, &change);
+    restore_doc(db: String, id: String, change: String) -> () = |app| app.restore_doc(&db, &id, &change);
+    files(db: String, id: String) -> String = |app| app.files(&db, &id);
+    /// Returns the id of the file.
+    add_file(db: String, id: String, name: String, mime_type: String, bytes: Vec<u8>) -> String =
+        |app| app.add_file(&db, &id, &name, &mime_type, &bytes);
+    /// For files of any size. Returns the id of the file.
+    add_file_from(db: String, id: String, name: String, mime_type: String, path: String) -> String =
+        |app| app.add_file_from(&db, &id, &name, &mime_type, &PathBuf::from(path));
+    file(db: String, id: String, file: String) -> Vec<u8> = |app| app.file(&db, &id, &file);
+    /// Bytes `start..end`.
+    file_range(db: String, id: String, file: String, start: f64, end: f64) -> Vec<u8> =
+        |app| app.file_range(&db, &id, &file, start as u64, end as u64);
+    /// Writes a file of a document to `path`.
+    save_file(db: String, id: String, file: String, path: String) -> () =
+        |app| app.save_file(&db, &id, &file, &PathBuf::from(path));
+    open_file(db: String, id: String, file: String) -> Arc<FileReader> =
+        |app| app.open_file(&db, &id, &file).map(|f| Arc::new(FileReader(Arc::new(f))));
+    /// For a file that comes piece by piece.
+    write_file(db: String, id: String, name: String, mime_type: String) -> Arc<FileWriter> =
+        |app| app.write_file(&db, &id, &name, &mime_type).map(|f| Arc::new(FileWriter(Arc::new(f))));
+    /// For more at the end of a file.
+    append_file(db: String, id: String, file: String) -> Arc<FileWriter> =
+        |app| app.append_file(&db, &id, &file).map(|f| Arc::new(FileWriter(Arc::new(f))));
+    remove_file(db: String, id: String, file: String) -> () = |app| app.remove_file(&db, &id, &file);
+    /// Puts the tenant on a server. `user` is the identity file of somebody who may create tenants
+    /// there, with its password.
+    publish(url: String, user: Option<String>, password: Option<String>) -> () =
+        |app| app.publish(&url, user.as_deref().map(|u| (u, password.as_deref().unwrap_or_default())));
+    /// A link with which people can ask to join.
+    invite(label: Option<String>, days: u32) -> String = |app| app.invite(label.as_deref(), days);
+    join_requests() -> Vec<JoinRequest> = |app| app.join_requests().map(|found| {
+        found
+            .into_iter()
+            .map(|r| JoinRequest {
+                id: r.id,
+                name: r.name,
+                device: r.device,
+                code: r.code,
+                is_proven: r.is_proven,
+                problems: r.problems,
+            })
+            .collect()
+    });
+    decide_join_request(id: String, accept: bool) -> () = |app| app.decide_join_request(&id, accept);
+    /// Whether this device has the keys of its person. A second device has them once it was
+    /// approved on the first one.
+    is_approved() -> bool = |app| app.is_approved();
+    /// Devices of the same person that are not approved yet, after a sync.
+    waiting_devices() -> Vec<OwnDevice> = |app| app.waiting_devices().map(|found| {
+        found.into_iter().map(|d| OwnDevice { id: d.id, label: d.label, code: d.code }).collect()
+    });
+    /// The other device learns of it after a sync on both.
+    decide_device(id: String, approve: bool) -> () = |app| app.decide_device(&id, approve);
+    /// When the app goes to the background.
+    pause() -> () = |app| app.pause();
+    /// Of this database.
+    changes(db: String) -> Arc<Changes> =
+        |app| Changes::new(|tell| app.watch(&db, move || tell.changed()).map(Source::Watch));
+    /// Something is new on the server, or the connection is back: time for a sync.
+    server_changes() -> Arc<Changes> =
+        |app| Changes::new(|tell| app.follow_server(move || tell.changed()).map(Source::Server));
+}
+
+#[uniffi::export]
+impl Mindoo {
+    pub fn tenant_id(&self) -> String {
+        self.0.tenant().id().into()
+    }
+    pub async fn server(&self) -> Option<String> {
+        let app = self.0.clone();
+        blocking::unblock(move || app.server()).await
+    }
+    pub fn is_admin(&self) -> bool {
+        self.0.admin().is_some()
+    }
+    /// For comparing before this device is approved on another one.
+    pub fn device_code(&self) -> String {
+        self.0.device_code()
+    }
+    /// Starts one with the server: these databases and those that are here.
+    pub fn sync(&self, dbs: Vec<String>) -> Arc<SyncRun> {
+        let (tell, steps) = async_channel::bounded(1);
+        let (finish, end) = async_channel::bounded(1);
+        let app = self.0.clone();
+        blocking::unblock(move || {
+            // Whoever is slow to ask misses steps in between, but not the last one.
+            let progressed = |p: app::SyncProgress| {
+                let step = SyncProgress {
+                    fraction: p.fraction,
+                    database: p.db,
+                    is_files: p.files,
+                    is_sending: p.sending,
+                    entries: p.entries as f64,
+                    bytes: p.bytes as f64,
+                };
+                let _ = tell.force_send(step);
+            };
+            let ended = app.sync_with(&dbs.iter().map(String::as_str).collect::<Vec<_>>(), &progressed);
+            let result = |s: app::Synced| SyncResult { received: s.received as u32, sent: s.sent as u32, cancelled: s.cancelled };
+            let _ = finish.try_send(ended.map(result).map_err(err));
+        })
+        .detach();
+        Arc::new(SyncRun { steps, end })
+    }
+    /// Ends the sync that is running after the batches that are on their way.
+    pub fn cancel_sync(&self) {
+        self.0.cancel_sync();
+    }
+}

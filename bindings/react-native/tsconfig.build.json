@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "allowImportingTsExtensions": false,
+    "rewriteRelativeImportExtensions": true,
+    "customConditions": [],
+    "types": [],
+    "rootDir": "src",
+    "outDir": "dist",
+    "erasableSyntaxOnly": false
+  },
+  "include": ["src/index.ts", "src/react.ts", "src/core/native.ts"],
+  "exclude": []
+}

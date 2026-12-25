@@ -1,4 +1,4 @@
-# Draft: the page "MindooDB for iOS, Android and Flutter"
+# Draft: the page "MindooDB for iOS, Android, Flutter and React Native"
 
 A draft for `/get-started/mobile`, kept here until the project is public. Prices, names of packages and download addresses are
 not decided; places that depend on that are marked with ⟨…⟩.
@@ -8,7 +8,7 @@ not decided; places that depend on that are marked with ⟨…⟩.
 ## An encrypted database your users share. In your native app.
 
 MindooDB keeps your app's data on the device, encrypted, and syncs it between people and devices. It works without a connection. The
-server in between never sees the content. Swift, Kotlin and Dart get the same functions, and a document written on an iPhone opens on
+server in between never sees the content. Swift, Kotlin, Dart and TypeScript get the same functions, and a document written on an iPhone opens on
 Android and in the browser.
 
 - **Works offline.** Every read and write goes to the device. There is no loading spinner to design.
@@ -137,6 +137,40 @@ StreamBuilder(
 );
 ```
 
+### React Native
+
+```sh
+npm install mindoodb-react-native @ubjs/react-native
+```
+
+React Native ⟨0.77⟩ or later (tested with 0.89), iOS 17, Android 8. It contains native code, so with Expo it needs a development build, not Expo Go.
+
+```tsx
+import { newPassword, Tenant, type Database } from 'mindoodb-react-native';
+import { useQuery } from 'mindoodb-react-native/react';
+
+type Item = { title: string; done: boolean };
+
+const team = (await Tenant.exists(directory))
+  ? await Tenant.open(directory, { password })
+  : await Tenant.create(directory, { label: 'Our shopping', name: 'Anna Smith/Acme', password });
+const list = team.database<Item>('shopping');
+
+function Shopping({ list }: { list: Database<Item> }) {
+  const { rows } = useQuery(list, { sortBy: [{ field: 'title' }] });
+  return (
+    <FlatList
+      data={rows}
+      keyExtractor={(item) => item.id}
+      renderItem={({ item }) => <Text onPress={() => list.update(item.id, { done: true })}>{item.fields.title}</Text>}
+    />
+  );
+}
+```
+
+`useQuery` draws the list again after every change, by whomever. All work is done on other threads, so scrolling stays smooth. What
+follows is written for Swift, Kotlin and Dart; the names in TypeScript are those of Dart.
+
 > **Which password?** Make a random one at the first start and keep it in the keychain or keystore. Nobody has to type it. The example
 > apps do it this way.
 
@@ -217,7 +251,12 @@ final result = await team.sync(['shopping'], (progress) => setState(() => bar = 
 team.serverChanges.listen((_) => team.sync());
 ```
 
-To stop it, cancel the task in Swift or the coroutine in Kotlin; in Dart call `team.cancelSync()`. If the connection breaks or the app is
+```ts
+const result = await team.sync(['shopping'], (progress) => setBar(progress.fraction));
+const stop = team.onServerChange(() => team.sync());
+```
+
+To stop it, cancel the task in Swift or the coroutine in Kotlin; in Dart and TypeScript call `team.cancelSync()`. If the connection breaks or the app is
 closed, nothing is lost: the next sync goes on from there.
 
 ### The same calls in all three
@@ -256,6 +295,14 @@ val films = db.query<Film>((field("likes") gt 10) and (field("title") contains "
 final films = await db.query(where: (field('likes') > 10) & field('title').contains('sea'), sortBy: [Sort.descending('likes')], limit: 20);
 ```
 
+```ts
+const films = await db.query({
+  filter: and(gt(field('likes'), 10), contains(field('title'), 'sea')),
+  sortBy: [{ field: 'likes', direction: 'descending' }],
+  limit: 20,
+});
+```
+
 `observe` takes the same and goes on after every change. For everything else, `query` also takes the JSON of the TypeScript SDK, so its
 reference counts here too.
 
@@ -292,6 +339,8 @@ struct Film: Codable, Sendable {
 await films.create({'title': 'Sea', 'state': atomic('planned'), 'likes': counter(), 'released': DateTime.now()});
 ```
 
+TypeScript has the same `atomic` and `counter`, and takes a `Date`.
+
 `edit` changes several things at once, also inside of lists and texts. Either all of it is saved or nothing:
 
 ```swift
@@ -312,6 +361,10 @@ films.edit(id) {
 
 ```dart
 await films.edit(id, (film) => film..add('likes')..append('tags', ['blue'])..set(['cast', 'lead'], 'Eva'));
+```
+
+```ts
+await films.edit(id, (film) => film.add('likes').append('tags', 'blue').set(['cast', 'lead'], 'Eva'));
 ```
 
 An editor reads a text, and gives back what it read along with the new text. So what others wrote in the meantime stays:
@@ -458,6 +511,7 @@ Each `append` is a change of the document, so collect a few seconds of it and no
 
 ⟨Not decided. Proposal: trying and developing is free; an app that is released needs a licence, which includes updates for 12 months.⟩
 
-## Three complete apps
+## Four complete apps
 
-The same notes app with invitations, a second device and sync: `bindings/ios`, `bindings/android`, `bindings/dart/example`.
+The same notes app with invitations, a second device and sync: `bindings/ios`, `bindings/android`, `bindings/dart/example`,
+`bindings/react-native/example`.

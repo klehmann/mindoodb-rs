@@ -1,0 +1,14 @@
+# For build.sh.
+rust:
+  directory: ../..
+  manifestPath: crates/rn/Cargo.toml
+bindings:
+  ts: src/generated
+jsi2:
+  androidTargets: [arm64-v8a, x86_64]
+  minIosVersion: "17.0"
+  bundleIdPrefix: de.mindoo
+ios:
+  targets: [aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios]
+android:
+  apiLevel: 26

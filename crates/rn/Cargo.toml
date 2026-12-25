@@ -1,0 +1,19 @@
+[package]
+name = "mindoodb-rn"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "mindoodb_rn"
+
+[dependencies]
+mindoodb-core.workspace = true
+anyhow.workspace = true
+async-channel = "2"
+blocking = "1"
+thiserror = "2"
+# As new as uniffi-bindgen-react-native can read, which is why this is not in mindoodb-ffi.
+uniffi = "=0.31"
