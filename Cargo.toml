@@ -27,6 +27,8 @@ strip = "none"
 # File and line in a stack trace are enough. All of it takes 100 GB for the many test programs.
 [profile.dev]
 debug = "line-tables-only"
+# With optimized crates it sometimes leaves symbols that nobody defines, and no test links any more.
+incremental = false
 
 # Key derivation and ciphers are far too slow without it.
 [profile.dev.package."*"]

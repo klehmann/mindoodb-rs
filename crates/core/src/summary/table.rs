@@ -114,7 +114,6 @@ pub(crate) struct Table {
     loaded: bool,
     _loose: Option<sqlite::LooseFile>,
     /// None if it is gone when it is closed.
-    #[cfg(not(target_family = "wasm"))]
     file: Option<sqlite::CacheFile>,
     /// The file turned out to be broken.
     damaged: Cell<bool>,
@@ -160,7 +159,6 @@ impl Table {
     }
     /// Of a file, which is made if there is none. A copy if someone else has it open.
     /// Fails for one of another version.
-    #[cfg(not(target_family = "wasm"))]
     pub fn open(path: &std::path::Path, key: &sqlite::Key) -> Result<Self> {
         let Some((file, db)) = sqlite::CacheFile::open(path, key)? else {
             let mut t = Self::with(sqlite::CacheFile::copy(path, key)?, State::new())?;
@@ -186,7 +184,6 @@ impl Table {
             keys: None,
             copied_at: None,
             loaded: false,
-            #[cfg(not(target_family = "wasm"))]
             file: None,
             damaged: Cell::new(false),
             collation,
@@ -202,7 +199,6 @@ impl Table {
         self.db.prepare_cached("INSERT INTO state VALUES (?)")?.execute([serde_json::to_string(&self.state)?])?;
         Ok(())
     }
-    #[cfg(not(target_family = "wasm"))]
     fn load(&mut self) -> Result<()> {
         let json: String = self.db.query_row("SELECT json FROM state", [], |r| r.get(0))?;
         let state: State = serde_json::from_str(&json)?;
@@ -240,12 +236,10 @@ impl Table {
     pub fn is_damaged(&self) -> bool {
         self.damaged.get()
     }
-    #[cfg(not(target_family = "wasm"))]
     pub fn settle(&self) -> Result<()> {
         self.file.as_ref().map_or(Ok(()), |_| sqlite::CacheFile::settle(&self.db))
     }
     /// Without its file from now on, which is deleted. Empty unless `keep`.
-    #[cfg(not(target_family = "wasm"))]
     pub fn leave_file(&mut self, keep: bool) -> Result<()> {
         let Some(file) = &self.file else { return Ok(()) };
         let dir = file.dir();

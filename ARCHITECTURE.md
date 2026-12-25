@@ -71,7 +71,7 @@ missing, move that. It sees only encrypted entries. A store, a server over HTTP 
 | Interface | For | What is there |
 |---|---|---|
 | `store::Backend` | where the entries of a database are (TypeScript: `ContentAddressedStore`) | `SqliteBackend`, `FileBackend` (a file for each entry), `MemoryBackend`, one behind a link |
-| `store::Stores` | which backend a database gets (`ContentAddressedStoreFactory`) | `SqliteStores` (plain or encrypted), `FileStores`, `MemoryStores`, `MixedStores` (some databases in another way), `RemoteStores`, `OpfsStores` in a browser, `MovedStores` to change from one to another |
+| `store::Stores` | which backend a database gets (`ContentAddressedStoreFactory`) | `SqliteStores` (plain or encrypted), `FileStores`, `MemoryStores`, `MixedStores` (some databases in another way), `RemoteStores`, `MovedStores` to change from one to another |
 | `store::Link` | what connects an app with stores in another process or thread | none; `store::Host` answers on the other side |
 | `transfer::Peer` | the other side of a sync | a store, `HttpClient`, `rpc::store` |
 | `rpc` streams | what carries a direct connection | `crates/iroh`, `rpc::loopback` |

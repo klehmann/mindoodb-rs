@@ -119,14 +119,14 @@ pub(super) fn move_into(dir: &Path, open: impl FnOnce() -> Result<SqliteBackend>
     // From here on the directory belongs to SQLite.
     let marker = json!({ "backend": "sqlite", "migratedFrom": "file", "entries": n, "migratedAt": crate::now_ms() });
     crate::summary::replace_file(&dir.join(MARKER), marker.to_string().as_bytes())?;
-    crate::summary::delete_file(&state_file)?;
+    crate::disk::delete(&state_file)?;
     put_away(dir)?;
     crate::log!(Info, "moved {n} entries in {} into SQLite, the old files are in {OLD}", dir.display());
     Ok(store)
 }
 fn remove_new(dir: &Path) -> Result<()> {
     for name in ["store.db", "store.db-wal", "store.db-shm"] {
-        crate::summary::delete_file(&dir.join(name))?;
+        crate::disk::delete(&dir.join(name))?;
     }
     match std::fs::remove_dir_all(dir.join("blobs")) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),

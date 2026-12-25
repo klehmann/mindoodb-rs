@@ -1,5 +1,6 @@
 //! SQLite files, encrypted with SQLCipher where there is a key. In the format of version 4,
 //! as every other program with SQLCipher and the key would write them.
+use crate::disk;
 use anyhow::{ensure, Result};
 pub(crate) use kept::{Kept, State};
 use rusqlite::Connection;
@@ -11,7 +12,6 @@ mod cipher;
 mod kept;
 
 /// So much of a cache is in memory at most.
-#[cfg(not(target_family = "wasm"))]
 const CACHE_KB: usize = 8 * 1024;
 /// Pages in the write-ahead log before they move into the file. Fewer are slower when a file
 /// is built: each time waits for the disk.
@@ -51,7 +51,8 @@ pub fn open(path: &Path, key: Option<&Key>) -> Result<Connection> {
     // Keeps the linker from leaving it out: only C code calls it.
     #[cfg(not(target_family = "wasm"))]
     std::hint::black_box(cipher::mindoodb_cipher_setup as *const ());
-    if let Some(key) = key {
+    // Nothing in a browser was ever without a key.
+    if let Some(key) = key.filter(|_| cfg!(not(target_family = "wasm"))) {
         if is_plain(path)? {
             encrypt(path, key)?;
         }
@@ -114,25 +115,19 @@ fn with_end(path: &Path, end: &str) -> PathBuf {
 }
 /// The file and what SQLite puts beside it. They need not be there.
 pub(crate) fn delete(path: &Path) -> Result<()> {
-    ["", "-wal", "-shm", "-journal", LOCK].iter().try_for_each(|end| crate::summary::delete_file(&with_end(path, end)))
+    ["", "-wal", "-shm", "-journal", LOCK].iter().try_for_each(|end| disk::delete(&with_end(path, end)))
 }
 
 /// A file for what can be built again. The last changes may be lost with the power, but not
 /// the file. Only one connection writes to it, whoever comes second takes a copy.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) struct CacheFile {
     path: PathBuf,
     /// Locked as long as it is open.
-    _lock: std::fs::File,
+    _lock: disk::Lock,
 }
-#[cfg(not(target_family = "wasm"))]
 impl CacheFile {
-    fn lock(path: &Path) -> Result<Option<std::fs::File>> {
-        let lock = std::fs::File::create(with_end(path, LOCK))?;
-        match lock.try_lock() {
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            locked => Ok(locked.map(|()| Some(lock))?),
-        }
+    fn lock(path: &Path) -> Result<Option<disk::Lock>> {
+        disk::lock(&with_end(path, LOCK))
     }
     /// With `open` for one that may turn out to be no good: then it is made again, unless it is
     /// someone else's.
@@ -147,8 +142,9 @@ impl CacheFile {
     /// None if someone else has it.
     pub fn open(path: &Path, key: &Key) -> Result<Option<(Self, Connection)>> {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+            disk::make_dir(dir)?;
         }
+        ensure!(disk::has_room()? || disk::exists(path), "there is no room for {}", path.display());
         let Some(lock) = Self::lock(path)? else { return Ok(None) };
         let db = open(path, Some(key))?;
         db.execute_batch(&format!(
@@ -159,7 +155,7 @@ impl CacheFile {
     }
     /// All of it as it is now, beside the file.
     pub fn copy(path: &Path, key: &Key) -> Result<Loose> {
-        ensure!(path.exists(), "there is no {}", path.display());
+        ensure!(disk::exists(path), "there is no {}", path.display());
         let loose = Loose::new(path.parent())?;
         let db = &loose.db;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -196,6 +192,7 @@ impl Drop for LooseFile {
         let _ = std::fs::remove_file(&self.0);
     }
 }
+#[cfg(not(target_family = "wasm"))]
 const LOOSE: &str = ".loose-";
 impl Loose {
     fn in_memory() -> Result<Self> {
@@ -261,7 +258,6 @@ impl Loose {
         Ok(to)
     }
 }
-#[cfg(not(target_family = "wasm"))]
 fn text(path: &Path) -> Result<&str> {
     path.to_str().ok_or_else(|| anyhow::anyhow!("{} is no text", path.display()))
 }

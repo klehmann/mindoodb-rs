@@ -368,7 +368,7 @@ impl<'a> TenantDraft<'a> {
             let _ = self.tenant.places.remove(id);
             if let Some(dir) = &self.tenant.dir {
                 // Windows keeps files that somebody has open. They are empty.
-                let _ = std::fs::remove_dir_all(dir.join(id));
+                let _ = crate::disk::delete_dir(&dir.join(id));
             }
         }
         Ok(true)

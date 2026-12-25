@@ -4,7 +4,6 @@ use crate::Tenant;
 use anyhow::Result;
 
 /// In the directory of the tenant.
-#[cfg(not(target_family = "wasm"))]
 const FILE: &str = "views.cache";
 
 impl Tenant {
@@ -14,14 +13,12 @@ impl Tenant {
         if let Some(v) = &*views {
             return Ok(v.clone());
         }
-        #[cfg(not(target_family = "wasm"))]
         if let Some(dir) = &self.dir {
             return Ok(views.insert(Views::open(&dir.join(FILE), &self.cache_file_key(FILE))?).clone());
         }
         Ok(views.insert(Views::in_memory()?).clone())
     }
     pub(crate) fn save_views(&self) -> Result<()> {
-        #[cfg(not(target_family = "wasm"))]
         if let Some(views) = &*self.views.lock().unwrap() {
             views.settle()?;
         }
@@ -29,15 +26,12 @@ impl Tenant {
     }
     pub(crate) fn wipe_views(&self) -> Result<()> {
         let views = self.views.lock().unwrap().take();
-        #[cfg(not(target_family = "wasm"))]
         {
             views.map_or(Ok(()), |v| v.leave_file())?;
             if let Some(dir) = &self.dir {
                 crate::sqlite::delete(&dir.join(FILE))?;
             }
         }
-        #[cfg(target_family = "wasm")]
-        drop(views);
         Ok(())
     }
 }

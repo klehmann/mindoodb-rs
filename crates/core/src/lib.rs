@@ -21,6 +21,7 @@ pub mod copy;
 pub mod crypto;
 pub mod db;
 mod dense;
+pub mod disk;
 pub mod distribution;
 pub mod doc;
 pub mod draft;

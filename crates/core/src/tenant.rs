@@ -265,14 +265,10 @@ impl Tenant {
             }
             self.forget_all_past(&db)?;
             self.wipe_docs(&db)?;
-            #[cfg(not(target_family = "wasm"))]
             self.wipe_summaries(&db)?;
-            #[cfg(not(target_family = "wasm"))]
             self.wipe_texts(&db)?;
-            #[cfg(not(target_family = "wasm"))]
             self.wipe_timelines(&db)?;
             self.activities.clear(&format!("{}/{db}", self.id))?;
-            #[cfg(not(target_family = "wasm"))]
             if let Some(dir) = &self.dir {
                 crate::sqlite::delete(&dir.join(&db).join(crate::activity::FILE))?;
             }

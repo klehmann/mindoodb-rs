@@ -398,6 +398,8 @@ impl Document {
             f(d)
         })?;
         d.block = Block::of(&e.meta);
+        // As whoever reads it finds it: the clock went on meanwhile.
+        d.created_at = e.meta.created_at;
         Ok((d, e))
     }
 
@@ -411,6 +413,7 @@ impl Document {
         d.am.load_incremental(&unb64(FIRST_CHANGE)?)?;
         let change = d.am.get_changes(&[]).pop().ok_or_else(|| anyhow!("no first change"))?;
         let e = d.entry("doc_create", Author { keys, who, message: None }, change, clock::now())?;
+        d.created_at = e.meta.created_at;
         Ok((d, e))
     }
 

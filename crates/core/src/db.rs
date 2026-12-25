@@ -498,6 +498,7 @@ impl Db<'_> {
         self.write_as(&self.tenant.who, doc, None, f)
     }
     /// The same made to the document as it was at `base`, and merged with what came after it.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn edit_since(
         &self,
         doc: &mut Document,

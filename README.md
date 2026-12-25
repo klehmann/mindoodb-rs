@@ -208,7 +208,7 @@ Everything that grows with the number of documents is in SQLite files, encrypted
 memory: summary, full text, views, history and activity. Listing, comparing, querying and joining go through them in parts, so
 the memory depends on what is asked for and not on how much there is (see `MEASUREMENTS.md`). A file that turns out to be
 damaged is thrown away and built again. One process at a time writes to a file, others work with a copy. Tenants without a
-directory and browsers keep these tables in memory.
+directory keep these tables in memory.
 
 These still take memory for each document they are about, roughly 100 bytes:
 
@@ -349,13 +349,14 @@ Two gaps in the format's rules, found while comparing (access control on, entry 
 ## Browser
 
 The same core runs as WebAssembly in a dedicated worker, with SQLite on OPFS and synchronous requests. Not
-solved yet: several tabs at once (the OPFS pool allows one connection). SQLCipher is not part of this build: the contents of entries
-are encrypted as everywhere, but whoever reads the profile sees which entries there are. Summaries and caches would be readable, so they
-stay in memory and are built again after a start.
+solved yet: several tabs at once (the OPFS pool allows one connection). A tenant gets a directory as elsewhere, for example `/notes`, and
+its files are encrypted with SQLCipher: stores, summary, full text, views, history and activity. After a start they are read, not built
+again. Other places than on a disk: large payloads are in the store itself, and drafts and copies are in memory.
 
-`crates/wasm/src/stores.rs` puts a tenant into the browser's private file system (`OpfsStores`). `node bindings/web/check.cjs` runs the
+`core::disk` is what the core needs of a file system, and `crates/wasm/src/stores.rs` gives it the browser's private one. `node bindings/web/check.cjs` runs the
 tests of `crates/wasm/src/checks.rs` in Chromium and WebKit, each in its own worker, with a server of this repository.
-Opening a file cannot wait there, so free files are created beforehand: `use_opfs` leaves room for 64, `reserve_opfs` for more.
+Opening a file cannot wait there, so free files are created beforehand: `use_opfs` leaves room for 128, `reserve_opfs`
+for more. Caches stay in memory when only 32 are left, so that stores still find a place.
 
 ## Measurements
 

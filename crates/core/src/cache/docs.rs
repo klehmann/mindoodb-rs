@@ -45,7 +45,6 @@ const MAX_DELTAS: u32 = 32;
 /// Together they have at most this part of the record.
 const MAX_RATIO: usize = 4;
 
-#[cfg(not(target_family = "wasm"))]
 pub(crate) const FILE: &str = "documents.cache";
 
 /// In front of what Automerge saved.
@@ -622,15 +621,12 @@ impl Tenant {
     }
     fn cache_store(&self, db_id: &str) -> Option<Arc<dyn CacheStore>> {
         let given = self.cache_store.lock().unwrap().clone();
-        #[cfg(not(target_family = "wasm"))]
         let given = given.or_else(|| {
             let dir = self.dir.as_ref()?.join(db_id);
             // Without it everything works, only slower.
-            let cache = dir.is_dir().then(|| super::SqliteCache::open(&dir.join(FILE)).ok())??;
+            let cache = crate::disk::has_dir(&dir).then(|| super::SqliteCache::open(&dir.join(FILE)).ok())??;
             Some(Arc::new(cache))
         });
-        #[cfg(target_family = "wasm")]
-        let _ = db_id;
         given
     }
     pub(crate) fn save_docs(&self) -> Result<()> {
@@ -646,7 +642,6 @@ impl Tenant {
                 store.list(kind, &prefix)?.iter().try_for_each(|id| store.delete(kind, id))?;
             }
         }
-        #[cfg(not(target_family = "wasm"))]
         if let Some(dir) = &self.dir {
             super::sqlite::delete(&dir.join(db_id).join(FILE))?;
         }

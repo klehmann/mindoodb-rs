@@ -33,10 +33,8 @@ use std::sync::atomic::{AtomicU64, Ordering, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// In the directory of the database.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) const FILE: &str = "summary.cache";
 /// The directory for summaries of the past, each named after its time.
-#[cfg(not(target_family = "wasm"))]
 const PAST: &str = "past";
 /// So many times of the past stay open.
 const PAST_OPEN: usize = 3;
@@ -118,7 +116,6 @@ pub(crate) struct Shared {
     figures: Mutex<Kept>,
     filing: crate::filing::Indexes,
     /// Everyone's, not one for a single purpose: it may have a file.
-    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     is_main: bool,
     /// When somebody last asked for it, in no unit.
     used: AtomicU64,
@@ -240,15 +237,12 @@ impl<'a> Db<'a> {
             if let Some(s) = &shared {
                 s.remove(doc_id)?;
             }
-            #[cfg(not(target_family = "wasm"))]
-            if let Some(path) = file(self, FILE).filter(|p| is_main && p.exists()) {
+            if let Some(path) = file(self, FILE).filter(|p| is_main && crate::disk::exists(p)) {
                 match shared {
                     Some(shared) => Summary { db: self.clone(), shared }.save()?,
                     None => crate::sqlite::delete(&path)?,
                 }
             }
-            #[cfg(target_family = "wasm")]
-            let _ = is_main;
         }
         // It must not live on in what is kept from before.
         self.tenant.forget_all_past(&self.id)
@@ -721,16 +715,13 @@ impl<'a> Summary<'a> {
 
     // ---- the file
 
-    #[cfg(not(target_family = "wasm"))]
     fn file(&self) -> Option<std::path::PathBuf> {
         file(&self.db, FILE).filter(|_| self.shared.is_main)
     }
-    #[cfg(not(target_family = "wasm"))]
     fn sealed_for(&self) -> String {
         self.db.until.map_or_else(|| self.db.id.clone(), |u| format!("{}<{}", self.db.id, u.before))
     }
     /// One that cannot be read is built again. Without a file it stays in memory.
-    #[cfg(not(target_family = "wasm"))]
     fn open_file(&self) {
         let Some(path) = self.file() else { return };
         let key = self.db.tenant.cache_file_key(&self.sealed_for());
@@ -739,14 +730,11 @@ impl<'a> Summary<'a> {
             *self.shared.table() = t;
         }
     }
-    #[cfg(target_family = "wasm")]
-    fn open_file(&self) {}
     /// Returns whether it was. The new one is empty and has to follow from the beginning.
     fn replace_damaged(&self) -> Result<bool> {
         if !self.shared.table().is_damaged() {
             return Ok(false);
         }
-        #[cfg(not(target_family = "wasm"))]
         self.shared.table().leave_file(false)?;
         self.open_file();
         let config = self.shared.rules.lock().unwrap().take();
@@ -758,7 +746,6 @@ impl<'a> Summary<'a> {
     /// The rows are on disk as soon as they are known. This puts the last ones where a
     /// loss of power cannot reach them, and leaves nothing of the older ones.
     pub fn save(&self) -> Result<()> {
-        #[cfg(not(target_family = "wasm"))]
         self.shared.table().settle()?;
         Ok(())
     }
@@ -806,7 +793,6 @@ impl<'d, 'a> Places<'d, 'a> {
 
 /// Where something built from a database is kept. None for drafts, what must not stay
 /// here, and the past unless someone wants it.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn file(db: &Db, name: &str) -> Option<std::path::PathBuf> {
     let dir = db.tenant.dir.as_ref().filter(|_| db.draft.is_none() && !db.ephemeral)?.join(&db.id);
     match db.until {
@@ -822,13 +808,6 @@ pub(crate) fn replace_file(path: &std::path::Path, data: &[u8]) -> Result<()> {
     let new = path.with_extension("new");
     std::fs::write(&new, data)?;
     Ok(std::fs::rename(new, path)?)
-}
-/// It need not be there.
-pub(crate) fn delete_file(path: &std::path::Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
 }
 
 impl Tenant {
@@ -856,37 +835,26 @@ impl Tenant {
         // After what they were built from: they may be older, not newer.
         self.save_texts()?;
         self.save_timelines()?;
-        #[cfg(not(target_family = "wasm"))]
         self.save_activities()?;
         self.save_views()
     }
     /// The times of the past that are kept on disk, see `open_db_at_kept`.
     pub fn kept_past(&self, db_id: &str) -> Result<Vec<i64>> {
-        #[cfg(not(target_family = "wasm"))]
         if let Some(dir) = &self.dir {
             crate::validate::database_id(db_id)?;
-            let files = match std::fs::read_dir(dir.join(db_id).join(PAST)) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-                files => files?.collect::<std::io::Result<Vec<_>>>()?,
-            };
-            let time = |f: &std::fs::DirEntry| f.file_name().to_str()?.strip_suffix(".cache")?.parse().ok();
-            let mut times: Vec<i64> = files.iter().filter_map(time).collect();
+            let files = crate::disk::names(&dir.join(db_id).join(PAST))?;
+            let mut times: Vec<i64> = files.iter().filter_map(|f| f.strip_suffix(".cache")?.parse().ok()).collect();
             times.sort();
             return Ok(times);
         }
-        let _ = db_id;
         Ok(vec![])
     }
     /// Deletes what is kept of a time. Whoever has it open can go on reading.
     pub fn forget_past(&self, db_id: &str, at: i64) -> Result<()> {
         let open = self.summaries.lock().unwrap().remove(&(format!("past:{db_id}"), Some(Until { before: at, basis: TimeBasis::Author })));
-        #[cfg(not(target_family = "wasm"))]
         if let Some(open) = open {
             open.table().leave_file(true)?;
         }
-        #[cfg(target_family = "wasm")]
-        drop(open);
-        #[cfg(not(target_family = "wasm"))]
         if let Some(dir) = &self.dir {
             crate::validate::database_id(db_id)?;
             crate::sqlite::delete(&dir.join(db_id).join(PAST).join(format!("{at}.cache")))?;
@@ -897,11 +865,9 @@ impl Tenant {
         self.kept_past(db_id)?.into_iter().try_for_each(|at| self.forget_past(db_id, at))
     }
     /// Another one for each file, so that they cannot be exchanged.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn cache_file_key(&self, db: &str) -> crate::sqlite::Key {
         self.who.cache_file_key(&self.cache_context(db))
     }
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn wipe_summaries(&self, db_id: &str) -> Result<()> {
         for ((id, _), shared) in self.summaries.lock().unwrap().iter() {
             if id == db_id {

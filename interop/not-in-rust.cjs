@@ -7,7 +7,7 @@ module.exports = [
   ["SqlRpc", 4, "SQLite behind a worker or another process, message by message. Rust calls SQLite directly."],
   ["SqlViewMixedLevelsRpc", 3, "The protocol between a view and SQLite in a worker, and its older versions."],
   ["SqlViewNavigator", 5, "Reading views through a worker in few round trips, and repairing views that an older version wrote that way."],
-  ["WasmSqliteDriver", 2, "The JavaScript driver of SQLite's WebAssembly build. In a browser Rust brings its own SQLite and keeps caches in memory."],
+  ["WasmSqliteDriver", 1, "The JavaScript driver of SQLite's WebAssembly build. In a browser Rust brings its own SQLite."],
   ["IndexedDbStoreBytes", 4, "Databases that older versions left in a browser's IndexedDB."],
   ["indexeddb-scale.profile.spec", 2, "Measures IndexedDB. Rust has its own measurements, see MEASUREMENTS.md."],
   ["DynamicImportInterop", 3, "How JavaScript bundlers wrap modules."],

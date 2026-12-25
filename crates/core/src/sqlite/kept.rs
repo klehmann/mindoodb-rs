@@ -18,7 +18,6 @@ pub(crate) struct Kept<S> {
     pub state: S,
     _loose: Option<super::LooseFile>,
     /// None if it is gone when it is closed.
-    #[cfg(not(target_family = "wasm"))]
     file: Option<(super::CacheFile, super::Key)>,
     /// It had a file, which was deleted.
     pub left: bool,
@@ -33,19 +32,10 @@ impl<S: State> Kept<S> {
         Ok(k)
     }
     fn with(Loose { db, file }: Loose) -> Self {
-        Self {
-            db,
-            state: S::default(),
-            _loose: file,
-            #[cfg(not(target_family = "wasm"))]
-            file: None,
-            left: false,
-            damaged: Cell::new(false),
-        }
+        Self { db, state: S::default(), _loose: file, file: None, left: false, damaged: Cell::new(false) }
     }
     /// Of a file, which is made if there is none or if it is no good. A copy if someone else
     /// has it open.
-    #[cfg(not(target_family = "wasm"))]
     pub fn open(path: &Path, key: &super::Key) -> Result<Self> {
         super::CacheFile::open_or_new(path, || {
             let Some((file, db)) = super::CacheFile::open(path, key)? else {
@@ -73,7 +63,6 @@ impl<S: State> Kept<S> {
         self.db.prepare_cached("INSERT INTO state VALUES (?,?)")?.execute((S::VERSION, json))?;
         Ok(())
     }
-    #[cfg(not(target_family = "wasm"))]
     fn load(&mut self) -> Result<()> {
         let (version, json): (u32, String) = self.db.query_row("SELECT version, json FROM state", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
         anyhow::ensure!(version == S::VERSION, "a file of another version");
@@ -114,7 +103,6 @@ impl<S: State> Kept<S> {
     /// Puts the last changes where a loss of power cannot reach them, and leaves nothing of
     /// the older ones.
     pub fn settle(&self) -> Result<()> {
-        #[cfg(not(target_family = "wasm"))]
         if self.file.is_some() {
             return super::CacheFile::settle(&self.db);
         }
@@ -122,7 +110,6 @@ impl<S: State> Kept<S> {
     }
     /// Empty, and without its file from now on, which is deleted.
     pub fn leave_file(&mut self) -> Result<()> {
-        #[cfg(not(target_family = "wasm"))]
         if let Some((file, _)) = self.file.take() {
             // The connection has to be closed before.
             *self = Self { left: true, ..Self::new(None)? };
@@ -132,7 +119,6 @@ impl<S: State> Kept<S> {
     }
     /// Empty, for one that is damaged. A file is made again.
     pub fn start_again(&mut self) -> Result<()> {
-        #[cfg(not(target_family = "wasm"))]
         if let Some((file, key)) = self.file.take() {
             *self = Self::new(None)?;
             let path = file.path.clone();

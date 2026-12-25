@@ -37,13 +37,11 @@ struct Tables {
     /// The file turned out to be broken.
     damaged: AtomicBool,
     /// None if it is gone when it is closed.
-    #[cfg(not(target_family = "wasm"))]
     place: Option<(std::path::PathBuf, sqlite::Key)>,
 }
 struct Db {
     db: Connection,
     _loose: Option<sqlite::LooseFile>,
-    #[cfg(not(target_family = "wasm"))]
     file: Option<sqlite::CacheFile>,
 }
 impl Db {
@@ -56,12 +54,7 @@ impl Db {
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
-        Ok(Self {
-            db,
-            _loose,
-            #[cfg(not(target_family = "wasm"))]
-            file: None,
-        })
+        Ok(Self { db, _loose, file: None })
     }
     /// Whether the tables are there. Fails for those of another version.
     fn made(db: &Connection) -> Result<bool> {
@@ -69,7 +62,6 @@ impl Db {
         anyhow::ensure!([0, VERSION].contains(&version), "views of another version");
         Ok(version == VERSION)
     }
-    #[cfg(not(target_family = "wasm"))]
     fn open(path: &std::path::Path, key: &sqlite::Key) -> Result<Self> {
         match sqlite::CacheFile::open(path, key)? {
             Some((file, db)) => Ok(Self { file: Some(file), ..Self::new(sqlite::Loose { db, file: None })? }),
@@ -77,7 +69,6 @@ impl Db {
         }
     }
     /// One that cannot be read is made again. If that is not possible, nothing is kept.
-    #[cfg(not(target_family = "wasm"))]
     fn open_or_new(path: &std::path::Path, key: &sqlite::Key) -> Result<Self> {
         sqlite::CacheFile::open_or_new(path, || Self::open(path, key)).or_else(|_| Self::new(sqlite::Loose::new(path.parent())?))
     }
@@ -96,13 +87,11 @@ impl Views {
             open: Mutex::default(),
             losses: AtomicU64::new(0),
             damaged: AtomicBool::new(false),
-            #[cfg(not(target_family = "wasm"))]
             place: None,
         })))
     }
     /// Of a file, which is made if there is none or it cannot be read. If someone else has it
     /// open, it is copied and changes are not kept.
-    #[cfg(not(target_family = "wasm"))]
     pub fn open(path: &std::path::Path, key: &sqlite::Key) -> Result<Self> {
         Ok(Self(Arc::new(Tables {
             db: Mutex::new(Db::open_or_new(path, key)?),
@@ -114,25 +103,21 @@ impl Views {
     }
     /// Puts the last changes where a loss of power cannot reach them, and leaves nothing of
     /// the older ones.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn settle(&self) -> Result<()> {
         let db = self.0.db.lock().unwrap();
         db.file.as_ref().map_or(Ok(()), |_| sqlite::CacheFile::settle(&db.db))
     }
     /// All views are empty from now on, and what is written next is not kept.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn leave_file(&self) -> Result<()> {
         self.start_again(false)
     }
     /// Views that find another number than before have to begin again.
     pub(crate) fn losses(&self) -> Result<u64> {
-        #[cfg(not(target_family = "wasm"))]
         if self.0.damaged.load(Ordering::Relaxed) {
             self.start_again(true)?;
         }
         Ok(self.0.losses.load(Ordering::Relaxed))
     }
-    #[cfg(not(target_family = "wasm"))]
     fn start_again(&self, in_file: bool) -> Result<()> {
         let mut db = self.0.db.lock().unwrap();
         let file = db.file.take();

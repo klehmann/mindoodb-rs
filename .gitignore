@@ -24,3 +24,7 @@ bindings/swift/MindooDBCore.xcframework
 bindings/swift/Sources/MindooDB/Core.swift
 bindings/swift/.build
 bindings/dart/native
+bindings/react-native/src/generated
+bindings/react-native/src/node
+bindings/react-native/ios
+bindings/react-native/android/src/main/jniLibs

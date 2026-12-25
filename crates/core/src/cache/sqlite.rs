@@ -1,5 +1,6 @@
 use super::CacheStore;
-use anyhow::Result;
+use crate::disk;
+use anyhow::{ensure, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,20 +11,26 @@ const FORMAT: i32 = 1;
 const BATCH: usize = 200;
 
 /// One file for all values.
-pub struct SqliteCache(Mutex<Connection>);
+pub struct SqliteCache(Mutex<Connection>, #[allow(dead_code)] Option<disk::Lock>);
 impl SqliteCache {
     /// A file that cannot be used, or is of another version, is started anew.
     pub fn open(path: &Path) -> Result<Self> {
-        if let Ok(cache) = Self::new(Connection::open(path)?) {
-            return Ok(cache);
+        // SQLite keeps several connections apart, but not in a browser.
+        let lock = match cfg!(target_family = "wasm") {
+            true => Some(disk::lock(path)?.context("somebody has it open")?),
+            false => None,
+        };
+        ensure!(disk::has_room()? || disk::exists(path), "there is no room for {}", path.display());
+        if let Ok(cache) = Self::new(Connection::open(path)?, None) {
+            return Ok(Self(cache.0, lock));
         }
         delete(path)?;
-        Self::new(Connection::open(path)?)
+        Self::new(Connection::open(path)?, lock)
     }
     pub fn in_memory() -> Result<Self> {
-        Self::new(Connection::open_in_memory()?)
+        Self::new(Connection::open_in_memory()?, None)
     }
-    fn new(db: Connection) -> Result<Self> {
+    fn new(db: Connection, lock: Option<disk::Lock>) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         // What was written last may be lost with the power, but not the file.
         db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON; PRAGMA journal_size_limit = 4194304;")?;
@@ -34,7 +41,7 @@ impl SqliteCache {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS cache (kind TEXT NOT NULL, id TEXT NOT NULL, value BLOB NOT NULL, PRIMARY KEY (kind, id))",
         )?;
-        Ok(Self(Mutex::new(db)))
+        Ok(Self(Mutex::new(db), lock))
     }
     fn db(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap()
@@ -44,7 +51,7 @@ pub(super) fn delete(path: &Path) -> Result<()> {
     for end in ["", "-wal", "-shm"] {
         let mut file = path.as_os_str().to_owned();
         file.push(end);
-        crate::summary::delete_file(Path::new(&file))?;
+        disk::delete(Path::new(&file))?;
     }
     Ok(())
 }

@@ -16,8 +16,8 @@ passes is what `cargo test` says.
 | 7 cache, materialization, history | 20 | 227 | 221 |
 | 8 queries, views, full text | 50 | 449 | 444 |
 | 9 server, join, guests, media | 25 | 267 | 267 |
-| 10 benchmarks, logging, platform adapters | 22 | 101 | 81 |
-| **Total** | 360 | 2930 | 2869 |
+| 10 benchmarks, logging, platform adapters | 22 | 101 | 82 |
+| **Total** | 360 | 2930 | 2870 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -57,11 +57,11 @@ CorsOrigins 4/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 10/1
 
 ## 10 benchmarks, logging, platform adapters
 
-ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.stress 3/3, CloudflareDurableObjectSql 4/7, CloudflareJoinRequests 0/1, CloudflarePeerReplication 0/1, CloudflareWorker 0/2, DocCacheFlushBench 1/1, DraftBench 1/1, DynamicImportInterop 0/3, HistoryIndexBench 1/1, InitialSyncBench 1/1, LargeScaleBench 1/1, Logging 44/46, ReactNativeCrypto 17/20, ServerCoreNeutralBundle 0/1, SqlViewBench 0/0, SummaryStoreMemoryBench 1/1, VirtualViewMemoryBench 1/1, WasmSqliteDriver 1/3, browser-runtime.spec 3/3, indexeddb-scale.profile.spec 0/2
+ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.stress 3/3, CloudflareDurableObjectSql 4/7, CloudflareJoinRequests 0/1, CloudflarePeerReplication 0/1, CloudflareWorker 0/2, DocCacheFlushBench 1/1, DraftBench 1/1, DynamicImportInterop 0/3, HistoryIndexBench 1/1, InitialSyncBench 1/1, LargeScaleBench 1/1, Logging 44/46, ReactNativeCrypto 17/20, ServerCoreNeutralBundle 0/1, SqlViewBench 0/0, SummaryStoreMemoryBench 1/1, VirtualViewMemoryBench 1/1, WasmSqliteDriver 2/3, browser-runtime.spec 3/3, indexeddb-scale.profile.spec 0/2
 
 ## Not ported
 
-61 tests are about something that does not exist in Rust. They count as open above.
+60 tests are about something that does not exist in Rust. They count as open above.
 
 - **CloudflareDurableObjectSql**: The server for Cloudflare stays in TypeScript: tables with prefixes in one Durable Object, files as rows, routes of a Worker.
   - several stores share one database through table prefixes
@@ -89,9 +89,8 @@ ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.st
   - writes a categorized view over SQL RPC with the same counts and entries as locally
   - repairs the category counts of a view stored before the fix, once
   - reads locally when the server has no procedures
-- **WasmSqliteDriver**: The JavaScript driver of SQLite's WebAssembly build. In a browser Rust brings its own SQLite and keeps caches in memory.
+- **WasmSqliteDriver**: The JavaScript driver of SQLite's WebAssembly build. In a browser Rust brings its own SQLite.
   - runs statements with parameters, blobs and nulls
-  - keeps a local cache
 - **IndexedDbStoreBytes**: Databases that older versions left in a browser's IndexedDB.
   - backfills missing content-addressed counters while the reader helper stays read-only
   - reads legacy content-addressed databases even when store_meta does not exist

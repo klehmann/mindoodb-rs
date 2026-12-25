@@ -740,3 +740,18 @@ fn copied_indexes_stay_right() {
         }
     }
 }
+
+/// The clock goes on between making a document and its first entry.
+#[test]
+fn a_new_document_knows_when_it_was_made() {
+    let t = open_in(None);
+    t.register_user(&people().admin_key, &people().me.to_public(), None).unwrap();
+    let db = t.open_db("fruit").unwrap();
+    mindoodb_core::clock::fix_running(mindoodb_core::now_ms());
+    for id in [None, Some("named")] {
+        let new = db.create(id, &[("name", json!("apple"))]).unwrap();
+        let first = db.store().doc_metas(&new.id).unwrap().iter().map(|m| m.created_at).min();
+        assert_eq!(Some(new.created_at), first);
+    }
+    mindoodb_core::clock::fix(None);
+}

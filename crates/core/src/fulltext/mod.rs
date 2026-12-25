@@ -26,7 +26,6 @@ use crate::draft::SETUP_DOC;
 use crate::parallel;
 use crate::query::QueryError;
 use crate::store::SharedStore;
-#[cfg(not(target_family = "wasm"))]
 use crate::summary;
 use crate::summary::sql::Condition;
 use crate::summary::{is_storage, Coverage, Position, Progress, Select, Summary, UpdateOptions};
@@ -193,8 +192,7 @@ impl<'a> Db<'a> {
             let mut index = shared.index.lock().unwrap();
             index.write(|i| if i.remove(doc_id)? { i.clean() } else { Ok(()) })?;
         }
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(path) = self.text_file().filter(|p| p.exists()) {
+        if let Some(path) = self.text_file().filter(|p| crate::disk::exists(p)) {
             match shared {
                 Some(shared) => FullText { db: self.clone(), shared }.save()?,
                 None => crate::sqlite::delete(&path)?,
@@ -203,7 +201,6 @@ impl<'a> Db<'a> {
         Ok(())
     }
     /// None for drafts, the past and what must not stay here.
-    #[cfg(not(target_family = "wasm"))]
     fn text_file(&self) -> Option<std::path::PathBuf> {
         summary::file(self, FILE).filter(|_| self.until.is_none())
     }
@@ -301,7 +298,7 @@ impl<'a> FullText<'a> {
     pub fn is_enabled(&self) -> Result<bool> {
         let c = self.config()?;
         let too_large = || Ok::<_, anyhow::Error>(self.db.store().changed_docs(0, self.db.until)?.len() > c.max_memory_documents);
-        let in_memory = self.db.loose_dir().is_none() || cfg!(target_family = "wasm");
+        let in_memory = self.db.loose_dir().is_none();
         Ok(c.enabled && (!in_memory || c.max_memory_documents == 0 || !too_large()?))
     }
     pub fn update(&self) -> Result<()> {
@@ -472,7 +469,6 @@ impl<'a> FullText<'a> {
     // ---- the file
 
     /// One that cannot be read is built again.
-    #[cfg(not(target_family = "wasm"))]
     fn open_file(&self) {
         let Some(path) = self.db.text_file() else { return };
         let key = self.db.tenant.cache_file_key(&format!("{}/fulltext", self.db.id));
@@ -481,8 +477,6 @@ impl<'a> FullText<'a> {
             *self.index() = index;
         }
     }
-    #[cfg(target_family = "wasm")]
-    fn open_file(&self) {}
     /// The words are on disk as soon as they are known. This puts the last ones where a loss
     /// of power cannot reach them, and leaves nothing of the older ones.
     pub fn save(&self) -> Result<()> {
@@ -491,7 +485,6 @@ impl<'a> FullText<'a> {
     }
 }
 impl crate::Tenant {
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn wipe_texts(&self, db_id: &str) -> Result<()> {
         for ((id, _), shared) in self.texts.lock().unwrap().iter() {
             if id == db_id {

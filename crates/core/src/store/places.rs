@@ -1,4 +1,5 @@
 use super::{Backend, Cursor, MemoryBackend, ScanFilter, SqliteBackend};
+use crate::disk;
 use crate::sqlite::Key;
 use crate::tenant::Kind;
 use anyhow::{ensure, Result};
@@ -29,26 +30,14 @@ impl Dirs {
         self.0.join(db_id).join(kind.name())
     }
     fn has(&self, db_id: &str, kind: Kind) -> bool {
-        self.of(db_id, kind).is_dir()
+        disk::has_dir(&self.of(db_id, kind))
     }
     fn db_ids(&self) -> Result<BTreeSet<String>> {
-        let mut all = BTreeSet::new();
-        if self.0.exists() {
-            for e in std::fs::read_dir(&self.0)? {
-                let name = e?.file_name().into_string().ok();
-                all.extend(name.filter(|n| [Kind::Docs, Kind::Attachments].iter().any(|k| self.has(n, *k))));
-            }
-        }
-        Ok(all)
+        let has_one = |n: &String| [Kind::Docs, Kind::Attachments].iter().any(|k| self.has(n, *k));
+        Ok(disk::names(&self.0)?.into_iter().filter(has_one).collect())
     }
     fn remove(&self, db_id: &str) -> Result<()> {
-        for kind in [Kind::Docs, Kind::Attachments] {
-            match std::fs::remove_dir_all(self.of(db_id, kind)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
-        }
-        Ok(())
+        [Kind::Docs, Kind::Attachments].iter().try_for_each(|kind| disk::delete_dir(&self.of(db_id, *kind)))
     }
 }
 

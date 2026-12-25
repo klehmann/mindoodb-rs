@@ -1,20 +1,22 @@
 //! Tests that run in a browser, on its private file system. `node bindings/web/check.cjs` builds
 //! and runs them. Counterpart of the TypeScript suites under `__tests__/browser`, which test
 //! the store in IndexedDB.
-use crate::stores::OpfsStores;
+use mindoodb_core::cache::{CacheStore, SqliteCache};
 use mindoodb_core::db::Db;
 use mindoodb_core::draft::Part;
 use mindoodb_core::entry::Entry;
 use mindoodb_core::fulltext::TextConfig;
 use mindoodb_core::join::NewTenant;
 use mindoodb_core::keys::{KeyBag, WrappingKey};
-use mindoodb_core::store::{ScanFilter, Store, Stores};
+use mindoodb_core::sqlite::Key;
+use mindoodb_core::store::{ScanFilter, SqliteStores, Store, Stores};
 use mindoodb_core::tenant::Kind;
 
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::view::{Column, Order, View};
 use mindoodb_core::{HttpClient, Tenant};
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use wasm_bindgen::prelude::*;
 
@@ -61,16 +63,21 @@ checks![
     categories_follow,
     a_deleted_document,
     a_draft,
+    still_there_after_a_restart,
+    a_damaged_file,
+    a_local_cache,
     with_a_server,
 ];
 
+fn stores() -> SqliteStores {
+    SqliteStores::encrypted("/checks", Key::new([7; 32]))
+}
 fn store(db: &str) -> Store {
-    let s = OpfsStores::new("checks");
-    s.remove(db).unwrap();
+    stores().remove(db).unwrap();
     open(db)
 }
 fn open(db: &str) -> Store {
-    Store::new(OpfsStores::new("checks").open(db, Kind::Docs).unwrap()).unwrap()
+    Store::new(stores().open(db, Kind::Docs).unwrap()).unwrap()
 }
 fn entry_of(kind: &str, doc: &str, id: &str, content: &str, at: i64, after: &[&str]) -> Entry {
     let meta = json!({
@@ -233,7 +240,7 @@ fn after_opening_again(_: &Value) {
     drop(s);
     let s = open("persist");
     assert_eq!((s.get(&ids(&["id1"])).unwrap()[0].meta.doc_id.as_str(), &s.epoch), ("doc1", &epoch));
-    assert!(OpfsStores::new("checks").db_ids().unwrap().contains("persist"));
+    assert!(stores().db_ids().unwrap().contains("persist"));
 }
 
 // ts: indexeddb-store.spec › clearAllLocalData should delete the IDB database
@@ -245,7 +252,7 @@ fn clearing(_: &Value) {
     drop(s);
     assert!(open("clear").all_ids().unwrap().is_empty());
     // And without the file.
-    let all = OpfsStores::new("checks");
+    let all = stores();
     all.remove("clear").unwrap();
     assert!(!all.has("clear", Kind::Docs) && !all.db_ids().unwrap().contains("clear"));
 }
@@ -283,8 +290,11 @@ fn after_the_reload(_: &Value) {
 }
 
 fn tenant(id: &str) -> Tenant {
-    let at = OpfsStores::new(id);
-    at.db_ids().unwrap().iter().for_each(|db| at.remove(db).unwrap());
+    founded(id).0
+}
+/// And how to open it again.
+fn founded(id: &str) -> (Tenant, impl Fn() -> Tenant) {
+    let dir = empty(id);
     let (user, admin) = (PrivateUserId::create("cn=user/o=mindoo", PW).unwrap(), PrivateUserId::create("cn=admin/o=mindoo", PW).unwrap());
     let (keys, admin_key) = (user.new_key_bag(PW).unwrap(), admin.unlock(PW).unwrap());
     let new = NewTenant {
@@ -295,16 +305,25 @@ fn tenant(id: &str) -> Tenant {
         user: &user,
         password: PW,
         keys,
-        at: None.into(),
+        at: Some(dir.clone()).into(),
         admin_adds_devices: false,
         accept_old_entries: false,
     };
-    // Founded in memory, as its places are only known afterwards.
-    let first = Tenant::create(new).unwrap();
-    let bag = KeyBag::load(WrappingKey::derive(&user.user_encryption_key_pair.private_key, PW).unwrap(), &first.keys().save().unwrap());
-    let t = Tenant::open(id, first.root_admin(), &user, PW, bag.unwrap(), None).unwrap().with_stores(Box::new(at));
+    let t = Tenant::create(new).unwrap();
     t.register_user(&admin_key, &user.to_public(), None).unwrap();
-    t
+    let (id, admin, keys) = (id.to_string(), t.root_admin().to_string(), t.keys().save().unwrap());
+    let again = move || {
+        let wrapping = WrappingKey::derive(&user.user_encryption_key_pair.private_key, PW).unwrap();
+        Tenant::open(&id, &admin, &user, PW, KeyBag::load(wrapping, &keys).unwrap(), Some(dir.clone())).unwrap()
+    };
+    (t, again)
+}
+/// A directory without anything from the last time.
+fn empty(name: &str) -> PathBuf {
+    let dir = PathBuf::from(format!("/{name}"));
+    let files = crate::stores::names().unwrap();
+    files.iter().filter(|f| Path::new(f).starts_with(&dir)).for_each(|f| crate::stores::delete(f).unwrap());
+    dir
 }
 fn employee(db: &Db, name: &str, department: &str) -> String {
     db.create(None, &[("name", json!(name)), ("department", json!(department))]).unwrap().id
@@ -382,7 +401,7 @@ fn a_deleted_document(_: &Value) {
     assert_eq!(listing(&v), ["[Sales]", "Alice", "Bob"]);
 }
 
-// It starts with copies of the live indexes, which are made in memory here.
+// It starts with copies of the live indexes, which are in memory here.
 fn a_draft(_: &Value) {
     let t = tenant("drafting");
     let live = t.open_db("employees").unwrap();
@@ -404,6 +423,78 @@ fn a_draft(_: &Value) {
     assert_eq!((found(&live, "carol"), found(&live, "bob")), (1, 0));
 }
 
+// What was built from documents is in files, too, and none of them can be read without the user's keys.
+fn still_there_after_a_restart(_: &Value) {
+    let (t, again) = founded("kept");
+    let look = |t: &Tenant| {
+        let db = t.open_db("employees").unwrap();
+        let mut v = View::of([Column::category("department"), Column::sorted("name", Order::Ascending)])
+            .from(&db)
+            .stored(&t.views().unwrap(), "staff", "1")
+            .build()
+            .unwrap();
+        v.update().unwrap();
+        let hits = db.search("sales").unwrap().hits.len();
+        let read = db.store().payloads_read();
+        (listing(&v), hits, db.summary().unwrap().position().generation, read)
+    };
+    let db = t.open_db("employees").unwrap();
+    db.set_text_setup(Some(&TextConfig { enabled: true, ..Default::default() })).unwrap();
+    for name in ["Alice", "Bob"] {
+        employee(&db, name, "Sales");
+    }
+    drop(db);
+    let (list, hits, generation, _) = look(&t);
+    assert_eq!((&list[..], hits), (&ids(&["[Sales]", "Alice", "Bob"])[..], 2));
+    t.save_caches().unwrap();
+    drop(t);
+
+    let files: Vec<_> = crate::stores::names().unwrap().into_iter().filter(|f| f.starts_with("/kept/")).collect();
+    for name in ["employees/docs/store.db", "employees/summary.cache", "employees/fulltext.cache", "views.cache"] {
+        assert!(files.contains(&format!("/kept/{name}")), "{name} is not in {files:?}");
+    }
+    for f in files.iter().filter(|f| !f.ends_with("/documents.cache")) {
+        assert!(mindoodb_core::sqlite::open(Path::new(f), None).is_err(), "{f} can be read by everybody");
+    }
+    // The same rows as before, without reading a single document.
+    assert_eq!(look(&again()), (list, 2, generation, 0));
+}
+fn a_damaged_file(_: &Value) {
+    let (t, again) = founded("damaged");
+    employee(&t.open_db("employees").unwrap(), "Alice", "Sales");
+    let count = |t: &Tenant| {
+        let db = t.open_db("employees").unwrap();
+        let s = db.summary().unwrap();
+        s.update().unwrap();
+        s.len().unwrap()
+    };
+    assert_eq!(count(&t), 1);
+    drop(t);
+    // As if it belonged to somebody else.
+    let file = "/damaged/employees/summary.cache";
+    crate::stores::delete(file).unwrap();
+    let other = mindoodb_core::sqlite::open(Path::new(file), Some(&Key::new([9; 32]))).unwrap();
+    other.execute_batch("CREATE TABLE t (a)").unwrap();
+    drop(other);
+    assert_eq!(count(&again()), 1);
+}
+
+// ts: WasmSqliteDriver › keeps a local cache
+fn a_local_cache(_: &Value) {
+    let file = empty("local-cache").join("cache");
+    let cache = SqliteCache::open(&file).unwrap();
+    for (id, value) in [("a", "a"), ("b", "b"), ("c", "c"), ("a", "A")] {
+        cache.put("doc", id, value.as_bytes()).unwrap();
+    }
+    let read = |c: &SqliteCache| c.get_many("doc", &ids(&["c", "x", "a"])).unwrap();
+    let there = [Some(b"c".to_vec()), None, Some(b"A".to_vec())];
+    assert_eq!((&read(&cache)[..], sorted(cache.list("doc", "").unwrap())), (&there[..], ids(&["a", "b", "c"])));
+    // One at a time, and it is still there for the next one.
+    assert!(SqliteCache::open(&file).is_err());
+    drop(cache);
+    assert_eq!(read(&SqliteCache::open(&file).unwrap()), there);
+}
+
 // ts: browser-runtime.spec › syncs entries from browser through real HTTP sync endpoint
 // With a whole tenant instead of single entries: everything the server has, and back.
 fn with_a_server(args: &Value) {
@@ -412,9 +503,8 @@ fn with_a_server(args: &Value) {
     let password = s(&args["password"]);
     let wrapping = WrappingKey::derive(&user.user_encryption_key_pair.private_key, &password).unwrap();
     let bag = KeyBag::load(wrapping, &serde_json::from_value::<Vec<u8>>(args["keys"].clone()).unwrap()).unwrap();
-    let (id, at) = (s(&a["tenant"]), OpfsStores::new("synced"));
-    at.db_ids().unwrap().iter().for_each(|db| at.remove(db).unwrap());
-    let t = Tenant::open(&id, &s(&a["admin_key"]), &user, &password, bag, None).unwrap().with_stores(Box::new(at));
+    let id = s(&a["tenant"]);
+    let t = Tenant::open(&id, &s(&a["admin_key"]), &user, &password, bag, Some(empty("synced"))).unwrap();
     let who = user.unlock(&password).unwrap();
     let sync = |db: &str| {
         let server = HttpClient::login(&s(&args["server"]), &id, db, &who).unwrap();

@@ -1,24 +1,39 @@
-//! Stores in the browser's private file system. SQLCipher is not part of this build: the
-//! contents of entries are encrypted, as everywhere, but not which ones there are.
+//! The browser's private file system as the place for databases.
 use anyhow::{anyhow, Context, Result};
-use mindoodb_core::store::{Backend, SqliteBackend, Stores};
-use mindoodb_core::tenant::Kind;
+use mindoodb_core::disk::{use_pool, Pool};
 use rsqlite_vfs::VfsFilesManager;
-use sqlite_wasm_vfs::sahpool::{install, OpfsSAHPoolCfgBuilder, OpfsSAHPoolUtil};
+use sqlite_wasm_vfs::sahpool::{install, OpfsSAHError, OpfsSAHPoolCfgBuilder, OpfsSAHPoolUtil};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 
 thread_local! { static POOL: RefCell<Option<OpfsSAHPoolUtil>> = const { RefCell::new(None) } }
 
 /// Opening a file cannot wait, so there have to be free places for new ones beforehand. A
-/// database takes four of them: documents, attachments and their journals.
-const FREE: usize = 64;
+/// database takes up to seven: documents, attachments, summary, words, history, activity and
+/// what documents are read from quickly. Each that is written to needs one more meanwhile.
+const FREE: usize = 128;
+
+struct Files(OpfsSAHPoolUtil);
+impl Pool for Files {
+    fn names(&self) -> Result<Vec<String>> {
+        self.0.names().map_err(told)
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.remove(name).map(|_| ()).map_err(told)
+    }
+    fn free(&self) -> Result<usize> {
+        Ok(self.0.capacity().saturating_sub(self.0.len().map_err(told)?))
+    }
+}
+fn told(e: OpfsSAHError) -> anyhow::Error {
+    anyhow!("{e:?}")
+}
 
 /// Makes it the storage for all databases opened afterwards.
 pub(crate) async fn use_directory(directory: &str) -> Result<()> {
     let cfg = OpfsSAHPoolCfgBuilder::new().directory(directory).build();
-    let pool = install::<sqlite_wasm_rs::WasmOsCallback>(&cfg, true).await.map_err(|e| anyhow!("{e:?}"))?;
-    pool.ensure_capacity(pool.len().map_err(|e| anyhow!("{e:?}"))? + FREE).await.map_err(|e| anyhow!("{e:?}"))?;
+    let pool = install::<sqlite_wasm_rs::WasmOsCallback>(&cfg, true).await.map_err(told)?;
+    pool.ensure_capacity(pool.len().map_err(told)? + FREE).await.map_err(told)?;
+    use_pool(Files(pool.clone()));
     POOL.with(|p| *p.borrow_mut() = Some(pool));
     Ok(())
 }
@@ -26,45 +41,14 @@ pub(crate) async fn use_directory(directory: &str) -> Result<()> {
 pub(crate) async fn reserve(files: usize) -> Result<()> {
     // Not borrowed while it waits.
     let pool = POOL.with(|p| p.borrow().clone()).context("use_opfs was not called")?;
-    pool.ensure_capacity(pool.len().map_err(|e| anyhow!("{e:?}"))? + files).await.map_err(|e| anyhow!("{e:?}"))
+    pool.ensure_capacity(pool.len().map_err(told)? + files).await.map_err(told)
 }
-fn pool<T>(f: impl FnOnce(&OpfsSAHPoolUtil) -> Result<T, sqlite_wasm_vfs::sahpool::OpfsSAHError>) -> Result<T> {
-    POOL.with(|p| f(p.borrow().as_ref().context("use_opfs was not called")?).map_err(|e| anyhow!("{e:?}")))
+/// All files of the pool.
+#[cfg(feature = "checks")]
+pub(crate) fn names() -> Result<Vec<String>> {
+    POOL.with(|p| p.borrow().as_ref().context("use_opfs was not called")?.names().map_err(told))
 }
-
-/// One file for each store: `<name>/<database>/<kind>.db`.
-pub struct OpfsStores {
-    name: String,
-}
-impl OpfsStores {
-    /// Several tenants have different names.
-    pub fn new(name: &str) -> Self {
-        Self { name: name.into() }
-    }
-    fn file(&self, db_id: &str, kind: Kind) -> String {
-        format!("/{}/{db_id}/{}.db", self.name, kind.name())
-    }
-}
-impl Stores for OpfsStores {
-    fn open(&self, db_id: &str, kind: Kind) -> Result<Box<dyn Backend>> {
-        Ok(Box::new(SqliteBackend::open(self.file(db_id, kind), None)?))
-    }
-    fn has(&self, db_id: &str, kind: Kind) -> bool {
-        pool(|p| p.contains(&self.file(db_id, kind))).unwrap_or(false)
-    }
-    fn db_ids(&self) -> Result<BTreeSet<String>> {
-        let (names, start) = (pool(|p| p.names())?, format!("/{}/", self.name));
-        Ok(names.iter().filter_map(|n| Some(n.strip_prefix(&start)?.split_once('/')?.0.to_string())).collect())
-    }
-    fn remove(&self, db_id: &str) -> Result<()> {
-        for kind in [Kind::Docs, Kind::Attachments] {
-            for end in ["", "-journal", "-wal"] {
-                pool(|p| p.remove(&format!("{}{end}", self.file(db_id, kind))))?;
-            }
-        }
-        Ok(())
-    }
-    fn are_durable(&self) -> bool {
-        true
-    }
+#[cfg(feature = "checks")]
+pub(crate) fn delete(name: &str) -> Result<()> {
+    POOL.with(|p| p.borrow().as_ref().context("use_opfs was not called")?.remove(name).map(|_| ()).map_err(told))
 }

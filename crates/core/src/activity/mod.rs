@@ -6,7 +6,6 @@ mod feed;
 mod rules;
 use crate::db::Db;
 use crate::store::{Cursor, Page};
-#[cfg(not(target_family = "wasm"))]
 use crate::summary::file;
 use crate::{clock, EntryMeta};
 use anyhow::Result;
@@ -393,7 +392,6 @@ impl<'a> Db<'a> {
         let key = self.activity_key();
         let mut feeds = self.tenant.activities.feeds();
         if !feeds.contains_key(&key) {
-            #[cfg(not(target_family = "wasm"))]
             if let Some(path) = self.activity_file() {
                 let key = self.tenant.cache_file_key(&format!("{}/activity", self.id));
                 // Without the file it is read again each time.
@@ -415,15 +413,13 @@ impl<'a> Db<'a> {
             None => key,
         }
     }
-    #[cfg(not(target_family = "wasm"))]
     fn activity_file(&self) -> Option<std::path::PathBuf> {
         file(self, FILE).filter(|_| self.until.is_none())
     }
     /// The document was deleted for good.
     pub(crate) fn forget_activity(&self, doc_id: &str) -> Result<()> {
         let key = self.activity_key();
-        #[cfg(not(target_family = "wasm"))]
-        if self.activity_file().is_some_and(|p| p.exists()) {
+        if self.activity_file().is_some_and(|p| crate::disk::exists(&p)) {
             self.activity(ActivityRules::default())?;
         }
         self.tenant.activities.feeds().get_mut(&key).map_or(Ok(()), |t| t.forget(doc_id).and_then(|()| t.settle()))
@@ -434,7 +430,6 @@ impl crate::Tenant {
     pub fn activities(&self) -> &Arc<Activities> {
         &self.activities
     }
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn save_activities(&self) -> Result<()> {
         self.activities.feeds().values().try_for_each(|t| t.settle())
     }

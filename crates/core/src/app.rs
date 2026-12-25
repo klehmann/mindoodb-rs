@@ -202,7 +202,7 @@ impl App {
         let keys = w.user.new_key_bag(password)?;
         let (t, _) = Tenant::enter(&w.server, &found, &w.user, password, keys, Self::location(dir)?)?;
         let app = Self::keep(t, dir, password, None, Some(w.server))?;
-        crate::summary::delete_file(&dir.join(REQUEST))?;
+        crate::disk::delete(&dir.join(REQUEST))?;
         Ok(Some(app))
     }
     /// The account last: with it the tenant exists.

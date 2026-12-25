@@ -294,9 +294,8 @@ impl<'a> Db<'a> {
     }
     pub(crate) fn forget_history(&self, doc_id: &str) -> Result<()> {
         let mut is_kept = self.tenant.timelines.lock().unwrap().contains_key(&self.summary_key().0);
-        #[cfg(not(target_family = "wasm"))]
         if self.draft.is_none() {
-            is_kept |= self.history_file().is_some_and(|p| p.exists());
+            is_kept |= self.history_file().is_some_and(|p| crate::disk::exists(&p));
         }
         if is_kept && self.has_history_index() {
             let h = self.history_index()?;
@@ -306,7 +305,6 @@ impl<'a> Db<'a> {
         Ok(())
     }
     /// None for drafts, the past and what must not stay here.
-    #[cfg(not(target_family = "wasm"))]
     fn history_file(&self) -> Option<std::path::PathBuf> {
         crate::summary::file(self, FILE).filter(|_| self.until.is_none())
     }
@@ -627,7 +625,6 @@ impl HistoryIndex<'_> {
 
     // ---- the file
 
-    #[cfg(not(target_family = "wasm"))]
     fn open_file(&self) {
         let Some(path) = self.db.history_file() else { return };
         let key = self.db.tenant.cache_file_key(&format!("{}/history", self.db.id));
@@ -635,8 +632,6 @@ impl HistoryIndex<'_> {
             *self.index() = Index::new(table);
         }
     }
-    #[cfg(target_family = "wasm")]
-    fn open_file(&self) {}
     /// What was read is on disk at once. This puts the last of it where a loss of power cannot
     /// reach it, and leaves nothing of what was there before.
     pub fn save(&self) -> Result<()> {
@@ -648,7 +643,6 @@ impl crate::Tenant {
         let open: Vec<_> = self.timelines.lock().unwrap().values().cloned().collect();
         open.iter().try_for_each(|s| s.index.lock().unwrap().table.settle())
     }
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn wipe_timelines(&self, db_id: &str) -> Result<()> {
         if let Some(shared) = self.timelines.lock().unwrap().get(db_id) {
             shared.index.lock().unwrap().table.leave_file()?;

@@ -32,6 +32,7 @@ fn marks(n: usize) -> String {
 
 /// Where payloads are files, named by their hash.
 #[derive(Clone)]
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub(super) enum Blobs {
     /// Two levels of directories, only for large ones.
     Nested(PathBuf),
@@ -68,7 +69,7 @@ impl SqliteBackend {
     /// The layout of the server: `store.db`, large payloads in `blobs/ab/cd/<hash>`.
     pub fn open_dir(dir: impl AsRef<Path>, key: Option<&Key>) -> Result<Self> {
         let dir = dir.as_ref();
-        std::fs::create_dir_all(dir)?;
+        crate::disk::make_dir(dir)?;
         #[cfg(not(target_family = "wasm"))]
         match (single_files::is_sqlite(dir), single_files::are_in(dir)) {
             (false, true) => return single_files::move_into(dir, || Self::open_files(dir, key)),
@@ -83,16 +84,21 @@ impl SqliteBackend {
         let db = sqlite::open(&dir.join("store.db"), key)?;
         // Only takes effect before the first table exists.
         db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
-        Self::init(db, Some(Blobs::Nested(dir.join("blobs"))), key.is_some())
+        // Large payloads stay in it in a browser: only databases can be read there without waiting.
+        let blobs = cfg!(not(target_family = "wasm")).then(|| Blobs::Nested(dir.join("blobs")));
+        Self::init(db, blobs, key.is_some())
     }
+    #[cfg(not(target_family = "wasm"))]
     /// The descriptions of entries whose payloads are all in files.
     pub(super) fn open_with(path: &Path, blobs: Blobs) -> Result<Self> {
         Self::init(sqlite::open(path, None)?, Some(blobs), false)
     }
+    #[cfg(not(target_family = "wasm"))]
     /// The file of a payload.
     pub(super) fn blob(&self, hash: &str) -> Result<PathBuf> {
         self.blobs.as_ref().context("this store has no files")?.path(hash)
     }
+    #[cfg(not(target_family = "wasm"))]
     /// Entries that are in files already, with their numbers, and the name and state of each file.
     pub(super) fn adopt(&mut self, entries: &[(EntryMeta, String, String)]) -> Result<()> {
         let tx = write(&mut self.db)?;

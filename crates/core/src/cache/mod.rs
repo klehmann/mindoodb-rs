@@ -5,7 +5,6 @@
 mod dir;
 mod docs;
 mod flush;
-#[cfg(not(target_family = "wasm"))]
 mod sqlite;
 
 #[cfg(not(target_family = "wasm"))]
@@ -13,7 +12,6 @@ pub use dir::DirCache;
 pub(crate) use docs::DocCaches;
 pub use docs::{DocCacheConfig, DocCacheStats, Warming, WarmingPhase};
 pub use flush::{Cached, Flusher};
-#[cfg(not(target_family = "wasm"))]
 pub use sqlite::SqliteCache;
 
 use crate::crypto::{aes_open, aes_seal, derive_key, random, PBKDF2_ITERATIONS};
