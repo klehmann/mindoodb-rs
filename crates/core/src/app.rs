@@ -252,8 +252,8 @@ impl App {
     fn sync_db(&self, server: &str, id: &str, out: &mut Synced) -> Result<()> {
         let db = self.db(id)?;
         let docs = match (&self.admin, id) {
-            (Some(admin), DIRECTORY_DB) => HttpClient::login_as_admin(server, self.tenant.id(), id, admin)?,
-            _ => HttpClient::login(server, self.tenant.id(), id, &self.tenant.who)?,
+            (Some(admin), DIRECTORY_DB) => HttpClient::connect_as_admin(server, self.tenant.id(), id, admin),
+            _ => HttpClient::connect(server, self.tenant.id(), id, &self.tenant.who),
         };
         let o = Options::default();
         let mut add = |got: Option<Outcome>, sent: Option<Outcome>| {

@@ -70,13 +70,16 @@ pub fn stamp(t: &Tenant, db: &str, at: i64) {
     stamp_by(t, db, |_| at)
 }
 pub fn stamp_by(t: &Tenant, db: &str, at: impl Fn(&mindoodb_core::EntryMeta) -> i64) {
+    stamp_some(t, db, |m| Some(at(m)))
+}
+pub fn stamp_some(t: &Tenant, db: &str, at: impl Fn(&mindoodb_core::EntryMeta) -> Option<i64>) {
     let witness = mindoodb_core::crypto::Witness::from_seed(&[7; 32]).unwrap();
     let store = t.store(db, mindoodb_core::tenant::Kind::Docs).unwrap();
     let mut store = store.lock().unwrap();
     let mut metas = store.scan(None, usize::MAX >> 1).unwrap().0;
-    metas.retain(|m| m.received_at.is_none());
+    metas.retain(|m| m.received_at.is_none() && at(m).is_some());
     metas.iter_mut().for_each(|m| {
-        let at = at(m);
+        let at = at(m).unwrap();
         witness.stamp(m, db, at)
     });
     store.apply_receipts(&metas).unwrap();

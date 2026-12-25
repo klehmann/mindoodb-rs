@@ -2554,6 +2554,7 @@ dependencies = [
  "anyhow",
  "console_error_panic_hook",
  "mindoodb-core",
+ "rsqlite-vfs",
  "serde_json",
  "sqlite-wasm-rs",
  "sqlite-wasm-vfs",

@@ -7,21 +7,21 @@ passes is what `cargo test` says.
 
 | Area | Suites | Tests | Ported |
 |---|---|---|---|
-| 1 entries, signatures, stores, codec | 23 | 205 | 155 |
+| 1 entries, signatures, stores, codec | 23 | 205 | 182 |
 | 2 keys, identity, tenant | 39 | 331 | 328 |
 | 3 documents and attachments | 45 | 414 | 405 |
-| 4 directory, access control, quarantine | 74 | 558 | 552 |
+| 4 directory, access control, quarantine | 74 | 558 | 553 |
 | 5 sync and transport | 35 | 283 | 267 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 86 | 86 |
-| 7 cache, materialization, history | 20 | 227 | 215 |
+| 7 cache, materialization, history | 20 | 227 | 216 |
 | 8 queries, views, full text | 50 | 449 | 443 |
 | 9 server, join, guests, media | 25 | 267 | 267 |
-| 10 benchmarks, logging, platform adapters | 22 | 101 | 49 |
-| **Total** | 358 | 2921 | 2767 |
+| 10 benchmarks, logging, platform adapters | 22 | 101 | 53 |
+| **Total** | 358 | 2921 | 2800 |
 
 ## 1 entries, signatures, stores, codec
 
-BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddleware 5/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 3/3, ReceiptValidation 20/20, RpcContentAddressedStore 5/5, ServerSqliteStore 2/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 0/1, V2FormatFloor 11/11, V2FormatFloorTenant 4/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 0/23, indexeddb-virtual-view.spec 0/3
+BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddleware 5/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 3/3, ReceiptValidation 20/20, RpcContentAddressedStore 5/5, ServerSqliteStore 2/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 1/1, V2FormatFloor 11/11, V2FormatFloorTenant 4/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 23/23, indexeddb-virtual-view.spec 3/3
 
 ## 2 keys, identity, tenant
 
@@ -33,7 +33,7 @@ ApplyChangesInSlices 3/3, AssumeUniqueId 7/7, Attachments 46/46, BulkDocumentOpe
 
 ## 4 directory, access control, quarantine
 
-AccessControlAdminApi 12/12, AccessControlSchema 32/32, AdminKeyWindows 7/7, AppDistributionAdminApi 4/4, AuthorGrantLevel 5/5, AuthorScopedReadHttp 6/6, AuthorScopedReadPolicy 5/5, AuthorTrustReconcile 4/4, AuthorTrustSealedConsumers 2/2, AuthorTrustSealedSummary 1/1, AwaitingWitnessFlag 5/5, BuiltinDbInvariants 15/15, CapabilityMatcher 28/28, ClusterCapabilities 2/2, CrmWorkedExample 4/4, DatabaseReadAccessGate 4/4, DelegatedAdmins 9/9, DirectoryGrantIndex 3/3, DirectoryLegacyEntriesNoDeadlock 1/1, DirectoryPrivateGatewayConfig 1/1, DirectoryRestrictedDbPolicy 5/5, DirectorySealedFields 1/1, DirectoryStateIntegration 3/3, DirectoryStateNode 19/20, DirectoryTimeTravelHistory 5/5, DirectoryTimeTravelIndex 3/6, DirectoryTimeTravelOracle 3/3, DirectoryTimeTravelScenarios 5/5, DirectoryTrustCache 5/5, DocHistoryPurgeAdminApi 5/5, EvaluateAccess 46/46, EventGatewayPolicy 10/10, FirstSyncWitnessReceiptLoop 1/1, GrantAccess 6/6, GroupDepositKeys 5/5, GroupKeyConcurrentRotation 5/5, GroupKeyDocuments 8/8, GroupMailAddress 3/3, GroupManagement 25/25, InboundQuarantineLog 4/4, IrohPeerSyncGuards 8/8, LlmEndpointPolicy 19/19, MaterializationGuard 14/14, MediaGatewayPolicy 7/7, PeerIngestBuiltinInvariant 5/5, PersonalUserdirectoryDocuments 7/7, PublishedSelfGrantKey 4/4, PushQuarantineRecording 6/6, QuarantineCascade 6/6, QuarantineDocuments 12/12, QuarantineView 8/8, ReadAccessControlAdminApi 2/2, ReadIssuedToken 4/4, RecoveryAdminApprovalServer 1/1, RegisterUserScaling 3/4, ResubmitQuarantined 11/11, SealedGroupModel 1/1, ServerAccessControlHttp 8/8, ServerPublicInfosAccess 4/4, ServerWitnessStamping 26/27, ShardAccessControl 6/6, SimpleMindooDirectory 3/3, SyncRejectionClasses 9/9, SyncSetupPolicyAdminApi 5/5, TeamMailboxAccess 2/2, Tier2FieldOperators 2/2, Tier2Quarantine 4/4, Tier2QuarantineIncrementalSync 2/2, TrustModel 18/18, UserDirectoryDatabase 3/3, UserDirectoryInvariant 9/9, UserDirectoryInvariantComposition 3/3, VersionAwareTrustedTime 4/4, WriteAccessPrecheck 9/9
+AccessControlAdminApi 12/12, AccessControlSchema 32/32, AdminKeyWindows 7/7, AppDistributionAdminApi 4/4, AuthorGrantLevel 5/5, AuthorScopedReadHttp 6/6, AuthorScopedReadPolicy 5/5, AuthorTrustReconcile 4/4, AuthorTrustSealedConsumers 2/2, AuthorTrustSealedSummary 1/1, AwaitingWitnessFlag 5/5, BuiltinDbInvariants 15/15, CapabilityMatcher 28/28, ClusterCapabilities 2/2, CrmWorkedExample 4/4, DatabaseReadAccessGate 4/4, DelegatedAdmins 9/9, DirectoryGrantIndex 3/3, DirectoryLegacyEntriesNoDeadlock 1/1, DirectoryPrivateGatewayConfig 1/1, DirectoryRestrictedDbPolicy 5/5, DirectorySealedFields 1/1, DirectoryStateIntegration 3/3, DirectoryStateNode 19/20, DirectoryTimeTravelHistory 5/5, DirectoryTimeTravelIndex 3/6, DirectoryTimeTravelOracle 3/3, DirectoryTimeTravelScenarios 5/5, DirectoryTrustCache 5/5, DocHistoryPurgeAdminApi 5/5, EvaluateAccess 46/46, EventGatewayPolicy 10/10, FirstSyncWitnessReceiptLoop 1/1, GrantAccess 6/6, GroupDepositKeys 5/5, GroupKeyConcurrentRotation 5/5, GroupKeyDocuments 8/8, GroupMailAddress 3/3, GroupManagement 25/25, InboundQuarantineLog 4/4, IrohPeerSyncGuards 8/8, LlmEndpointPolicy 19/19, MaterializationGuard 14/14, MediaGatewayPolicy 7/7, PeerIngestBuiltinInvariant 5/5, PersonalUserdirectoryDocuments 7/7, PublishedSelfGrantKey 4/4, PushQuarantineRecording 6/6, QuarantineCascade 6/6, QuarantineDocuments 12/12, QuarantineView 8/8, ReadAccessControlAdminApi 2/2, ReadIssuedToken 4/4, RecoveryAdminApprovalServer 1/1, RegisterUserScaling 4/4, ResubmitQuarantined 11/11, SealedGroupModel 1/1, ServerAccessControlHttp 8/8, ServerPublicInfosAccess 4/4, ServerWitnessStamping 26/27, ShardAccessControl 6/6, SimpleMindooDirectory 3/3, SyncRejectionClasses 9/9, SyncSetupPolicyAdminApi 5/5, TeamMailboxAccess 2/2, Tier2FieldOperators 2/2, Tier2Quarantine 4/4, Tier2QuarantineIncrementalSync 2/2, TrustModel 18/18, UserDirectoryDatabase 3/3, UserDirectoryInvariant 9/9, UserDirectoryInvariantComposition 3/3, VersionAwareTrustedTime 4/4, WriteAccessPrecheck 9/9
 
 ## 5 sync and transport
 
@@ -45,7 +45,7 @@ DocHistoryPurgeLocal 7/7, DocHistoryPurgeServer 2/2, DocHistoryPurgeStores 4/4, 
 
 ## 7 cache, materialization, history
 
-ActivityIndex 14/14, ActivityIndexMindooDB 3/3, CacheManagerFlush 2/2, DBCache 7/10, DocCacheBackgroundWarmer 14/16, DocCacheL2 15/15, DocCacheL2Delta 7/8, HistoryAgentActivity 1/1, HistoryAgentRuns 3/3, HistoryIndex 3/3, HistoryQueries 5/5, IterateChangesSince 21/21, LargeScaleQuickFixes 3/8, LocalCacheStore 39/39, Materialization 33/34, MaterializationPool 7/7, TimeTravel 19/19, TimeTravelAsOf 6/6, TimeTravelSummaryCache 6/6, VirtualViewCache 7/7
+ActivityIndex 14/14, ActivityIndexMindooDB 3/3, CacheManagerFlush 2/2, DBCache 7/10, DocCacheBackgroundWarmer 14/16, DocCacheL2 15/15, DocCacheL2Delta 7/8, HistoryAgentActivity 1/1, HistoryAgentRuns 3/3, HistoryIndex 3/3, HistoryQueries 5/5, IterateChangesSince 21/21, LargeScaleQuickFixes 3/8, LocalCacheStore 39/39, Materialization 34/34, MaterializationPool 7/7, TimeTravel 19/19, TimeTravelAsOf 6/6, TimeTravelSummaryCache 6/6, VirtualViewCache 7/7
 
 ## 8 queries, views, full text
 
@@ -57,4 +57,4 @@ CorsOrigins 4/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 10/1
 
 ## 10 benchmarks, logging, platform adapters
 
-ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.stress 2/3, CloudflareDurableObjectSql 0/7, CloudflareJoinRequests 0/1, CloudflarePeerReplication 0/1, CloudflareWorker 0/2, DocCacheFlushBench 0/1, DraftBench 0/1, DynamicImportInterop 0/3, HistoryIndexBench 0/1, InitialSyncBench 0/1, LargeScaleBench 0/1, Logging 44/46, ReactNativeCrypto 0/20, ServerCoreNeutralBundle 0/1, SqlViewBench 0/0, SummaryStoreMemoryBench 0/1, VirtualViewMemoryBench 1/1, WasmSqliteDriver 0/3, browser-runtime.spec 0/3, indexeddb-scale.profile.spec 0/2
+ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.stress 2/3, CloudflareDurableObjectSql 0/7, CloudflareJoinRequests 0/1, CloudflarePeerReplication 0/1, CloudflareWorker 0/2, DocCacheFlushBench 0/1, DraftBench 0/1, DynamicImportInterop 0/3, HistoryIndexBench 0/1, InitialSyncBench 0/1, LargeScaleBench 0/1, Logging 44/46, ReactNativeCrypto 0/20, ServerCoreNeutralBundle 0/1, SqlViewBench 0/0, SummaryStoreMemoryBench 0/1, VirtualViewMemoryBench 1/1, WasmSqliteDriver 1/3, browser-runtime.spec 3/3, indexeddb-scale.profile.spec 0/2

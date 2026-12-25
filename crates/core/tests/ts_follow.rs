@@ -160,6 +160,21 @@ fn each_content_is_read_once() {
     assert_eq!(payloads(&db, || summary.update().unwrap()), 0);
 }
 
+// ts: Materialization › iteration past the prefetch window refills per window, not per document
+#[test]
+fn each_content_is_read_once_with_a_small_cache() {
+    let t = tenant();
+    let db = t.open_db("scan").unwrap();
+    named(&db, "d", 80, 1);
+    t.set_doc_cache(DocCacheConfig { max_docs: 48, is_stored: false, ..Default::default() });
+    let all = || {
+        let changed: Vec<_> = db.changes_since(0).unwrap().map(Result::unwrap).collect();
+        changed.iter().for_each(|c| _ = db.get(&c.doc_id).unwrap());
+        assert_eq!(changed.len(), 80);
+    };
+    assert_eq!(payloads(&db, all), 160);
+}
+
 // ts: Materialization › overlapping calls collapse into one run plus one follow-up
 // ts: SingleFlight › runs one task at a time and gives all mid-run callers one shared follow-up
 #[test]

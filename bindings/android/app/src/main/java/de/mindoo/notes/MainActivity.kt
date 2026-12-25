@@ -1,0 +1,138 @@
+package de.mindoo.notes
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    private val store: NoteStore by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            MaterialTheme(if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+                Surface(Modifier.fillMaxSize()) {
+                    when (val s = store.screen) {
+                        Screen.Loading -> Centered { CircularProgressIndicator() }
+                        Screen.Setup -> Setup(store, intent.getStringExtra("name").orEmpty(), intent.getStringExtra("link").orEmpty())
+                        is Screen.Waiting -> Waiting(store, s.code)
+                        Screen.Notes -> Notes(store)
+                    }
+                    store.problem?.let {
+                        AlertDialog({ store.problem = null }, { TextButton({ store.problem = null }) { Text("OK") } },
+                            title = { Text("That did not work") }, text = { Text(it) })
+                    }
+                }
+            }
+        }
+    }
+    override fun onStop() {
+        super.onStop()
+        store.pause()
+    }
+}
+
+@Composable
+private fun Centered(content: @Composable ColumnScope.() -> Unit) =
+    Column(Modifier.fillMaxSize().padding(24.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally, content)
+
+@Composable
+private fun Setup(store: NoteStore, firstName: String, firstLink: String) {
+    var name by rememberSaveable { mutableStateOf(firstName) }
+    var link by rememberSaveable { mutableStateOf(firstLink) }
+    Column(Modifier.safeDrawingPadding().padding(24.dp), Arrangement.spacedBy(12.dp)) {
+        Text("MindooDB Notes", style = MaterialTheme.typography.headlineLarge)
+        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
+        Button({ store.create(name) }, Modifier.fillMaxWidth(), enabled = name.isNotBlank()) { Text("Start on this device") }
+        Text("Your notes stay on this phone, encrypted. No account, no server.", style = MaterialTheme.typography.bodySmall)
+        HorizontalDivider(Modifier.padding(vertical = 12.dp))
+        OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth(), label = { Text("Invitation link") }, maxLines = 3)
+        OutlinedButton({ store.join(link.trim(), name) }, Modifier.fillMaxWidth(), enabled = name.isNotBlank() && link.isNotBlank()) {
+            Text("Ask to join")
+        }
+    }
+}
+
+@Composable
+private fun Waiting(store: NoteStore, code: String) {
+    LaunchedEffect(code) {
+        while (true) {
+            store.enter()
+            delay(2000)
+        }
+    }
+    Centered {
+        CircularProgressIndicator()
+        Text("Waiting to be let in", style = MaterialTheme.typography.titleLarge)
+        Text("Compare this code with your administrator:\n$code", textAlign = TextAlign.Center)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Notes(store: NoteStore) {
+    var new by rememberSaveable { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val add = {
+        if (new.isNotBlank()) store.add(new.trim())
+        new = ""
+    }
+    LaunchedEffect(Unit) {
+        while (store.hasServer) {
+            store.sync()
+            delay(5000)
+        }
+    }
+    Scaffold(
+        topBar = {
+            TopAppBar({ Text("Notes") }, actions = {
+                if (store.hasServer) TextButton({ scope.launch { store.sync() } }, enabled = !store.syncing) { Text("Sync") }
+            })
+        },
+        bottomBar = {
+            Text(store.status, Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp), textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodySmall)
+        },
+    ) { inner ->
+        Column(Modifier.padding(inner).imePadding().padding(horizontal = 16.dp)) {
+            OutlinedTextField(store.search, store::find, Modifier.fillMaxWidth(), label = { Text("Search") }, singleLine = true)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(new, { new = it }, Modifier.weight(1f), label = { Text("New note") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions { add() })
+                TextButton(add, enabled = new.isNotBlank()) { Text("Add") }
+            }
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(store.notes, { it.id }) { note ->
+                    ListItem(
+                        { Text(note.title, textDecoration = if (note.done) TextDecoration.LineThrough else null) },
+                        Modifier.animateItem().clickable { store.toggle(note) },
+                        supportingContent = { Text(note.author) },
+                        leadingContent = { Checkbox(note.done, { store.toggle(note) }) },
+                        trailingContent = { TextButton({ store.delete(note) }) { Text("Delete") } },
+                    )
+                }
+            }
+        }
+    }
+}

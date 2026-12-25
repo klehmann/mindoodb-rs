@@ -19,7 +19,7 @@ mod remote;
 mod sqlite;
 pub use backend::Backend;
 pub use memory::MemoryBackend;
-pub use places::{MemoryStores, SqliteStores, Stores};
+pub use places::{MemoryStores, MovedStores, SqliteStores, Stores};
 pub use remote::{Host, Link, RemoteStores};
 pub use sqlite::SqliteBackend;
 

@@ -71,7 +71,7 @@ missing, move that. It sees only encrypted entries. A store, a server over HTTP 
 | Interface | For | What is there |
 |---|---|---|
 | `store::Backend` | where the entries of a database are (TypeScript: `ContentAddressedStore`) | `SqliteBackend`, `MemoryBackend`, one behind a link |
-| `store::Stores` | which backend a database gets (`ContentAddressedStoreFactory`) | `SqliteStores` (plain or encrypted), `MemoryStores`, `RemoteStores` |
+| `store::Stores` | which backend a database gets (`ContentAddressedStoreFactory`) | `SqliteStores` (plain or encrypted), `MemoryStores`, `RemoteStores`, `OpfsStores` in a browser, `MovedStores` to change from one to another |
 | `store::Link` | what connects an app with stores in another process or thread | none; `store::Host` answers on the other side |
 | `transfer::Peer` | the other side of a sync | a store, `HttpClient`, `rpc::store` |
 | `rpc` streams | what carries a direct connection | `crates/iroh`, `rpc::loopback` |
@@ -127,9 +127,25 @@ what to hand out, receipts. `http.rs` translates requests; `direct.rs` sends the
 Iroh. `replicator.rs` keeps tenants in step with other servers and is a client of theirs. A tenant that nobody used for a while is
 closed, which gives back its memory.
 
+## Native apps
+
+`core::app::App` is the small interface for them: a directory, a password, documents and queries as JSON, `sync`. It covers a tenant from
+founding it or joining with an invitation up to files. `crates/ffi` puts UniFFI around it, which writes the Swift and the Kotlin
+side; nothing there is written by hand. Whoever needs more adds a method to `App` and a line in `crates/ffi/src/app.rs`.
+
+Both examples in `bindings/ios` and `bindings/android` are built the same way:
+
+- One object holds the notes on screen. A query fills it, and `watch` says when to run the query again, whether the user or a sync
+  changed something.
+- Calls to the database go to a serial queue, a sync goes to another one. Both may use the same `Mindoo` at the same time.
+- The password is random and only in the keychain or the Android keystore. SQLCipher and all keys depend on it.
+- When the app goes to the background it calls `pause`, so the next start is quick.
+
+SQLite and SQLCipher are part of the library, compiled in; the app does not link the SQLite of the system.
+
 ## Tests
 
-Unit tests are next to the code, all others in `crates/*/tests`. `ts_*.rs` are ports: the comment `// ts: <File> › <title>` names the
+Tests for a browser are in `crates/wasm/src/checks.rs` and run there. Unit tests are next to the code, all others in `crates/*/tests`. `ts_*.rs` are ports: the comment `// ts: <File> › <title>` names the
 original, and `PARITY.md` counts them. `tests/common/crew.rs` has people with keys and a tenant, `server/tests/common/net.rs` a server in the
 same process. `interop/` runs both implementations against each other: same directory, same server, same scenarios.
 

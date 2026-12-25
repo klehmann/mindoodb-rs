@@ -2,8 +2,11 @@
 //! synchronous requests exist only there.
 #![cfg(target_family = "wasm")]
 use mindoodb_core::session::Session;
-use sqlite_wasm_vfs::sahpool::{install, OpfsSAHPoolCfgBuilder};
 use wasm_bindgen::prelude::*;
+
+#[cfg(feature = "checks")]
+mod checks;
+pub mod stores;
 
 fn err(e: impl std::fmt::Display) -> JsError {
     JsError::new(&format!("{e:#}"))
@@ -12,9 +15,13 @@ fn err(e: impl std::fmt::Display) -> JsError {
 /// Makes OPFS the storage for all databases opened afterwards.
 #[wasm_bindgen]
 pub async fn use_opfs(directory: String) -> Result<(), JsError> {
-    let cfg = OpfsSAHPoolCfgBuilder::new().directory(&directory).build();
-    install::<sqlite_wasm_rs::WasmOsCallback>(&cfg, true).await.map_err(|e| JsError::new(&format!("{e:?}")))?;
-    Ok(())
+    stores::use_directory(&directory).await.map_err(err)
+}
+
+/// Makes room for that many new files. `use_opfs` leaves room for 64, about 16 databases.
+#[wasm_bindgen]
+pub async fn reserve_opfs(files: usize) -> Result<(), JsError> {
+    stores::reserve(files).await.map_err(err)
 }
 
 /// The most memory that reading one document may need. A browser gives a worker 4 GB, and

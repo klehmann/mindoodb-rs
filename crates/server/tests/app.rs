@@ -88,6 +88,11 @@ fn two_devices() {
     drop(ben);
     anna.sync(&[]).unwrap();
     assert_eq!(titles(&anna), ["Bread", "Oat milk"]);
+    // One sign-in lasts for many times, or a server would soon refuse them.
+    for _ in 0..40 {
+        anna.sync(&[]).unwrap();
+        assert!(anna.admit_everyone().unwrap().is_empty());
+    }
     anna.delete_doc("notes", &mine).unwrap();
     anna.sync(&[]).unwrap();
     // The server is known on the second device from the start.

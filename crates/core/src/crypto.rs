@@ -174,6 +174,7 @@ impl Identity {
         hkdf(&self.signing.to_bytes(), "mindoodb-cache/v1")
     }
     /// For a cache that is a SQLite file.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn cache_file_key(&self, context: &str) -> crate::sqlite::Key {
         crate::sqlite::Key::new(hkdf(&self.signing.to_bytes(), &format!("mindoodb-cache-file/v1 {context}")))
     }

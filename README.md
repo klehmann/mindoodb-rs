@@ -20,7 +20,7 @@ which this spike does not change.
 | `bindings/ios`, `bindings/android` | the same small notes app in SwiftUI and in Jetpack Compose |
 | `bindings/swift` | earlier Swift probe on the Mac |
 | `crates/dart`, `bindings/dart` | flutter_rust_bridge probe, run as a Dart program, not in a Flutter app |
-| `crates/wasm`, `bindings/web` | browser probe, run in Chromium and WebKit |
+| `crates/wasm`, `bindings/web` | a tenant in the browser with its tests, run in Chromium and WebKit |
 | `interop` | seed, compatibility check, memory measurement |
 
 ## Not covered
@@ -48,6 +48,7 @@ MDB_TENANT=DIR cargo test -p mindoodb-core --test ts_tenant -- --ignored && node
 MDB_SEALED=DIR cargo test -p mindoodb-core --test ts_sealed -- --ignored sealed_for_typescript
 MDB_IDENTITY=FILE cargo test -p mindoodb-core --test ts_identity -- --ignored && node interop/identity.cjs FILE
 ./bindings/ios/build.sh app                     # needs Xcode; ./bindings/android/build.sh needs ANDROID_HOME and JAVA_HOME
+PLAYWRIGHT_DIR=... node bindings/web/check.cjs   # tests in Chromium and WebKit
 cargo run --release -p mdb-server --example team -- DIR   # a server for both apps, prints an invitation
 ./bindings/swift/build.sh && build/swift/swift-probe fix.json store.db
 ./bindings/web/build.sh && PLAYWRIGHT_DIR=... node bindings/web/probe.cjs fix.json chromium "Title"  # or webkit
@@ -66,8 +67,7 @@ A Rust test names its original in a comment, `// ts: <File> › <title>`. `node 
 them into `PARITY.md` and fails when TypeScript has no such test (any more).
 
 Rust keeps entries in SQLite or in memory. Tests of the TypeScript file store count when they describe behaviour (restart,
-cursors, purge) and stay open when they describe its segment files. The browser store tests stay open until the
-same tests run inside a browser. `Store::open_dir` uses the server's directory layout (`store.db`, `blobs/`);
+cursors, purge) and stay open when they describe its segment files. The browser store tests run in a browser, see below. `Store::open_dir` uses the server's directory layout (`store.db`, `blobs/`);
 `interop/store-file.cjs` checks it in both directions.
 
 ## Where entries are
@@ -291,7 +291,13 @@ Two gaps in the format's rules, found while comparing (access control on, entry 
 ## Browser
 
 The same core runs as WebAssembly in a dedicated worker, with SQLite on OPFS and synchronous requests. Not
-solved yet: several tabs at once (the OPFS pool allows one connection). SQLCipher builds for it, but the example does not use a key yet.
+solved yet: several tabs at once (the OPFS pool allows one connection). SQLCipher is not part of this build: the contents of entries
+are encrypted as everywhere, but whoever reads the profile sees which entries there are. Summaries and caches would be readable, so they
+stay in memory and are built again after a start.
+
+`crates/wasm/src/stores.rs` puts a tenant into the browser's private file system (`OpfsStores`). `node bindings/web/check.cjs` runs the
+tests of `crates/wasm/src/checks.rs` in Chromium and WebKit, each in its own worker, with a server of this repository.
+Opening a file cannot wait there, so free files are created beforehand: `use_opfs` leaves room for 64, `reserve_opfs` for more.
 
 ## Measurements
 

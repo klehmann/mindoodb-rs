@@ -1,7 +1,7 @@
-use super::{Backend, MemoryBackend, SqliteBackend};
+use super::{Backend, Cursor, MemoryBackend, ScanFilter, SqliteBackend};
 use crate::sqlite::Key;
 use crate::tenant::Kind;
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -85,5 +85,55 @@ impl Stores for MemoryStores {
     }
     fn are_durable(&self) -> bool {
         false
+    }
+}
+
+/// Moves to other stores without anybody noticing: whichever is opened for the first time gets
+/// the entries of the old one, which stays as it is (reference: `StoreMigration.ts`).
+pub struct MovedStores {
+    pub to: Box<dyn Stores>,
+    pub from: Box<dyn Stores>,
+}
+/// The place in the old store up to which entries were copied, until all are.
+const COPIED: &str = "copiedUpTo";
+const BATCH: usize = 200;
+impl Stores for MovedStores {
+    fn open(&self, db_id: &str, kind: Kind) -> Result<Box<dyn Backend>> {
+        let mut new = self.to.open(db_id, kind)?;
+        let interrupted: Option<Cursor> = new.meta(COPIED)?.map(|c| serde_json::from_str(&c)).transpose()?;
+        if (new.last_order() > 0 && interrupted.is_none()) || !self.from.has(db_id, kind) {
+            return Ok(new);
+        }
+        let (old, mut at) = (self.from.open(db_id, kind)?, interrupted);
+        loop {
+            let page = old.scan(at.as_ref(), BATCH, &ScanFilter::default())?;
+            let entries = page.entries.iter().filter_map(|m| old.get(&m.id).transpose()).collect::<Result<Vec<_>>>()?;
+            ensure!(entries.len() == page.entries.len(), "the old store of {db_id} lacks payloads");
+            // Before the entries: what is copied twice is only added once.
+            if at.is_none() {
+                new.set_meta(COPIED, &serde_json::to_string(&Cursor { receipt_order: 0, id: String::new() })?)?;
+            }
+            new.put(&entries.iter().collect::<Vec<_>>())?;
+            at = page.next;
+            if !page.more {
+                new.delete_meta(COPIED)?;
+                return Ok(new);
+            }
+            new.set_meta(COPIED, &serde_json::to_string(&at)?)?;
+        }
+    }
+    fn has(&self, db_id: &str, kind: Kind) -> bool {
+        self.to.has(db_id, kind) || self.from.has(db_id, kind)
+    }
+    fn db_ids(&self) -> Result<BTreeSet<String>> {
+        Ok(&self.to.db_ids()? | &self.from.db_ids()?)
+    }
+    /// Also the old ones, or they would come back.
+    fn remove(&self, db_id: &str) -> Result<()> {
+        self.to.remove(db_id)?;
+        self.from.remove(db_id)
+    }
+    fn are_durable(&self) -> bool {
+        self.to.are_durable()
     }
 }

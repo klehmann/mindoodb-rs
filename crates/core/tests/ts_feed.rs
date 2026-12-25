@@ -227,6 +227,48 @@ fn changes_in_the_order_of_trusted_time() {
     assert!(next > cursor && look(next).1.is_empty());
 }
 
+// ts: RegisterUserScaling › re-emits, re-folds on a new change and on a witness receipt
+// Nothing depends on this feed being cheap here: the directory is not read through it.
+#[test]
+fn changes_without_a_receipt_come_again() {
+    let t = tenant();
+    let db = t.open_db("test-db").unwrap();
+    db.create(None, &[("v", json!("witnessed"))]).unwrap();
+    stamp(&t, "test-db", 1000);
+    let mut doc = db.create(None, &[]).unwrap();
+    (0..3).for_each(|i| db.change(&mut doc, &[("counter", json!(i))]).unwrap());
+    let content = |r: &[Revision]| r.iter().map(|r| (r.entry.id.clone(), r.doc.to_json().unwrap().to_string())).collect::<Vec<_>>();
+    let look = |after| {
+        let feed = db.revisions_since(after).unwrap();
+        (feed.cursor, revisions(feed))
+    };
+    let (cursor, first) = look(0);
+    let mine: Vec<Revision> = first.into_iter().filter(|r| r.doc.id == doc.id).collect();
+    assert!(mine.len() == 4 && mine.iter().all(|r| r.entry.received_at.is_none()));
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let second = look(cursor).1;
+    assert_eq!(content(&second), content(&mine));
+    assert!(second.iter().zip(&mine).all(|(b, a)| b.trusted_time > a.trusted_time));
+
+    db.change(&mut doc, &[("counter", json!(99))]).unwrap();
+    let more = look(cursor).1;
+    assert_eq!((more.len(), field(&more[4].doc, "counter")), (5, json!(99)));
+    // One of them gets its receipt. TypeScript reports its time as it is; here nothing counts
+    // from before the change it builds on, which still waits for a receipt.
+    let ids: Vec<String> = more.iter().map(|r| r.entry.id.clone()).collect();
+    let confirmed = || -> Vec<(String, i64)> {
+        let all = look(cursor).1.into_iter().filter(|r| r.entry.received_at.is_some());
+        all.map(|r| (r.entry.id, r.trusted_time)).collect()
+    };
+    stamp_some(&t, "test-db", |m| (m.id == ids[1]).then_some(2000));
+    let seen = confirmed();
+    assert!(seen.len() == 1 && seen[0].0 == ids[1] && seen[0].1 > 2000);
+    // With the receipt of that one it has its own time.
+    stamp_some(&t, "test-db", |m| (m.id == ids[0]).then_some(1500));
+    assert_eq!(confirmed(), [(ids[0].clone(), 1500), (ids[1].clone(), 2000)]);
+    assert_eq!(field(&look(cursor).1.pop().unwrap().doc, "counter"), json!(99));
+}
+
 // Somebody else's change that a server confirmed earlier belongs before one of ours.
 #[test]
 fn a_change_from_the_past_repeats_what_follows() {

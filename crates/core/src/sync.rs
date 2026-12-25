@@ -133,6 +133,14 @@ impl HttpClient {
     pub fn connect(server: &str, tenant: &str, db: &str, who: &Identity) -> Self {
         Self::to(server, tenant, db, who, Some(&who.username))
     }
+    /// `connect` for `login_as_admin`.
+    pub fn connect_as_admin(server: &str, tenant: &str, db: &str, who: &Identity) -> Self {
+        Self::to(server, tenant, db, who, Some(&crate::login::admin_key_user(&who.signing_public_pem)))
+    }
+    /// `connect` for `login_with_key`.
+    pub fn connect_with_key(server: &str, tenant: &str, db: &str, who: &Identity) -> Self {
+        Self::to(server, tenant, db, who, None)
+    }
     fn to(server: &str, tenant: &str, db: &str, who: &Identity, username: Option<&str>) -> Self {
         let base = format!("{}/{tenant}", server.trim_end_matches('/'));
         // Two devices of a person must not share a sign-in: what the server sends is

@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicU64, Ordering, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// In the directory of the database.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) const FILE: &str = "summary.cache";
 /// The directory for summaries of the past, each named after its time.
 #[cfg(not(target_family = "wasm"))]

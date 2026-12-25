@@ -295,7 +295,7 @@ struct Opened {
 impl Tenant {
     /// Sends decisions, fetches new requests and forgets those that the server erased.
     pub fn sync_join_requests(&self, server: &str, admin: &Identity) -> Result<()> {
-        let remote = HttpClient::login_with_key(server, self.id(), JOIN_REQUESTS_DB, admin)?;
+        let remote = HttpClient::connect_with_key(server, self.id(), JOIN_REQUESTS_DB, admin);
         let db = self.open_db(JOIN_REQUESTS_DB)?;
         db.push_to(&remote, &Default::default())?;
         db.pull_from(&remote, &Default::default())?;

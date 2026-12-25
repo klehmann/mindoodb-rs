@@ -1,8 +1,9 @@
-//! Stores behind a link. Ported from `RpcContentAddressedStore.test.ts` and
-//! `RpcStoreTenantIntegration.test.ts`.
+//! Stores behind a link, and moving to other stores. Ported from
+//! `RpcContentAddressedStore.test.ts`, `RpcStoreTenantIntegration.test.ts` and `StoreMigration.test.ts`.
 use anyhow::Result;
 use mindoodb_core::entry::Entry;
-use mindoodb_core::store::{Host, Link, MemoryStores, RemoteStores, SqliteStores, Store, Stores};
+use mindoodb_core::sqlite::Key;
+use mindoodb_core::store::{Host, Link, MemoryStores, MovedStores, RemoteStores, SqliteStores, Store, Stores};
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::{path, Tenant};
 use serde_json::{json, Value};
@@ -227,4 +228,36 @@ fn a_whole_tenant() {
     let theirs = two.open_db("notes").unwrap();
     theirs.edit(&mut theirs.get(&doc.id).unwrap(), |d| d.set(path!["title"], "from the other")).unwrap();
     assert_eq!(db.get(&doc.id).unwrap().to_json().unwrap()["title"], "from the other");
+}
+
+// ts: StoreMigration › copies source entries into an empty target once
+#[test]
+fn moving_to_other_stores() {
+    let dir = Dir::new("moved");
+    let old = || SqliteStores::plain(dir.0.join("old"));
+    let moved = || MovedStores { to: Box::new(SqliteStores::encrypted(dir.0.join("new"), Key::new([3; 32]))), from: Box::new(old()) };
+    let at = |s: &dyn Stores, kind| Store::new(s.open("db1", kind).unwrap()).unwrap();
+    let name = |i| format!("e{i}");
+    let all: Vec<Entry> = (0..450).map(|i| entry("doc-1", &name(i), 4, &[], None)).collect();
+    let mut source = at(&old(), Kind::Docs);
+    source.put(&all).unwrap();
+    {
+        // An earlier attempt came this far.
+        let mut half = at(&*moved().to, Kind::Docs);
+        half.put(&all[..200]).unwrap();
+        half.set_meta("copiedUpTo", r#"{"receiptOrder":100,"id":"e99"}"#).unwrap();
+    }
+    let new = at(&moved(), Kind::Docs);
+    let order: Vec<String> = new.scan(None, 1000).unwrap().0.into_iter().map(|m| m.id).collect();
+    assert_eq!(order, (0..450).map(name).collect::<Vec<_>>());
+    assert_eq!(new.get(&ids(&["e7"])).unwrap()[0].data, all[7].data);
+    assert!(at(&moved(), Kind::Attachments).all_ids().unwrap().is_empty());
+    drop(new);
+
+    // Later the new one is on its own.
+    source.put(&[entry("doc-1", "late", 4, &[], None)]).unwrap();
+    assert_eq!(at(&moved(), Kind::Docs).count().unwrap(), 450);
+    drop(source);
+    moved().remove("db1").unwrap();
+    assert!(!moved().has("db1", Kind::Docs) && moved().db_ids().unwrap().is_empty());
 }

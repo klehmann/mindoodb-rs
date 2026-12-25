@@ -30,3 +30,10 @@ opt-level = 2
 # The same code, where it is built for the types of this crate.
 [profile.dev.package.mindoodb-core]
 opt-level = 2
+
+# For the tests in a browser: quicker to build, still fast enough for cryptography.
+[profile.checks]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16

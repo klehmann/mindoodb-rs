@@ -52,8 +52,9 @@ fn main() -> Result<()> {
     anna.sync(&[])?;
     println!("{}", invitation.link("team", None, Some("Team"))?.fragment());
     loop {
-        for name in anna.admit_everyone()? {
-            eprintln!("{name} is in");
+        match anna.admit_everyone() {
+            Ok(names) => names.iter().for_each(|name| eprintln!("{name} is in")),
+            Err(e) => eprintln!("{e:#}"),
         }
         std::thread::sleep(Duration::from_secs(1));
     }
