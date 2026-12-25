@@ -4,6 +4,7 @@ use mindoodb_core::admissions::{Admission, GuestRight, NewAdmission, NewChat};
 use mindoodb_core::db::NewDoc;
 use mindoodb_core::files::NewFile;
 use mindoodb_core::guest::*;
+use mindoodb_core::guest_link::*;
 use mindoodb_core::guests::{CreatedTicket, NewTicket, TicketMode};
 use mindoodb_core::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::live::*;
@@ -423,4 +424,169 @@ fn chat_invitations() {
     c.policy(json!({ "guestChats": "off" }));
     has(c.sign_in(&invited), "switched off");
     assert!(c.sign_in(&meeting).is_ok());
+}
+
+// ---- with the TypeScript implementation on the other side, see interop/guests.cjs
+
+const PIN: &str = "4711 abc";
+const PASSWORD: &str = "Sommer Regen 2027";
+fn big() -> Vec<u8> {
+    (0..300 * 1024).map(|i| (i % 251) as u8).collect()
+}
+
+/// Needs Node and a build of MindooDB.
+#[test]
+#[ignore]
+fn guest_from_typescript() {
+    let c = Call::new();
+    let k = &c.karsten;
+    c.policy(json!({ "guestTickets": "members" }));
+    let (mail, share) = (format!("mmail_{}", k.grant), format!("mshare_{}", k.grant));
+    let group = k.make(&mail, NewDoc { readers: Some(vec![]), ..Default::default() });
+    let deposit_key = k.db(&mail).create_deposit_key(&group).unwrap().public_key;
+    let (key_id, content_key) = k.t.create_guest_share_key().unwrap();
+    let pdf = NewFile { name: "a.pdf", mime_type: "application/pdf", data: b"PDF" };
+    let v = values(json!({ "name": "Mappe" }));
+    let folder = k.make(&share, NewDoc { key_id: Some(&key_id), values: v, attachments: vec![pdf], ..Default::default() });
+    let ticket = |mode, db| NewTicket { pin: Some(PIN), pin_cost: SMALL, ..NewTicket::new(mode, db, "Karsten", now_ms() + DAY) };
+    let drop = c.ticket(NewTicket { max_docs: Some(5), remember_days: Some(7), ..ticket(TicketMode::Deposit, &mail) }).unwrap();
+    let read = c.ticket(NewTicket { doc_id: Some(&folder), ..ticket(TicketMode::Read, &share) }).unwrap();
+    let knock = c.ticket(knocking()).unwrap();
+
+    let link = |mode| GuestLink::new(mode, &c.net.url, T, "Karsten");
+    let id_and_key = |t: &CreatedTicket| (t.ticket.ticket_id.clone(), t.private_key.clone().unwrap());
+    let (ticket_id, private_key) = id_and_key(&drop);
+    let hand_in =
+        LinkDeposit { ticket_id, private_key, db_id: mail.clone(), deposit_key: deposit_key.clone(), account_id: None, mailbox_id: None };
+    let (ticket_id, private_key) = id_and_key(&read);
+    let wrapped_key = Some(WrappedKey::new(&content_key, PASSWORD, SMALL).unwrap());
+    let read = LinkRead { ticket_id, private_key, db_id: share.clone(), doc_id: folder, content_key: None, wrapped_key };
+    let (ticket_id, private_key) = id_and_key(&knock);
+    let gateway_url = "https://media.example.com".into();
+    let meet = LinkMeet {
+        ticket_id,
+        private_key,
+        db_id: ROOM.into(),
+        lobby_key: deposit_key,
+        gateway_url,
+        title: None,
+        needs_pin: false,
+        max_call_ms: None,
+    };
+    let encode = |l: GuestLink| l.encode().unwrap();
+    let info = json!({ "pin": PIN, "password": PASSWORD,
+        "upload": encode(GuestLink { deposit: Some(hand_in), remember_days: Some(7), ..link(LinkMode::Upload) }),
+        "folder": encode(GuestLink { read: Some(read), ..link(LinkMode::Folder) }),
+        "meet": encode(GuestLink { meet: Some(meet), ..link(LinkMode::Meet) }) });
+
+    k.make(ROOM, NewDoc { id: Some("group"), assume_unique_id: true, readers: Some(vec![]), ..Default::default() });
+    let say = |id: &str, text: &str, attachments| {
+        let values = values(json!({ "text": text }));
+        k.make(ROOM, NewDoc { id: Some(id), assume_unique_id: true, group: Some("group"), values, attachments, ..Default::default() })
+    };
+    say("m_before", "before", vec![]);
+    [&mail, &share, ROOM].iter().for_each(|db| k.send(db));
+
+    let (at, stream) = (k.at(ROOM), stream_id());
+    let ear = Ear::new(at.listen(&on(&["lobby", "call:c1"], &stream)).unwrap());
+    let file = c.net.dir.0.join("info.json");
+    std::fs::write(&file, info.to_string()).unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../interop/guests.cjs");
+    let mut node = std::process::Command::new("node").args([script, "guest"]).arg(&file).spawn().unwrap();
+
+    let e = ear.wait(1);
+    let (who, m) = k.t.call_message(&e, now_ms()).unwrap();
+    assert_eq!(who, CallSender::Knock(knock.ticket.ticket_id.clone()));
+    let v: Value = serde_json::from_slice(&m.payload).unwrap();
+    assert_eq!(v["signingKey"], m.signing_key);
+    let encryption_key = v["encryptionKey"].as_str().unwrap();
+    let a = c.admit(NewAdmission {
+        ticket_id: &knock.ticket.ticket_id,
+        signing_key: &m.signing_key,
+        encryption_key,
+        rights: &[GuestRight::Call, GuestRight::ChatRead, GuestRight::ChatWrite, GuestRight::Attachments],
+        read_from: Some(now_ms()),
+        chat: Some(NewChat { group_doc_id: "group", read_prefixes: &["m_", "mg_"], write_prefix: Some("mg_") }),
+        expires_at: Some(now_ms() + DAY),
+    });
+    {
+        let (db, guest) = (k.db(ROOM), Reader::Key { pem: encryption_key.into(), label: "guest".into() });
+        let o = ReaderOptions { without_history: true, ..Default::default() };
+        db.add_readers(&mut db.get("group").unwrap(), &[guest], &o).unwrap();
+    }
+    say("m_after", "welcome", vec![NewFile { name: "agenda.txt", mime_type: "text/plain", data: b"agenda" }]);
+    k.send(ROOM);
+    let own = a.chat.as_ref().unwrap().write_prefix.clone().unwrap();
+    let answer = seal_message(encryption_key, json!({ "own": own }).to_string().as_bytes()).unwrap();
+    k.t.publish_in_call(&at, "lobby", answer.to_string().as_bytes(), &to("lobby", e.from.as_deref())).unwrap();
+    assert!(node.wait().unwrap().success());
+
+    let (who, m) = k.t.call_message(&ear.wait(2), now_ms()).unwrap();
+    assert_eq!(who, CallSender::Guest(a.admission_id));
+    let mine = String::from_utf8(m.payload).unwrap();
+    k.pull_all(ROOM);
+    k.pull_all(&mail);
+    let has_big = |db: &str, id: &str| {
+        let db = k.db(db);
+        let doc = db.get(id).unwrap();
+        let file = doc.attachments().unwrap().remove(0);
+        db.read_attachment(&doc, &file.attachment_id).unwrap() == big()
+    };
+    assert_eq!(k.read(ROOM, &mine)["text"], "hello (edited)");
+    assert!(has_big(ROOM, &mine));
+    let prefix = mindoodb_core::guests::deposit_prefix(&drop.ticket.ticket_id);
+    let mut left: Vec<(String, Value)> =
+        k.ids(&mail).into_iter().filter(|id| id.starts_with(&prefix)).map(|id| (id.clone(), k.read(&mail, &id))).collect();
+    left.sort_by_key(|(_, v)| v["type"].to_string());
+    assert_eq!((left.len(), &left[0].1["text"], &left[1].1["subject"]), (2, &json!("zwei"), &json!("Größe")));
+    assert!(has_big(&mail, &left[1].0));
+}
+
+/// Started by `node interop/guests.cjs host`.
+#[test]
+#[ignore]
+fn guest_of_typescript() {
+    let info: Value = serde_json::from_slice(&std::fs::read(std::env::var("MDB_GUEST").unwrap()).unwrap()).unwrap();
+    let link = |k: &str| GuestLink::decode(info[k].as_str().unwrap()).unwrap();
+    let (upload, folder, meet) = (link("upload"), link("folder"), link("meet"));
+    let (server, tenant) = (upload.server_url.as_str(), upload.tenant_id.as_str());
+    let at = |private_key| At { server, tenant, private_key };
+
+    let (d, device, data) = (upload.deposit.unwrap(), DeviceKey::new(), big());
+    let first = GuestSession::sign_in(&at(&d.private_key), PIN, Some(&device)).unwrap();
+    assert!(first.remembered_until.unwrap() > now_ms());
+    let message =
+        GuestMessage { from_name: "Max", from_email: "max@example.org", subject: "Größe", text: "Anbei.", ..Default::default() };
+    let file = NewFile { name: "belege.bin", mime_type: "application/octet-stream", data: &data };
+    let mail = Deposit { content: DepositContent::Message(message), files: vec![file] };
+    assert_eq!(first.deposit(&d.db_id, &d.deposit_key, &mail).unwrap().rejected, []);
+    let again = GuestSession::renew(&at(&d.private_key), &device).unwrap();
+    let note = DepositContent::Document { kind: "app.note", fields: values(json!({ "text": "zwei" })) };
+    let note = Deposit { content: note, files: vec![] };
+    assert_eq!(again.deposit(&d.db_id, &d.deposit_key, &note).unwrap().rejected, []);
+
+    let r = folder.read.unwrap();
+    let content_key = r.wrapped_key.unwrap().open(PASSWORD).unwrap();
+    let doc = GuestSession::sign_in(&at(&r.private_key), PIN, None).unwrap().read(&r.db_id, &r.doc_id, &content_key).unwrap();
+    assert_eq!((&doc.values["name"], doc.files[0].1.as_slice()), (&json!("Mappe"), &b"PDF"[..]));
+
+    let (m, keys, stream) = (meet.meet.unwrap(), call_keys().unwrap(), stream_id());
+    let lobby = GuestSession::sign_in(&at(&m.private_key), "", None).unwrap().at(&m.db_id);
+    let ear = Ear::new(lobby.listen(&on(&[], &stream)).unwrap());
+    let knock = json!({ "signingKey": keys.signing_public_pem, "encryptionKey": keys.encryption_public_pem().unwrap() });
+    publish(&lobby, &keys, "lobby", knock.to_string().as_bytes(), Some(&stream)).unwrap();
+    let answer = open_signed(&ear.wait(1), now_ms()).unwrap();
+    let answer = open_message(&keys, &serde_json::from_slice(&answer.payload).unwrap()).unwrap();
+    let answer: Value = serde_json::from_slice(&answer).unwrap();
+
+    let admitted = AdmittedGuest::sign_in(server, tenant, &keys).unwrap();
+    let mut chat = admitted.chat(&m.db_id, "group", answer["own"].as_str()).unwrap();
+    let docs = chat.refresh().unwrap();
+    assert_eq!(docs.iter().map(|d| (d.id.as_str(), &d.values["text"])).collect::<Vec<_>>(), [("m_after", &json!("welcome"))]);
+    let agenda = chat.attachments("m_after").unwrap().remove(0);
+    assert_eq!(chat.read_attachment("m_after", &agenda.attachment_id).unwrap(), b"agenda");
+    let file = NewFile { name: "slides.bin", mime_type: "application/octet-stream", data: &data };
+    let mine = chat.create("one", &[("text", json!("hello"))], &[file]).unwrap();
+    chat.update(&mine, &[("text", json!("hello (edited)"))], &[]).unwrap();
+    publish(&admitted.at(&m.db_id), &keys, "call:c1", mine.as_bytes(), None).unwrap();
 }
