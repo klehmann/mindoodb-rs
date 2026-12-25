@@ -194,7 +194,7 @@ impl Host {
     fn erase(&self, db: &str, doc: &str) -> Result<()> {
         let (docs, files) = (self.store(db, Kind::Docs)?, self.store(db, Kind::Attachments)?);
         let (mut docs, mut files) = (docs.lock().unwrap(), files.lock().unwrap());
-        mindoodb_core::store::purge(&mut docs, &mut files, doc)
+        mindoodb_core::store::purge(&mut docs, &mut files, doc).map(|_| ())
     }
 }
 

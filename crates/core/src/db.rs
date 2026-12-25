@@ -7,6 +7,7 @@ use crate::draft::DraftNotAllowed;
 use crate::edit::{DocumentUpdate, Draft};
 use crate::files::{Files, NewFile};
 use crate::keys::DEFAULT_KEY;
+use crate::store::Purged;
 use crate::tenant::{SharedStore, Tenant};
 use crate::trust::{Directory, Reason, DIRECTORY_DB, HEAD};
 use crate::{ids, plan, value, Entry, EntryMeta, KeyRing, Store};
@@ -458,17 +459,17 @@ impl Db<'_> {
 
     /// Removes the document with its history and files from this device, also from every
     /// draft. Nothing brings it back but a sync with someone who still has it.
-    pub fn purge(&self, doc_id: &str) -> Result<()> {
+    pub fn purge(&self, doc_id: &str) -> Result<Purged> {
         if self.draft.is_some() {
             return Err(DraftNotAllowed("Purging a document").into());
         }
         ensure!(!self.is_read_only(), "database \"{}\" is opened in time travel read-only mode", self.id);
         let files = self.files_store()?;
-        crate::store::purge(&mut self.store(), &mut files.lock().unwrap(), doc_id)?;
-        if self.ephemeral {
-            return Ok(());
+        let purged = crate::store::purge(&mut self.store(), &mut files.lock().unwrap(), doc_id)?;
+        if !self.ephemeral {
+            self.tenant.purge_drafts(&self.id, doc_id)?;
         }
-        self.tenant.purge_drafts(&self.id, doc_id)
+        Ok(purged)
     }
 
     /// Marks the document as deleted. Its content stays and can be brought back.

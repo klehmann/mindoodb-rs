@@ -2,7 +2,7 @@
 //! mechanism part of SqliteSchema.
 use mindoodb_core::bloom::{Bloom, BloomSummary};
 use mindoodb_core::schema::{add_column, migrate, SchemaTooNew, Step};
-use mindoodb_core::store::{is_missing_dependency, MissingDependency, ScanFilter, Stats};
+use mindoodb_core::store::{is_missing_dependency, purge, MissingDependency, Purged, ScanFilter, Stats};
 use mindoodb_core::{now_ms, Entry, Store};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -607,6 +607,83 @@ fn scan_after_a_purge() {
     s.purge_doc("docA").unwrap();
     let page = s.scan_filtered(None, 10, &ScanFilter::default()).unwrap();
     assert_eq!((ids(&page.entries), page.more), (vec!["id2"], false));
+}
+
+// ---- DocHistoryPurgeStores: a store in memory, and a directory with payloads in files
+
+fn both_kinds(test: impl Fn(&mut dyn FnMut() -> Store)) {
+    test(&mut || Store::in_memory().unwrap());
+    let dirs = std::cell::RefCell::new(vec![]);
+    test(&mut || {
+        let dir = Dir::new();
+        let store = dir.open();
+        dirs.borrow_mut().push(dir);
+        store
+    });
+}
+/// Large enough to be a file.
+fn with_bytes(mut e: Entry, byte: u8) -> Entry {
+    e.data = vec![byte; 100_000];
+    e
+}
+fn there(s: &Store, wanted: &[&str]) -> Vec<String> {
+    let found = s.present(&strings(wanted)).unwrap();
+    wanted.iter().filter(|id| found.contains(**id)).map(|id| id.to_string()).collect()
+}
+
+// ts: DocHistoryPurgeStores › purgeDocHistory keeps content another document's entry shares
+#[test]
+fn purge_keeps_what_others_share() {
+    both_kinds(|new| {
+        let mut s = new();
+        let shared = |doc, id| with_bytes(entry(doc, id, "hash-shared"), 9);
+        s.put(&[shared("doc1", "x1"), with_bytes(entry("doc1", "x2", "hash-only-doc1"), 7), shared("doc2", "y1")]).unwrap();
+        s.purge_doc("doc1").unwrap();
+        assert!(there(&s, &["x1", "x2"]).is_empty());
+        assert_eq!(s.get(&strings(&["y1"])).unwrap()[0].data, [9; 100_000]);
+    });
+}
+
+// ts: DocHistoryPurgeStores › deleteEntriesById removes exactly the listed entries and releases unshared content only
+#[test]
+fn delete_some_entries() {
+    both_kinds(|new| {
+        let mut s = new();
+        let e2 = with_bytes(entry("doc1", "e2", "hash-e2"), 6);
+        let shared = |doc, id| with_bytes(entry(doc, id, "hash-shared"), 5);
+        s.put(&[shared("doc1", "e1"), e2.clone(), with_bytes(entry("doc1", "e3", "hash-e3"), 8), shared("doc2", "e4")]).unwrap();
+        assert_eq!(s.delete(&strings(&["e1", "e2", "missing"])).unwrap(), 2);
+        assert_eq!(ids(&s.doc_metas("doc1").unwrap()), ["e3"]);
+        assert_eq!(there(&s, &["e1", "e2", "e3", "e4"]), ["e3", "e4"]);
+        assert_eq!(s.get(&strings(&["e4"])).unwrap()[0].data, [5; 100_000]);
+        // It can come again, with its content.
+        s.put(&[e2]).unwrap();
+        assert_eq!(s.get(&strings(&["e2"])).unwrap()[0].data, [6; 100_000]);
+    });
+}
+
+// ts: DocHistoryPurgeStores › purgeDocumentHistoryFromStores keeps chunks another document's history references
+#[test]
+fn purge_keeps_chunks_others_use() {
+    both_kinds(|new| {
+        let (mut docs, mut files) = (new(), new());
+        let chunk = |id: &str, deps: &[&str]| typed("doc1", id, &format!("h{id}"), deps, "attachment_chunk", now_ms());
+        files.put(&[chunk("c1", &[]), chunk("c2", &["c1"]), chunk("c3", &["c2"]), chunk("d1", &[])]).unwrap();
+        let doc = |doc: &str, id: &str, last: &[&str]| {
+            let mut e = entry(doc, id, &format!("h{id}"));
+            let refs: Vec<Value> = last.iter().map(|l| json!({ "attachmentId": "a", "lastChunkId": l, "size": 100 })).collect();
+            e.meta.attachment_refs = serde_json::from_value(json!(refs)).unwrap();
+            e
+        };
+        // doc2 is a copy from before c3 was appended.
+        docs.put(&[doc("doc1", "one", &["c3", "d1"]), doc("doc2", "two", &["c2"])]).unwrap();
+        assert_eq!(purge(&mut docs, &mut files, "doc1").unwrap(), Purged { entries: 1, chunks: 2, chunks_kept: 2 });
+        assert_eq!((there(&docs, &["one", "two"]), there(&files, &["c1", "c2", "c3", "d1"])), (strings(&["two"]), strings(&["c1", "c2"])));
+        // Once nobody uses them, purging again takes the rest.
+        docs.purge_doc("doc2").unwrap();
+        assert_eq!(purge(&mut docs, &mut files, "doc1").unwrap(), Purged { entries: 0, chunks: 2, chunks_kept: 0 });
+        assert!(files.all_ids().unwrap().is_empty());
+    });
 }
 
 /// interop/store-file.cjs fills the directory with TypeScript and reads it again

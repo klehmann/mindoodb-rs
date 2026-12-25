@@ -4,7 +4,7 @@ use crate::edit::{self, At, DocumentUpdate, Draft, FieldType, Move, Path, RichSp
 use crate::entry::{AttachmentRef, Entry, EntryMeta};
 use crate::files::{self, Files};
 use crate::ids;
-use crate::load::Load;
+use crate::load::{Load, Steps};
 use crate::trust::{Reason, Trust};
 use crate::value::{self, As};
 use crate::{clock, plan, Store};
@@ -110,20 +110,9 @@ impl Document {
                 None => metas.retain(|m| m.id != id),
             }
         };
-        let mut buf = Vec::new();
-        store.for_each(&apply, |e| {
-            let change = keys.decrypt(&e.meta.decryption_key_id, &e.data)?;
-            let full = load.change(&change);
-            load.check(doc_id)?;
-            if full {
-                am.load_incremental(&std::mem::take(&mut buf))?;
-            }
-            buf.extend(change);
-            Ok(())
-        })?;
-        if !buf.is_empty() {
-            am.load_incremental(&buf)?;
-        }
+        let mut steps = Steps::new(&mut am, load);
+        store.for_each(&apply, |e| steps.add(doc_id, &keys.decrypt(&e.meta.decryption_key_id, &e.data)?))?;
+        steps.finish()?;
         let replay = || metas.iter().filter(|m| m.is_replay());
         let hash = |m: &EntryMeta| m.id.rsplit_once('_').map(|(_, h)| (h.to_string(), m.id.clone()));
         let mut entry_ids: HashMap<String, String> = replay().filter_map(hash).collect();

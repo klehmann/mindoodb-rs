@@ -6,6 +6,7 @@
 //! length of its `action` column. In a browser a document that needs too much takes
 //! every other one down with it, so a host can set a limit.
 use anyhow::{ensure, Result};
+use automerge::AutoCommit;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -59,8 +60,11 @@ pub fn budget() -> Option<u64> {
 }
 
 /// Adds up a snapshot and changes in the order they are applied.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Load {
+    /// How much one step may have.
+    max_ops: u64,
+    max_bytes: usize,
     snapshot_ops: u64,
     change_ops: u64,
     changes: u64,
@@ -80,7 +84,16 @@ impl Step {
         self.ops * STEP_OP + self.changes * STEP_CHANGE
     }
 }
+impl Default for Load {
+    fn default() -> Self {
+        Self::in_steps_of(STEP_MAX_OPS, STEP_MAX_BYTES)
+    }
+}
 impl Load {
+    pub fn in_steps_of(max_ops: u64, max_bytes: usize) -> Self {
+        let (step, largest) = Default::default();
+        Self { max_ops, max_bytes, snapshot_ops: 0, change_ops: 0, changes: 0, step, largest, unknown: false }
+    }
     pub fn snapshot(&mut self, chunk: &[u8]) {
         self.snapshot_ops = self.count(chunk);
     }
@@ -88,7 +101,7 @@ impl Load {
     pub fn change(&mut self, chunk: &[u8]) -> bool {
         let ops = self.count(chunk);
         let s = self.step;
-        let full = s.changes > 0 && (s.bytes + chunk.len() > STEP_MAX_BYTES || s.ops + ops > STEP_MAX_OPS);
+        let full = s.changes > 0 && (s.bytes + chunk.len() > self.max_bytes || s.ops + ops > self.max_ops);
         if full {
             self.step = Step::default();
         }
@@ -123,6 +136,37 @@ impl Load {
             (Some(bytes), Some(budget)) if bytes > budget => Err(TooLarge { doc_id: doc_id.into(), bytes, budget, ops: self.ops() }.into()),
             _ => Ok(()),
         }
+    }
+}
+
+/// Applies changes step by step. All at once they need far more memory.
+pub struct Steps<'a> {
+    pub to: &'a mut AutoCommit,
+    pub load: Load,
+    waiting: Vec<u8>,
+}
+impl<'a> Steps<'a> {
+    pub fn new(to: &'a mut AutoCommit, load: Load) -> Self {
+        Self { to, load, waiting: vec![] }
+    }
+    /// Fails if the document, as far as it is known, needs more than the budget.
+    pub fn add(&mut self, doc_id: &str, change: &[u8]) -> Result<()> {
+        let full = self.load.change(change);
+        self.load.check(doc_id)?;
+        if full {
+            self.apply()?;
+        }
+        self.waiting.extend(change);
+        Ok(())
+    }
+    pub fn finish(mut self) -> Result<()> {
+        self.apply()
+    }
+    fn apply(&mut self) -> Result<()> {
+        if !self.waiting.is_empty() {
+            self.to.load_incremental(&std::mem::take(&mut self.waiting))?;
+        }
+        Ok(())
     }
 }
 

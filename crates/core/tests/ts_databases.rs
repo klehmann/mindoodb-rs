@@ -35,8 +35,8 @@ fn an_ephemeral_database_is_another() {
     assert!(ephemeral.is_ephemeral() && !live.is_ephemeral() && !ephemeral.is_same(&live));
     assert!(doc_ids(&ephemeral).is_empty());
     let deposited = ephemeral.create(None, &[]).unwrap().id;
-    assert_eq!(doc_ids(&t.open_ephemeral_db("mailbox").unwrap()), [deposited.clone()]);
-    assert_eq!(doc_ids(&t.open_db("mailbox").unwrap()), [kept.clone()]);
+    assert_eq!(doc_ids(&t.open_ephemeral_db("mailbox").unwrap()), vec![deposited.clone()]);
+    assert_eq!(doc_ids(&t.open_db("mailbox").unwrap()), vec![kept.clone()]);
     assert!(t.open_db("mailbox").unwrap().is_same(&live));
     // A copy from one to the other is one between databases.
     let copy = ephemeral.copy_doc(&deposited, &live, &CopyOptions { history: true, ..Default::default() }).unwrap().doc_id;
@@ -158,7 +158,7 @@ fn listing_by_prefix() {
     let list = |p: &str| sorted(db.doc_ids(&[p]).unwrap());
     assert_eq!(doc_ids(&db).len(), 4);
     assert_eq!(list("cls"), m.cls);
-    assert_eq!(list("stu"), [m.stu.clone()]);
+    assert_eq!(list("stu"), vec![m.stu.clone()]);
     assert_eq!(list("").len(), 4);
     assert!(list("nope").is_empty() && list("cl").is_empty());
     assert!(m.classroom.starts_with("classroom_") && list("classroom") == [m.classroom]);
@@ -234,7 +234,7 @@ fn documents_without_a_key() {
     let (open, hidden) = with_hidden(&t);
     let db = t.open_db("projects").unwrap();
     let hides = || {
-        assert_eq!(doc_ids(&db), [open.clone()]);
+        assert_eq!(doc_ids(&db), vec![open.clone()]);
         assert!(db.deleted_doc_ids(&[]).unwrap().is_empty());
         assert_eq!(db.unreadable_docs().unwrap(), 2);
     };

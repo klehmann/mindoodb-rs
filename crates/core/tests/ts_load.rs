@@ -234,3 +234,64 @@ fn reading_in_steps() {
     }
     assert_eq!(db.get(&doc.id).unwrap().to_json().unwrap(), doc.to_json().unwrap());
 }
+
+// ---- ApplyChangesInSlices
+
+/// Changes that each replace the same text.
+fn rewrites(size: usize, count: usize) -> (AutoCommit, AutoCommit, Vec<Vec<u8>>) {
+    let mut base = AutoCommit::new();
+    text(&mut base, "profile", "");
+    base.commit();
+    let mut d = base.fork();
+    for i in 0..count {
+        let (_, t) = d.get(ROOT, "profile").unwrap().unwrap();
+        let new = char::from(b'a' + i as u8).to_string().repeat(size);
+        d.splice_text(&t, 0, d.length(&t) as isize, &new).unwrap();
+        d.put(ROOT, "updatedAt", (i + 1).to_string()).unwrap();
+        d.commit();
+    }
+    let all = d.get_changes(&base.get_heads()).iter().map(|c| c.raw_bytes().to_vec()).collect();
+    (base, d, all)
+}
+fn apply(mut to: AutoCommit, load: Load, changes: &[Vec<u8>]) -> AutoCommit {
+    let mut steps = Steps::new(&mut to, load);
+    changes.iter().for_each(|c| steps.add("doc", c).unwrap());
+    steps.finish().unwrap();
+    to
+}
+fn same(mut a: AutoCommit, mut b: AutoCommit) {
+    assert_eq!(a.get_heads(), b.get_heads());
+    let read = |d: &AutoCommit| d.text(d.get(ROOT, "profile").unwrap().unwrap().1).unwrap();
+    assert_eq!(read(&a), read(&b));
+}
+
+// ts: ApplyChangesInSlices › bounds a slice by operations as well as by bytes
+#[test]
+fn steps_of_so_many_operations() {
+    let _one = alone();
+    let (base, d, all) = rewrites(1000, 12);
+    let steps = |mut l: Load| 1 + all.iter().filter(|c| l.change(c)).count();
+    assert_eq!(steps(Load::in_steps_of(2500, 64 << 20)), 12);
+    assert_eq!(steps(Load::in_steps_of(100_000, 64 << 20)), 1);
+    assert_eq!(steps(Load::in_steps_of(100_000, 1)), 12);
+    same(apply(base, Load::in_steps_of(2500, 64 << 20), &all), d);
+}
+
+// ts: ApplyChangesInSlices › applies small batches in one go and gives the same document
+#[test]
+fn few_changes_at_once() {
+    let _one = alone();
+    let (base, d, all) = rewrites(100, 5);
+    let mut l = Load::default();
+    assert!(!all.iter().any(|c| l.change(c)));
+    same(apply(base, Load::default(), &all), d);
+}
+
+// ts: ApplyChangesInSlices › converges when the changes arrive out of causal order across slices
+#[test]
+fn steps_in_the_wrong_order() {
+    let _one = alone();
+    let (base, d, mut all) = rewrites(1000, 12);
+    all.reverse();
+    same(apply(base, Load::in_steps_of(STEP_MAX_OPS, 2500), &all), d);
+}

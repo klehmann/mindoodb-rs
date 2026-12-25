@@ -1,4 +1,4 @@
-//! Drafts. Counterpart of the TypeScript suite Drafts. Tests that also ask queries,
+//! Drafts. Counterpart of the TypeScript suites Drafts and LayeredContentAddressedStore. Tests that also ask queries,
 //! aggregates, the text index or views there are only counted once those exist here;
 //! what they check of documents is in this file. The one about syncing is with the
 //! server's tests.
@@ -7,8 +7,9 @@ use common::*;
 use mindoodb_core::copy::{CopyOptions, Target};
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::draft::*;
+use mindoodb_core::store::{Cursor, ScanFilter};
 use mindoodb_core::tenant::Kind;
-use mindoodb_core::Tenant;
+use mindoodb_core::{Entry, Tenant};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -161,6 +162,77 @@ fn scanning_both() {
     sorted.sort();
     assert_eq!(store.doc_ids("", 3).unwrap(), sorted[..3]);
     assert_eq!(store.doc_ids(&sorted[2], 9).unwrap(), sorted[3..]);
+}
+
+/// An entry of which only the metadata matter.
+fn raw(doc: &str, id: &str, deps: &[&str], kind: &str) -> Entry {
+    let meta = json!({
+        "entryType": kind, "id": id, "contentHash": format!("h-{id}"), "docId": doc, "dependencyIds": deps, "createdAt": 1000,
+        "createdByPublicKey": "pk", "decryptionKeyId": "default", "signature": "AQ==", "originalSize": 1, "encryptedSize": 3
+    });
+    Entry { meta: serde_json::from_value(meta).unwrap(), data: vec![1, 2, 3] }
+}
+
+// ts: LayeredContentAddressedStore › reads both layers and writes only the overlay
+#[test]
+fn the_store_of_a_draft() {
+    let t = tenant();
+    let live = t.open_db("db").unwrap();
+    let mine = t.create_draft(None).unwrap().open_db("db").unwrap();
+    let (a1, a2, b1) = (raw("a", "a1", &[], "doc_create"), raw("a", "a2", &["a1"], "doc_change"), raw("b", "b1", &[], "doc_create"));
+    live.store().put(std::slice::from_ref(&a1)).unwrap();
+    // One of them is known already.
+    assert_eq!(mine.store().put(&[a2, b1, a1]).unwrap(), 2);
+    assert_eq!(ids(&live), ["a1"]);
+    let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let store = mine.store();
+    assert_eq!(store.stats().unwrap().entries, 2);
+    assert_eq!(store.get(&list(&["b1", "a1", "a2"])).unwrap().iter().map(|e| &e.meta.id).collect::<Vec<_>>(), ["b1", "a1", "a2"]);
+    assert_eq!(store.missing(&list(&["a1", "nope", "b1"])).unwrap(), ["nope"]);
+    assert_eq!(store.doc_metas("a").unwrap().iter().map(|m| &m.id).collect::<Vec<_>>(), ["a1", "a2"]);
+    assert_eq!(store.resolve("a2", None, None).unwrap(), ["a1", "a2"]);
+    assert_eq!(store.plan("a").unwrap().apply, ["a1", "a2"]);
+    assert_eq!(store.plan("b").unwrap().apply, ["b1"]);
+    drop(store);
+    // Purging it there leaves the live one alone.
+    mine.store().purge_doc("a").unwrap();
+    assert_eq!((ids(&live), ids(&mine)), (list(&["a1"]), list(&["a1", "b1"])));
+}
+
+// ts: LayeredContentAddressedStore › pages through both layers without losing or repeating entries
+#[test]
+fn scanning_on_where_it_stopped() {
+    for limit in [1, 2, 3, 7, 1000] {
+        let t = tenant();
+        let live = t.open_db("db").unwrap();
+        let mine = t.create_draft(None).unwrap().open_db("db").unwrap();
+        let put = |db: &Db, id: &str| {
+            db.store().put(&[raw(id, id, &[], "doc_create")]).unwrap();
+        };
+        (0..5).for_each(|i| put(&live, &format!("b{i}")));
+        (0..4).for_each(|i| put(&mine, &format!("o{i}")));
+        let scan = |mut cursor: Option<Cursor>| {
+            let mut seen = vec![];
+            loop {
+                let page = mine.store().scan_filtered(cursor.as_ref(), limit, &ScanFilter::default()).unwrap();
+                seen.extend(page.entries.into_iter().map(|m| m.id));
+                cursor = page.next;
+                if !page.more {
+                    return (seen, cursor);
+                }
+            }
+        };
+        let (first, at) = scan(None);
+        assert_eq!(first, ids(&mine));
+        put(&live, "b9");
+        put(&mine, "o9");
+        let (next, at) = scan(at);
+        assert_eq!(next, ["b9", "o9"]);
+        assert!(scan(at).0.is_empty());
+        // A place in the live database, from before there was a draft.
+        let (_, plain) = live.store().scan(None, 3).unwrap();
+        assert_eq!(scan(plain).0.len(), 9 + 2 - 3);
+    }
 }
 
 #[test]

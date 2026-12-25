@@ -7,21 +7,21 @@ passes is what `cargo test` says.
 
 | Area | Suites | Tests | Ported |
 |---|---|---|---|
-| 1 entries, signatures, stores, codec | 23 | 202 | 136 |
+| 1 entries, signatures, stores, codec | 23 | 202 | 138 |
 | 2 keys, identity, tenant | 39 | 331 | 196 |
-| 3 documents and attachments | 45 | 412 | 374 |
+| 3 documents and attachments | 45 | 412 | 377 |
 | 4 directory, access control, quarantine | 74 | 557 | 145 |
 | 5 sync and transport | 34 | 280 | 50 |
-| 6 sealed documents, recovery, purge, wipe | 25 | 85 | 12 |
+| 6 sealed documents, recovery, purge, wipe | 25 | 85 | 15 |
 | 7 cache, materialization, history | 20 | 227 | 41 |
 | 8 queries, views, full text | 48 | 444 | 1 |
 | 9 server, join, guests, media | 25 | 267 | 63 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 355 | 2906 | 1018 |
+| **Total** | 355 | 2906 | 1026 |
 
 ## 1 entries, signatures, stores, codec
 
-BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddleware 0/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 0/2, ReceiptValidation 18/18, RpcContentAddressedStore 0/5, ServerSqliteStore 2/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 0/1, V2FormatFloor 11/11, V2FormatFloorTenant 0/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 0/23, indexeddb-virtual-view.spec 0/3
+BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddleware 0/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 2/2, ReceiptValidation 18/18, RpcContentAddressedStore 0/5, ServerSqliteStore 2/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 0/1, V2FormatFloor 11/11, V2FormatFloorTenant 0/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 0/23, indexeddb-virtual-view.spec 0/3
 
 ## 2 keys, identity, tenant
 
@@ -29,7 +29,7 @@ BaseMindooTenant 27/28, BaseMindooTenantFactory 17/21, CanonicalSetupName 6/6, C
 
 ## 3 documents and attachments
 
-ApplyChangesInSlices 0/3, AssumeUniqueId 7/7, Attachments 44/45, BulkDocumentOperations 10/10, ChangeAttribution 15/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 39/39, CopyDocumentAttachments 11/11, CopyDocumentProvenance 11/11, Counter 8/9, CreateArrivesLate 1/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 9/9, DocumentConflictAnalysis 14/14, DocumentCreationDates 8/8, DocumentDagAnalysis 9/9, DocumentLifecycle 6/6, DocumentLoadGuard 10/10, DocumentLoadGuardDb 1/1, DocumentLoadGuardQuery 0/1, DocumentPayloads 0/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 3/14, EncryptedFields 7/7, EphemeralDatabase 7/7, IdPrefix 11/11, IdPrefixFiltering 7/7, InaccessibleDocumentCount 4/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 0/2, PersonalShelfPrefix 0/2, RestoreDocumentToEntry 9/9, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 13/15, UndecryptableDocumentQuery 0/3
+ApplyChangesInSlices 3/3, AssumeUniqueId 7/7, Attachments 44/45, BulkDocumentOperations 10/10, ChangeAttribution 15/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 39/39, CopyDocumentAttachments 11/11, CopyDocumentProvenance 11/11, Counter 8/9, CreateArrivesLate 1/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 9/9, DocumentConflictAnalysis 14/14, DocumentCreationDates 8/8, DocumentDagAnalysis 9/9, DocumentLifecycle 6/6, DocumentLoadGuard 10/10, DocumentLoadGuardDb 1/1, DocumentLoadGuardQuery 0/1, DocumentPayloads 0/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 3/14, EncryptedFields 7/7, EphemeralDatabase 7/7, IdPrefix 11/11, IdPrefixFiltering 7/7, InaccessibleDocumentCount 4/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 0/2, PersonalShelfPrefix 0/2, RestoreDocumentToEntry 9/9, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 13/15, UndecryptableDocumentQuery 0/3
 
 ## 4 directory, access control, quarantine
 
@@ -41,7 +41,7 @@ AuthChallenge 9/13, ChangeFeedEpoch 0/4, ChangefeedIndex 0/7, ChunkedPullIngest 
 
 ## 6 sealed documents, recovery, purge, wipe
 
-DocHistoryPurgeLocal 0/7, DocHistoryPurgeServer 2/2, DocHistoryPurgeStores 0/3, MultiDeviceHarness 0/1, PaperRescueServer 0/1, PurgedDocRegistry 0/2, RecoveryContactsServer 0/1, RecoveryProtectionState 0/2, RecoveryShamirAndPackages 0/8, RemoteWipe 10/15, SealedAttachments 0/6, SealedDocumentRecipients 0/7, SealedForkedCreate 0/1, SealedForwardSecrecy 0/3, SealedKeyIdAcrossDatabases 0/2, SealedRecheckWarmOpen 0/1, SealedRecipientConcurrency 0/1, SealedRecipientMutation 0/6, SealedRecipientSameDevice 0/3, SealedRecipientVisibility 0/5, SealedRemovalReload 0/1, SealedRichTextReload 0/2, SealedStaleGeneration 0/2, SealedUnwrapKeysCache 0/2, SealedWarmOpenReconcile 0/1
+DocHistoryPurgeLocal 0/7, DocHistoryPurgeServer 2/2, DocHistoryPurgeStores 3/3, MultiDeviceHarness 0/1, PaperRescueServer 0/1, PurgedDocRegistry 0/2, RecoveryContactsServer 0/1, RecoveryProtectionState 0/2, RecoveryShamirAndPackages 0/8, RemoteWipe 10/15, SealedAttachments 0/6, SealedDocumentRecipients 0/7, SealedForkedCreate 0/1, SealedForwardSecrecy 0/3, SealedKeyIdAcrossDatabases 0/2, SealedRecheckWarmOpen 0/1, SealedRecipientConcurrency 0/1, SealedRecipientMutation 0/6, SealedRecipientSameDevice 0/3, SealedRecipientVisibility 0/5, SealedRemovalReload 0/1, SealedRichTextReload 0/2, SealedStaleGeneration 0/2, SealedUnwrapKeysCache 0/2, SealedWarmOpenReconcile 0/1
 
 ## 7 cache, materialization, history
 

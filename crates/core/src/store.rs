@@ -587,29 +587,33 @@ impl Store {
         out.extend(own.into_iter().map(|(id, place)| (id, place * DRAFT + live)));
         Ok(out)
     }
-    /// The live entries, then those of the draft.
+    /// The live entries, then those of the draft. The cursor is a place in both, so that
+    /// a later scan finds what has arrived in either.
     pub fn scan_filtered(&self, cursor: Option<&Cursor>, limit: usize, f: &ScanFilter) -> Result<Page> {
         let Some(b) = self.behind() else { return self.own_scan_filtered(cursor, limit, f) };
-        let in_draft = cursor.filter(|c| c.receipt_order >= DRAFT);
-        let mut page = match in_draft {
-            Some(c) => Page { entries: vec![], next: Some(c.clone()), more: false },
-            None => b.scan_filtered(cursor, limit, f)?,
-        };
-        if page.more {
-            return Ok(page);
+        // Every entry has an order of its own, so its id does not matter.
+        let at = |order| Some(Cursor { receipt_order: order, id: "\u{7f}".into() });
+        let place = cursor.map_or(0, |c| c.receipt_order);
+        let (mut draft, mut live) = (place / DRAFT, place % DRAFT);
+        let mut page = b.scan_filtered(at(live).as_ref(), limit, f)?;
+        if let Some(c) = page.next.take().filter(|_| !page.entries.is_empty()) {
+            live = c.receipt_order;
         }
-        let from = in_draft.map(|c| Cursor { receipt_order: c.receipt_order / DRAFT, id: c.id.clone() });
-        let own = self.own_scan_filtered(from.as_ref(), limit - page.entries.len(), f)?;
-        page.more = own.more;
-        if let Some(c) = own.next.filter(|_| !own.entries.is_empty()) {
-            page.next = Some(Cursor { receipt_order: c.receipt_order * DRAFT, id: c.id });
+        if !page.more {
+            let own = self.own_scan_filtered(at(draft).as_ref(), limit - page.entries.len(), f)?;
+            page.more = own.more;
+            if let Some(c) = own.next.filter(|_| !own.entries.is_empty()) {
+                draft = c.receipt_order;
+            }
+            let ids: Vec<String> = own.entries.iter().map(|m| m.id.clone()).collect();
+            let known = b.present(&ids)?;
+            for mut m in own.entries.into_iter().filter(|m| !known.contains(&m.id)) {
+                m.receipt_order = m.receipt_order.map(|o| o * DRAFT);
+                page.entries.push(m);
+            }
         }
-        let ids: Vec<String> = own.entries.iter().map(|m| m.id.clone()).collect();
-        let known = b.present(&ids)?;
-        for mut m in own.entries.into_iter().filter(|m| !known.contains(&m.id)) {
-            m.receipt_order = m.receipt_order.map(|o| o * DRAFT);
-            page.entries.push(m);
-        }
+        let next = draft * DRAFT + live;
+        page.next = if next == place { cursor.cloned() } else { at(next) };
         Ok(page)
     }
 
@@ -702,9 +706,18 @@ impl Store {
     }
 }
 
+/// What a purge removed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Purged {
+    pub entries: usize,
+    pub chunks: usize,
+    /// Of files that another document uses.
+    pub chunks_kept: usize,
+}
+
 /// Removes a document's history from both stores of its database. Attachments that
 /// another document still uses stay.
-pub fn purge(docs: &mut Store, attachments: &mut Store, doc_id: &str) -> Result<()> {
+pub fn purge(docs: &mut Store, attachments: &mut Store, doc_id: &str) -> Result<Purged> {
     let own: HashMap<String, EntryMeta> = attachments.doc_metas(doc_id)?.into_iter().map(|m| (m.id.clone(), m)).collect();
     let (mut kept, mut open) = (HashSet::new(), vec![]);
     let mut cursor = None;
@@ -722,9 +735,8 @@ pub fn purge(docs: &mut Store, attachments: &mut Store, doc_id: &str) -> Result<
         }
     }
     let gone: Vec<String> = own.into_keys().filter(|id| !kept.contains(id)).collect();
-    attachments.delete(&gone)?;
-    docs.purge_doc(doc_id)?;
-    Ok(())
+    let chunks = attachments.delete(&gone)?;
+    Ok(Purged { entries: docs.purge_doc(doc_id)?, chunks, chunks_kept: kept.len() })
 }
 
 /// A transaction that takes the write lock at once. Otherwise SQLite takes it at the
