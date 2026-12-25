@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import {
-  Tenant, and, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query,
-} from '../src/index.ts';
+  Tenant, and, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query, type Device } from '../src/index.ts';
 
 let dir: string;
 beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), 'mindoodb'))));
@@ -41,12 +40,22 @@ test('everything on one device', async () => {
       { name: 'age', totalMode: 'sum' },
     ],
   };
-  const closed = await people.view(design, {}, 'by country');
+  const closed = await people.view(design);
   assert.deepEqual(closed.rows.map((r) => r.value), ['France', 'Spain']);
   assert.equal(closed.rows[1]?.totals.age, 76);
-  const open = await people.view(design, { toggled: [closed.rows[1]!.entry] }, 'by country');
+  const open = await people.view(design, { toggled: [closed.rows[1]!.entry] });
   assert.deepEqual(open.rows.map((r) => r.place), ['1', '2', '2.1', '2.2']);
   assert.deepEqual([open.rows[1]?.isOpen, open.next], [true, null]);
+
+  // The page follows what changes.
+  let stop = () => {};
+  const page = new Promise<void>((seen, failed) => {
+    stop = people.observeView(design, {}, ({ rows }) => rows.length === 3 && seen(), failed);
+  });
+  const dora = await people.create({ name: 'Dora', country: 'Peru', age: 1 });
+  await page;
+  stop();
+  await people.delete(dora);
 
   await people.enableSearch('name');
   assert.deepEqual((await people.search('ad')).map((h) => h.id), [ada]);
@@ -192,21 +201,46 @@ test('kinds of values', async () => {
 // With a server: `cargo run --release -p mdb-server --example team -- DIR` prints a link and lets everyone in.
 const link = process.env.MINDOODB_LINK;
 test('joining and syncing', { skip: link ? false : 'no MINDOODB_LINK' }, async () => {
-  const at = `${dir}/t`;
-  await Tenant.askToJoin(at, { link: link!, name: `Eva ${Date.now()}/Acme`, password: 'secret', device: 'Mac' });
-  let eva: Tenant | undefined;
-  for (let i = 0; i < 10 && !eva; i++) {
-    await new Promise((r) => setTimeout(r, 3000));
-    eva = await Tenant.enter(at, { password: 'secret' });
-  }
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const join = async (name: string): Promise<Tenant> => {
+    const at = `${dir}/${name}`;
+    await Tenant.askToJoin(at, { link: link!, name: `${name} ${Date.now()}/Acme`, password: 'secret', device: 'Mac' });
+    for (let i = 0; i < 10; i++) {
+      await wait(3000);
+      const team = await Tenant.enter(at, { password: 'secret' });
+      if (team) return team;
+    }
+    throw new Error(`nobody let ${name} in`);
+  };
+  const eva = await join('Eva');
   const steps: number[] = [];
-  const result = await eva!.sync(['notes'], (p) => steps.push(p.fraction));
+  const result = await eva.sync(['notes'], (p) => steps.push(p.fraction));
   assert.deepEqual([result.received > 0, result.cancelled, steps.at(-1)], [true, false, 1]);
   assert.deepEqual(steps, [...steps].sort((a, b) => a - b));
-  assert.ok((await eva!.database('notes').query()).length > 0);
-  const stopped = eva!.sync();
-  eva!.cancelSync();
+  assert.ok((await eva.database('notes').query()).length > 0);
+  const stopped = eva.sync();
+  eva.cancelSync();
   assert.equal(typeof (await stopped).cancelled, 'boolean');
-  assert.equal((await eva!.sync()).cancelled, false);
-  eva!.close();
+  assert.equal((await eva.sync()).cancelled, false);
+
+  // Without the server.
+  const ben = await join('Ben');
+  await eva.startDirect({ label: "Eva's Mac", reach: 'machine' });
+  await ben.startDirect({ label: "Ben's Mac", reach: 'machine' });
+  assert.ok(eva.isDirect);
+  for (const team of [eva, ben, eva]) await team.sync(['notes']);
+  const id = await eva.database('notes').create({ title: 'Directly' });
+  let device: Device | undefined;
+  for (let i = 0; i < 100 && !device; i++) {
+    await wait(100);
+    device = (await ben.devices()).find((d) => d.label === "Eva's Mac" && d.isNearby);
+  }
+  assert.ok(device?.name.startsWith('cn=Eva') && !device.isMine);
+  assert.equal((await ben.syncWith(device, ['notes'])).received, 1);
+  assert.equal((await ben.database('notes').document(id))?.title, 'Directly');
+  await eva.stopDirect();
+  await assert.rejects(ben.syncWith(device));
+  await ben.stopDirect();
+  ben.close();
+  eva.close();
 });

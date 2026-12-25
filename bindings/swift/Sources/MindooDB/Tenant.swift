@@ -38,6 +38,22 @@ func changes(andNow: Bool = false, _ start: @escaping (ChangeListener) throws ->
     }
 }
 
+/// What `read` returns, now and after every change.
+func following<T: Sendable>(_ start: @escaping (ChangeListener) throws -> AnyObject,
+                            _ read: @escaping () async throws -> T) -> AsyncThrowingStream<T, Error> {
+    AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { stream in
+        let task = Task {
+            do {
+                for try await _ in changes(andNow: true, start) { stream.yield(try await read()) }
+                stream.finish()
+            } catch {
+                stream.finish(throwing: error)
+            }
+        }
+        stream.onTermination = { _ in task.cancel() }
+    }
+}
+
 /// A tenant on this device: the databases that some people share, with the keys of one of them.
 /// Everything is in one directory.
 ///
@@ -97,19 +113,33 @@ public struct Tenant: @unchecked Sendable {
     public func publish(to url: URL, user: String? = nil, password: String? = nil) async throws {
         try await inBackground { try core.publish(url: url.absoluteString, user: user, password: password) }
     }
-    /// With the server: the databases that are here, and these. `progress` is told after each batch
+    /// With the server, or with a device: the databases that are here, and these. `progress` is told after each batch
     /// how far it is. Cancelling the task ends it soon; the next one goes on from there.
     @discardableResult
-    public func sync(_ databases: String..., progress: (@MainActor @Sendable (SyncProgress) -> Void)? = nil) async throws -> SyncResult {
+    public func sync(with device: Device? = nil, _ databases: String..., progress: (@MainActor @Sendable (SyncProgress) -> Void)? = nil) async throws -> SyncResult {
         let result = try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            return try await inBackground { try core.sync(dbs: databases, listener: progress.map(Progress.init)) }
+            return try await inBackground { try core.sync(device: device?.id, dbs: databases, listener: progress.map(Progress.init)) }
         } onCancel: { core.cancelSync() }
         if result.cancelled { throw CancellationError() }
         return result
     }
     /// Something is new on the server, or the connection is back: time for `sync`.
     public var serverChanges: AsyncThrowingStream<Void, Error> { changes { try core.followServer(listener: $0) } }
+
+    // MARK: Directly between devices
+
+    /// From now on other devices of the tenant can sync with this one, without the server. They learn
+    /// about it by the next `sync`. `label` is what people call this device. An app for iOS names
+    /// `_mindoodb._udp` below `NSBonjourServices` in its Info.plist, and says why in
+    /// `NSLocalNetworkUsageDescription`.
+    public func startDirect(_ reach: Reach = .everywhere, label: String) async throws {
+        try await inBackground { try core.startDirect(reach: reach, label: label) }
+    }
+    public func stopDirect() async throws { try await inBackground { core.stopDirect() } }
+    public var isDirect: Bool { core.isDirect() }
+    /// The others that can be reached, as far as this device knows by its last sync.
+    public func devices() async throws -> [Device] { try await inBackground { try core.devices() } }
 
     // MARK: People and devices
 

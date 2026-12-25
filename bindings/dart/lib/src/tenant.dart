@@ -109,8 +109,11 @@ class Tenant {
 
   /// With the server: the databases that are here, and [databases]. [onProgress] is told after each
   /// batch how far it is.
-  Future<rust.SyncResult> sync([List<String> databases = const [], void Function(rust.SyncProgress)? onProgress]) async {
-    await for (final event in _core.syncNow(dbs: databases)) {
+  Future<rust.SyncResult> sync([List<String> databases = const [], void Function(rust.SyncProgress)? onProgress]) =>
+      _sync(null, databases, onProgress);
+
+  Future<rust.SyncResult> _sync(rust.Device? device, List<String> databases, void Function(rust.SyncProgress)? onProgress) async {
+    await for (final event in _core.syncNow(device: device?.id, dbs: databases)) {
       if (event.progress case final progress?) onProgress?.call(progress);
       if (event.done case final result?) return result;
     }
@@ -122,6 +125,27 @@ class Tenant {
 
   /// Something is new on the server, or the connection is back: time for [sync].
   Stream<void> get serverChanges => follow(_core, (name) => _core.followServer(name: name));
+
+  // ---- directly between devices
+
+  /// From now on other devices of the tenant can sync with this one, without the server. They learn
+  /// about it by the next [sync]. [label] is what people call this device. An app for iOS names
+  /// `_mindoodb._udp` below `NSBonjourServices` in its Info.plist, and says why in
+  /// `NSLocalNetworkUsageDescription`.
+  Future<void> startDirect({required String label, rust.Reach reach = rust.Reach.everywhere}) =>
+      _core.startDirect(reach: reach, label: label);
+  Future<void> stopDirect() => _core.stopDirect();
+  bool get isDirect => _core.isDirect();
+
+  /// The others that can be reached, as far as this device knows by its last sync.
+  Future<List<rust.Device>> devices() => _core.devices();
+
+  /// As [sync], but with one of the [devices].
+  Future<rust.SyncResult> syncWith(
+    rust.Device device, [
+    List<String> databases = const [],
+    void Function(rust.SyncProgress)? onProgress,
+  ]) => _sync(device, databases, onProgress);
 
   // ---- people and devices
 

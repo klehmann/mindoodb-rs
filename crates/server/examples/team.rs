@@ -2,7 +2,10 @@
 //! notes, prints an invitation link, and lets everyone in who uses it. Everything is in
 //! DIR, with passwords that are written here. For nothing but trying.
 //!
-//!   cargo run --release -p mdb-server --example team -- DIR [http://ADDRESS:PORT]
+//!   cargo run --release -p mdb-server --example team -- DIR [http://ADDRESS:PORT] [direct]
+//!
+//! With `direct` there is no server: only Anna's device is there, for others in the same
+//! network that were let in before.
 use anyhow::{Context, Result};
 use mdb_server::{http, hub::Hub};
 use mindoodb_core::app::App;
@@ -18,10 +21,20 @@ const PW: &str = "only-for-trying";
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let dir = PathBuf::from(args.next().context("usage: team DIR [http://ADDRESS:PORT]")?);
+    let dir = PathBuf::from(args.next().context("usage: team DIR [http://ADDRESS:PORT] [direct]")?);
     let url = args.next().unwrap_or_else(|| "http://127.0.0.1:1897".into());
     let address = url.strip_prefix("http://").context("the address must start with http://")?.to_string();
     let (srv, mine) = (dir.join("server"), dir.join("anna"));
+    if args.next().as_deref() == Some("direct") {
+        let anna = Arc::new(App::open(&mine, PW)?);
+        mdb_iroh::start(&anna, mdb_iroh::Reach::Network, "Anna's Mac")?;
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let near: Vec<String> = anna.devices()?.into_iter().filter(|d| d.is_nearby).map(|d| d.label).collect();
+            let notes = anna.query("notes", r#"{ "fields": ["title", "author"] }"#)?;
+            println!("near: {near:?}\n{notes}");
+        }
+    }
     std::fs::create_dir_all(&srv)?;
     let config = srv.join("config.json");
     if !config.exists() {
@@ -38,7 +51,7 @@ fn main() -> Result<()> {
     let routes = http::router(server);
     rt.spawn(async move { axum::serve(listener, routes).await });
 
-    let anna = if App::is_in(&mine) { App::open(&mine, PW)? } else { App::create(&mine, "Our team", "cn=anna/o=team", PW)? };
+    let anna = Arc::new(if App::is_in(&mine) { App::open(&mine, PW)? } else { App::create(&mine, "Our team", "cn=anna/o=team", PW)? });
     if anna.server().is_none() {
         anna.set_server(Some(&url))?;
         for title in ["Welcome to MindooDB", "Try it offline", "Everyone sees the same"] {
@@ -49,7 +62,9 @@ fn main() -> Result<()> {
     }
     let invitation =
         anna.tenant().create_invitation(anna.admin().context("no administrator")?, &NewInvitation::new(LinkKind::Open, &url))?;
-    anna.sync(&[])?;
+    // Others get to know her device from the server.
+    mdb_iroh::start(&anna, mdb_iroh::Reach::Network, "Anna's Mac")?;
+    anna.sync(&["notes"])?;
     println!("{}", invitation.link(anna.tenant().id(), None, Some("Team"))?.fragment());
     loop {
         match anna.admit_everyone() {

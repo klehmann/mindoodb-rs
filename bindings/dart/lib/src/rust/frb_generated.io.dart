@@ -112,6 +112,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SyncResult dco_decode_box_autoadd_sync_result(dynamic raw);
 
   @protected
+  Device dco_decode_device(dynamic raw);
+
+  @protected
   double dco_decode_f_64(dynamic raw);
 
   @protected
@@ -125,6 +128,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<Device> dco_decode_list_device(dynamic raw);
 
   @protected
   List<JoinRequest> dco_decode_list_join_request(dynamic raw);
@@ -155,6 +161,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   OwnDevice dco_decode_own_device(dynamic raw);
+
+  @protected
+  Reach dco_decode_reach(dynamic raw);
 
   @protected
   Storage dco_decode_storage(dynamic raw);
@@ -268,6 +277,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SyncResult sse_decode_box_autoadd_sync_result(SseDeserializer deserializer);
 
   @protected
+  Device sse_decode_device(SseDeserializer deserializer);
+
+  @protected
   double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
@@ -281,6 +293,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<Device> sse_decode_list_device(SseDeserializer deserializer);
 
   @protected
   List<JoinRequest> sse_decode_list_join_request(SseDeserializer deserializer);
@@ -315,6 +330,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   OwnDevice sse_decode_own_device(SseDeserializer deserializer);
+
+  @protected
+  Reach sse_decode_reach(SseDeserializer deserializer);
 
   @protected
   Storage sse_decode_storage(SseDeserializer deserializer);
@@ -447,6 +465,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_device(Device self, SseSerializer serializer);
+
+  @protected
   void sse_encode_f_64(double self, SseSerializer serializer);
 
   @protected
@@ -460,6 +481,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_device(List<Device> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_join_request(
@@ -506,6 +530,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_own_device(OwnDevice self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_reach(Reach self, SseSerializer serializer);
 
   @protected
   void sse_encode_storage(Storage self, SseSerializer serializer);

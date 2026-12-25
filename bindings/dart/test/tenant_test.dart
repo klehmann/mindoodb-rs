@@ -52,12 +52,18 @@ void main() {
         {'name': 'age', 'totalMode': 'sum'},
       ],
     };
-    final closed = await people.view(design, named: 'by country');
+    final closed = await people.view(design);
     expect([for (final r in closed.rows) r.value], ['France', 'Spain']);
     expect(closed.rows[1].totals['age'], 76);
-    final open = await people.view(design, named: 'by country', page: ViewPage(toggled: {closed.rows[1].entry}));
+    final open = await people.view(design, page: ViewPage(toggled: {closed.rows[1].entry}));
     expect([for (final r in open.rows) r.place], ['1', '2', '2.1', '2.2']);
     expect((open.rows[1].isOpen, open.next), (true, null));
+
+    // The same for a view.
+    final page = people.observeView(design).firstWhere((p) => p.rows.length == 3);
+    final dora = await people.create({'name': 'Dora', 'country': 'Peru', 'age': 1});
+    await page.timeout(const Duration(seconds: 10));
+    await people.delete(dora);
 
     await people.enableSearch(['name']);
     expect([for (final h in await people.search('zo')) h.id], [ada]);
@@ -155,22 +161,48 @@ void main() {
 
   // With a server: `cargo run --release -p mdb-server --example team -- DIR` prints a link and lets everyone in.
   final link = Platform.environment['MINDOODB_LINK'];
-  test('joining and syncing', skip: link == null ? 'no MINDOODB_LINK' : null, () async {
-    final at = '${dir.path}/t';
-    await Tenant.askToJoin(at, link: link!, name: 'Eva ${DateTime.now().microsecondsSinceEpoch}/Acme', password: 'secret', device: 'Mac');
-    Tenant? eva;
-    for (var i = 0; i < 10 && eva == null; i++) {
-      await Future<void>.delayed(const Duration(seconds: 3));
-      eva = await Tenant.enter(at, password: 'secret');
+  test('joining and syncing', skip: link == null ? 'no MINDOODB_LINK' : null, timeout: const Timeout(Duration(minutes: 2)), () async {
+    Future<Tenant> join(String name) async {
+      final at = '${dir.path}/$name';
+      await Tenant.askToJoin(at, link: link!, name: '$name ${DateTime.now().microsecondsSinceEpoch}/Acme', password: 'secret', device: 'Mac');
+      for (var i = 0; i < 10; i++) {
+        await Future<void>.delayed(const Duration(seconds: 3));
+        if (await Tenant.enter(at, password: 'secret') case final team?) return team;
+      }
+      throw StateError('nobody let $name in');
     }
+
+    final eva = await join('Eva');
     final steps = <double>[];
-    final result = await eva!.sync(['notes'], (p) => steps.add(p.fraction));
+    final result = await eva.sync(['notes'], (p) => steps.add(p.fraction));
     expect((result.received > 0, result.cancelled, steps.last), (true, false, 1));
     expect(steps, [...steps]..sort());
     expect(await eva['notes'].query(), isNotEmpty);
-    final stopped = eva.sync([], (_) => eva!.cancelSync());
+    final stopped = eva.sync([], (_) => eva.cancelSync());
     expect((await stopped).cancelled, isTrue);
     expect((await eva.sync()).cancelled, isFalse);
+
+    // Without the server.
+    final ben = await join('Ben');
+    await eva.startDirect(label: "Eva's Mac", reach: Reach.machine);
+    await ben.startDirect(label: "Ben's Mac", reach: Reach.machine);
+    expect(eva.isDirect, isTrue);
+    for (final team in [eva, ben, eva]) {
+      await team.sync(['notes']);
+    }
+    final id = await eva['notes'].create({'title': 'Directly'});
+    Device? device;
+    for (var i = 0; i < 100 && device == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      device = (await ben.devices()).where((d) => d.label == "Eva's Mac" && d.isNearby).firstOrNull;
+    }
+    expect((device!.name.startsWith('cn=Eva'), device.isMine), (true, false));
+    expect((await ben.syncWith(device, ['notes'])).received, 1);
+    expect((await ben['notes'].document(id))!['title'], 'Directly');
+    await eva.stopDirect();
+    await expectLater(ben.syncWith(device), throwsA(anything));
+    await ben.stopDirect();
+    ben.close();
     eva.close();
   });
 }

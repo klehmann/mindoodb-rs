@@ -70,12 +70,19 @@ class TenantTest {
 
             val design = obj("""{ "columns": [{ "name": "country", "isCategory": true, "sorting": "ascending" },
                 { "name": "name", "sorting": "ascending" }, { "name": "age", "totalMode": "sum" }] }""")
-            val closed = people.view(design, "by country")
+            val closed = people.view(design)
             assertEquals(listOf("France", "Spain"), closed.rows.map { it.value!!.jsonPrimitive.content })
             assertEquals(76.0, closed.rows[1].totals["age"]!!, 0.0)
-            val open = people.view(design, "by country", ViewPage(toggled = setOf(closed.rows[1].entry)))
+            val open = people.view(design, ViewPage(toggled = setOf(closed.rows[1].entry)))
             assertEquals(listOf("1", "2", "2.1", "2.2"), open.rows.map { it.place })
             assertTrue(open.rows[1].isOpen && open.next == null)
+
+            // The same for a view.
+            val page = launch { withTimeout(10_000) { people.observeView(design).first { it.rows.size == 3 } } }
+            val dora = people.create(Person("Dora", "Peru", 1))
+            page.join()
+            assertTrue(!page.isCancelled)
+            people.delete(dora)
 
             people.enableSearch("name")
             assertEquals(listOf(ada), people.search("zo").map { it.docId })
@@ -180,19 +187,20 @@ class TenantTest {
         }
     }
 
+    private suspend fun join(name: String, at: File): Tenant {
+        Tenant.askToJoin(at, System.getenv("MINDOODB_LINK")!!, "$name ${UUID.randomUUID()}/Acme", "secret", "Mac")
+        return withTimeout(40_000) {
+            var team: Tenant? = null
+            while (team == null) { delay(3000); team = Tenant.enter(at, "secret") }
+            team
+        }
+    }
     /** With a server: `cargo run --release -p mdb-server --example team -- DIR` prints a link and lets everyone in. */
     @Test fun joiningAndSyncing() = runBlocking {
-        val link = System.getenv("MINDOODB_LINK")
-        assumeTrue(link != null)
+        assumeTrue(System.getenv("MINDOODB_LINK") != null)
         val dir = Files.createTempDirectory("mindoodb").toFile()
         try {
-            val at = File(dir, "t")
-            Tenant.askToJoin(at, link!!, "Eva ${UUID.randomUUID()}/Acme", "secret", "Mac")
-            val eva = withTimeout(40_000) {
-                var team: Tenant? = null
-                while (team == null) { delay(3000); team = Tenant.enter(at, "secret") }
-                team
-            }
+            val eva = join("Eva", File(dir, "eva"))
             val steps = mutableListOf<Double>()
             val result = eva.sync("notes") { steps += it.fraction }
             assertTrue(result.received > 0u && !result.cancelled && steps.last() == 1.0)
@@ -202,6 +210,26 @@ class TenantTest {
             delay(1)
             cancelled.cancelAndJoin()
             eva.sync()
+
+            // Without the server.
+            val ben = join("Ben", File(dir, "ben"))
+            eva.startDirect("Eva's Mac", Reach.MACHINE)
+            ben.startDirect("Ben's Mac", Reach.MACHINE)
+            assertTrue(eva.isDirect)
+            for (team in listOf(eva, ben, eva)) team.sync("notes")
+            val id = eva["notes"].create(obj("""{ "title": "Directly" }"""))
+            val device = withTimeout(10_000) {
+                var found: Device? = null
+                while (found == null) { delay(100); found = ben.devices().find { it.label == "Eva's Mac" && it.isNearby } }
+                found
+            }
+            assertTrue(device.name.startsWith("cn=Eva") && !device.isMine)
+            assertEquals(1u, ben.sync("notes", device = device).received)
+            assertEquals("Directly", ben["notes"].document<JsonObject>(id)!!["title"]!!.jsonPrimitive.content)
+            eva.stopDirect()
+            fails { ben.sync(device = device) }
+            ben.stopDirect()
+            ben.close()
             eva.close()
         } finally {
             dir.deleteRecursively()

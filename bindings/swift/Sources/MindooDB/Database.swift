@@ -170,19 +170,7 @@ public struct Database: @unchecked Sendable {
     }
     /// The result now and after every change, for a list on the screen.
     public func observe<T: Decodable & Sendable>(_ query: JSON, as type: T.Type = JSON.self) -> AsyncThrowingStream<[Doc<T>], Error> {
-        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { stream in
-            let task = Task {
-                do {
-                    for try await _ in MindooDB.changes(andNow: true, { try core.watch(db: name, listener: $0) }) {
-                        stream.yield(try await self.query(query, as: type))
-                    }
-                    stream.finish()
-                } catch {
-                    stream.finish(throwing: error)
-                }
-            }
-            stream.onTermination = { _ in task.cancel() }
-        }
+        following({ try core.watchQuery(db: name, query: write(query), listener: $0) }) { try await self.query(query, as: type) }
     }
     /// Something changed, here or by a sync.
     public var changes: AsyncThrowingStream<Void, Error> { MindooDB.changes { try core.watch(db: name, listener: $0) } }
@@ -190,9 +178,16 @@ public struct Database: @unchecked Sendable {
     public func aggregate(_ query: JSON) async throws -> JSON {
         try await inBackground { try read(core.aggregate(db: name, query: write(query))) }
     }
-    /// A page of a view. Its rows stay on this device under `named`, so the next page is quick.
-    public func view(_ design: ViewDesign, named: String? = nil, page: ViewPage = ViewPage()) async throws -> ViewRows {
-        try await inBackground { try read(core.view(db: name, name: named, design: write(design.definition), page: write(page))) }
+    /// A page of a view. Its rows stay on this device, so the next time only reads what changed. Views that
+    /// nobody asks for any more go by themselves.
+    public func view(_ design: ViewDesign, page: ViewPage = ViewPage()) async throws -> ViewRows {
+        try await inBackground { try read(core.view(db: name, design: write(design.definition), page: write(page))) }
+    }
+    /// The page now and after every change, for a list on the screen.
+    public func observeView(_ design: ViewDesign, page: ViewPage = ViewPage()) -> AsyncThrowingStream<ViewRows, Error> {
+        following({ try core.watchView(db: name, design: write(design.definition), listener: $0) }) {
+            try await view(design, page: page)
+        }
     }
     /// Which fields can be searched on this device; none stands for all. To be said at each start.
     public func enableSearch(in fields: [String] = []) async throws {

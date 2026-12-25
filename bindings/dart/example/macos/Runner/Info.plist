@@ -28,5 +28,11 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_mindoodb._udp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>To sync with your server and other devices in your network.</string>
 </dict>
 </plist>

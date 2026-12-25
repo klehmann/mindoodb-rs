@@ -7,6 +7,7 @@ use crate::bloom::{Bloom, BloomSummary};
 use crate::db::Db;
 use crate::draft::DraftNotAllowed;
 use crate::entry::{Entry, EntryMeta};
+use crate::from_device::Checked;
 use crate::store::{Cursor, ScanFilter, Store};
 use crate::tenant::Kind;
 use anyhow::{bail, ensure, Result};
@@ -92,7 +93,7 @@ pub struct Scan {
     pub epoch: Option<String>,
 }
 
-/// The server does not let this device do that with the database.
+/// The server does not let this device do that with the database, or it is closed to its user.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccessDenied(pub String);
 impl std::fmt::Display for AccessDenied {
@@ -674,10 +675,18 @@ impl Db<'_> {
     /// Brings everything new from another device or a server. Documents and attachments
     /// go apart; a server's client says which it is.
     pub fn pull_from(&self, from: &dyn Peer, o: &Options) -> Result<Outcome> {
-        let store = self.other_side(from, "pull entries from")?;
+        self.pull(from, o, false)
+    }
+    pub(crate) fn all_purged(&self) -> Result<HashSet<String>> {
         let mut purged = self.tenant.purged_docs(&self.id)?;
         purged.extend(self.purge_requested(false)?);
-        let out = sync(from, &WithoutPurged { to: &*store, purged }, &*store, o).inspect_err(|e| {
+        Ok(purged)
+    }
+    pub(crate) fn pull(&self, from: &dyn Peer, o: &Options, is_device: bool) -> Result<Outcome> {
+        let store = self.other_side(from, "pull entries from")?;
+        let checked = Checked::new(self, &*store);
+        let to: &dyn Peer = if is_device { &checked } else { &*store };
+        let out = sync(from, &WithoutPurged { to, purged: self.all_purged()? }, &*store, o).inspect_err(|e| {
             if e.is::<AccessDenied>() {
                 // The refusal matters more than whether this worked. The next pull tries again.
                 _ = self.drop_if_revoked();

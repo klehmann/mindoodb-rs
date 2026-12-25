@@ -34,6 +34,7 @@ flowchart TB
   server --> trust & sync & store
   server -.optional.-> iroh
   app --> db & derived & sync
+  ffi & dart & rn --> iroh
   derived --> db
   derived --> sqlite
   db --> trust --> store
@@ -150,7 +151,7 @@ founding it or joining with an invitation up to views, full text, history and fi
    nothing calls into JavaScript: it asks for the next change (`Changes::next`) and the next step of a sync (`SyncRun::next`).
 2. Written by hand, thin, and what apps use: `Tenant` and `Database` in `bindings/swift/Sources`, `bindings/android/mindoodb` and
    `bindings/dart/lib`, `bindings/react-native/src`. Calls are asynchronous, rows are typed in Swift and Kotlin, changes are an `AsyncSequence`, a `Flow`, a `Stream` or
-   a callback; `useQuery` is a hook on top of it.
+   a callback; `useQuery` and `useView` are hooks on top of it.
 
 `App::create` makes the id of the tenant itself and takes a label for people; names of persons need an organization. Files go in and out
 whole, or piece by piece (`app/files.rs`): `FileWriter` hands the pieces to a thread that is inside of an `edit`, so a file belongs to
@@ -162,6 +163,22 @@ the SDKs only write such steps and filters in the way of their language.
 
 `sync_with` goes through the databases in steps and tells after each portion how far it is. `cancel_sync` ends it after the current one;
 what has arrived stays.
+
+`watch_query` and `watch_view` find out which databases a query or view shows, and tell of changes in any of them. The SDKs then ask
+again; a stored view only reads what changed.
+
+**Device to device** (`app/direct.rs`). `start_direct` takes an `Endpoint`, publishes its id with a label in `userdirectory`, and answers
+others. The key of the endpoint is derived from the signing key of the device and the id of the tenant, so there is no file for it. A
+sync goes through the same steps as with a server (`Other::Server`, `Other::Device`). But a device is no server whose word counts:
+
+- What it hands out goes by the rules for the person at the other device. Someone who may only read their own documents gets none.
+- What it takes, from either direction, goes through `from_device.rs`: receipts only if a trusted witness signed them, otherwise the
+  author must be allowed to write now, and the entry is as new as any that was never on the server.
+- It creates no database because somebody else has it, and does not take receipts from the other device.
+
+`crates/iroh/src/near` finds devices in the same network by DNS-SD (`_mindoodb._udp`, the name is the endpoint's id). On Apple's systems
+the system does it (`dns_sd.h`), because an app may not send multicast itself; elsewhere `mdns-sd` does. On Android `android.rs` gets
+the Java VM of the process, for the multicast lock and the name servers, so an app has nothing to hand over.
 
 Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs`, `crates/dart/src/api.rs` and `crates/rn/src/lib.rs`, and to the four `Database` or
 `Tenant` classes. Each package has a test that goes through all of it.

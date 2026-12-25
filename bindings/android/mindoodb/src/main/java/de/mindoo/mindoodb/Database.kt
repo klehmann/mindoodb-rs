@@ -142,18 +142,23 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
     suspend inline fun <reified T> query(query: JsonObject): List<Doc<T>> =
         inBackground { json.decodeFromString<Rows<T>>(core.query(name, query.toString())).rows }
     /** The result now and after every change, for a list on the screen. */
-    inline fun <reified T> observe(query: JsonObject): Flow<List<Doc<T>>> = changesAndNow.map { query<T>(query) }
-    @PublishedApi internal val changesAndNow: Flow<Unit> get() = changes(andNow = true) { core.watch(name, it) }
+    inline fun <reified T> observe(query: JsonObject): Flow<List<Doc<T>>> = changesAndNow(query).map { query<T>(query) }
+    @PublishedApi internal fun changesAndNow(query: JsonObject): Flow<Unit> =
+        changes(andNow = true) { core.watchQuery(name, query.toString(), it) }
     /** Something changed, here or by a sync. */
     val changes: Flow<Unit> get() = changes { core.watch(name, it) }
     /** Totals by groups. */
     suspend fun aggregate(query: JsonObject): JsonObject = inBackground { json.decodeFromString(core.aggregate(name, query.toString())) }
     /**
      * A page of documents below categories. [design] is as in `queryView` of the TypeScript variant.
-     * The rows stay on this device under [named], so the next page is quick.
+     * The rows stay on this device, so the next time only reads what changed. Views that nobody asks
+     * for any more go by themselves.
      */
-    suspend fun view(design: JsonObject, named: String? = null, page: ViewPage = ViewPage()): ViewRows =
-        inBackground { json.decodeFromString(core.view(name, named, design.toString(), json.encodeToString(page))) }
+    suspend fun view(design: JsonObject, page: ViewPage = ViewPage()): ViewRows =
+        inBackground { json.decodeFromString(core.view(name, design.toString(), json.encodeToString(page))) }
+    /** The page now and after every change, for a list on the screen. */
+    fun observeView(design: JsonObject, page: ViewPage = ViewPage()): Flow<ViewRows> =
+        changes(andNow = true) { core.watchView(name, design.toString(), it) }.map { view(design, page) }
     /** Which fields can be searched on this device; none stands for all. To be said at each start. */
     suspend fun enableSearch(vararg fields: String) =
         inBackground { core.setSearch(name, JsonObject(mapOf("include" to JsonArray(fields.map(::JsonPrimitive)))).toString()) }

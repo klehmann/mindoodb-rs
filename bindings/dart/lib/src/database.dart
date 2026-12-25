@@ -192,17 +192,17 @@ class Database {
     int? limit,
     int offset = 0,
     Json more = const {},
-  }) async {
-    final query = {
-      if (where != null) 'filter': where.json,
-      if (sortBy.isNotEmpty) 'sortBy': sortBy,
-      if (text != null) 'text': {'query': text},
-      'limit': ?limit,
-      'offset': offset,
-      ...more,
-    };
-    return _list((jsonDecode(await _core.query(db: name, query: jsonEncode(query))) as Json)['rows'], Doc._);
-  }
+  }) => _query(_json(where, sortBy, text, limit, offset, more));
+  static String _json(Filter? where, List<Sort> sortBy, String? text, int? limit, int offset, Json more) => jsonEncode({
+    if (where != null) 'filter': where.json,
+    if (sortBy.isNotEmpty) 'sortBy': sortBy,
+    if (text != null) 'text': {'query': text},
+    'limit': ?limit,
+    'offset': offset,
+    ...more,
+  });
+  Future<List<Doc>> _query(String query) async =>
+      _list((jsonDecode(await _core.query(db: name, query: query)) as Json)['rows'], Doc._);
 
   /// The result now and after every change, for a list on the screen.
   Stream<List<Doc>> observe({
@@ -213,23 +213,32 @@ class Database {
     int offset = 0,
     Json more = const {},
   }) async* {
-    await for (final _ in _changes(andNow: true)) {
-      yield await query(where: where, sortBy: sortBy, text: text, limit: limit, offset: offset, more: more);
+    final query = _json(where, sortBy, text, limit, offset, more);
+    await for (final _ in follow(_core, (id) => _core.watchQuery(name: id, db: name, query: query), andNow: true)) {
+      yield await _query(query);
     }
   }
 
   /// Something changed, here or by a sync.
-  Stream<void> get changes => _changes();
-  Stream<void> _changes({bool andNow = false}) => follow(_core, (id) => _core.watch(name: id, db: name), andNow: andNow);
+  Stream<void> get changes => follow(_core, (id) => _core.watch(name: id, db: name));
 
   /// Totals by groups.
   Future<Json> aggregate(Json query) async => jsonDecode(await _core.aggregate(db: name, query: jsonEncode(query))) as Json;
 
   /// A page of documents below categories. [design] is as in `queryView` of the TypeScript variant.
-  /// The rows stay on this device under [named], so the next page is quick.
-  Future<ViewRows> view(Json design, {String? named, ViewPage page = const ViewPage()}) async {
-    final r = jsonDecode(await _core.view(db: name, name: named, design: jsonEncode(design), page: jsonEncode(page._json()))) as Json;
+  /// The rows stay on this device, so the next time only reads what changed. Views that nobody asks for
+  /// any more go by themselves.
+  Future<ViewRows> view(Json design, {ViewPage page = const ViewPage()}) async {
+    final r = jsonDecode(await _core.view(db: name, design: jsonEncode(design), page: jsonEncode(page._json()))) as Json;
     return (rows: _list(r['rows'], ViewRow._), next: r['next'] as String?);
+  }
+
+  /// The page now and after every change, for a list on the screen.
+  Stream<ViewRows> observeView(Json design, {ViewPage page = const ViewPage()}) async* {
+    final changes = follow(_core, (id) => _core.watchView(name: id, db: name, design: jsonEncode(design)), andNow: true);
+    await for (final _ in changes) {
+      yield await view(design, page: page);
+    }
   }
 
   /// Which fields can be searched on this device; none stands for all. To be said at each start.

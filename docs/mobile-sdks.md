@@ -259,6 +259,45 @@ const stop = team.onServerChange(() => team.sync());
 To stop it, cancel the task in Swift or the coroutine in Kotlin; in Dart and TypeScript call `team.cancelSync()`. If the connection breaks or the app is
 closed, nothing is lost: the next sync goes on from there.
 
+### Without a server, from device to device
+
+Devices of a tenant can also sync with each other: in the same Wi-Fi without any internet, and over the internet by a direct
+connection. Nobody has to type an address. The devices have to know each other from one earlier sync with the server; after that they
+do not need it any more.
+
+```swift
+try await team.startDirect(label: "Anna's iPhone")     // .network: only in the same network
+for device in try await team.devices() where device.isNearby {
+    try await team.sync(with: device, "shopping")
+}
+```
+
+```kotlin
+team.startDirect("Anna's phone")
+for (device in team.devices().filter { it.isNearby }) team.sync("shopping", device = device)
+```
+
+```dart
+await team.startDirect(label: "Anna's phone");
+for (final device in (await team.devices()).where((d) => d.isNearby)) {
+  await team.syncWith(device, ['shopping']);
+}
+```
+
+```ts
+await team.startDirect({ label: "Anna's phone" });
+for (const device of (await team.devices()).filter((d) => d.isNearby)) await team.syncWith(device, ['shopping']);
+```
+
+The rules of the tenant hold here too: a device only hands out what the other person may read, and only takes what they may write.
+By default, name servers and relays of n0 help devices to find each other over the internet; they see which ones, but no content.
+With `network` nothing leaves the network. The other device must have the app open: phones stop apps in the background.
+
+- **iOS** asks the user for access to the local network. Put `_mindoodb._udp` below `NSBonjourServices` into the Info.plist, and the
+  reason into `NSLocalNetworkUsageDescription`.
+- **Android** needs nothing up to API level 36. An app for level 37 has to
+  [ask for `ACCESS_LOCAL_NETWORK`](https://developer.android.com/privacy-and-security/local-network-permission).
+
 ### The same calls in all three
 
 | | Swift | Kotlin | Dart |
@@ -275,7 +314,7 @@ closed, nothing is lost: the next sync goes on from there.
 | I want to … | |
 |---|---|
 | find words | `enableSearch(in: ["title", "text"])`, then `search("invoice")` |
-| show documents below categories, with totals | `view(design, named:, page:)`; it also scrolls through a million rows |
+| show documents below categories, with totals | `view(design, page:)`; it also scrolls through a million rows |
 | join documents | `related` and `include` in a query, as in the TypeScript SDK |
 | see who changed what, and go back | `history(of:)`, `document(_:after:)`, `restore(_:to:)` |
 | attach photos and videos | see the next section |
@@ -305,6 +344,28 @@ const films = await db.query({
 
 `observe` takes the same and goes on after every change. For everything else, `query` also takes the JSON of the TypeScript SDK, so its
 reference counts here too.
+
+### Lists that follow
+
+`observe` tells about changes in every database that the query shows, also through `include` and `related`. `observeView` does the same
+for a page of a view. The index of a view stays on the device, encrypted: MindooDB finds it by the design, only reads what changed
+since, and removes those that no one uses any more. It does not matter whether the user, a sync or another device made the change.
+
+```swift
+for try await page in people.observeView(byCountry) { rows = page.rows }
+```
+
+```kotlin
+people.observeView(byCountry).collect { rows = it.rows }
+```
+
+```dart
+people.observeView(byCountry).listen((page) => setState(() => rows = page.rows));
+```
+
+```tsx
+const { rows } = useView(people, byCountry, { toggled });
+```
 
 ## Values that merge
 

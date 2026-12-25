@@ -375,7 +375,7 @@ impl Db<'_> {
     pub(crate) fn creator(&self, doc_id: &str) -> Result<Option<String>> {
         Ok(self.first_entry(doc_id)?.map(|m| m.created_by_public_key))
     }
-    fn first_entry(&self, doc_id: &str) -> Result<Option<EntryMeta>> {
+    pub(crate) fn first_entry(&self, doc_id: &str) -> Result<Option<EntryMeta>> {
         let mut metas = self.store().doc_metas(doc_id)?;
         metas.retain(|m| m.entry_type == "doc_create");
         Ok(metas.into_iter().min_by(|a, b| a.replay_order().cmp(&b.replay_order())))

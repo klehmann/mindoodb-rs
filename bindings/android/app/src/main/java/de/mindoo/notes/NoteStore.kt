@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import de.mindoo.mindoodb.MindooException
 import de.mindoo.mindoodb.OwnDevice
 import de.mindoo.mindoodb.Doc
+import de.mindoo.mindoodb.Reach
 import de.mindoo.mindoodb.Sort
 import de.mindoo.mindoodb.field
 import de.mindoo.mindoodb.fieldsOf
@@ -89,6 +90,8 @@ class NoteStore(app: Application) : AndroidViewModel(app) {
         screen = Screen.Notes
         checkDevices()
         follow()
+        // So that it also works in a network without internet.
+        if (hasServer) with { it.startDirect(Build.MODEL, Reach.NETWORK) }
     }
 
     fun find(text: String) {
@@ -125,11 +128,21 @@ class NoteStore(app: Application) : AndroidViewModel(app) {
             if (unapproved != null) follow()
             checkDevices()
         } catch (e: MindooException) {
-            // Everything goes on without the server.
-            status = "Not synced"
             android.util.Log.i("notes", "sync", e)
+            syncNearby(t)
         } finally {
             syncing = false
+        }
+    }
+
+    /** Without the server everything goes on, also with others who are here. */
+    private suspend fun syncNearby(t: Tenant) {
+        status = "Not synced"
+        for (device in t.devices().filter { it.isNearby }) try {
+            t.sync(DB, device = device)
+            status = "Synced with ${device.label}"
+        } catch (e: MindooException) {
+            android.util.Log.i("notes", "sync with ${device.label}", e)
         }
     }
 

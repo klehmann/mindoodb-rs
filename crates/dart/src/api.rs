@@ -69,6 +69,41 @@ pub enum Storage {
     /// The same as single files.
     Files,
 }
+/// Another device of the tenant.
+pub struct Device {
+    pub id: String,
+    /// Whose it is.
+    pub name: String,
+    pub label: String,
+    /// Of the person at this one.
+    pub is_mine: bool,
+    /// In the same network right now. Others may be reachable over the internet.
+    pub is_nearby: bool,
+}
+impl From<app::Device> for Device {
+    fn from(d: app::Device) -> Self {
+        Self { id: d.id, name: d.name, label: d.label, is_mine: d.is_mine, is_nearby: d.is_nearby }
+    }
+}
+/// Who can sync directly with this device.
+pub enum Reach {
+    /// Also over the internet. Where devices do not find a direct way, relays pass on what they
+    /// cannot read.
+    Everywhere,
+    /// Only in the same network, which needs no internet.
+    Network,
+    /// Only on this device itself, for tests.
+    Machine,
+}
+impl From<Reach> for mdb_iroh::Reach {
+    fn from(r: Reach) -> Self {
+        match r {
+            Reach::Everywhere => Self::Everywhere,
+            Reach::Network => Self::Network,
+            Reach::Machine => Self::Machine,
+        }
+    }
+}
 /// Tells about changes as long as it exists.
 #[allow(dead_code)]
 enum Source {
@@ -148,6 +183,32 @@ impl Mindoo {
         let sink = changes.clone();
         self.follow(name, &changes, self.0.watch(&db, move || _ = sink.add(true)).map(Source::Here));
     }
+    /// The same for what a query shows, also from other databases.
+    pub fn watch_query(&self, name: String, db: String, query: String, changes: StreamSink<bool>) {
+        let sink = changes.clone();
+        self.follow(name, &changes, self.0.watch_query(&db, &query, move || _ = sink.add(true)).map(Source::Here));
+    }
+    /// The same for a view.
+    pub fn watch_view(&self, name: String, db: String, design: String, changes: StreamSink<bool>) {
+        let sink = changes.clone();
+        self.follow(name, &changes, self.0.watch_view(&db, &design, move || _ = sink.add(true)).map(Source::Here));
+    }
+    /// From now on other devices of the tenant can sync with this one. They learn about it by the
+    /// next sync. `label` is what people call this device.
+    pub fn start_direct(&self, reach: Reach, label: String) -> Result<()> {
+        mdb_iroh::start(&self.0, reach.into(), &label)
+    }
+    pub fn stop_direct(&self) {
+        self.0.stop_direct();
+    }
+    #[frb(sync)]
+    pub fn is_direct(&self) -> bool {
+        self.0.is_direct()
+    }
+    /// The others, as far as this one knows by its last sync.
+    pub fn devices(&self) -> Result<Vec<Device>> {
+        Ok(self.0.devices()?.into_iter().map(Device::from).collect())
+    }
     /// Tells when it is time for `syncNow`: something is new on the server, or the connection is
     /// back.
     pub fn follow_server(&self, name: String, changes: StreamSink<bool>) {
@@ -216,8 +277,8 @@ impl Mindoo {
     pub fn aggregate(&self, db: String, query: String) -> Result<String> {
         self.0.aggregate(&db, &query)
     }
-    pub fn view(&self, db: String, name: Option<String>, design: String, page: String) -> Result<String> {
-        self.0.view(&db, name.as_deref(), &design, &page)
+    pub fn view(&self, db: String, design: String, page: String) -> Result<String> {
+        self.0.view(&db, &design, &page)
     }
     pub fn set_search(&self, db: String, config: String) -> Result<()> {
         self.0.set_search(&db, &config)
@@ -265,7 +326,7 @@ impl Mindoo {
         self.0.remove_file(&db, &id, &file)
     }
     /// `done` comes last, or an error.
-    pub fn sync_now(&self, dbs: Vec<String>, events: StreamSink<SyncEvent>) {
+    pub fn sync_now(&self, device: Option<String>, dbs: Vec<String>, events: StreamSink<SyncEvent>) {
         let tell = |p: app::SyncProgress| {
             let progress = Some(SyncProgress {
                 fraction: p.fraction,
@@ -277,7 +338,12 @@ impl Mindoo {
             });
             _ = events.add(SyncEvent { progress, done: None });
         };
-        _ = match self.0.sync_with(&dbs.iter().map(String::as_str).collect::<Vec<_>>(), &tell) {
+        let dbs = dbs.iter().map(String::as_str).collect::<Vec<_>>();
+        let ended = match device {
+            Some(id) => self.0.sync_device(&id, &dbs, &tell),
+            None => self.0.sync_with(&dbs, &tell),
+        };
+        _ = match ended {
             Ok(s) => {
                 let done = Some(SyncResult { received: s.received as u32, sent: s.sent as u32, cancelled: s.cancelled });
                 events.add(SyncEvent { progress: None, done })

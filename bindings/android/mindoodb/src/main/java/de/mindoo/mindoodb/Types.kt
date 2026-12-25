@@ -11,3 +11,7 @@ typealias Storage = uniffi.mindoodb_ffi.Storage
 typealias SyncResult = uniffi.mindoodb_ffi.SyncResult
 /** How far a [Tenant.sync] is. */
 typealias SyncProgress = uniffi.mindoodb_ffi.SyncProgress
+/** Another device of the tenant. */
+typealias Device = uniffi.mindoodb_ffi.Device
+/** Who can sync directly with this device. */
+typealias Reach = uniffi.mindoodb_ffi.Reach

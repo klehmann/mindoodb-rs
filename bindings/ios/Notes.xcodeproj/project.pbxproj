@@ -43,15 +43,15 @@
 		};
 		A00000000000000000000010 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000011, A00000000000000000000012); defaultConfigurationName = Release; };
 		A00000000000000000000011 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
-			CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 0.1; GENERATE_INFOPLIST_FILE = YES;
+			CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 0.1; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = Info.plist;
 			INFOPLIST_KEY_CFBundleDisplayName = "MindooDB Notes"; INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-			INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To sync with a server in your network.";
+			INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To sync with your server and other devices in your network.";
 			PRODUCT_BUNDLE_IDENTIFIER = de.mindoo.notes; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";
 		}; name = Debug; };
 		A00000000000000000000012 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
-			CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 0.1; GENERATE_INFOPLIST_FILE = YES;
+			CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 0.1; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = Info.plist;
 			INFOPLIST_KEY_CFBundleDisplayName = "MindooDB Notes"; INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-			INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To sync with a server in your network.";
+			INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To sync with your server and other devices in your network.";
 			PRODUCT_BUNDLE_IDENTIFIER = de.mindoo.notes; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";
 		}; name = Release; };
 		A00000000000000000000020 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000021, A00000000000000000000022); defaultConfigurationName = Release; };

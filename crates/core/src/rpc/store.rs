@@ -155,6 +155,10 @@ impl PeerStore {
     pub fn connect(address: &str, tenant: &str, db: &str, kind: Kind) -> Result<Self> {
         Ok(Self::over(line_to(address)?, address, tenant, db, kind))
     }
+    /// Over a connection that several of them share.
+    pub fn on(line: &Arc<Line>, tenant: &str, db: &str, kind: Kind) -> Self {
+        Self::over(line.clone(), line.address(), tenant, db, kind)
+    }
     fn over(line: Arc<Line>, address: &str, tenant: &str, db: &str, kind: Kind) -> Self {
         // A device has many tickets in the course of time, but one key.
         let peer = Locator::id_of(address).unwrap_or_else(|| address.into());

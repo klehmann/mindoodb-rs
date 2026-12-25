@@ -47,11 +47,20 @@ private func directory() -> URL {
 
     let design = ViewDesign(["columns": [["name": "country", "isCategory": true, "sorting": "ascending"], ["name": "name", "sorting": "ascending"],
                                          ["name": "age", "totalMode": "sum"]]])
-    let closed = try await people.view(design, named: "by country")
+    let closed = try await people.view(design)
     #expect(closed.rows.map { $0.value?.string } == ["France", "Spain"] && closed.next == nil)
     #expect(closed.rows[1].totals?["age"] == 76)
-    let open = try await people.view(design, named: "by country", page: ViewPage(toggled: [closed.rows[1].entry]))
+    let open = try await people.view(design, page: ViewPage(toggled: [closed.rows[1].entry]))
     #expect(open.rows.map(\.place) == ["1", "2", "2.1", "2.2"] && open.rows[1].isOpen)
+
+    // The same for a view.
+    var page = people.observeView(design).makeAsyncIterator()
+    #expect(try await page.next()?.rows.count == 2)
+    let dora = try await people.create(["name": "Dora", "country": "Peru", "age": 1])
+    var shown = try await page.next()?.rows
+    if shown?.count != 3 { shown = try await page.next()?.rows }
+    #expect(shown?.count == 3)
+    try await people.delete(dora)
 
     try await people.enableSearch(in: ["name"])
     #expect(try await people.search("zo").map(\.docId) == [ada])
@@ -165,16 +174,18 @@ private struct Film: Codable, Sendable {
 private let invitation = ProcessInfo.processInfo.environment["MINDOODB_LINK"]
 
 /// With a server: `cargo run --release -p mdb-server --example team -- DIR` prints a link and lets everyone in.
+@MainActor private func join(_ name: String, at dir: URL) async throws -> Tenant {
+    _ = try await Tenant.askToJoin(at: dir, link: invitation!, name: "\(name) \(UUID().uuidString)/Acme", password: "secret", device: "Mac")
+    for _ in 0..<10 {
+        if let team = try await Tenant.enter(at: dir, password: "secret") { return team }
+        try await Task.sleep(for: .seconds(3))
+    }
+    throw CancellationError()
+}
 @Test(.enabled(if: invitation != nil)) @MainActor func joiningAndSyncing() async throws {
     let dir = directory()
     defer { try? FileManager.default.removeItem(at: dir) }
-    _ = try await Tenant.askToJoin(at: dir, link: invitation!, name: "Eva \(UUID().uuidString)/Acme", password: "secret", device: "Mac")
-    var team: Tenant?
-    for _ in 0..<10 where team == nil {
-        team = try await Tenant.enter(at: dir, password: "secret")
-        if team == nil { try await Task.sleep(for: .seconds(3)) }
-    }
-    let eva = try #require(team)
+    let eva = try await join("Eva", at: dir.appending(path: "eva"))
     var steps: [SyncProgress] = []
     let result = try await eva.sync("notes") { steps.append($0) }
     #expect(result.received > 0 && !result.cancelled && steps.last?.fraction == 1)
@@ -184,4 +195,24 @@ private let invitation = ProcessInfo.processInfo.environment["MINDOODB_LINK"]
     cancelled.cancel()
     await #expect(throws: CancellationError.self) { try await cancelled.value }
     try await eva.sync()
+
+    // Without the server.
+    let ben = try await join("Ben", at: dir.appending(path: "ben"))
+    try await eva.startDirect(.machine, label: "Eva's Mac")
+    try await ben.startDirect(.machine, label: "Ben's Mac")
+    #expect(eva.isDirect)
+    for team in [eva, ben, eva] { try await team.sync("notes") }
+    let id = try await eva["notes"].create(["title": "Directly"])
+    var found: Device?
+    for _ in 0..<100 where found == nil {
+        found = try await ben.devices().first { $0.label == "Eva's Mac" && $0.isNearby }
+        if found == nil { try await Task.sleep(for: .milliseconds(100)) }
+    }
+    let device = try #require(found)
+    #expect(device.name.hasPrefix("cn=Eva") && !device.isMine)
+    #expect(try await ben.sync(with: device, "notes").received == 1)
+    #expect(try await ben["notes"].document(id)?["title"] == "Directly")
+    try await eva.stopDirect()
+    await #expect(throws: MindooError.self) { try await ben.sync(with: device) }
+    try await ben.stopDirect()
 }

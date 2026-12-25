@@ -55,6 +55,10 @@ pub trait Endpoint: Send + Sync {
     fn connect(&self, ticket: &str) -> Result<Arc<dyn Connection>>;
     /// The next stream somebody opens here. None when the endpoint is closed.
     fn accept(&self) -> Option<Arc<dyn Stream>>;
+    /// Ids of endpoints that are in the same network right now, if this one looks for them.
+    fn nearby(&self) -> Vec<String> {
+        vec![]
+    }
     fn close(&self);
 }
 
@@ -193,6 +197,9 @@ impl Drop for Closing {
 impl Line {
     pub fn new(endpoint: Arc<dyn Endpoint>, ticket: &str) -> Self {
         Self { endpoint, ticket: ticket.into(), open: Mutex::default() }
+    }
+    pub fn address(&self) -> &str {
+        &self.ticket
     }
     pub fn stream(&self) -> Result<Arc<dyn Stream>> {
         let mut open = self.open.lock().unwrap();

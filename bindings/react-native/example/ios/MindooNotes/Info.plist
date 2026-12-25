@@ -74,5 +74,11 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_mindoodb._udp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>To sync with your server and other devices in your network.</string>
 </dict>
 </plist>

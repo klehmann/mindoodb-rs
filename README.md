@@ -14,7 +14,7 @@ which this spike does not change.
 |---|---|
 | `crates/core` | entry layout v1 and signatures, AES-GCM/RSA-OAEP/PBKDF2, Automerge documents, a store interface with SQLite (same tables as TS, encrypted with SQLCipher) and memory behind it, trust decisions from the directory, sync between stores and with sync-v5 servers, `Session` facade |
 | `crates/server` | `mdb-server`: sync-v5 server for the tenants in a Node server's data directory: login, access rules, receipts, purge, remote wipe, change feed, rate limits, administration (`/system`), sync with other servers, time stamp proxy |
-| `crates/iroh` | direct connections between clients and servers, and between servers |
+| `crates/iroh` | direct connections between clients and servers, between servers, and between devices, which find each other in a network by DNS-SD |
 | `crates/cli` | `mdb identity info\|change-password\|export-public` and `mdb add-to-network`; `mdb pull\|push\|verify\|create\|edit\|files` for tests and measurements |
 | `crates/ffi` | Swift and Kotlin interface (UniFFI) of `core::app`: what a native app needs |
 | `crates/dart` | the same interface for Dart (flutter_rust_bridge) |
@@ -328,6 +328,9 @@ pages, guest tickets, join requests and most of the administration go only over 
 
 By default the relays and name servers of n0 help to find each other. They see who talks to whom, but not what.
 `MINDOODB_IROH_RELAYS=off` does without them, `=local` stays on this machine. The cargo feature `iroh` leaves it out.
+
+Two devices of a tenant sync directly after `mdb_iroh::start(&app, reach, label)`: `App::devices` lists the others and
+`App::sync_device` syncs with one. `cargo test -p mdb-iroh -- --ignored` looks for endpoints in the real network.
 
 ## Trust
 

@@ -3,7 +3,7 @@ import { Database, toPath } from './database.ts';
 import { follow, type Stop } from './follow.ts';
 import type { Fields } from './values.ts';
 
-export type { JoinRequest, OwnDevice, SyncProgress, SyncResult } from '#core';
+export type { Device, JoinRequest, OwnDevice, SyncProgress, SyncResult } from '#core';
 
 /**
  * How entries are kept. `encrypted` is the default. MindooDB for Node.js can use `plain` and `files`
@@ -11,6 +11,14 @@ export type { JoinRequest, OwnDevice, SyncProgress, SyncResult } from '#core';
  */
 export type Storage = 'encrypted' | 'plain' | 'files';
 const STORAGE = { encrypted: core.Storage.Encrypted, plain: core.Storage.Plain, files: core.Storage.Files };
+
+/**
+ * Who can sync directly with this device: `everywhere` also over the internet, where relays may pass on
+ * what they cannot read; `network` only in the same network, which needs no internet; `machine` only
+ * on this device itself, for tests.
+ */
+export type Reach = 'everywhere' | 'network' | 'machine';
+const REACH = { everywhere: core.Reach.Everywhere, network: core.Reach.Network, machine: core.Reach.Machine };
 
 export interface Person {
   /** With their organization, `Anna Smith/Acme` or `cn=Anna Smith/o=Acme`: rules can then apply to all of Acme. */
@@ -116,8 +124,11 @@ export class Tenant {
    * With the server: the databases that are here, and `databases`. `onProgress` is told now and then
    * how far it is.
    */
-  async sync(databases: string[] = [], onProgress?: (progress: core.SyncProgress) => void): Promise<core.SyncResult> {
-    const run = this.core.sync(databases);
+  sync(databases: string[] = [], onProgress?: (progress: core.SyncProgress) => void): Promise<core.SyncResult> {
+    return this.run(undefined, databases, onProgress);
+  }
+  private async run(device: string | undefined, databases: string[], onProgress?: (progress: core.SyncProgress) => void) {
+    const run = this.core.sync(device, databases);
     try {
       for (let step = await run.next(); step; step = await run.next()) onProgress?.(step);
       return await run.result();
@@ -132,6 +143,32 @@ export class Tenant {
   /** Something is new on the server, or the connection is back: time for {@link sync}. */
   onServerChange(changed: () => void, failed?: (e: unknown) => void): Stop {
     return follow(() => this.core.serverChanges(), changed, { failed });
+  }
+
+  // ---- directly between devices
+
+  /**
+   * From now on other devices of the tenant can sync with this one, without the server. They learn
+   * about it by the next {@link sync}. `label` is what people call this device. An app for iOS names
+   * `_mindoodb._udp` below `NSBonjourServices` in its Info.plist, and says why in
+   * `NSLocalNetworkUsageDescription`.
+   */
+  startDirect({ label, reach = 'everywhere' }: { label: string; reach?: Reach }): Promise<void> {
+    return this.core.startDirect(REACH[reach], label);
+  }
+  stopDirect(): Promise<void> {
+    return this.core.stopDirect();
+  }
+  get isDirect(): boolean {
+    return this.core.isDirect();
+  }
+  /** The others that can be reached, as far as this device knows by its last sync. */
+  devices(): Promise<core.Device[]> {
+    return this.core.devices();
+  }
+  /** As {@link sync}, but with one of the {@link devices}. */
+  syncWith(device: core.Device, databases: string[] = [], onProgress?: (progress: core.SyncProgress) => void): Promise<core.SyncResult> {
+    return this.run(device.id, databases, onProgress);
   }
 
   // ---- people and devices

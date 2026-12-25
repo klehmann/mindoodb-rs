@@ -76,16 +76,23 @@ export function useTenant() {
       setStatus(result.received + result.sent > 0 ? `Received ${result.received}, sent ${result.sent}` : '');
       await checkDevices(tenant);
     } catch (e) {
-      // Everything goes on without the server.
-      setStatus('Not synced');
+      // Without the server everything goes on, also with others who are here.
       console.log(e);
+      setStatus('Not synced');
+      for (const device of (await tenant.devices()).filter((d) => d.isNearby)) {
+        await tenant.syncWith(device, [DATABASE]).then(() => setStatus(`Synced with ${device.label}`), console.log);
+      }
     }
   }, [tenant, checkDevices]);
 
   // When something is new on the server, or here.
   useEffect(() => {
     if (!tenant) return;
-    run(() => checkDevices(tenant));
+    run(async () => {
+      await checkDevices(tenant);
+      // So that it also works in a network without internet.
+      if (await tenant.server()) await tenant.startDirect({ label: Platform.OS, reach: 'network' });
+    });
     sync();
     const stops = [tenant.onServerChange(sync, () => {}), tenant.database(DATABASE).onChange(sync)];
     const state = AppState.addEventListener('change', (now) => {

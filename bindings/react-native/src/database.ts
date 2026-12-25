@@ -175,7 +175,7 @@ export class Database<T extends object = Fields> {
    */
   observe(query: Query, show: (rows: Doc<T>[]) => void, failed?: (e: unknown) => void): Stop {
     return follow(
-      () => this.core.changes(this.name),
+      () => this.core.queryChanges(this.name, encodeQuery(query)),
       async (stopped) => {
         const rows = await this.query(query);
         if (!stopped()) show(rows);
@@ -193,13 +193,25 @@ export class Database<T extends object = Fields> {
   }
   /**
    * A page of documents below categories. `design` is as in `queryView` of mindoodb. The rows stay on
-   * this device under `named`, so the next page is quick.
+   * this device, so the next time only reads what changed. Views that nobody asks for any more go by
+   * themselves.
    */
-  async view(design: object, page: ViewPage = {}, named?: string): Promise<ViewRows> {
+  async view(design: object, page: ViewPage = {}): Promise<ViewRows> {
     const asked = { toggled: [], allOpen: false, category: null, after: null, count: 50, ...page };
-    const { rows, next } = JSON.parse(await this.core.view(this.name, named, JSON.stringify(design), JSON.stringify(asked)));
+    const { rows, next } = JSON.parse(await this.core.view(this.name, JSON.stringify(design), JSON.stringify(asked)));
     const row = ({ origin, id, totals, ...r }: any): ViewRow => ({ ...r, id, entry: { origin, id }, totals: totals ?? {} });
     return { rows: rows.map(row), next };
+  }
+  /** The page now and after every change, until somebody calls what this returns. Easier: `useView`. */
+  observeView(design: object, page: ViewPage, show: (page: ViewRows) => void, failed?: (e: unknown) => void): Stop {
+    return follow(
+      () => this.core.viewChanges(this.name, JSON.stringify(design)),
+      async (stopped) => {
+        const rows = await this.view(design, page);
+        if (!stopped()) show(rows);
+      },
+      { now: true, failed },
+    );
   }
   /** Which fields can be searched on this device; none stands for all. To be said at each start. */
   enableSearch(...fields: string[]): Promise<void> {

@@ -2,12 +2,16 @@
 //! of this device, with documents and queries as JSON. Everything waits until it is done, so
 //! an app calls it from a thread of its own.
 #[cfg(not(target_family = "wasm"))]
+mod direct;
+#[cfg(not(target_family = "wasm"))]
 mod edit;
 mod files;
 #[cfg(not(target_family = "wasm"))]
 mod show;
 #[cfg(not(target_family = "wasm"))]
 mod team;
+#[cfg(not(target_family = "wasm"))]
+pub use direct::Device;
 #[cfg(not(target_family = "wasm"))]
 pub use files::{FileReader, FileWriter};
 #[cfg(not(target_family = "wasm"))]
@@ -25,7 +29,7 @@ use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::store::{Location, Storage};
 use crate::sync::HttpClient;
 use crate::tenant::Kind;
-use crate::transfer::{Options, Outcome, Phase, Progress};
+use crate::transfer::{AccessDenied, Options, Outcome, Peer, Phase, Progress};
 use crate::trust::DIRECTORY_DB;
 use crate::user::PrivateUserId;
 use crate::watch::Watch;
@@ -33,9 +37,11 @@ use crate::{ids, names, Tenant};
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const ACCOUNT: &str = "account.json";
 const KEYS: &str = "keys.bag";
@@ -87,12 +93,18 @@ pub struct SyncProgress {
 }
 /// One `sync` that is running.
 struct Run<'a> {
-    server: String,
+    to: Other,
     tell: &'a (dyn Fn(SyncProgress) + Sync),
     done: Synced,
     bytes: usize,
     step: usize,
     steps: usize,
+}
+/// With whom.
+enum Other {
+    Server(String),
+    #[cfg(not(target_family = "wasm"))]
+    Device(Arc<crate::rpc::Line>),
 }
 /// Documents and files, each in both directions.
 const STEPS: usize = 4;
@@ -113,6 +125,12 @@ pub struct App {
     saved: Mutex<u64>,
     syncing: Mutex<()>,
     stop: AtomicBool,
+    /// Another device brought something for the directories during a `sync`.
+    unsettled: AtomicBool,
+    #[cfg(not(target_family = "wasm"))]
+    direct: Mutex<Option<Arc<direct::Direct>>>,
+    #[cfg(not(target_family = "wasm"))]
+    known: Mutex<direct::Known>,
 }
 
 impl App {
@@ -172,7 +190,12 @@ impl App {
             admin,
             saved,
             syncing: Mutex::default(),
-            stop: AtomicBool::new(false),
+            stop: AtomicBool::default(),
+            unsettled: AtomicBool::default(),
+            #[cfg(not(target_family = "wasm"))]
+            direct: Mutex::default(),
+            #[cfg(not(target_family = "wasm"))]
+            known: Mutex::default(),
         })
     }
     /// Asks to be let into a tenant, by an invitation link or its part behind the `#`. The
@@ -218,7 +241,12 @@ impl App {
             admin,
             saved: Mutex::new(u64::MAX),
             syncing: Mutex::default(),
-            stop: AtomicBool::new(false),
+            stop: AtomicBool::default(),
+            unsettled: AtomicBool::default(),
+            #[cfg(not(target_family = "wasm"))]
+            direct: Mutex::default(),
+            #[cfg(not(target_family = "wasm"))]
+            known: Mutex::default(),
         };
         app.save_keys()?;
         write(&dir.join(ACCOUNT), &json)?;
@@ -296,8 +324,28 @@ impl App {
     /// Calls `f` after every change, on the thread that writes. It must not use the
     /// database, only arrange that another thread does. Ends with the `Watch`.
     pub fn watch(&self, db: &str, f: impl Fn() + Send + Sync + 'static) -> Result<Watch> {
+        self.db(db)?;
+        self.watch_all([db.into()].into(), f)
+    }
+    /// The same for what a query shows, also from other databases. What is wrong with the query
+    /// is for `query` to say.
+    pub fn watch_query(&self, db: &str, query: &str, f: impl Fn() + Send + Sync + 'static) -> Result<Watch> {
+        let dbs = RefCell::new(BTreeSet::from([db.to_string()]));
+        let found = Query::from_json(&serde_json::from_str(query).unwrap_or_default(), &|name| {
+            dbs.borrow_mut().insert(name.to_string());
+            self.db(name)
+        });
+        drop(found);
+        self.watch_all(dbs.into_inner(), f)
+    }
+    /// The same for a view with this design.
+    pub fn watch_view(&self, db: &str, design: &str, f: impl Fn() + Send + Sync + 'static) -> Result<Watch> {
+        self.watch_all(show::databases(db, design), f)
+    }
+    fn watch_all(&self, dbs: BTreeSet<String>, f: impl Fn() + Send + Sync + 'static) -> Result<Watch> {
         let watch = Watch::with_waker(f);
-        watch.add(&self.db(db)?);
+        // One that cannot be opened may be there later.
+        dbs.iter().filter_map(|db| self.db(db).ok()).for_each(|db| watch.add(&db));
         Ok(watch)
     }
 
@@ -310,9 +358,11 @@ impl App {
     }
     /// The same and tells how far it is, after each batch and from the thread that has it.
     pub fn sync_with(&self, dbs: &[&str], tell: &(dyn Fn(SyncProgress) + Sync)) -> Result<Synced> {
+        self.run_sync(Other::Server(self.server().context("no server is set")?), dbs, tell)
+    }
+    fn run_sync(&self, to: Other, dbs: &[&str], tell: &(dyn Fn(SyncProgress) + Sync)) -> Result<Synced> {
         let _one = self.syncing.lock().unwrap();
         self.stop.store(false, Ordering::Relaxed);
-        let server = self.server().context("no server is set")?;
         let t = &self.tenant;
         // Who may do what comes first.
         let first = [DIRECTORY_DB, USER_DIRECTORY_DB];
@@ -320,20 +370,38 @@ impl App {
         rest.extend(dbs.iter().map(|d| d.to_string()));
         rest.retain(|db| !first.contains(&db.as_str()) && db != JOIN_REQUESTS_DB);
         let steps = (first.len() + rest.len()) * STEPS;
-        let mut run = Run { server, tell, done: Synced::default(), bytes: 0, step: 0, steps };
+        let mut run = Run { to, tell, done: Synced::default(), bytes: 0, step: 0, steps };
         for db in first {
             self.sync_db(db, &mut run)?;
         }
         if !run.done.cancelled {
-            t.note_user_directory_fetched();
-            t.reconcile_user_keys(false)?;
-            t.reconcile_keys()?;
+            self.unsettled.store(true, Ordering::Relaxed);
+            self.settle_if_needed()?;
+        }
+        let mut closed = None;
+        for db in &rest {
+            let step = run.step;
+            match self.sync_db(db, &mut run) {
+                // One that is closed to this person does not keep the others from syncing.
+                Err(e) if e.is::<AccessDenied>() => {
+                    run.step = step + STEPS;
+                    closed = closed.or(dbs.contains(&db.as_str()).then_some(e));
+                }
+                done => done?,
+            }
+        }
+        self.settle_if_needed()?;
+        closed.map_or(Ok(run.done), Err)
+    }
+    /// After something new came for the directories: takes over keys and gives out the own ones.
+    fn settle_if_needed(&self) -> Result<()> {
+        if self.unsettled.swap(false, Ordering::Relaxed) {
+            self.tenant.note_user_directory_fetched();
+            self.tenant.reconcile_user_keys(false)?;
+            self.tenant.reconcile_keys()?;
             self.save_keys()?;
         }
-        for db in &rest {
-            self.sync_db(db, &mut run)?;
-        }
-        Ok(run.done)
+        Ok(())
     }
     /// Ends the `sync` that is running after the batches that are on their way.
     pub fn cancel_sync(&self) {
@@ -342,15 +410,37 @@ impl App {
     fn sync_db(&self, id: &str, run: &mut Run) -> Result<()> {
         let db = self.db(id)?;
         let is_directory = id == DIRECTORY_DB || id == USER_DIRECTORY_DB;
-        let docs = match (&self.admin, id) {
-            (Some(admin), DIRECTORY_DB) => HttpClient::connect_as_admin(&run.server, self.tenant.id(), id, admin),
-            _ => HttpClient::connect(&run.server, self.tenant.id(), id, &self.tenant.who),
+        let (docs, files): (Box<dyn Peer>, Box<dyn Peer>) = match &run.to {
+            Other::Server(url) => {
+                let docs = match (&self.admin, id) {
+                    (Some(admin), DIRECTORY_DB) => HttpClient::connect_as_admin(url, self.tenant.id(), id, admin),
+                    _ => HttpClient::connect(url, self.tenant.id(), id, &self.tenant.who),
+                };
+                (Box::new(docs.clone()), Box::new(docs.of(Kind::Attachments)))
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Other::Device(line) => {
+                let at = |kind| crate::rpc::PeerStore::on(line, self.tenant.id(), id, kind);
+                let docs = at(Kind::Docs);
+                match docs.head() {
+                    // It does not have this one.
+                    Err(e) if !is_directory && e.is::<crate::rpc::Refused>() => {
+                        run.step += STEPS;
+                        return Ok(());
+                    }
+                    head => head?,
+                };
+                (Box::new(docs), Box::new(at(Kind::Attachments)))
+            }
         };
-        let files = docs.clone().of(Kind::Attachments);
+        #[cfg(not(target_family = "wasm"))]
+        let is_device = matches!(run.to, Other::Device(_));
+        #[cfg(target_family = "wasm")]
+        let is_device = false;
         for (is_file, sending) in [(false, false), (false, true), (true, false), (true, true)] {
             run.done.cancelled |= self.stop.load(Ordering::Relaxed);
-            // Only administrators may write to the directory.
-            let is_needed = if is_file { !is_directory } else { !sending || id != DIRECTORY_DB || self.admin.is_some() };
+            // Only administrators may write to the directory of a server. A device sees for itself.
+            let is_needed = if is_file { !is_directory } else { !sending || id != DIRECTORY_DB || is_device || self.admin.is_some() };
             if is_needed && !run.done.cancelled {
                 let (tell, step, steps) = (run.tell, run.step as f64, run.steps as f64);
                 let (entries, bytes) = (run.done.received + run.done.sent, run.bytes);
@@ -370,8 +460,8 @@ impl App {
                     });
                 };
                 let o = Options { progress: Some(&progress), cancel: Some(&self.stop), ..Default::default() };
-                let peer = if is_file { &files } else { &docs };
-                let done: Outcome = if sending { db.push_to(peer, &o)? } else { db.pull_from(peer, &o)? };
+                let peer = &**if is_file { &files } else { &docs };
+                let done: Outcome = if sending { db.push_to(peer, &o)? } else { db.pull(peer, &o, is_device)? };
                 let count = if sending { &mut run.done.sent } else { &mut run.done.received };
                 *count += done.transferred;
                 run.bytes += done.payload_bytes;

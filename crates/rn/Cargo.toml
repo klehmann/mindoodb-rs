@@ -11,6 +11,7 @@ name = "mindoodb_rn"
 
 [dependencies]
 mindoodb-core.workspace = true
+mdb-iroh = { path = "../iroh" }
 anyhow.workspace = true
 async-channel = "2"
 blocking = "1"

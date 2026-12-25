@@ -33,6 +33,7 @@ pub mod fields;
 pub mod files;
 pub mod filing;
 pub mod framing;
+mod from_device;
 pub mod fulltext;
 pub mod gate;
 pub mod graph;

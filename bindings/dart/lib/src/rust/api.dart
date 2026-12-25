@@ -8,6 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `follow`, `of`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Source`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`, `from`
 
 /// Whether there is a tenant in this directory.
 bool hasTenant({required String dir}) =>
@@ -112,6 +113,9 @@ abstract class Mindoo implements RustOpaqueInterface {
 
   String deviceCode();
 
+  /// The others, as far as this one knows by its last sync.
+  Future<List<Device>> devices();
+
   Future<String?> doc({required String db, required String id});
 
   Future<String?> docAfter({
@@ -159,6 +163,8 @@ abstract class Mindoo implements RustOpaqueInterface {
   bool isAdmin();
 
   Future<bool> isApproved();
+
+  bool isDirect();
 
   Future<List<JoinRequest>> joinRequests();
 
@@ -208,8 +214,14 @@ abstract class Mindoo implements RustOpaqueInterface {
 
   Future<void> setSearch({required String db, required String config});
 
+  /// From now on other devices of the tenant can sync with this one. They learn about it by the
+  /// next sync. `label` is what people call this device.
+  Future<void> startDirect({required Reach reach, required String label});
+
+  Future<void> stopDirect();
+
   /// `done` comes last, or an error.
-  Stream<SyncEvent> syncNow({required List<String> dbs});
+  Stream<SyncEvent> syncNow({String? device, required List<String> dbs});
 
   String tenantId();
 
@@ -231,7 +243,6 @@ abstract class Mindoo implements RustOpaqueInterface {
 
   Future<String> view({
     required String db,
-    String? name,
     required String design,
     required String page,
   });
@@ -242,12 +253,68 @@ abstract class Mindoo implements RustOpaqueInterface {
   /// change is missed any more.
   Stream<bool> watch({required String name, required String db});
 
+  /// The same for what a query shows, also from other databases.
+  Stream<bool> watchQuery({
+    required String name,
+    required String db,
+    required String query,
+  });
+
+  /// The same for a view.
+  Stream<bool> watchView({
+    required String name,
+    required String db,
+    required String design,
+  });
+
   Future<FileWriter> writeFile({
     required String db,
     required String id,
     required String name,
     required String mimeType,
   });
+}
+
+/// Another device of the tenant.
+class Device {
+  final String id;
+
+  /// Whose it is.
+  final String name;
+  final String label;
+
+  /// Of the person at this one.
+  final bool isMine;
+
+  /// In the same network right now. Others may be reachable over the internet.
+  final bool isNearby;
+
+  const Device({
+    required this.id,
+    required this.name,
+    required this.label,
+    required this.isMine,
+    required this.isNearby,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      label.hashCode ^
+      isMine.hashCode ^
+      isNearby.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Device &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          label == other.label &&
+          isMine == other.isMine &&
+          isNearby == other.isNearby;
 }
 
 /// Somebody who asks to join.
@@ -317,6 +384,19 @@ class OwnDevice {
           id == other.id &&
           label == other.label &&
           code == other.code;
+}
+
+/// Who can sync directly with this device.
+enum Reach {
+  /// Also over the internet. Where devices do not find a direct way, relays pass on what they
+  /// cannot read.
+  everywhere,
+
+  /// Only in the same network, which needs no internet.
+  network,
+
+  /// Only on this device itself, for tests.
+  machine,
 }
 
 /// How entries are kept. The keys and what is derived from documents are encrypted in any case.

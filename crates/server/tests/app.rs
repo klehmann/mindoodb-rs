@@ -2,6 +2,8 @@
 use mdb_server::{http, hub::Hub};
 use mindoodb_core::app::App;
 use mindoodb_core::invitations::{LinkKind, NewInvitation};
+use mindoodb_core::rpc::loopback::Loopback;
+use mindoodb_core::rpc::{Endpoint, PeerStore};
 use mindoodb_core::server_admin::ServerAdmin;
 use mindoodb_core::store::Storage;
 use mindoodb_core::user::PrivateUserId;
@@ -181,7 +183,7 @@ fn what_an_app_shows() {
     });
     let design = json!({ "columns": [{ "name": "country", "isCategory": true, "sorting": "ascending" },
         { "name": "name", "sorting": "ascending" }, { "name": "n", "totalMode": "sum" }] });
-    let page = |design: &Value, page: Value| read(app.view("people", Some("by country"), &design.to_string(), &page.to_string()).unwrap());
+    let page = |design: &Value, page: Value| read(app.view("people", &design.to_string(), &page.to_string()).unwrap());
     let shown = |v: &Value| -> Vec<String> {
         let one = |r: &Value| format!("{} {}", r["place"].as_str().unwrap(), r["value"].as_str().or(r["values"]["name"].as_str()).unwrap());
         v["rows"].as_array().unwrap().iter().map(one).collect()
@@ -202,9 +204,7 @@ fn what_an_app_shows() {
     assert_eq!(shown(&page(&design, json!({}))), ["1 France", "2 Italy", "3 Spain"]);
     let mut wrong = design.clone();
     wrong["colums"] = json!([]);
-    assert!(
-        app.view("people", None, &wrong.to_string(), "{}").is_err() && app.view("people", None, &design.to_string(), r#"{"x":1}"#).is_err()
-    );
+    assert!(app.view("people", &wrong.to_string(), "{}").is_err() && app.view("people", &design.to_string(), r#"{"x":1}"#).is_err());
 
     assert!(app.search("people", "tea", 10).is_err());
     app.set_search("people", r#"{ "include": ["note"] }"#).unwrap();
@@ -212,7 +212,7 @@ fn what_an_app_shows() {
     assert_eq!((hits("tea"), hits("ada tea"), hits("spain")), (3, 1, 0));
     let mut found = design.clone();
     found["text"] = json!({ "query": "cleo" });
-    assert_eq!(shown(&read(app.view("people", None, &found.to_string(), "{}").unwrap())), ["1 France"]);
+    assert_eq!(shown(&read(app.view("people", &found.to_string(), "{}").unwrap())), ["1 France"]);
     let sums = read(app.aggregate("people", r#"{ "groupBy": ["country"], "totals": { "n": { "op": "sum", "field": "n" } } }"#).unwrap());
     assert_eq!(sums["groups"].as_array().unwrap().len(), 3, "{sums}");
 
@@ -421,4 +421,188 @@ fn kinds_of_values() {
     assert!(edit(None, json!([{ "do": "nothing" }])).is_err() && edit(Some("x"), json!([{ "do": "remove", "field": "title" }])).is_err());
     assert_eq!((text("\"missing\"")["text"].as_str(), app.text("n", "nobody", "\"a\"").unwrap()), (Some(""), None));
     assert!(app.text("n", &id, "\"due\"").is_err());
+}
+
+/// A tenant on a server, with Anna, who founded it, and Ben. Both know each other's endpoint.
+fn team(dir: &Dir, ends: [Arc<dyn Endpoint>; 2]) -> ([Arc<App>; 2], String, tokio::runtime::Runtime) {
+    let boss = PrivateUserId::create("cn=boss", "boss-pass").unwrap();
+    let (url, running) = serve(&dir.0.join("server"), &boss);
+    let anna = Arc::new(App::create(&dir.0.join("one"), "Our team", "Anna/Team", "anna-pass").unwrap());
+    anna.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    let link = anna.invite(None, 1).unwrap();
+    App::ask_to_join(&dir.0.join("two"), &link, "Ben/Team", "ben-pass", "Phone").unwrap();
+    anna.admit_everyone().unwrap();
+    let ben = Arc::new(App::enter(&dir.0.join("two"), "ben-pass").unwrap().unwrap());
+    let [a, b] = ends;
+    anna.start_direct(a, "Anna's laptop").unwrap();
+    ben.start_direct(b, "Ben's phone").unwrap();
+    for app in [&anna, &ben, &anna] {
+        app.sync(&[]).unwrap();
+    }
+    ([anna, ben], url, running)
+}
+fn other(app: &App) -> String {
+    let all = app.devices().unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    all[0].id.clone()
+}
+
+#[test]
+fn directly_between_devices() {
+    let dir = Dir::new("app-direct");
+    let ends = [Arc::new(Loopback::default()), Arc::new(Loopback::default())];
+    let ([anna, ben], _, running) = team(&dir, [ends[0].clone(), ends[1].clone()]);
+    // Nothing goes through the server from here on.
+    drop(running);
+    let d = anna.devices().unwrap().remove(0);
+    assert_eq!((d.name.as_str(), d.label.as_str(), d.is_mine), ("cn=Ben/o=Team", "Ben's phone", false));
+
+    let note = anna.create_doc("notes", &json!({ "title": "Milk" }).to_string()).unwrap();
+    let file = anna.add_file("notes", &note, "a.txt", "text/plain", b"what is in it").unwrap();
+    let steps = std::sync::Mutex::new(vec![]);
+    let got = ben.sync_device(&other(&ben), &["notes"], &|p| steps.lock().unwrap().push(p.fraction)).unwrap();
+    assert!(got.received > 1 && got.refused == 0, "{got:?}");
+    assert!(steps.lock().unwrap().windows(2).all(|w| w[0] <= w[1]) && steps.lock().unwrap().last() == Some(&1.));
+    assert_eq!((titles(&ben), ben.file("notes", &note, &file).unwrap()), (vec!["Milk".into()], b"what is in it".to_vec()));
+
+    // The other way, by whoever asks. The list on the other device hears of it.
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    let _watch = anna.watch("notes", move || _ = count.fetch_add(1, Ordering::Relaxed)).unwrap();
+    ben.create_doc("notes", &json!({ "title": "Bread" }).to_string()).unwrap();
+    ben.update_doc("notes", &note, &json!({ "title": "Oat milk" }).to_string()).unwrap();
+    let sent = ben.sync_device(&other(&ben), &[], &|_| ()).unwrap();
+    assert!(sent.sent == 2 && sent.refused == 0 && heard.load(Ordering::Relaxed) > 0, "{sent:?}");
+    assert_eq!(titles(&anna), ["Bread", "Oat milk"]);
+
+    // Both at the same time, and into each other.
+    std::thread::scope(|s| {
+        for (app, title) in [(&anna, "A"), (&ben, "B")] {
+            s.spawn(move || {
+                for n in 0..10 {
+                    app.create_doc("notes", &json!({ "title": format!("{title}{n}") }).to_string()).unwrap();
+                    app.sync_device(&other(app), &[], &|_| ()).unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!((titles(&anna).len(), titles(&anna)), (22, titles(&ben)));
+
+    // Only what both have.
+    anna.create_doc("private", "{}").unwrap();
+    ben.sync_device(&other(&ben), &[], &|_| ()).unwrap();
+    anna.sync_device(&other(&anna), &[], &|_| ()).unwrap();
+    assert!(!ben.tenant().db_ids().unwrap().contains("private"));
+
+    anna.stop_direct();
+    assert!(!anna.is_direct() && ben.sync_device(&other(&ben), &[], &|_| ()).is_err());
+    assert!(anna.sync_device(&other(&ben), &[], &|_| ()).is_err());
+}
+
+/// Between devices nobody else checks who asks and who wrote.
+#[test]
+fn directly_only_what_is_allowed() {
+    use mindoodb_core::rights::Rule;
+    let dir = Dir::new("app-direct-no");
+    let ends = [Arc::new(Loopback::default()), Arc::new(Loopback::default())];
+    let ([anna, ben], _, _running) = team(&dir, [ends[0].clone(), ends[1].clone()]);
+    let (t, to_ben) = (anna.tenant(), other(&anna));
+    for db in ["notes", "secret", "readable"] {
+        anna.create_doc(db, &json!({ "title": "x" }).to_string()).unwrap();
+    }
+    ben.sync_device(&other(&ben), &["notes", "secret", "readable"], &|_| ()).unwrap();
+
+    // A stranger with a valid endpoint, and one that asks for something else.
+    let stranger = Arc::new(Loopback::default());
+    let at =
+        |e: &Arc<Loopback>, tenant: &str, db: &str| PeerStore::new(e.clone(), ends[0].id(), tenant, db, mindoodb_core::tenant::Kind::Docs);
+    assert!(at(&stranger, t.id(), "notes").call("getStoreHead", json!([])).is_err());
+    let no = |tenant: &str, db: &str, method: &str| at(&ends[1], tenant, db).call(method, json!([[]])).unwrap_err().to_string();
+    at(&ends[1], t.id(), "notes").call("getStoreHead", json!([])).unwrap();
+    assert!(no("other", "notes", "getStoreHead").contains("no database"));
+    assert!(no(t.id(), "nothing", "getStoreHead").contains("no database"));
+    assert!(!t.db_ids().unwrap().contains("nothing"));
+    assert!(no(t.id(), "joinrequests", "getStoreHead").contains("join"));
+    assert!(no(t.id(), "notes", "purgeDocHistory").contains("not allowed"));
+    assert!(no(t.id(), "notes", "applyWitnessReceipts").contains("not allowed"));
+
+    // Ben loses rights, and his device does not know it yet.
+    let admin = anna.admin().unwrap();
+    let deny = |id: &str, op: &str, db: &str| {
+        let who = ["cn=Ben/o=Team"];
+        t.set_rule(admin, &Rule { id, op, db, users: &who, deny: true, ..Default::default() }).unwrap();
+    };
+    t.set_policy(admin, None, &[("disableAllAccessChecksAndPolicies", json!(false))]).unwrap();
+    deny("no-read", "doc_read", "secret");
+    deny("no-change", "doc_create", "readable");
+    ben.create_doc("notes", &json!({ "title": "fine" }).to_string()).unwrap();
+    ben.create_doc("readable", &json!({ "title": "not fine" }).to_string()).unwrap();
+    assert!(no(t.id(), "secret", "getStoreHead").contains("read access"));
+    // Anna's device fetches it, and Ben's sends it by itself.
+    for _ in 0..2 {
+        anna.sync_device(&to_ben, &[], &|_| ()).unwrap();
+        let n =
+            |app: &App, db: &str| serde_json::from_str::<Value>(&app.query(db, "{}").unwrap()).unwrap()["rows"].as_array().unwrap().len();
+        assert_eq!((n(&anna, "notes"), n(&anna, "readable")), (2, 1));
+        // It is not even stored.
+        let stored = t.open_db("readable").unwrap().peer(mindoodb_core::tenant::Kind::Docs).unwrap().lock().unwrap().count().unwrap();
+        assert_eq!(stored, 1);
+        ben.sync_device(&other(&ben), &[], &|_| ()).unwrap();
+    }
+}
+
+#[test]
+fn what_is_shown_tells_of_other_databases() {
+    let dir = Dir::new("app-shown");
+    let app = App::create(&dir.0, "Team", "cn=Anna/o=Team", "pw").unwrap();
+    let heard = [(); 3].map(|_| Arc::new(AtomicUsize::new(0)));
+    let tell = |n: usize| {
+        let count = heard[n].clone();
+        move || _ = count.fetch_add(1, Ordering::Relaxed)
+    };
+    let query = json!({ "include": { "customer": { "db": "customers", "cardinality": "one", "localKey": "customer" } } }).to_string();
+    let design =
+        json!({ "columns": [{ "name": "title" }], "sources": [{ "db": "a", "origin": "a" }, { "db": "b", "origin": "b" }] }).to_string();
+    let _watches = [
+        app.watch("orders", tell(0)).unwrap(),
+        app.watch_query("orders", &query, tell(1)).unwrap(),
+        app.watch_view("orders", &design, tell(2)).unwrap(),
+    ];
+    let now = || [0, 1, 2].map(|n| heard[n].swap(0, Ordering::Relaxed) > 0);
+    for (db, who) in [("orders", [true, true, false]), ("customers", [false, true, false]), ("b", [false, false, true])] {
+        app.create_doc(db, "{}").unwrap();
+        assert_eq!(now(), who, "{db}");
+    }
+    // `query` says what is wrong, and the next change may make it work.
+    assert!(app.watch_query("orders", "nonsense", || ()).is_ok() && app.watch_view("orders", "{}", || ()).is_ok());
+    assert!(app.watch("no name!/", || ()).is_err());
+}
+
+#[test]
+fn views_need_no_name() {
+    let dir = Dir::new("app-views");
+    let app = App::create(&dir.0, "Team", "cn=Anna/o=Team", "pw").unwrap();
+    for n in 0..3 {
+        app.create_doc("a", &json!({ "title": format!("A{n}") }).to_string()).unwrap();
+    }
+    app.create_doc("b", &json!({ "title": "B" }).to_string()).unwrap();
+    let rows = |db: &str, design: &str| {
+        let page: Value = serde_json::from_str(&app.view(db, design, "{}").unwrap()).unwrap();
+        page["rows"].as_array().unwrap().len()
+    };
+    let ids = || app.tenant().views().unwrap().ids().unwrap();
+    let design = r#"{ "columns": [{ "name": "title", "sorting": "ascending" }], "filter": null }"#;
+    assert_eq!((rows("a", design), rows("b", design), ids().len()), (3, 1, 2));
+    // However it is written, it is the same.
+    let again = r#"{ "filter": null, "columns": [{ "sorting": "ascending", "name": "title" }] }"#;
+    assert_eq!((rows("a", again), ids().len()), (3, 2));
+    // Of many that are asked for only once, the last ones stay.
+    let other = |n: usize| json!({ "columns": [{ "name": "title" }, { "name": format!("other{n}") }] }).to_string();
+    let first = ids();
+    for n in 0..60 {
+        assert_eq!(rows("a", &other(n)), 3);
+    }
+    let now = ids();
+    assert!(now.len() == 50 && !first.iter().any(|id| now.contains(id)), "{}", now.len());
+    assert_eq!((rows("a", design), ids().len()), (3, 50));
 }

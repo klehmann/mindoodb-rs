@@ -300,7 +300,7 @@ impl Tenant {
             return Ok(self.db(db_id, self.store(db_id, Kind::Docs)?, false));
         }
         if let Some(why) = self.data_access(&self.who.signing_public_pem, db_id)?.refusal(db_id) {
-            bail!(why);
+            return Err(crate::transfer::AccessDenied(why).into());
         }
         if let Some(why) = self.denies_me(db_id)? {
             return Err(why);

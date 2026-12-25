@@ -48,6 +48,8 @@ class NoteStore extends ChangeNotifier {
     stage = Stage.notes;
     find('');
     _checkDevices();
+    // So that it also works in a network without internet.
+    if (hasServer) _run(() => tenant.startDirect(label: defaultTargetPlatform.name, reach: Reach.network));
   }
 
   void find(String text) {
@@ -92,12 +94,24 @@ class NoteStore extends ChangeNotifier {
       if (unapproved != null) find(search);
       await _checkDevices();
     } catch (e) {
-      // Everything goes on without the server.
-      status = 'Not synced';
       debugPrint('$e');
+      await _syncNearby();
     }
     syncing = false;
     notifyListeners();
+  }
+
+  /// Without the server everything goes on, also with others who are here.
+  Future<void> _syncNearby() async {
+    status = 'Not synced';
+    for (final device in (await _tenant!.devices()).where((d) => d.isNearby)) {
+      try {
+        await _tenant!.syncWith(device, [_db]);
+        status = 'Synced with ${device.label}';
+      } catch (e) {
+        debugPrint('$e');
+      }
+    }
   }
 
   Future<void> _run(Future<void> Function() f) async {

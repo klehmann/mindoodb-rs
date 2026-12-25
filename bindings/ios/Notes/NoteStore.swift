@@ -67,6 +67,8 @@ final class NoteStore {
         state = .ready
         checkDevices()
         follow()
+        // So that it also works in a network without internet.
+        if hasServer { with { try await $0.startDirect(.network, label: UIDevice.current.name) } }
     }
 
     private func follow() {
@@ -114,9 +116,18 @@ final class NoteStore {
             if unapproved != nil { follow() }
             checkDevices()
         } catch {
-            // Everything goes on without the server.
-            status = "Not synced"
             print(error)
+            await syncNearby(tenant)
+        }
+    }
+    /// Without the server everything goes on, also with others who are here.
+    private func syncNearby(_ tenant: Tenant) async {
+        status = "Not synced"
+        for device in (try? await tenant.devices()) ?? [] where device.isNearby {
+            do {
+                try await tenant.sync(with: device, "notes")
+                status = "Synced with \(device.label)"
+            } catch { print(error) }
         }
     }
 

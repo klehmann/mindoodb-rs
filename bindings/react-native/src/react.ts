@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Database, Doc } from './database.ts';
+import type { Database, Doc, ViewPage, ViewRow } from './database.ts';
 import type { Query } from './query.ts';
 import type { Fields } from './values.ts';
 
@@ -32,5 +32,37 @@ export function useQuery<T extends object = Fields>(database: Database<T> | unde
       ),
     [database, content],
   );
+  return result;
+}
+
+export interface ViewResult {
+  rows: ViewRow[];
+  /** For `after` in the next page. Null at the end. */
+  next: string | null;
+  loading: boolean;
+  error: unknown;
+}
+/**
+ * A page of a view, which follows every change of the databases that it shows:
+ *
+ * ```tsx
+ * const { rows } = useView(people, design, { toggled });
+ * ```
+ * `design` and `page` are as for `view` of the database, and as in {@link useQuery} only their
+ * content counts.
+ */
+export function useView<T extends object = Fields>(
+  database: Database<T> | undefined,
+  design: object,
+  page: ViewPage = {},
+): ViewResult {
+  const [result, set] = useState<ViewResult>({ rows: [], next: null, loading: true, error: undefined });
+  const content = JSON.stringify([design, page]);
+  useEffect(() => {
+    const [design, page] = JSON.parse(content);
+    return database?.observeView(design, page, (shown) => set({ ...shown, loading: false, error: undefined }), (error) =>
+      set((before) => ({ ...before, loading: false, error })),
+    );
+  }, [database, content]);
   return result;
 }

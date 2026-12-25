@@ -136,7 +136,7 @@ impl<'a> ViewBuilder<'a> {
             Some(s) => Index::open(&s.views, &s.id, layout)?,
         };
         let version = self.stored.as_ref().map_or("", |s| &s.version);
-        let design: Vec<Value> = sources.iter().map(|s| json!([s.origin, s.design()])).collect();
+        let design: Vec<Value> = sources.iter().map(|s| json!([s.origin, s.db.tenant().id(), s.db.id(), s.design()])).collect();
         let made = json!([version, self.columns, self.categories_first, collation.name(), design]).to_string();
         let made = crate::crypto::sha256_hex(made.as_bytes());
         let mut state = read_state(&index)?;

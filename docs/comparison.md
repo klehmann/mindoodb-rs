@@ -12,7 +12,7 @@ Not published. As of 25 December 2026, from the makers' documentation. ⟨?⟩: 
 | Full-text search on the device | yes, together with any query | yes | none found ⟨?⟩ | [yes, with FTS5 tables and triggers you make](https://docs.powersync.com/client-sdks/full-text-search.md) | no |
 | Categorized views with totals | yes, kept up to date on disk | with GROUP BY | with GROUP BY | with GROUP BY | no |
 | History of each document, and back | yes, signed | no ⟨?⟩ | [a pattern you build](https://docs.ditto.live/best-practices/conflict-resolution-patterns) | no, only what your server keeps | no |
-| Device to device without a server | in the core, not in the mobile SDKs yet | Enterprise edition | **yes, its strength**: Bluetooth, Wi-Fi | no | no |
+| Device to device without a server | yes: same Wi-Fi without internet, or over the internet; no Bluetooth; not tried on real devices yet | Enterprise edition | **yes, its strength**: Bluetooth, Wi-Fi | no | no |
 | Works with an existing SQL database | no | no | no | **yes, its strength**: Postgres and others | no |
 | Run the server yourself | yes | yes | ⟨?⟩ | yes | no |
 
@@ -20,8 +20,8 @@ Not published. As of 25 December 2026, from the makers' documentation. ⟨?⟩: 
 
 ## Where the others are ahead
 
-- They are released, used by many, and have support and tools. We have three example apps and no test on real devices yet.
-- Ditto: devices find each other without the internet.
+- They are released, used by many, and have support and tools. We have four example apps and no test on real devices yet.
+- Ditto: devices find each other also without a Wi-Fi, by Bluetooth, and pass on data for others by themselves.
 - PowerSync: the data already lies in Postgres, and stays there.
 - Couchbase: vector search, .NET, C and Java.
 - Firestore: no server to run at all, and login, push messages and functions from the same place.

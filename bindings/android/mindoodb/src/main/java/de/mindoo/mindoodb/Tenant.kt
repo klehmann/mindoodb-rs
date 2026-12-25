@@ -93,23 +93,35 @@ class Tenant internal constructor(
     /** Puts the tenant on a server. [user] is the identity file of somebody who may create tenants there. */
     suspend fun publish(url: String, user: String? = null, password: String? = null) = inBackground { core.publish(url, user, password) }
     /**
-     * With the server: the databases that are here, and these. [onProgress] is told how far it is, in
+     * With the server, or with a [device]: the databases that are here, and these. [onProgress] is told how far it is, in
      * the context of the caller. Cancelling the coroutine ends it soon; the next one goes on from there.
      */
-    suspend fun sync(vararg databases: String, onProgress: suspend (SyncProgress) -> Unit = {}): SyncResult = coroutineScope {
+    suspend fun sync(vararg databases: String, device: Device? = null, onProgress: suspend (SyncProgress) -> Unit = {}): SyncResult = coroutineScope {
         val steps = Channel<SyncProgress>(Channel.CONFLATED)
         val listener = object : SyncListener {
             override fun progressed(progress: SyncProgress) { steps.trySend(progress) }
         }
         val teller = launch { for (step in steps) onProgress(step) }
         val stopper = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { if (!teller.isCompleted) core.cancelSync() } }
-        val result = inBackground { try { core.sync(databases.toList(), listener) } finally { steps.close() } }
+        val result = inBackground { try { core.sync(device?.id, databases.toList(), listener) } finally { steps.close() } }
         teller.join()
         stopper.cancelAndJoin()
         result
     }
     /** Something is new on the server, or the connection is back: time for [sync]. */
     val serverChanges: Flow<Unit> get() = changes { core.followServer(it) }
+
+    // ---- directly between devices
+
+    /**
+     * From now on other devices of the tenant can sync with this one, without the server. They learn
+     * about it by the next [sync]. [label] is what people call this device.
+     */
+    suspend fun startDirect(label: String, reach: Reach = Reach.EVERYWHERE) = inBackground { core.startDirect(reach, label) }
+    suspend fun stopDirect() = inBackground { core.stopDirect() }
+    val isDirect: Boolean get() = core.isDirect()
+    /** The others that can be reached, as far as this device knows by its last sync. */
+    suspend fun devices(): List<Device> = inBackground { core.devices() }
 
     // ---- people and devices
 

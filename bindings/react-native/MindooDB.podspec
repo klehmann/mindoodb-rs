@@ -13,5 +13,7 @@ Pod::Spec.new do |s|
   s.source = { :path => "." }
   # Built by build.sh. The code that calls it is in the other pod, a dependency of the app.
   s.vendored_frameworks = "ios/mindoodb_rn.xcframework"
+  s.frameworks = "SystemConfiguration", "Network", "Security"
+  s.libraries = 'resolv'
   s.dependency "UbjsReactNative"
 end

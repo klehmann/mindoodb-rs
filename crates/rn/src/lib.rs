@@ -66,6 +66,43 @@ pub struct OwnDevice {
     /// What `deviceCode` says there.
     pub code: String,
 }
+/// Another device of the tenant.
+#[derive(uniffi::Record)]
+pub struct Device {
+    pub id: String,
+    /// Whose it is.
+    pub name: String,
+    pub label: String,
+    /// Of the person at this one.
+    pub is_mine: bool,
+    /// In the same network right now. Others may be reachable over the internet.
+    pub is_nearby: bool,
+}
+impl From<app::Device> for Device {
+    fn from(d: app::Device) -> Self {
+        Self { id: d.id, name: d.name, label: d.label, is_mine: d.is_mine, is_nearby: d.is_nearby }
+    }
+}
+/// Who can sync directly with this device.
+#[derive(uniffi::Enum)]
+pub enum Reach {
+    /// Also over the internet. Where devices do not find a direct way, relays pass on what they
+    /// cannot read.
+    Everywhere,
+    /// Only in the same network, which needs no internet.
+    Network,
+    /// Only on this device itself, for tests.
+    Machine,
+}
+impl From<Reach> for mdb_iroh::Reach {
+    fn from(r: Reach) -> Self {
+        match r {
+            Reach::Everywhere => Self::Everywhere,
+            Reach::Network => Self::Network,
+            Reach::Machine => Self::Machine,
+        }
+    }
+}
 /// Somebody who asks to join.
 #[derive(uniffi::Record)]
 pub struct JoinRequest {
@@ -259,10 +296,10 @@ aside! {
     query(db: String, query: String) -> String = |app| app.query(&db, &query);
     /// Totals by groups.
     aggregate(db: String, query: String) -> String = |app| app.aggregate(&db, &query);
-    /// A page of documents below categories, with totals. The rows stay on this device under
-    /// `name`. `{ "rows": [..], "next": place or null }`
-    view(db: String, name: Option<String>, design: String, page: String) -> String =
-        |app| app.view(&db, name.as_deref(), &design, &page);
+    /// A page of documents below categories, with totals. The rows stay on this device, so the
+    /// next page is quick. `{ "rows": [..], "next": place or null }`
+    view(db: String, design: String, page: String) -> String =
+        |app| app.view(&db, &design, &page);
     /// Which fields can be searched on this device, `{}` for all. To be said at each start.
     set_search(db: String, config: String) -> () = |app| app.set_search(&db, &config);
     /// The best documents first.
@@ -329,6 +366,17 @@ aside! {
     /// Of this database.
     changes(db: String) -> Arc<Changes> =
         |app| Changes::new(|tell| app.watch(&db, move || tell.changed()).map(Source::Watch));
+    /// Of what a query shows, also from other databases.
+    query_changes(db: String, query: String) -> Arc<Changes> =
+        |app| Changes::new(|tell| app.watch_query(&db, &query, move || tell.changed()).map(Source::Watch));
+    /// Of what a view shows.
+    view_changes(db: String, design: String) -> Arc<Changes> =
+        |app| Changes::new(|tell| app.watch_view(&db, &design, move || tell.changed()).map(Source::Watch));
+    /// From now on other devices of the tenant can sync with this one. They learn about it by the
+    /// next sync. `label` is what people call this device.
+    start_direct(reach: Reach, label: String) -> () = |app| mdb_iroh::start(&app, reach.into(), &label);
+    /// The others, as far as this one knows by its last sync.
+    devices() -> Vec<Device> = |app| app.devices().map(|all| all.into_iter().map(Device::from).collect());
     /// Something is new on the server, or the connection is back: time for a sync.
     server_changes() -> Arc<Changes> =
         |app| Changes::new(|tell| app.follow_server(move || tell.changed()).map(Source::Server));
@@ -350,8 +398,15 @@ impl Mindoo {
     pub fn device_code(&self) -> String {
         self.0.device_code()
     }
-    /// Starts one with the server: these databases and those that are here.
-    pub fn sync(&self, dbs: Vec<String>) -> Arc<SyncRun> {
+    pub async fn stop_direct(&self) {
+        let app = self.0.clone();
+        blocking::unblock(move || app.stop_direct()).await
+    }
+    pub fn is_direct(&self) -> bool {
+        self.0.is_direct()
+    }
+    /// Starts one with the server, or with a device: these databases and those that are here.
+    pub fn sync(&self, device: Option<String>, dbs: Vec<String>) -> Arc<SyncRun> {
         let (tell, steps) = async_channel::bounded(1);
         let (finish, end) = async_channel::bounded(1);
         let app = self.0.clone();
@@ -368,7 +423,11 @@ impl Mindoo {
                 };
                 let _ = tell.force_send(step);
             };
-            let ended = app.sync_with(&dbs.iter().map(String::as_str).collect::<Vec<_>>(), &progressed);
+            let dbs = dbs.iter().map(String::as_str).collect::<Vec<_>>();
+            let ended = match device {
+                Some(id) => app.sync_device(&id, &dbs, &progressed),
+                None => app.sync_with(&dbs, &progressed),
+            };
             let result = |s: app::Synced| SyncResult { received: s.received as u32, sent: s.sent as u32, cancelled: s.cancelled };
             let _ = finish.try_send(ended.map(result).map_err(err));
         })

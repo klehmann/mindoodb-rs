@@ -181,6 +181,10 @@ impl Identity {
     pub(crate) fn store_key(&self, tenant: &str) -> crate::sqlite::Key {
         crate::sqlite::Key::new(hkdf(&self.signing.to_bytes(), &format!("mindoodb-store/v1 {tenant}")))
     }
+    /// The secret key under which other devices of this tenant reach this one.
+    pub fn endpoint_key(&self, tenant: &str) -> [u8; 32] {
+        hkdf(&self.signing.to_bytes(), &format!("mindoodb-endpoint/v1 {tenant}"))
+    }
     pub fn encryption_public_pem(&self) -> Result<String> {
         use rsa::pkcs8::EncodePublicKey as _;
         Ok(pem(self.encryption.to_public_key().to_public_key_der()?.as_bytes()))

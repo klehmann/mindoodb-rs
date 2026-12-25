@@ -4,12 +4,16 @@
 //! By default the public relays and name servers of n0 help to find each other. They see
 //! who talks to whom, but not what.
 use anyhow::{anyhow, ensure, Context, Result};
+use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{presets, Connection as Quic, PortmapperConfig, RecvStream, RelayMode, SendStream};
-use iroh::SecretKey;
+use iroh::{EndpointAddr, EndpointId, SecretKey, TransportAddr};
 use iroh_tickets::endpoint::EndpointTicket;
+use mindoodb_core::app::App;
 use mindoodb_core::crypto::{random, unb64};
+use mindoodb_core::log;
 use mindoodb_core::rpc::{broken, Connection, Endpoint, Locator, Stream, MAX_FRAME, PROTOCOL};
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,7 +21,20 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{mpsc, watch, Mutex, Semaphore};
 use tokio::time::timeout;
 
+#[cfg(target_os = "android")]
+mod android;
+mod near;
+pub use near::SERVICE;
+use near::{Around, Near};
+
+// Iroh asks it for the name servers.
+#[cfg(target_os = "ios")]
+#[link(name = "resolv")]
+unsafe extern "C" {}
+
 const CONNECT: Duration = Duration::from_secs(30);
+/// A device that is only known by its id may just have been switched off.
+const CONNECT_DEVICE: Duration = Duration::from_secs(10);
 /// How long to wait for a relay before the address is made known.
 const ONLINE: Duration = Duration::from_secs(10);
 /// A peer that does not take what it asked for.
@@ -68,13 +85,31 @@ pub enum Reach {
 pub struct IrohEndpoint {
     endpoint: iroh::Endpoint,
     id: String,
+    /// Where endpoints are that no name server knows.
+    known: MemoryLookup,
+    around: Around,
+    near: std::sync::Mutex<Option<Near>>,
     incoming: std::sync::Mutex<mpsc::Receiver<Arc<dyn Stream>>>,
+    reach: Reach,
     // Last, for the rest needs it.
     rt: Runtime,
 }
+/// Other devices of the tenant can sync with this one, and this one with them. `label` is what
+/// people call it. Without the search for devices nearby, those are still reached over the internet.
+pub fn start(app: &Arc<App>, reach: Reach, label: &str) -> Result<()> {
+    let endpoint = IrohEndpoint::bind(app.endpoint_key(), reach)?;
+    if let Err(e) = endpoint.look_around() {
+        ensure!(reach == Reach::Everywhere, "cannot look for devices nearby: {e:#}");
+        log!(Warn, "cannot look for devices nearby: {e:#}");
+    }
+    app.start_direct(Arc::new(endpoint), label)
+}
 impl IrohEndpoint {
     pub fn bind(key: [u8; 32], reach: Reach) -> Result<Self> {
+        #[cfg(target_os = "android")]
+        android::prepare();
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).thread_name("iroh").enable_all().build()?;
+        let known = MemoryLookup::new();
         let endpoint = rt.block_on(async {
             // Without asking the router for an open port, which only helps those outside of the network.
             let alone = || {
@@ -89,7 +124,7 @@ impl IrohEndpoint {
                     alone().clear_ip_transports().bind_addr(local).map_err(|e| anyhow!("{e}"))?
                 }
             };
-            let bound = b.secret_key(SecretKey::from_bytes(&key)).alpns(vec![PROTOCOL.into()]).bind().await;
+            let bound = b.address_lookup(known.clone()).secret_key(SecretKey::from_bytes(&key)).alpns(vec![PROTOCOL.into()]).bind().await;
             let endpoint = bound.map_err(|e| anyhow!("Iroh cannot start: {e:#}"))?;
             if reach == Reach::Everywhere {
                 // Without a relay it still works within the network.
@@ -105,7 +140,33 @@ impl IrohEndpoint {
         })?;
         let (tx, rx) = mpsc::channel(WAITING);
         rt.spawn(accept(endpoint.clone(), tx));
-        Ok(Self { id: endpoint.id().to_string(), endpoint, incoming: rx.into(), rt })
+        let around = Around::new(endpoint.id(), known.clone());
+        Ok(Self { id: endpoint.id().to_string(), endpoint, known, around, near: None.into(), reach, incoming: rx.into(), rt })
+    }
+}
+impl IrohEndpoint {
+    /// Where another endpoint is, by its id. What was said before does not count any more.
+    pub fn locate(&self, id: &str, at: &[SocketAddr]) -> Result<()> {
+        let id: EndpointId = id.parse().map_err(|e| anyhow!("not an endpoint id: {e}"))?;
+        if at.is_empty() {
+            self.known.remove_endpoint_info(id);
+        } else {
+            self.known.set_endpoint_info(EndpointAddr::from_parts(id, at.iter().copied().map(TransportAddr::Ip)));
+        }
+        Ok(())
+    }
+    /// Announces this endpoint in the network and looks for others there, until it is closed.
+    pub fn look_around(&self) -> Result<()> {
+        let mut near = self.near.lock().unwrap();
+        if near.is_none() {
+            let port = self.endpoint.bound_sockets().iter().find(|a| a.is_ipv4()).context("no IPv4")?.port();
+            *near = Some(Near::start(self.around.clone(), port, self.reach == Reach::Machine)?);
+        }
+        Ok(())
+    }
+    /// The addresses under which it is reached from this machine or its network.
+    pub fn addresses(&self) -> Vec<SocketAddr> {
+        self.endpoint.addr().ip_addrs().copied().collect()
     }
 }
 async fn accept(endpoint: iroh::Endpoint, tx: mpsc::Sender<Arc<dyn Stream>>) {
@@ -136,16 +197,28 @@ impl Endpoint for IrohEndpoint {
         Ok(EndpointTicket::new(self.endpoint.addr()).to_string())
     }
     fn connect(&self, ticket: &str) -> Result<Arc<dyn Connection>> {
-        let ticket: EndpointTicket = Locator::parse(ticket)?.ticket.parse().map_err(|e| anyhow!("not a valid ticket: {e}"))?;
-        let addr = ticket.endpoint_addr().clone();
-        let done = self.rt.block_on(async { timeout(CONNECT, self.endpoint.connect(addr, PROTOCOL.as_bytes())).await });
+        let to = Locator::parse(ticket)?;
+        let patience = if to.ticket.is_empty() { CONNECT_DEVICE } else { CONNECT };
+        let addr = match to.endpoint_id {
+            // Name servers and `locate` know the rest.
+            Some(id) if to.ticket.is_empty() => id.parse::<EndpointId>().map_err(|e| anyhow!("not an endpoint id: {e}"))?.into(),
+            _ => {
+                let ticket: EndpointTicket = to.ticket.parse().map_err(|e| anyhow!("not a valid ticket: {e}"))?;
+                ticket.endpoint_addr().clone()
+            }
+        };
+        let done = self.rt.block_on(async { timeout(patience, self.endpoint.connect(addr, PROTOCOL.as_bytes())).await });
         let connection = done.map_err(|_| broken("no connection in time"))?.map_err(|e| broken(format!("no connection: {e:#}")))?;
         Ok(Arc::new(To { connection, rt: self.rt.handle().clone() }))
     }
     fn accept(&self) -> Option<Arc<dyn Stream>> {
         self.incoming.lock().unwrap().blocking_recv()
     }
+    fn nearby(&self) -> Vec<String> {
+        self.around.ids()
+    }
     fn close(&self) {
+        self.near.lock().unwrap().take();
         self.rt.block_on(self.endpoint.close());
     }
 }

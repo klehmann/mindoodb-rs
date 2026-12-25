@@ -12,9 +12,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Raise it when the tables change: older files are thrown away.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
+/// Begins the id of a view that has it from its design.
+const AUTOMATIC: &str = "auto:";
+/// So many of them stay at most, and none for longer than this without use.
+const AUTOMATIC_MOST: usize = 50;
+const AUTOMATIC_AGE: i64 = 30 * 86_400_000;
 const SCHEMA: &str = "
-CREATE TABLE view (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, state TEXT NOT NULL);
+CREATE TABLE view (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, state TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE row (
   view INTEGER NOT NULL, cat TEXT NOT NULL, sort TEXT NOT NULL, origin TEXT NOT NULL, doc TEXT NOT NULL,
   key_id TEXT, cols TEXT NOT NULL, PRIMARY KEY (view, cat, sort)) WITHOUT ROWID;
@@ -161,6 +166,33 @@ impl Views {
             let rows = q.query_map([], |r| r.get(0))?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
+    }
+    /// The id for a view with this design, that nobody has to name. Others like it are removed when
+    /// they were not used for long.
+    pub fn automatic(&self, design: &str) -> Result<String> {
+        let id = format!("{AUTOMATIC}{}", sha256_hex(design.as_bytes()));
+        let now = crate::clock::now();
+        // A page that follows a list asks often.
+        let known = self.with(|db| {
+            let used = db.prepare_cached("SELECT used FROM view WHERE id=?")?.query_row([&id], |r| r.get::<_, i64>(0)).optional()?;
+            if used.is_none_or(|at| (now - at).abs() > 60_000) {
+                let add = "INSERT INTO view (id, state, used) VALUES (?, '', ?) ON CONFLICT (id) DO UPDATE SET used=excluded.used";
+                db.execute(add, params![id, now])?;
+            }
+            Ok(used.is_some())
+        })?;
+        if !known {
+            let old: Vec<String> = self.with(|db| {
+                let mut q = db.prepare("SELECT id, used FROM view WHERE id GLOB ? AND id<>? ORDER BY used DESC, n DESC")?;
+                let all = q.query_map([&format!("{AUTOMATIC}*"), &id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let all = all.collect::<Result<Vec<(String, i64)>, _>>()?.into_iter().enumerate();
+                Ok(all.filter(|(n, (_, used))| n + 1 >= AUTOMATIC_MOST || now - used > AUTOMATIC_AGE).map(|(_, (id, _))| id).collect())
+            })?;
+            for id in &old {
+                self.remove(id)?;
+            }
+        }
+        Ok(id)
     }
     /// Returns whether it was there. An open one is empty from now on.
     pub fn remove(&self, id: &str) -> Result<bool> {

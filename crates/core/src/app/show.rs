@@ -8,7 +8,7 @@ use crate::view::{Column, Entry, EntryId, Marks, Read, View, ViewSource};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// As `MindooQueryViewDefinition` of the TypeScript variant, and which databases it shows.
 #[derive(Deserialize)]
@@ -86,12 +86,22 @@ struct Change {
     attribution: Option<crate::attribution::Attribution>,
 }
 
+/// Those a view with this design shows.
+pub(super) fn databases(db: &str, design: &str) -> BTreeSet<String> {
+    let sources = serde_json::from_str::<Design>(design).map(|d| d.sources).unwrap_or_default();
+    if sources.is_empty() {
+        [db.into()].into()
+    } else {
+        sources.into_iter().map(|s| s.db).collect()
+    }
+}
 impl App {
     /// A page of a view: documents below categories, sorted and with totals. The rows stay on
-    /// this device under `name`, so the next call only reads what changed; without a name they
-    /// are made each time. Returns `{ "rows": [..], "next": place or null }`.
-    pub fn view(&self, db: &str, name: Option<&str>, design: &str, page: &str) -> Result<String> {
-        let design: Design = serde_json::from_str(design).context("the view is not valid")?;
+    /// this device, so the next call with this design only reads what changed. Those of designs
+    /// that nobody asks for any more go by themselves. Returns `{ "rows": [..], "next": place or null }`.
+    pub fn view(&self, db: &str, design: &str, page: &str) -> Result<String> {
+        let mut made: Value = serde_json::from_str(design).context("the view is not valid")?;
+        let design: Design = serde_json::from_value(made.clone()).context("the view is not valid")?;
         let page: Page = serde_json::from_str(page).context("the page is not valid")?;
         let mut view = View::of(design.columns);
         view = match design.categorization_style.as_deref() {
@@ -117,10 +127,9 @@ impl App {
             };
             view = view.from(source);
         }
-        if let Some(name) = name {
-            view = view.stored(&self.tenant.views()?, name, "1");
-        }
-        let mut view = view.build()?;
+        made.sort_all_objects();
+        let views = self.tenant.views()?;
+        let mut view = view.stored(&views, &views.automatic(&json!([db, made]).to_string())?, "1").build()?;
         view.update()?;
         let mut nav = view.nav();
         if let Some(c) = &page.category {
