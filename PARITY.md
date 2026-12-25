@@ -14,10 +14,10 @@ passes is what `cargo test` says.
 | 5 sync and transport | 35 | 283 | 196 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 86 | 80 |
 | 7 cache, materialization, history | 20 | 227 | 41 |
-| 8 queries, views, full text | 50 | 449 | 1 |
+| 8 queries, views, full text | 50 | 449 | 55 |
 | 9 server, join, guests, media | 25 | 267 | 267 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 358 | 2921 | 1973 |
+| **Total** | 358 | 2921 | 2027 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -49,7 +49,7 @@ ActivityIndex 0/14, ActivityIndexMindooDB 0/3, CacheManagerFlush 0/2, DBCache 2/
 
 ## 8 queries, views, full text
 
-Aggregate 0/2, CollationKey 0/5, DocumentFullTextIndex 1/53, DocumentSummaryStore 0/33, DraftViews 0/2, ExpressionBuilder 0/9, ExpressionEvaluator 0/20, ExpressionFormulaSource 0/16, ExpressionMetadata 0/2, Filing 0/7, FilingIndexJournal 0/3, FilingPrune 0/4, FilingReplicas 0/2, FilingViews 0/10, FulltextHtml 0/20, FulltextSqlQuery 0/2, FulltextTable 0/4, IncludeSqlLookup 0/2, MindooQuery 0/19, MindooQueryInclude 0/43, MindooQueryKeysetPaging 0/6, MindooQueryRelated 0/7, QueryAcross 0/2, QueryView 0/14, SqlViewFromDb 0/3, SqlViewIndex 0/2, SqlViewMixedLevels 0/1, SqlViewNavigator 0/11, SummaryDeltaViewJournal.bench 0/1, SummaryDeltaViewJournal 0/8, SummaryFirstViews 0/12, SummaryNestedCoverage 0/4, SummaryPositionRestart 0/4, SummaryPreparedOnWrite 0/4, SummarySqlFieldNames 0/7, SummaryStoreJournal 0/2, SummaryTableQuery 0/9, SummaryTableViews 0/1, SummaryTimestamps 0/4, SummaryValueInterning 0/1, ViewIdPrefix 0/12, ViewIndexingLifecycle 0/3, ViewNavigatorConformance 0/0, ViewRows 0/2, ViewSortKeys 0/4, VirtualView 0/49, VirtualViewEntryData 0/5, VirtualViewMergedNavigator 0/7, VirtualViewUpdateProgress 0/5, virtual-view.spec 0/1
+Aggregate 0/2, CollationKey 3/5, DocumentFullTextIndex 1/53, DocumentSummaryStore 0/33, DraftViews 0/2, ExpressionBuilder 9/9, ExpressionEvaluator 20/20, ExpressionFormulaSource 16/16, ExpressionMetadata 2/2, Filing 0/7, FilingIndexJournal 0/3, FilingPrune 0/4, FilingReplicas 0/2, FilingViews 0/10, FulltextHtml 0/20, FulltextSqlQuery 0/2, FulltextTable 0/4, IncludeSqlLookup 0/2, MindooQuery 0/19, MindooQueryInclude 0/43, MindooQueryKeysetPaging 0/6, MindooQueryRelated 0/7, QueryAcross 0/2, QueryView 0/14, SqlViewFromDb 0/3, SqlViewIndex 0/2, SqlViewMixedLevels 0/1, SqlViewNavigator 0/11, SummaryDeltaViewJournal.bench 0/1, SummaryDeltaViewJournal 0/8, SummaryFirstViews 0/12, SummaryNestedCoverage 0/4, SummaryPositionRestart 0/4, SummaryPreparedOnWrite 0/4, SummarySqlFieldNames 0/7, SummaryStoreJournal 0/2, SummaryTableQuery 0/9, SummaryTableViews 0/1, SummaryTimestamps 0/4, SummaryValueInterning 0/1, ViewIdPrefix 0/12, ViewIndexingLifecycle 0/3, ViewNavigatorConformance 0/0, ViewRows 0/2, ViewSortKeys 4/4, VirtualView 0/49, VirtualViewEntryData 0/5, VirtualViewMergedNavigator 0/7, VirtualViewUpdateProgress 0/5, virtual-view.spec 0/1
 
 ## 9 server, join, guests, media
 
