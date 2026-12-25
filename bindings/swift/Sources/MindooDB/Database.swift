@@ -1,14 +1,14 @@
 import Foundation
 
 /// A document in the result of a query.
-public struct Row<Fields: Decodable>: Decodable, Identifiable {
+public struct Doc<Fields: Decodable>: Decodable, Identifiable {
     public let docId: String
     public let fields: Fields
     public var id: String { docId }
 }
-extension Row: Sendable where Fields: Sendable {}
-extension Row: Equatable where Fields: Equatable {}
-private struct Rows<Fields: Decodable>: Decodable { let rows: [Row<Fields>] }
+extension Doc: Sendable where Fields: Sendable {}
+extension Doc: Equatable where Fields: Equatable {}
+private struct Rows<Fields: Decodable>: Decodable { let rows: [Doc<Fields>] }
 
 public struct Hit: Decodable, Sendable, Identifiable {
     public let docId: String
@@ -119,17 +119,17 @@ public struct Database: @unchecked Sendable {
 
     /// As `queryDocuments` of the TypeScript variant, with `filter`, `sortBy`, `limit`, `include`,
     /// `related` and `text`.
-    public func query<T: Decodable>(_ query: JSON, as type: T.Type = JSON.self) async throws -> [Row<T>] {
+    public func query<T: Decodable>(_ query: JSON, as type: T.Type = JSON.self) async throws -> [Doc<T>] {
         try await inBackground { (try read(core.query(db: name, query: write(query))) as Rows<T>).rows }
     }
     /// The result now and after every change, for a list on the screen.
-    public func observe<T: Decodable & Sendable>(_ query: JSON, as type: T.Type = JSON.self) -> AsyncThrowingStream<[Row<T>], Error> {
+    public func observe<T: Decodable & Sendable>(_ query: JSON, as type: T.Type = JSON.self) -> AsyncThrowingStream<[Doc<T>], Error> {
         AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { stream in
             let task = Task {
                 do {
-                    // Listens first, so that no change is missed.
-                    var changes = self.changes.makeAsyncIterator()
-                    repeat { stream.yield(try await self.query(query, as: type)) } while try await changes.next() != nil
+                    for try await _ in MindooDB.changes(andNow: true, { try core.watch(db: name, listener: $0) }) {
+                        stream.yield(try await self.query(query, as: type))
+                    }
                     stream.finish()
                 } catch {
                     stream.finish(throwing: error)

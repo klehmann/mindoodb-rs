@@ -1,35 +1,240 @@
-//! flutter_rust_bridge surface. Methods run on a worker thread, so they do not
-//! block the Dart isolate.
+//! `core::app` for Dart by flutter_rust_bridge. Calls run on worker threads, so they do not
+//! block the isolate. `lib/src/tenant.dart` is what apps use.
+use crate::frb_generated::StreamSink;
 use anyhow::Result;
 use flutter_rust_bridge::frb;
-use mindoodb_core::session::Session;
+use mindoodb_core::app::App;
+use mindoodb_core::live::Subscription;
+use mindoodb_core::store;
+use mindoodb_core::watch::Watch;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
 
 #[frb(opaque)]
-pub struct MindooSession(Session);
+pub struct Mindoo(App, Mutex<Followed>);
+/// None for a name that was let go before it was there.
+type Followed = HashMap<String, Option<Source>>;
 
 pub struct SyncResult {
     pub received: u32,
     pub sent: u32,
 }
+/// A further device of the person at this one.
+pub struct OwnDevice {
+    pub id: String,
+    pub label: String,
+    /// What `deviceCode` says there.
+    pub code: String,
+}
+/// Somebody who asks to join.
+pub struct JoinRequest {
+    pub id: String,
+    pub name: String,
+    pub device: String,
+    /// To compare with what their device shows, unless `isProven`.
+    pub code: String,
+    /// It came through the link of this very person.
+    pub is_proven: bool,
+    /// Why it cannot be accepted. Empty if it can.
+    pub problems: Vec<String>,
+}
+/// How entries are kept. The keys and what is derived from documents are encrypted in any case.
+pub enum Storage {
+    /// In encrypted SQLite files, which is the default.
+    Encrypted,
+    /// In SQLite files that MindooDB for Node.js can use too. Others can read who wrote when,
+    /// but no content.
+    Plain,
+    /// The same as single files.
+    Files,
+}
+/// Tells about changes as long as it exists.
+#[allow(dead_code)]
+enum Source {
+    Here(Watch),
+    Server(Subscription),
+}
 
-impl MindooSession {
-    pub fn open(config_json: String, store_path: String) -> Result<MindooSession> {
-        Ok(Self(Session::open(&config_json, &store_path)?))
+/// Whether there is a tenant in this directory.
+#[frb(sync)]
+pub fn has_tenant(dir: String) -> bool {
+    App::is_in(Path::new(&dir))
+}
+/// Before there is a tenant in this directory.
+pub fn set_storage(dir: String, storage: Storage) -> Result<()> {
+    let storage = match storage {
+        Storage::Encrypted => store::Storage::Encrypted,
+        Storage::Plain => store::Storage::Plain,
+        Storage::Files => store::Storage::Files,
+    };
+    App::set_storage(Path::new(&dir), storage)
+}
+pub fn ask_to_join(dir: String, link: String, name: String, password: String, device: String) -> Result<String> {
+    App::ask_to_join(Path::new(&dir), &link, &name, &password, &device)
+}
+pub fn waiting_code(dir: String) -> Result<Option<String>> {
+    App::waiting(Path::new(&dir))
+}
+pub fn enter(dir: String, password: String) -> Result<Option<Mindoo>> {
+    Ok(App::enter(Path::new(&dir), &password)?.map(Mindoo::of))
+}
+
+impl Mindoo {
+    fn of(app: App) -> Self {
+        Self(app, Mutex::default())
     }
-    pub fn sync_now(&self) -> Result<SyncResult> {
-        let (received, sent) = self.0.sync()?;
-        Ok(SyncResult { received, sent })
+    fn follow(&self, name: String, changes: &StreamSink<bool>, source: Result<Source>) {
+        match source {
+            Ok(s) => {
+                let mut followed = self.1.lock().unwrap();
+                if followed.remove(&name).is_none() {
+                    followed.insert(name, Some(s));
+                    drop(followed);
+                    _ = changes.add(false);
+                }
+            }
+            Err(e) => _ = changes.add_error(e),
+        }
     }
-    pub fn doc_ids(&self, after: String, limit: u32) -> Result<Vec<String>> {
-        self.0.doc_ids(&after, limit)
+    /// Until `unfollow` with the same name, which has to be a new one. `false` comes first, once no
+    /// change is missed any more.
+    pub fn watch(&self, name: String, db: String, changes: StreamSink<bool>) {
+        let sink = changes.clone();
+        self.follow(name, &changes, self.0.watch(&db, move || _ = sink.add(true)).map(Source::Here));
     }
-    pub fn doc_json(&self, id: String) -> Result<String> {
-        self.0.doc_json(&id)
+    /// Tells when it is time for `syncNow`: something is new on the server, or the connection is
+    /// back.
+    pub fn follow_server(&self, name: String, changes: StreamSink<bool>) {
+        let sink = changes.clone();
+        self.follow(name, &changes, self.0.follow_server(move || _ = sink.add(true)).map(Source::Server));
     }
-    pub fn create_doc(&self, title: String) -> Result<String> {
-        self.0.create_doc(&title)
+    #[frb(sync)]
+    pub fn unfollow(&self, name: String) {
+        let mut followed = self.1.lock().unwrap();
+        if followed.remove(&name).is_none() {
+            followed.insert(name, None);
+        }
     }
-    pub fn set_title(&self, id: String, title: String) -> Result<()> {
-        self.0.set_title(&id, &title)
+    pub fn create(dir: String, tenant: String, name: String, password: String) -> Result<Mindoo> {
+        App::create(Path::new(&dir), &tenant, &name, &password).map(Self::of)
+    }
+    pub fn open(dir: String, password: String) -> Result<Mindoo> {
+        App::open(Path::new(&dir), &password).map(Self::of)
+    }
+    #[frb(sync)]
+    pub fn tenant_id(&self) -> String {
+        self.0.tenant().id().into()
+    }
+    #[frb(sync)]
+    pub fn server(&self) -> Option<String> {
+        self.0.server()
+    }
+    #[frb(sync)]
+    pub fn is_admin(&self) -> bool {
+        self.0.admin().is_some()
+    }
+    #[frb(sync)]
+    pub fn device_code(&self) -> String {
+        self.0.device_code()
+    }
+    pub fn create_doc(&self, db: String, fields: String) -> Result<String> {
+        self.0.create_doc(&db, &fields)
+    }
+    pub fn doc(&self, db: String, id: String) -> Result<Option<String>> {
+        self.0.doc(&db, &id)
+    }
+    pub fn update_doc(&self, db: String, id: String, fields: String) -> Result<()> {
+        self.0.update_doc(&db, &id, &fields)
+    }
+    pub fn change_doc(&self, db: String, id: String, update: String) -> Result<()> {
+        self.0.change_doc(&db, &id, &update)
+    }
+    pub fn delete_doc(&self, db: String, id: String) -> Result<()> {
+        self.0.delete_doc(&db, &id)
+    }
+    pub fn undelete_doc(&self, db: String, id: String) -> Result<()> {
+        self.0.undelete_doc(&db, &id)
+    }
+    pub fn query(&self, db: String, query: String) -> Result<String> {
+        self.0.query(&db, &query)
+    }
+    pub fn aggregate(&self, db: String, query: String) -> Result<String> {
+        self.0.aggregate(&db, &query)
+    }
+    pub fn view(&self, db: String, name: Option<String>, design: String, page: String) -> Result<String> {
+        self.0.view(&db, name.as_deref(), &design, &page)
+    }
+    pub fn set_search(&self, db: String, config: String) -> Result<()> {
+        self.0.set_search(&db, &config)
+    }
+    pub fn search(&self, db: String, words: String, limit: u32) -> Result<String> {
+        self.0.search(&db, &words, limit as usize)
+    }
+    pub fn history(&self, db: String, id: String, from: u32, limit: u32) -> Result<String> {
+        self.0.history(&db, &id, from as usize, limit as usize)
+    }
+    pub fn doc_after(&self, db: String, id: String, change: String) -> Result<Option<String>> {
+        self.0.doc_after(&db, &id, &change)
+    }
+    pub fn restore_doc(&self, db: String, id: String, change: String) -> Result<()> {
+        self.0.restore_doc(&db, &id, &change)
+    }
+    pub fn files(&self, db: String, id: String) -> Result<String> {
+        self.0.files(&db, &id)
+    }
+    pub fn add_file(&self, db: String, id: String, name: String, mime_type: String, bytes: Vec<u8>) -> Result<String> {
+        self.0.add_file(&db, &id, &name, &mime_type, &bytes)
+    }
+    pub fn add_file_from(&self, db: String, id: String, name: String, mime_type: String, path: String) -> Result<String> {
+        self.0.add_file_from(&db, &id, &name, &mime_type, Path::new(&path))
+    }
+    pub fn file(&self, db: String, id: String, file: String) -> Result<Vec<u8>> {
+        self.0.file(&db, &id, &file)
+    }
+    pub fn file_range(&self, db: String, id: String, file: String, start: i64, end: i64) -> Result<Vec<u8>> {
+        self.0.file_range(&db, &id, &file, u64::try_from(start)?, u64::try_from(end)?)
+    }
+    pub fn save_file(&self, db: String, id: String, file: String, path: String) -> Result<()> {
+        self.0.save_file(&db, &id, &file, Path::new(&path))
+    }
+    pub fn remove_file(&self, db: String, id: String, file: String) -> Result<()> {
+        self.0.remove_file(&db, &id, &file)
+    }
+    pub fn sync_now(&self, dbs: Vec<String>) -> Result<SyncResult> {
+        let s = self.0.sync(&dbs.iter().map(String::as_str).collect::<Vec<_>>())?;
+        Ok(SyncResult { received: s.received as u32, sent: s.sent as u32 })
+    }
+    pub fn publish(&self, url: String, user: Option<String>, password: Option<String>) -> Result<()> {
+        self.0.publish(&url, user.as_deref().map(|u| (u, password.as_deref().unwrap_or_default())))
+    }
+    pub fn invite(&self, label: Option<String>, days: u32) -> Result<String> {
+        self.0.invite(label.as_deref(), days)
+    }
+    pub fn join_requests(&self) -> Result<Vec<JoinRequest>> {
+        let one = |r: mindoodb_core::app::JoinRequest| JoinRequest {
+            id: r.id,
+            name: r.name,
+            device: r.device,
+            code: r.code,
+            is_proven: r.is_proven,
+            problems: r.problems,
+        };
+        Ok(self.0.join_requests()?.into_iter().map(one).collect())
+    }
+    pub fn decide_join_request(&self, id: String, accept: bool) -> Result<()> {
+        self.0.decide_join_request(&id, accept)
+    }
+    pub fn is_approved(&self) -> Result<bool> {
+        self.0.is_approved()
+    }
+    pub fn waiting_devices(&self) -> Result<Vec<OwnDevice>> {
+        Ok(self.0.waiting_devices()?.into_iter().map(|d| OwnDevice { id: d.id, label: d.label, code: d.code }).collect())
+    }
+    pub fn decide_device(&self, id: String, approve: bool) -> Result<()> {
+        self.0.decide_device(&id, approve)
+    }
+    pub fn pause(&self) -> Result<()> {
+        self.0.pause()
     }
 }

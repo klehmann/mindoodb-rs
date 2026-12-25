@@ -1,7 +1,7 @@
 import Foundation
 
 /// Any JSON value. Queries and updates are written with literals:
-/// `["filter": ["done": false], "limit": 20]`
+/// `["filter": "v.eq(v.field(\"done\"), false)", "limit": 20]`
 public enum JSON: Hashable, Sendable {
     case null, bool(Bool), number(Double), string(String), array([JSON]), object([String: JSON])
 

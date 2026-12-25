@@ -11,8 +11,6 @@ build/
 build/
 !crates/core/tests/trust/**/*.db
 
-bindings/ios/MindooDB.xcframework
-bindings/ios/Notes/Generated
 bindings/ios/**/xcuserdata
 bindings/android/.gradle
 bindings/android/**/build
@@ -25,3 +23,4 @@ server.env
 bindings/swift/MindooDBCore.xcframework
 bindings/swift/Sources/MindooDB/Core.swift
 bindings/swift/.build
+bindings/dart/native

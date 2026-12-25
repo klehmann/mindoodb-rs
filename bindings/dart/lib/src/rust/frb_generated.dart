@@ -64,7 +64,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 2136018097;
+  int get rustContentHash => -750557717;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -76,45 +76,252 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 }
 
 abstract class RustLibApi extends BaseApi {
-  Future<String> crateApiMindooSessionCreateDoc({
-    required MindooSession that,
-    required String title,
+  Future<String> crateApiMindooAddFile({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String name,
+    required String mimeType,
+    required List<int> bytes,
   });
 
-  Future<List<String>> crateApiMindooSessionDocIds({
-    required MindooSession that,
-    required String after,
+  Future<String> crateApiMindooAddFileFrom({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String name,
+    required String mimeType,
+    required String path,
+  });
+
+  Future<String> crateApiMindooAggregate({
+    required Mindoo that,
+    required String db,
+    required String query,
+  });
+
+  Future<void> crateApiMindooChangeDoc({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String update,
+  });
+
+  Future<Mindoo> crateApiMindooCreate({
+    required String dir,
+    required String tenant,
+    required String name,
+    required String password,
+  });
+
+  Future<String> crateApiMindooCreateDoc({
+    required Mindoo that,
+    required String db,
+    required String fields,
+  });
+
+  Future<void> crateApiMindooDecideDevice({
+    required Mindoo that,
+    required String id,
+    required bool approve,
+  });
+
+  Future<void> crateApiMindooDecideJoinRequest({
+    required Mindoo that,
+    required String id,
+    required bool accept,
+  });
+
+  Future<void> crateApiMindooDeleteDoc({
+    required Mindoo that,
+    required String db,
+    required String id,
+  });
+
+  String crateApiMindooDeviceCode({required Mindoo that});
+
+  Future<String?> crateApiMindooDoc({
+    required Mindoo that,
+    required String db,
+    required String id,
+  });
+
+  Future<String?> crateApiMindooDocAfter({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String change,
+  });
+
+  Future<Uint8List> crateApiMindooFile({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String file,
+  });
+
+  Future<Uint8List> crateApiMindooFileRange({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String file,
+    required PlatformInt64 start,
+    required PlatformInt64 end,
+  });
+
+  Future<String> crateApiMindooFiles({
+    required Mindoo that,
+    required String db,
+    required String id,
+  });
+
+  Stream<bool> crateApiMindooFollowServer({
+    required Mindoo that,
+    required String name,
+  });
+
+  Future<String> crateApiMindooHistory({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required int from,
     required int limit,
   });
 
-  Future<String> crateApiMindooSessionDocJson({
-    required MindooSession that,
+  Future<String> crateApiMindooInvite({
+    required Mindoo that,
+    String? label,
+    required int days,
+  });
+
+  bool crateApiMindooIsAdmin({required Mindoo that});
+
+  Future<bool> crateApiMindooIsApproved({required Mindoo that});
+
+  Future<List<JoinRequest>> crateApiMindooJoinRequests({required Mindoo that});
+
+  Future<Mindoo> crateApiMindooOpen({
+    required String dir,
+    required String password,
+  });
+
+  Future<void> crateApiMindooPause({required Mindoo that});
+
+  Future<void> crateApiMindooPublish({
+    required Mindoo that,
+    required String url,
+    String? user,
+    String? password,
+  });
+
+  Future<String> crateApiMindooQuery({
+    required Mindoo that,
+    required String db,
+    required String query,
+  });
+
+  Future<void> crateApiMindooRemoveFile({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String file,
+  });
+
+  Future<void> crateApiMindooRestoreDoc({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String change,
+  });
+
+  Future<void> crateApiMindooSaveFile({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String file,
+    required String path,
+  });
+
+  Future<String> crateApiMindooSearch({
+    required Mindoo that,
+    required String db,
+    required String words,
+    required int limit,
+  });
+
+  String? crateApiMindooServer({required Mindoo that});
+
+  Future<void> crateApiMindooSetSearch({
+    required Mindoo that,
+    required String db,
+    required String config,
+  });
+
+  Future<SyncResult> crateApiMindooSyncNow({
+    required Mindoo that,
+    required List<String> dbs,
+  });
+
+  String crateApiMindooTenantId({required Mindoo that});
+
+  Future<void> crateApiMindooUndeleteDoc({
+    required Mindoo that,
+    required String db,
     required String id,
   });
 
-  Future<MindooSession> crateApiMindooSessionOpen({
-    required String configJson,
-    required String storePath,
-  });
+  void crateApiMindooUnfollow({required Mindoo that, required String name});
 
-  Future<void> crateApiMindooSessionSetTitle({
-    required MindooSession that,
+  Future<void> crateApiMindooUpdateDoc({
+    required Mindoo that,
+    required String db,
     required String id,
-    required String title,
+    required String fields,
   });
 
-  Future<SyncResult> crateApiMindooSessionSyncNow({
-    required MindooSession that,
+  Future<String> crateApiMindooView({
+    required Mindoo that,
+    required String db,
+    String? name,
+    required String design,
+    required String page,
   });
 
-  RustArcIncrementStrongCountFnType
-  get rust_arc_increment_strong_count_MindooSession;
+  Future<List<OwnDevice>> crateApiMindooWaitingDevices({required Mindoo that});
 
-  RustArcDecrementStrongCountFnType
-  get rust_arc_decrement_strong_count_MindooSession;
+  Stream<bool> crateApiMindooWatch({
+    required Mindoo that,
+    required String name,
+    required String db,
+  });
 
-  CrossPlatformFinalizerArg
-  get rust_arc_decrement_strong_count_MindooSessionPtr;
+  Future<String> crateApiAskToJoin({
+    required String dir,
+    required String link,
+    required String name,
+    required String password,
+    required String device,
+  });
+
+  Future<Mindoo?> crateApiEnter({
+    required String dir,
+    required String password,
+  });
+
+  bool crateApiHasTenant({required String dir});
+
+  Future<void> crateApiSetStorage({
+    required String dir,
+    required Storage storage,
+  });
+
+  Future<String?> crateApiWaitingCode({required String dir});
+
+  RustArcIncrementStrongCountFnType get rust_arc_increment_strong_count_Mindoo;
+
+  RustArcDecrementStrongCountFnType get rust_arc_decrement_strong_count_Mindoo;
+
+  CrossPlatformFinalizerArg get rust_arc_decrement_strong_count_MindooPtr;
 }
 
 class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
@@ -126,19 +333,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   });
 
   @override
-  Future<String> crateApiMindooSessionCreateDoc({
-    required MindooSession that,
-    required String title,
+  Future<String> crateApiMindooAddFile({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String name,
+    required String mimeType,
+    required List<int> bytes,
   }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
             that,
             serializer,
           );
-          sse_encode_String(title, serializer);
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          sse_encode_String(name, serializer);
+          sse_encode_String(mimeType, serializer);
+          sse_encode_list_prim_u_8_loose(bytes, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -150,35 +365,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeSuccessData: sse_decode_String,
           decodeErrorData: sse_decode_AnyhowException,
         ),
-        constMeta: kCrateApiMindooSessionCreateDocConstMeta,
-        argValues: [that, title],
+        constMeta: kCrateApiMindooAddFileConstMeta,
+        argValues: [that, db, id, name, mimeType, bytes],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiMindooSessionCreateDocConstMeta =>
-      const TaskConstMeta(
-        debugName: "MindooSession_create_doc",
-        argNames: ["that", "title"],
-      );
+  TaskConstMeta get kCrateApiMindooAddFileConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_add_file",
+    argNames: ["that", "db", "id", "name", "mimeType", "bytes"],
+  );
 
   @override
-  Future<List<String>> crateApiMindooSessionDocIds({
-    required MindooSession that,
-    required String after,
-    required int limit,
+  Future<String> crateApiMindooAddFileFrom({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String name,
+    required String mimeType,
+    required String path,
   }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
             that,
             serializer,
           );
-          sse_encode_String(after, serializer);
-          sse_encode_u_32(limit, serializer);
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          sse_encode_String(name, serializer);
+          sse_encode_String(mimeType, serializer);
+          sse_encode_String(path, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -187,36 +407,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_list_String,
+          decodeSuccessData: sse_decode_String,
           decodeErrorData: sse_decode_AnyhowException,
         ),
-        constMeta: kCrateApiMindooSessionDocIdsConstMeta,
-        argValues: [that, after, limit],
+        constMeta: kCrateApiMindooAddFileFromConstMeta,
+        argValues: [that, db, id, name, mimeType, path],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiMindooSessionDocIdsConstMeta =>
-      const TaskConstMeta(
-        debugName: "MindooSession_doc_ids",
-        argNames: ["that", "after", "limit"],
-      );
+  TaskConstMeta get kCrateApiMindooAddFileFromConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_add_file_from",
+    argNames: ["that", "db", "id", "name", "mimeType", "path"],
+  );
 
   @override
-  Future<String> crateApiMindooSessionDocJson({
-    required MindooSession that,
-    required String id,
+  Future<String> crateApiMindooAggregate({
+    required Mindoo that,
+    required String db,
+    required String query,
   }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
             that,
             serializer,
           );
-          sse_encode_String(id, serializer);
+          sse_encode_String(db, serializer);
+          sse_encode_String(query, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -228,30 +449,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeSuccessData: sse_decode_String,
           decodeErrorData: sse_decode_AnyhowException,
         ),
-        constMeta: kCrateApiMindooSessionDocJsonConstMeta,
-        argValues: [that, id],
+        constMeta: kCrateApiMindooAggregateConstMeta,
+        argValues: [that, db, query],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiMindooSessionDocJsonConstMeta =>
-      const TaskConstMeta(
-        debugName: "MindooSession_doc_json",
-        argNames: ["that", "id"],
-      );
+  TaskConstMeta get kCrateApiMindooAggregateConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_aggregate",
+    argNames: ["that", "db", "query"],
+  );
 
   @override
-  Future<MindooSession> crateApiMindooSessionOpen({
-    required String configJson,
-    required String storePath,
+  Future<void> crateApiMindooChangeDoc({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String update,
   }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(configJson, serializer);
-          sse_encode_String(storePath, serializer);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          sse_encode_String(update, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -260,38 +487,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData:
-              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession,
+          decodeSuccessData: sse_decode_unit,
           decodeErrorData: sse_decode_AnyhowException,
         ),
-        constMeta: kCrateApiMindooSessionOpenConstMeta,
-        argValues: [configJson, storePath],
+        constMeta: kCrateApiMindooChangeDocConstMeta,
+        argValues: [that, db, id, update],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiMindooSessionOpenConstMeta => const TaskConstMeta(
-    debugName: "MindooSession_open",
-    argNames: ["configJson", "storePath"],
+  TaskConstMeta get kCrateApiMindooChangeDocConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_change_doc",
+    argNames: ["that", "db", "id", "update"],
   );
 
   @override
-  Future<void> crateApiMindooSessionSetTitle({
-    required MindooSession that,
-    required String id,
-    required String title,
+  Future<Mindoo> crateApiMindooCreate({
+    required String dir,
+    required String tenant,
+    required String name,
+    required String password,
   }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
-            that,
-            serializer,
-          );
-          sse_encode_String(id, serializer);
-          sse_encode_String(title, serializer);
+          sse_encode_String(dir, serializer);
+          sse_encode_String(tenant, serializer);
+          sse_encode_String(name, serializer);
+          sse_encode_String(password, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -300,34 +525,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo,
           decodeErrorData: sse_decode_AnyhowException,
         ),
-        constMeta: kCrateApiMindooSessionSetTitleConstMeta,
-        argValues: [that, id, title],
+        constMeta: kCrateApiMindooCreateConstMeta,
+        argValues: [dir, tenant, name, password],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiMindooSessionSetTitleConstMeta =>
-      const TaskConstMeta(
-        debugName: "MindooSession_set_title",
-        argNames: ["that", "id", "title"],
-      );
+  TaskConstMeta get kCrateApiMindooCreateConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_create",
+    argNames: ["dir", "tenant", "name", "password"],
+  );
 
   @override
-  Future<SyncResult> crateApiMindooSessionSyncNow({
-    required MindooSession that,
+  Future<String> crateApiMindooCreateDoc({
+    required Mindoo that,
+    required String db,
+    required String fields,
   }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
             that,
             serializer,
           );
+          sse_encode_String(db, serializer);
+          sse_encode_String(fields, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -336,29 +565,1419 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_sync_result,
+          decodeSuccessData: sse_decode_String,
           decodeErrorData: sse_decode_AnyhowException,
         ),
-        constMeta: kCrateApiMindooSessionSyncNowConstMeta,
+        constMeta: kCrateApiMindooCreateDocConstMeta,
+        argValues: [that, db, fields],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooCreateDocConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_create_doc",
+    argNames: ["that", "db", "fields"],
+  );
+
+  @override
+  Future<void> crateApiMindooDecideDevice({
+    required Mindoo that,
+    required String id,
+    required bool approve,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(id, serializer);
+          sse_encode_bool(approve, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 7,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooDecideDeviceConstMeta,
+        argValues: [that, id, approve],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooDecideDeviceConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_decide_device",
+    argNames: ["that", "id", "approve"],
+  );
+
+  @override
+  Future<void> crateApiMindooDecideJoinRequest({
+    required Mindoo that,
+    required String id,
+    required bool accept,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(id, serializer);
+          sse_encode_bool(accept, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 8,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooDecideJoinRequestConstMeta,
+        argValues: [that, id, accept],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooDecideJoinRequestConstMeta =>
+      const TaskConstMeta(
+        debugName: "Mindoo_decide_join_request",
+        argNames: ["that", "id", "accept"],
+      );
+
+  @override
+  Future<void> crateApiMindooDeleteDoc({
+    required Mindoo that,
+    required String db,
+    required String id,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 9,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooDeleteDocConstMeta,
+        argValues: [that, db, id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooDeleteDocConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_delete_doc",
+    argNames: ["that", "db", "id"],
+  );
+
+  @override
+  String crateApiMindooDeviceCode({required Mindoo that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiMindooDeviceCodeConstMeta,
         argValues: [that],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiMindooSessionSyncNowConstMeta =>
+  TaskConstMeta get kCrateApiMindooDeviceCodeConstMeta =>
+      const TaskConstMeta(debugName: "Mindoo_device_code", argNames: ["that"]);
+
+  @override
+  Future<String?> crateApiMindooDoc({
+    required Mindoo that,
+    required String db,
+    required String id,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 11,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooDocConstMeta,
+        argValues: [that, db, id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooDocConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_doc",
+    argNames: ["that", "db", "id"],
+  );
+
+  @override
+  Future<String?> crateApiMindooDocAfter({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String change,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          sse_encode_String(change, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 12,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooDocAfterConstMeta,
+        argValues: [that, db, id, change],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooDocAfterConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_doc_after",
+    argNames: ["that", "db", "id", "change"],
+  );
+
+  @override
+  Future<Uint8List> crateApiMindooFile({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String file,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          sse_encode_String(file, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 13,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooFileConstMeta,
+        argValues: [that, db, id, file],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooFileConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_file",
+    argNames: ["that", "db", "id", "file"],
+  );
+
+  @override
+  Future<Uint8List> crateApiMindooFileRange({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String file,
+    required PlatformInt64 start,
+    required PlatformInt64 end,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          sse_encode_String(file, serializer);
+          sse_encode_i_64(start, serializer);
+          sse_encode_i_64(end, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 14,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooFileRangeConstMeta,
+        argValues: [that, db, id, file, start, end],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooFileRangeConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_file_range",
+    argNames: ["that", "db", "id", "file", "start", "end"],
+  );
+
+  @override
+  Future<String> crateApiMindooFiles({
+    required Mindoo that,
+    required String db,
+    required String id,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 15,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooFilesConstMeta,
+        argValues: [that, db, id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooFilesConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_files",
+    argNames: ["that", "db", "id"],
+  );
+
+  @override
+  Stream<bool> crateApiMindooFollowServer({
+    required Mindoo that,
+    required String name,
+  }) {
+    final changes = RustStreamSink<bool>();
+    unawaited(
+      handler.executeNormal(
+        NormalTask(
+          callFfi: (port_) {
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+              that,
+              serializer,
+            );
+            sse_encode_String(name, serializer);
+            sse_encode_StreamSink_bool_Sse(changes, serializer);
+            pdeCallFfi(
+              generalizedFrbRustBinding,
+              serializer,
+              funcId: 16,
+              port: port_,
+            );
+          },
+          codec: SseCodec(
+            decodeSuccessData: sse_decode_unit,
+            decodeErrorData: null,
+          ),
+          constMeta: kCrateApiMindooFollowServerConstMeta,
+          argValues: [that, name, changes],
+          apiImpl: this,
+        ),
+      ),
+    );
+    return changes.stream;
+  }
+
+  TaskConstMeta get kCrateApiMindooFollowServerConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_follow_server",
+    argNames: ["that", "name", "changes"],
+  );
+
+  @override
+  Future<String> crateApiMindooHistory({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required int from,
+    required int limit,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          sse_encode_u_32(from, serializer);
+          sse_encode_u_32(limit, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 17,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooHistoryConstMeta,
+        argValues: [that, db, id, from, limit],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooHistoryConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_history",
+    argNames: ["that", "db", "id", "from", "limit"],
+  );
+
+  @override
+  Future<String> crateApiMindooInvite({
+    required Mindoo that,
+    String? label,
+    required int days,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_opt_String(label, serializer);
+          sse_encode_u_32(days, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 18,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooInviteConstMeta,
+        argValues: [that, label, days],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooInviteConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_invite",
+    argNames: ["that", "label", "days"],
+  );
+
+  @override
+  bool crateApiMindooIsAdmin({required Mindoo that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiMindooIsAdminConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooIsAdminConstMeta =>
+      const TaskConstMeta(debugName: "Mindoo_is_admin", argNames: ["that"]);
+
+  @override
+  Future<bool> crateApiMindooIsApproved({required Mindoo that}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 20,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooIsApprovedConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooIsApprovedConstMeta =>
+      const TaskConstMeta(debugName: "Mindoo_is_approved", argNames: ["that"]);
+
+  @override
+  Future<List<JoinRequest>> crateApiMindooJoinRequests({required Mindoo that}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 21,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_join_request,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooJoinRequestsConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooJoinRequestsConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_join_requests",
+    argNames: ["that"],
+  );
+
+  @override
+  Future<Mindoo> crateApiMindooOpen({
+    required String dir,
+    required String password,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(dir, serializer);
+          sse_encode_String(password, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 22,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooOpenConstMeta,
+        argValues: [dir, password],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooOpenConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_open",
+    argNames: ["dir", "password"],
+  );
+
+  @override
+  Future<void> crateApiMindooPause({required Mindoo that}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 23,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooPauseConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooPauseConstMeta =>
+      const TaskConstMeta(debugName: "Mindoo_pause", argNames: ["that"]);
+
+  @override
+  Future<void> crateApiMindooPublish({
+    required Mindoo that,
+    required String url,
+    String? user,
+    String? password,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(url, serializer);
+          sse_encode_opt_String(user, serializer);
+          sse_encode_opt_String(password, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 24,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooPublishConstMeta,
+        argValues: [that, url, user, password],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooPublishConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_publish",
+    argNames: ["that", "url", "user", "password"],
+  );
+
+  @override
+  Future<String> crateApiMindooQuery({
+    required Mindoo that,
+    required String db,
+    required String query,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(query, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 25,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooQueryConstMeta,
+        argValues: [that, db, query],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooQueryConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_query",
+    argNames: ["that", "db", "query"],
+  );
+
+  @override
+  Future<void> crateApiMindooRemoveFile({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String file,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          sse_encode_String(file, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 26,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooRemoveFileConstMeta,
+        argValues: [that, db, id, file],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooRemoveFileConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_remove_file",
+    argNames: ["that", "db", "id", "file"],
+  );
+
+  @override
+  Future<void> crateApiMindooRestoreDoc({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String change,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          sse_encode_String(change, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 27,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooRestoreDocConstMeta,
+        argValues: [that, db, id, change],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooRestoreDocConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_restore_doc",
+    argNames: ["that", "db", "id", "change"],
+  );
+
+  @override
+  Future<void> crateApiMindooSaveFile({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String file,
+    required String path,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          sse_encode_String(file, serializer);
+          sse_encode_String(path, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 28,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooSaveFileConstMeta,
+        argValues: [that, db, id, file, path],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooSaveFileConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_save_file",
+    argNames: ["that", "db", "id", "file", "path"],
+  );
+
+  @override
+  Future<String> crateApiMindooSearch({
+    required Mindoo that,
+    required String db,
+    required String words,
+    required int limit,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(words, serializer);
+          sse_encode_u_32(limit, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 29,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooSearchConstMeta,
+        argValues: [that, db, words, limit],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooSearchConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_search",
+    argNames: ["that", "db", "words", "limit"],
+  );
+
+  @override
+  String? crateApiMindooServer({required Mindoo that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiMindooServerConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooServerConstMeta =>
+      const TaskConstMeta(debugName: "Mindoo_server", argNames: ["that"]);
+
+  @override
+  Future<void> crateApiMindooSetSearch({
+    required Mindoo that,
+    required String db,
+    required String config,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(config, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 31,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooSetSearchConstMeta,
+        argValues: [that, db, config],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooSetSearchConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_set_search",
+    argNames: ["that", "db", "config"],
+  );
+
+  @override
+  Future<SyncResult> crateApiMindooSyncNow({
+    required Mindoo that,
+    required List<String> dbs,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_list_String(dbs, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 32,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_sync_result,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooSyncNowConstMeta,
+        argValues: [that, dbs],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooSyncNowConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_sync_now",
+    argNames: ["that", "dbs"],
+  );
+
+  @override
+  String crateApiMindooTenantId({required Mindoo that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiMindooTenantIdConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooTenantIdConstMeta =>
+      const TaskConstMeta(debugName: "Mindoo_tenant_id", argNames: ["that"]);
+
+  @override
+  Future<void> crateApiMindooUndeleteDoc({
+    required Mindoo that,
+    required String db,
+    required String id,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 34,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooUndeleteDocConstMeta,
+        argValues: [that, db, id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooUndeleteDocConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_undelete_doc",
+    argNames: ["that", "db", "id"],
+  );
+
+  @override
+  void crateApiMindooUnfollow({required Mindoo that, required String name}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(name, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiMindooUnfollowConstMeta,
+        argValues: [that, name],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooUnfollowConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_unfollow",
+    argNames: ["that", "name"],
+  );
+
+  @override
+  Future<void> crateApiMindooUpdateDoc({
+    required Mindoo that,
+    required String db,
+    required String id,
+    required String fields,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_String(id, serializer);
+          sse_encode_String(fields, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 36,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooUpdateDocConstMeta,
+        argValues: [that, db, id, fields],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooUpdateDocConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_update_doc",
+    argNames: ["that", "db", "id", "fields"],
+  );
+
+  @override
+  Future<String> crateApiMindooView({
+    required Mindoo that,
+    required String db,
+    String? name,
+    required String design,
+    required String page,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          sse_encode_String(db, serializer);
+          sse_encode_opt_String(name, serializer);
+          sse_encode_String(design, serializer);
+          sse_encode_String(page, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 37,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooViewConstMeta,
+        argValues: [that, db, name, design, page],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooViewConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_view",
+    argNames: ["that", "db", "name", "design", "page"],
+  );
+
+  @override
+  Future<List<OwnDevice>> crateApiMindooWaitingDevices({required Mindoo that}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 38,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_own_device,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiMindooWaitingDevicesConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMindooWaitingDevicesConstMeta =>
       const TaskConstMeta(
-        debugName: "MindooSession_sync_now",
+        debugName: "Mindoo_waiting_devices",
         argNames: ["that"],
       );
 
+  @override
+  Stream<bool> crateApiMindooWatch({
+    required Mindoo that,
+    required String name,
+    required String db,
+  }) {
+    final changes = RustStreamSink<bool>();
+    unawaited(
+      handler.executeNormal(
+        NormalTask(
+          callFfi: (port_) {
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+              that,
+              serializer,
+            );
+            sse_encode_String(name, serializer);
+            sse_encode_String(db, serializer);
+            sse_encode_StreamSink_bool_Sse(changes, serializer);
+            pdeCallFfi(
+              generalizedFrbRustBinding,
+              serializer,
+              funcId: 39,
+              port: port_,
+            );
+          },
+          codec: SseCodec(
+            decodeSuccessData: sse_decode_unit,
+            decodeErrorData: null,
+          ),
+          constMeta: kCrateApiMindooWatchConstMeta,
+          argValues: [that, name, db, changes],
+          apiImpl: this,
+        ),
+      ),
+    );
+    return changes.stream;
+  }
+
+  TaskConstMeta get kCrateApiMindooWatchConstMeta => const TaskConstMeta(
+    debugName: "Mindoo_watch",
+    argNames: ["that", "name", "db", "changes"],
+  );
+
+  @override
+  Future<String> crateApiAskToJoin({
+    required String dir,
+    required String link,
+    required String name,
+    required String password,
+    required String device,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(dir, serializer);
+          sse_encode_String(link, serializer);
+          sse_encode_String(name, serializer);
+          sse_encode_String(password, serializer);
+          sse_encode_String(device, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 40,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiAskToJoinConstMeta,
+        argValues: [dir, link, name, password, device],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAskToJoinConstMeta => const TaskConstMeta(
+    debugName: "ask_to_join",
+    argNames: ["dir", "link", "name", "password", "device"],
+  );
+
+  @override
+  Future<Mindoo?> crateApiEnter({
+    required String dir,
+    required String password,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(dir, serializer);
+          sse_encode_String(password, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 41,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiEnterConstMeta,
+        argValues: [dir, password],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiEnterConstMeta =>
+      const TaskConstMeta(debugName: "enter", argNames: ["dir", "password"]);
+
+  @override
+  bool crateApiHasTenant({required String dir}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(dir, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 42)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiHasTenantConstMeta,
+        argValues: [dir],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiHasTenantConstMeta =>
+      const TaskConstMeta(debugName: "has_tenant", argNames: ["dir"]);
+
+  @override
+  Future<void> crateApiSetStorage({
+    required String dir,
+    required Storage storage,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(dir, serializer);
+          sse_encode_storage(storage, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 43,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiSetStorageConstMeta,
+        argValues: [dir, storage],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetStorageConstMeta => const TaskConstMeta(
+    debugName: "set_storage",
+    argNames: ["dir", "storage"],
+  );
+
+  @override
+  Future<String?> crateApiWaitingCode({required String dir}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(dir, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 44,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiWaitingCodeConstMeta,
+        argValues: [dir],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiWaitingCodeConstMeta =>
+      const TaskConstMeta(debugName: "waiting_code", argNames: ["dir"]);
+
   RustArcIncrementStrongCountFnType
-  get rust_arc_increment_strong_count_MindooSession => wire
-      .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession;
+  get rust_arc_increment_strong_count_Mindoo => wire
+      .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo;
 
   RustArcDecrementStrongCountFnType
-  get rust_arc_decrement_strong_count_MindooSession => wire
-      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession;
+  get rust_arc_decrement_strong_count_Mindoo => wire
+      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo;
 
   @protected
   AnyhowException dco_decode_AnyhowException(dynamic raw) {
@@ -367,30 +1986,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  MindooSession
-  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
+  Mindoo
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
     dynamic raw,
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
-    return MindooSessionImpl.frbInternalDcoDecode(raw as List<dynamic>);
+    return MindooImpl.frbInternalDcoDecode(raw as List<dynamic>);
   }
 
   @protected
-  MindooSession
-  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
+  Mindoo
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
     dynamic raw,
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
-    return MindooSessionImpl.frbInternalDcoDecode(raw as List<dynamic>);
+    return MindooImpl.frbInternalDcoDecode(raw as List<dynamic>);
   }
 
   @protected
-  MindooSession
-  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
+  Mindoo
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
     dynamic raw,
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
-    return MindooSessionImpl.frbInternalDcoDecode(raw as List<dynamic>);
+    return MindooImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  RustStreamSink<bool> dco_decode_StreamSink_bool_Sse(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    throw UnimplementedError();
   }
 
   @protected
@@ -400,15 +2025,116 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool dco_decode_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as bool;
+  }
+
+  @protected
+  Mindoo
+  dco_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+      raw,
+    );
+  }
+
+  @protected
+  int dco_decode_i_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
+  }
+
+  @protected
+  PlatformInt64 dco_decode_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeI64(raw);
+  }
+
+  @protected
+  JoinRequest dco_decode_join_request(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return JoinRequest(
+      id: dco_decode_String(arr[0]),
+      name: dco_decode_String(arr[1]),
+      device: dco_decode_String(arr[2]),
+      code: dco_decode_String(arr[3]),
+      isProven: dco_decode_bool(arr[4]),
+      problems: dco_decode_list_String(arr[5]),
+    );
+  }
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_String).toList();
   }
 
   @protected
+  List<JoinRequest> dco_decode_list_join_request(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_join_request).toList();
+  }
+
+  @protected
+  List<OwnDevice> dco_decode_list_own_device(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_own_device).toList();
+  }
+
+  @protected
+  List<int> dco_decode_list_prim_u_8_loose(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as List<int>;
+  }
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as Uint8List;
+  }
+
+  @protected
+  String? dco_decode_opt_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
+  Mindoo?
+  dco_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+            raw,
+          );
+  }
+
+  @protected
+  OwnDevice dco_decode_own_device(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return OwnDevice(
+      id: dco_decode_String(arr[0]),
+      label: dco_decode_String(arr[1]),
+      code: dco_decode_String(arr[2]),
+    );
+  }
+
+  @protected
+  Storage dco_decode_storage(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return Storage.values[raw as int];
   }
 
   @protected
@@ -455,39 +2181,47 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  MindooSession
-  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
+  Mindoo
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    return MindooSessionImpl.frbInternalSseDecode(
+    return MindooImpl.frbInternalSseDecode(
       sse_decode_usize(deserializer),
       sse_decode_i_32(deserializer),
     );
   }
 
   @protected
-  MindooSession
-  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
+  Mindoo
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    return MindooSessionImpl.frbInternalSseDecode(
+    return MindooImpl.frbInternalSseDecode(
       sse_decode_usize(deserializer),
       sse_decode_i_32(deserializer),
     );
   }
 
   @protected
-  MindooSession
-  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
+  Mindoo
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    return MindooSessionImpl.frbInternalSseDecode(
+    return MindooImpl.frbInternalSseDecode(
       sse_decode_usize(deserializer),
       sse_decode_i_32(deserializer),
     );
+  }
+
+  @protected
+  RustStreamSink<bool> sse_decode_StreamSink_bool_Sse(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    throw UnimplementedError('Unreachable ()');
   }
 
   @protected
@@ -495,6 +2229,54 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_list_prim_u_8_strict(deserializer);
     return utf8.decoder.convert(inner);
+  }
+
+  @protected
+  bool sse_decode_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getUint8() != 0;
+  }
+
+  @protected
+  Mindoo
+  sse_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+      deserializer,
+    ));
+  }
+
+  @protected
+  int sse_decode_i_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getInt32();
+  }
+
+  @protected
+  PlatformInt64 sse_decode_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getPlatformInt64();
+  }
+
+  @protected
+  JoinRequest sse_decode_join_request(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_name = sse_decode_String(deserializer);
+    var var_device = sse_decode_String(deserializer);
+    var var_code = sse_decode_String(deserializer);
+    var var_isProven = sse_decode_bool(deserializer);
+    var var_problems = sse_decode_list_String(deserializer);
+    return JoinRequest(
+      id: var_id,
+      name: var_name,
+      device: var_device,
+      code: var_code,
+      isProven: var_isProven,
+      problems: var_problems,
+    );
   }
 
   @protected
@@ -510,10 +2292,84 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<JoinRequest> sse_decode_list_join_request(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <JoinRequest>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_join_request(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<OwnDevice> sse_decode_list_own_device(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <OwnDevice>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_own_device(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var len_ = sse_decode_i_32(deserializer);
+    return deserializer.buffer.getUint8List(len_);
+  }
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var len_ = sse_decode_i_32(deserializer);
     return deserializer.buffer.getUint8List(len_);
+  }
+
+  @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  Mindoo?
+  sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+        deserializer,
+      ));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  OwnDevice sse_decode_own_device(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_label = sse_decode_String(deserializer);
+    var var_code = sse_decode_String(deserializer);
+    return OwnDevice(id: var_id, label: var_label, code: var_code);
+  }
+
+  @protected
+  Storage sse_decode_storage(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return Storage.values[inner];
   }
 
   @protected
@@ -548,18 +2404,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  int sse_decode_i_32(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return deserializer.buffer.getInt32();
-  }
-
-  @protected
-  bool sse_decode_bool(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return deserializer.buffer.getUint8() != 0;
-  }
-
-  @protected
   void sse_encode_AnyhowException(
     AnyhowException self,
     SseSerializer serializer,
@@ -570,39 +2414,56 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @protected
   void
-  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
-    MindooSession self,
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+    Mindoo self,
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_usize(
-      (self as MindooSessionImpl).frbInternalSseEncode(move: true),
+      (self as MindooImpl).frbInternalSseEncode(move: true),
       serializer,
     );
   }
 
   @protected
   void
-  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
-    MindooSession self,
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+    Mindoo self,
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_usize(
-      (self as MindooSessionImpl).frbInternalSseEncode(move: false),
+      (self as MindooImpl).frbInternalSseEncode(move: false),
       serializer,
     );
   }
 
   @protected
   void
-  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindooSession(
-    MindooSession self,
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+    Mindoo self,
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_usize(
-      (self as MindooSessionImpl).frbInternalSseEncode(move: null),
+      (self as MindooImpl).frbInternalSseEncode(move: null),
+      serializer,
+    );
+  }
+
+  @protected
+  void sse_encode_StreamSink_bool_Sse(
+    RustStreamSink<bool> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(
+      self.setupAndSerialize(
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+      ),
       serializer,
     );
   }
@@ -611,6 +2472,48 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_String(String self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_prim_u_8_strict(utf8.encoder.convert(self), serializer);
+  }
+
+  @protected
+  void sse_encode_bool(bool self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putUint8(self ? 1 : 0);
+  }
+
+  @protected
+  void
+  sse_encode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+    Mindoo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+      self,
+      serializer,
+    );
+  }
+
+  @protected
+  void sse_encode_i_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putInt32(self);
+  }
+
+  @protected
+  void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putPlatformInt64(self);
+  }
+
+  @protected
+  void sse_encode_join_request(JoinRequest self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.name, serializer);
+    sse_encode_String(self.device, serializer);
+    sse_encode_String(self.code, serializer);
+    sse_encode_bool(self.isProven, serializer);
+    sse_encode_list_String(self.problems, serializer);
   }
 
   @protected
@@ -623,6 +2526,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_join_request(
+    List<JoinRequest> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_join_request(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_own_device(
+    List<OwnDevice> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_own_device(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_prim_u_8_loose(
+    List<int> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    serializer.buffer.putUint8List(
+      self is Uint8List ? self : Uint8List.fromList(self),
+    );
+  }
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
     SseSerializer serializer,
@@ -630,6 +2569,47 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     serializer.buffer.putUint8List(self);
+  }
+
+  @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_String(self, serializer);
+    }
+  }
+
+  @protected
+  void
+  sse_encode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+    Mindoo? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
+        self,
+        serializer,
+      );
+    }
+  }
+
+  @protected
+  void sse_encode_own_device(OwnDevice self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.label, serializer);
+    sse_encode_String(self.code, serializer);
+  }
+
+  @protected
+  void sse_encode_storage(Storage self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected
@@ -661,57 +2641,288 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putBigUint64(self);
   }
-
-  @protected
-  void sse_encode_i_32(int self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    serializer.buffer.putInt32(self);
-  }
-
-  @protected
-  void sse_encode_bool(bool self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    serializer.buffer.putUint8(self ? 1 : 0);
-  }
 }
 
 @sealed
-class MindooSessionImpl extends RustOpaque implements MindooSession {
+class MindooImpl extends RustOpaque implements Mindoo {
   // Not to be used by end users
-  MindooSessionImpl.frbInternalDcoDecode(List<dynamic> wire)
+  MindooImpl.frbInternalDcoDecode(List<dynamic> wire)
     : super.frbInternalDcoDecode(wire, _kStaticData);
 
   // Not to be used by end users
-  MindooSessionImpl.frbInternalSseDecode(BigInt ptr, int externalSizeOnNative)
+  MindooImpl.frbInternalSseDecode(BigInt ptr, int externalSizeOnNative)
     : super.frbInternalSseDecode(ptr, externalSizeOnNative, _kStaticData);
 
   static final _kStaticData = RustArcStaticData(
     rustArcIncrementStrongCount:
-        RustLib.instance.api.rust_arc_increment_strong_count_MindooSession,
+        RustLib.instance.api.rust_arc_increment_strong_count_Mindoo,
     rustArcDecrementStrongCount:
-        RustLib.instance.api.rust_arc_decrement_strong_count_MindooSession,
+        RustLib.instance.api.rust_arc_decrement_strong_count_Mindoo,
     rustArcDecrementStrongCountPtr:
-        RustLib.instance.api.rust_arc_decrement_strong_count_MindooSessionPtr,
+        RustLib.instance.api.rust_arc_decrement_strong_count_MindooPtr,
   );
 
-  Future<String> createDoc({required String title}) => RustLib.instance.api
-      .crateApiMindooSessionCreateDoc(that: this, title: title);
+  Future<String> addFile({
+    required String db,
+    required String id,
+    required String name,
+    required String mimeType,
+    required List<int> bytes,
+  }) => RustLib.instance.api.crateApiMindooAddFile(
+    that: this,
+    db: db,
+    id: id,
+    name: name,
+    mimeType: mimeType,
+    bytes: bytes,
+  );
 
-  Future<List<String>> docIds({required String after, required int limit}) =>
-      RustLib.instance.api.crateApiMindooSessionDocIds(
+  Future<String> addFileFrom({
+    required String db,
+    required String id,
+    required String name,
+    required String mimeType,
+    required String path,
+  }) => RustLib.instance.api.crateApiMindooAddFileFrom(
+    that: this,
+    db: db,
+    id: id,
+    name: name,
+    mimeType: mimeType,
+    path: path,
+  );
+
+  Future<String> aggregate({required String db, required String query}) =>
+      RustLib.instance.api.crateApiMindooAggregate(
         that: this,
-        after: after,
-        limit: limit,
+        db: db,
+        query: query,
       );
 
-  Future<String> docJson({required String id}) =>
-      RustLib.instance.api.crateApiMindooSessionDocJson(that: this, id: id);
+  Future<void> changeDoc({
+    required String db,
+    required String id,
+    required String update,
+  }) => RustLib.instance.api.crateApiMindooChangeDoc(
+    that: this,
+    db: db,
+    id: id,
+    update: update,
+  );
 
-  Future<void> setTitle({required String id, required String title}) => RustLib
+  Future<String> createDoc({required String db, required String fields}) =>
+      RustLib.instance.api.crateApiMindooCreateDoc(
+        that: this,
+        db: db,
+        fields: fields,
+      );
+
+  Future<void> decideDevice({required String id, required bool approve}) =>
+      RustLib.instance.api.crateApiMindooDecideDevice(
+        that: this,
+        id: id,
+        approve: approve,
+      );
+
+  Future<void> decideJoinRequest({required String id, required bool accept}) =>
+      RustLib.instance.api.crateApiMindooDecideJoinRequest(
+        that: this,
+        id: id,
+        accept: accept,
+      );
+
+  Future<void> deleteDoc({required String db, required String id}) =>
+      RustLib.instance.api.crateApiMindooDeleteDoc(that: this, db: db, id: id);
+
+  String deviceCode() =>
+      RustLib.instance.api.crateApiMindooDeviceCode(that: this);
+
+  Future<String?> doc({required String db, required String id}) =>
+      RustLib.instance.api.crateApiMindooDoc(that: this, db: db, id: id);
+
+  Future<String?> docAfter({
+    required String db,
+    required String id,
+    required String change,
+  }) => RustLib.instance.api.crateApiMindooDocAfter(
+    that: this,
+    db: db,
+    id: id,
+    change: change,
+  );
+
+  Future<Uint8List> file({
+    required String db,
+    required String id,
+    required String file,
+  }) => RustLib.instance.api.crateApiMindooFile(
+    that: this,
+    db: db,
+    id: id,
+    file: file,
+  );
+
+  Future<Uint8List> fileRange({
+    required String db,
+    required String id,
+    required String file,
+    required PlatformInt64 start,
+    required PlatformInt64 end,
+  }) => RustLib.instance.api.crateApiMindooFileRange(
+    that: this,
+    db: db,
+    id: id,
+    file: file,
+    start: start,
+    end: end,
+  );
+
+  Future<String> files({required String db, required String id}) =>
+      RustLib.instance.api.crateApiMindooFiles(that: this, db: db, id: id);
+
+  /// Tells when it is time for `syncNow`: something is new on the server, or the connection is
+  /// back.
+  Stream<bool> followServer({required String name}) =>
+      RustLib.instance.api.crateApiMindooFollowServer(that: this, name: name);
+
+  Future<String> history({
+    required String db,
+    required String id,
+    required int from,
+    required int limit,
+  }) => RustLib.instance.api.crateApiMindooHistory(
+    that: this,
+    db: db,
+    id: id,
+    from: from,
+    limit: limit,
+  );
+
+  Future<String> invite({String? label, required int days}) => RustLib
       .instance
       .api
-      .crateApiMindooSessionSetTitle(that: this, id: id, title: title);
+      .crateApiMindooInvite(that: this, label: label, days: days);
 
-  Future<SyncResult> syncNow() =>
-      RustLib.instance.api.crateApiMindooSessionSyncNow(that: this);
+  bool isAdmin() => RustLib.instance.api.crateApiMindooIsAdmin(that: this);
+
+  Future<bool> isApproved() =>
+      RustLib.instance.api.crateApiMindooIsApproved(that: this);
+
+  Future<List<JoinRequest>> joinRequests() =>
+      RustLib.instance.api.crateApiMindooJoinRequests(that: this);
+
+  Future<void> pause() => RustLib.instance.api.crateApiMindooPause(that: this);
+
+  Future<void> publish({required String url, String? user, String? password}) =>
+      RustLib.instance.api.crateApiMindooPublish(
+        that: this,
+        url: url,
+        user: user,
+        password: password,
+      );
+
+  Future<String> query({required String db, required String query}) => RustLib
+      .instance
+      .api
+      .crateApiMindooQuery(that: this, db: db, query: query);
+
+  Future<void> removeFile({
+    required String db,
+    required String id,
+    required String file,
+  }) => RustLib.instance.api.crateApiMindooRemoveFile(
+    that: this,
+    db: db,
+    id: id,
+    file: file,
+  );
+
+  Future<void> restoreDoc({
+    required String db,
+    required String id,
+    required String change,
+  }) => RustLib.instance.api.crateApiMindooRestoreDoc(
+    that: this,
+    db: db,
+    id: id,
+    change: change,
+  );
+
+  Future<void> saveFile({
+    required String db,
+    required String id,
+    required String file,
+    required String path,
+  }) => RustLib.instance.api.crateApiMindooSaveFile(
+    that: this,
+    db: db,
+    id: id,
+    file: file,
+    path: path,
+  );
+
+  Future<String> search({
+    required String db,
+    required String words,
+    required int limit,
+  }) => RustLib.instance.api.crateApiMindooSearch(
+    that: this,
+    db: db,
+    words: words,
+    limit: limit,
+  );
+
+  String? server() => RustLib.instance.api.crateApiMindooServer(that: this);
+
+  Future<void> setSearch({required String db, required String config}) =>
+      RustLib.instance.api.crateApiMindooSetSearch(
+        that: this,
+        db: db,
+        config: config,
+      );
+
+  Future<SyncResult> syncNow({required List<String> dbs}) =>
+      RustLib.instance.api.crateApiMindooSyncNow(that: this, dbs: dbs);
+
+  String tenantId() => RustLib.instance.api.crateApiMindooTenantId(that: this);
+
+  Future<void> undeleteDoc({required String db, required String id}) => RustLib
+      .instance
+      .api
+      .crateApiMindooUndeleteDoc(that: this, db: db, id: id);
+
+  void unfollow({required String name}) =>
+      RustLib.instance.api.crateApiMindooUnfollow(that: this, name: name);
+
+  Future<void> updateDoc({
+    required String db,
+    required String id,
+    required String fields,
+  }) => RustLib.instance.api.crateApiMindooUpdateDoc(
+    that: this,
+    db: db,
+    id: id,
+    fields: fields,
+  );
+
+  Future<String> view({
+    required String db,
+    String? name,
+    required String design,
+    required String page,
+  }) => RustLib.instance.api.crateApiMindooView(
+    that: this,
+    db: db,
+    name: name,
+    design: design,
+    page: page,
+  );
+
+  Future<List<OwnDevice>> waitingDevices() =>
+      RustLib.instance.api.crateApiMindooWaitingDevices(that: this);
+
+  /// Until `unfollow` with the same name, which has to be a new one. `false` comes first, once no
+  /// change is missed any more.
+  Stream<bool> watch({required String name, required String db}) =>
+      RustLib.instance.api.crateApiMindooWatch(that: this, name: name, db: db);
 }

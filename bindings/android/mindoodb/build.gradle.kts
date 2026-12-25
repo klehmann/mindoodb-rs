@@ -12,7 +12,10 @@ android {
     defaultConfig {
         minSdk = 26
         consumerProguardFiles("consumer-rules.pro")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    // The same tests on a phone: ./gradlew :mindoodb:connectedDebugAndroidTest
+    sourceSets["androidTest"].java.srcDir("src/test/java")
     publishing { singleVariant("release") { withSourcesJar() } }
     testOptions.unitTests.all {
         // The tests run on this computer, with its own build of the library.
@@ -26,6 +29,8 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.18.1@aar")
     testImplementation("net.java.dev.jna:jna:5.18.1")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.7.0")
 }
 publishing {
     // `./gradlew :mindoodb:publish` writes a Maven repository into build/maven.

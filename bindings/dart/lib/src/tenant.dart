@@ -1,0 +1,123 @@
+import 'dart:async';
+
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show ExternalLibrary;
+
+import 'database.dart';
+import 'rust/api.dart' as rust;
+import 'rust/frb_generated.dart';
+
+int _names = 0;
+
+/// Changes that [start] tells about, as long as somebody listens. With [andNow] also one at the
+/// beginning, after which none is missed.
+Stream<void> follow(rust.Mindoo core, Stream<bool> Function(String name) start, {bool andNow = false}) {
+  late final StreamController<void> out;
+  StreamSubscription<bool>? changes;
+  final name = '${_names++}';
+  out = StreamController<void>(
+    onListen: () => changes = start(name).listen((changed) => changed || andNow ? out.add(null) : null, onError: out.addError),
+    onCancel: () {
+      core.unfollow(name: name);
+      return changes?.cancel();
+    },
+  );
+  return out.stream;
+}
+
+/// A tenant on this device: the databases that some people share, with the keys of one of them.
+/// Everything is in one directory.
+///
+/// ```dart
+/// await Tenant.load();
+/// final team = await Tenant.create('$directory/team', id: 'team', name: 'cn=anna/o=team', password: password);
+/// final notes = team['notes'];
+/// final id = await notes.create({'title': 'Milk'});
+/// ```
+class Tenant {
+  Tenant._(this._core);
+  final rust.Mindoo _core;
+
+  /// Once, before anything else. [library] is only for programs that keep the library elsewhere.
+  static Future<void> load({String? library}) =>
+      RustLib.init(externalLibrary: library == null ? null : ExternalLibrary.open(library));
+
+  static bool exists(String directory) => rust.hasTenant(dir: directory);
+
+  /// Founds a tenant, of which this device is the administrator. [storage] cannot be changed later.
+  static Future<Tenant> create(
+    String directory, {
+    required String id,
+    required String name,
+    required String password,
+    rust.Storage storage = rust.Storage.encrypted,
+  }) async {
+    await rust.setStorage(dir: directory, storage: storage);
+    return Tenant._(await rust.Mindoo.create(dir: directory, tenant: id, name: name, password: password));
+  }
+
+  static Future<Tenant> open(String directory, {required String password}) async =>
+      Tenant._(await rust.Mindoo.open(dir: directory, password: password));
+
+  /// Asks to be let into a tenant. Returns a code to compare with the administrator. Then [enter]
+  /// until it returns something.
+  static Future<String> askToJoin(
+    String directory, {
+    required String link,
+    required String name,
+    required String password,
+    required String device,
+    rust.Storage storage = rust.Storage.encrypted,
+  }) async {
+    await rust.setStorage(dir: directory, storage: storage);
+    return rust.askToJoin(dir: directory, link: link, name: name, password: password, device: device);
+  }
+
+  /// The code of a request that is still waiting.
+  static Future<String?> waitingCode(String directory) => rust.waitingCode(dir: directory);
+
+  /// Null as long as nobody let this device in.
+  static Future<Tenant?> enter(String directory, {required String password}) async {
+    final core = await rust.enter(dir: directory, password: password);
+    return core == null ? null : Tenant._(core);
+  }
+
+  String get id => _core.tenantId();
+  Database operator [](String database) => Database(_core, database);
+
+  /// When the app goes to the background: the next start is quicker.
+  Future<void> pause() => _core.pause();
+
+  /// Lets go of the files. Nothing of this tenant can be used afterwards.
+  void close() => _core.dispose();
+
+  // ---- the server
+
+  String? get server => _core.server();
+  bool get isAdmin => _core.isAdmin();
+
+  /// Puts the tenant on a server. [user] is the identity file of somebody who may create tenants
+  /// there.
+  Future<void> publish(String url, {String? user, String? password}) => _core.publish(url: url, user: user, password: password);
+
+  /// With the server: the databases that are here, and [databases].
+  Future<rust.SyncResult> sync([List<String> databases = const []]) => _core.syncNow(dbs: databases);
+
+  /// Something is new on the server, or the connection is back: time for [sync].
+  Stream<void> get serverChanges => follow(_core, (name) => _core.followServer(name: name));
+
+  // ---- people and devices
+
+  /// A link with which people can ask to join.
+  Future<String> invite({String? label, int days = 7}) => _core.invite(label: label, days: days);
+  Future<List<rust.JoinRequest>> joinRequests() => _core.joinRequests();
+  Future<void> decideRequest(rust.JoinRequest request, {required bool accept}) =>
+      _core.decideJoinRequest(id: request.id, accept: accept);
+
+  /// Whether this device has the keys of its person. A second device gets them from the first.
+  Future<bool> isApproved() => _core.isApproved();
+
+  /// For comparing before another device approves this one.
+  String get deviceCode => _core.deviceCode();
+  Future<List<rust.OwnDevice>> waitingDevices() => _core.waitingDevices();
+  Future<void> decideDevice(rust.OwnDevice device, {required bool approve}) => _core.decideDevice(id: device.id, approve: approve);
+}

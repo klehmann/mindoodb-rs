@@ -6,25 +6,274 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MindooSession>>
-abstract class MindooSession implements RustOpaqueInterface {
-  Future<String> createDoc({required String title});
+// These functions are ignored because they are not marked as `pub`: `follow`, `of`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Source`
 
-  Future<List<String>> docIds({required String after, required int limit});
+/// Whether there is a tenant in this directory.
+bool hasTenant({required String dir}) =>
+    RustLib.instance.api.crateApiHasTenant(dir: dir);
 
-  Future<String> docJson({required String id});
+/// Before there is a tenant in this directory.
+Future<void> setStorage({required String dir, required Storage storage}) =>
+    RustLib.instance.api.crateApiSetStorage(dir: dir, storage: storage);
 
-  static Future<MindooSession> open({
-    required String configJson,
-    required String storePath,
-  }) => RustLib.instance.api.crateApiMindooSessionOpen(
-    configJson: configJson,
-    storePath: storePath,
+Future<String> askToJoin({
+  required String dir,
+  required String link,
+  required String name,
+  required String password,
+  required String device,
+}) => RustLib.instance.api.crateApiAskToJoin(
+  dir: dir,
+  link: link,
+  name: name,
+  password: password,
+  device: device,
+);
+
+Future<String?> waitingCode({required String dir}) =>
+    RustLib.instance.api.crateApiWaitingCode(dir: dir);
+
+Future<Mindoo?> enter({required String dir, required String password}) =>
+    RustLib.instance.api.crateApiEnter(dir: dir, password: password);
+
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Mindoo>>
+abstract class Mindoo implements RustOpaqueInterface {
+  Future<String> addFile({
+    required String db,
+    required String id,
+    required String name,
+    required String mimeType,
+    required List<int> bytes,
+  });
+
+  Future<String> addFileFrom({
+    required String db,
+    required String id,
+    required String name,
+    required String mimeType,
+    required String path,
+  });
+
+  Future<String> aggregate({required String db, required String query});
+
+  Future<void> changeDoc({
+    required String db,
+    required String id,
+    required String update,
+  });
+
+  static Future<Mindoo> create({
+    required String dir,
+    required String tenant,
+    required String name,
+    required String password,
+  }) => RustLib.instance.api.crateApiMindooCreate(
+    dir: dir,
+    tenant: tenant,
+    name: name,
+    password: password,
   );
 
-  Future<void> setTitle({required String id, required String title});
+  Future<String> createDoc({required String db, required String fields});
 
-  Future<SyncResult> syncNow();
+  Future<void> decideDevice({required String id, required bool approve});
+
+  Future<void> decideJoinRequest({required String id, required bool accept});
+
+  Future<void> deleteDoc({required String db, required String id});
+
+  String deviceCode();
+
+  Future<String?> doc({required String db, required String id});
+
+  Future<String?> docAfter({
+    required String db,
+    required String id,
+    required String change,
+  });
+
+  Future<Uint8List> file({
+    required String db,
+    required String id,
+    required String file,
+  });
+
+  Future<Uint8List> fileRange({
+    required String db,
+    required String id,
+    required String file,
+    required PlatformInt64 start,
+    required PlatformInt64 end,
+  });
+
+  Future<String> files({required String db, required String id});
+
+  /// Tells when it is time for `syncNow`: something is new on the server, or the connection is
+  /// back.
+  Stream<bool> followServer({required String name});
+
+  Future<String> history({
+    required String db,
+    required String id,
+    required int from,
+    required int limit,
+  });
+
+  Future<String> invite({String? label, required int days});
+
+  bool isAdmin();
+
+  Future<bool> isApproved();
+
+  Future<List<JoinRequest>> joinRequests();
+
+  static Future<Mindoo> open({required String dir, required String password}) =>
+      RustLib.instance.api.crateApiMindooOpen(dir: dir, password: password);
+
+  Future<void> pause();
+
+  Future<void> publish({required String url, String? user, String? password});
+
+  Future<String> query({required String db, required String query});
+
+  Future<void> removeFile({
+    required String db,
+    required String id,
+    required String file,
+  });
+
+  Future<void> restoreDoc({
+    required String db,
+    required String id,
+    required String change,
+  });
+
+  Future<void> saveFile({
+    required String db,
+    required String id,
+    required String file,
+    required String path,
+  });
+
+  Future<String> search({
+    required String db,
+    required String words,
+    required int limit,
+  });
+
+  String? server();
+
+  Future<void> setSearch({required String db, required String config});
+
+  Future<SyncResult> syncNow({required List<String> dbs});
+
+  String tenantId();
+
+  Future<void> undeleteDoc({required String db, required String id});
+
+  void unfollow({required String name});
+
+  Future<void> updateDoc({
+    required String db,
+    required String id,
+    required String fields,
+  });
+
+  Future<String> view({
+    required String db,
+    String? name,
+    required String design,
+    required String page,
+  });
+
+  Future<List<OwnDevice>> waitingDevices();
+
+  /// Until `unfollow` with the same name, which has to be a new one. `false` comes first, once no
+  /// change is missed any more.
+  Stream<bool> watch({required String name, required String db});
+}
+
+/// Somebody who asks to join.
+class JoinRequest {
+  final String id;
+  final String name;
+  final String device;
+
+  /// To compare with what their device shows, unless `isProven`.
+  final String code;
+
+  /// It came through the link of this very person.
+  final bool isProven;
+
+  /// Why it cannot be accepted. Empty if it can.
+  final List<String> problems;
+
+  const JoinRequest({
+    required this.id,
+    required this.name,
+    required this.device,
+    required this.code,
+    required this.isProven,
+    required this.problems,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      device.hashCode ^
+      code.hashCode ^
+      isProven.hashCode ^
+      problems.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is JoinRequest &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          device == other.device &&
+          code == other.code &&
+          isProven == other.isProven &&
+          problems == other.problems;
+}
+
+/// A further device of the person at this one.
+class OwnDevice {
+  final String id;
+  final String label;
+
+  /// What `deviceCode` says there.
+  final String code;
+
+  const OwnDevice({required this.id, required this.label, required this.code});
+
+  @override
+  int get hashCode => id.hashCode ^ label.hashCode ^ code.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OwnDevice &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          label == other.label &&
+          code == other.code;
+}
+
+/// How entries are kept. The keys and what is derived from documents are encrypted in any case.
+enum Storage {
+  /// In encrypted SQLite files, which is the default.
+  encrypted,
+
+  /// In SQLite files that MindooDB for Node.js can use too. Others can read who wrote when,
+  /// but no content.
+  plain,
+
+  /// The same as single files.
+  files,
 }
 
 class SyncResult {

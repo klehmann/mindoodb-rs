@@ -1,3 +1,4 @@
+import MindooDB
 import SwiftUI
 
 @main
@@ -95,10 +96,10 @@ struct NotesView: View {
                 ForEach(store.notes) { note in
                     Button { store.toggle(note) } label: {
                         HStack {
-                            Image(systemName: note.done ? "checkmark.circle.fill" : "circle").foregroundStyle(.tint)
+                            Image(systemName: note.fields.done ? "checkmark.circle.fill" : "circle").foregroundStyle(.tint)
                             VStack(alignment: .leading) {
-                                Text(note.title).strikethrough(note.done).foregroundStyle(note.done ? .secondary : .primary)
-                                Text(note.author).font(.caption).foregroundStyle(.secondary)
+                                Text(note.fields.title).strikethrough(note.fields.done).foregroundStyle(note.fields.done ? .secondary : .primary)
+                                Text(note.fields.author).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)

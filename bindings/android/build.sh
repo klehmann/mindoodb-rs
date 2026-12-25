@@ -10,13 +10,15 @@ cargo run -q --release -p mindoodb-ffi --bin uniffi-bindgen -- generate --librar
 if [ "${1:-}" = test ]; then cd bindings/android; exec ./gradlew -q :mindoodb:testReleaseUnitTest; fi
 NDK=$(ls -d "${ANDROID_HOME:?}"/ndk/* | sort -V | tail -1)
 N=$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin)
-for pair in arm64-v8a:aarch64-linux-android:aarch64-linux-android x86_64:x86_64-linux-android:x86_64-linux-android armeabi-v7a:armv7-linux-androideabi:armv7a-linux-androideabi; do
-  IFS=: read -r abi T clang <<<"$pair"; low=${T//-/_}; up=$(tr a-z A-Z <<<"$low")
+all="arm64-v8a=aarch64-linux-android x86_64=x86_64-linux-android armeabi-v7a=armv7-linux-androideabi"
+for p in $all; do
+  T=${p#*=}; low=${T//-/_}; up=$(tr a-z A-Z <<<"$low"); clang=$N/${T/armv7-/armv7a-}26-clang
   # Phones with memory pages of 16 KB need the alignment.
-  env "CC_$low=$N/${clang}26-clang" "AR_$low=$N/llvm-ar" "CARGO_TARGET_${up}_LINKER=$N/${clang}26-clang" \
-    "CARGO_TARGET_${up}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols" \
-    cargo build --release -p mindoodb-ffi --lib --target "$T"
-  mkdir -p "$H/jniLibs/$abi"; cp "target/$T/release/libmindoodb_ffi.so" "$H/jniLibs/$abi/"
+  export "CC_$low=$clang" "AR_$low=$N/llvm-ar" "CARGO_TARGET_${up}_LINKER=$clang" \
+    "CARGO_TARGET_${up}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols"
 done
+# All in one call, which compiles them side by side.
+cargo build --release -p mindoodb-ffi --lib $(for p in $all; do echo --target "${p#*=}"; done)
+for p in $all; do mkdir -p "$H/jniLibs/${p%%=*}"; cp "target/${p#*=}/release/libmindoodb_ffi.so" "$H/jniLibs/${p%%=*}/"; done
 cd bindings/android; ./gradlew -q :mindoodb:publish assembleRelease
 find ../../build/maven -name '*.aar' -exec ls -l {} +; ls -l app/build/outputs/apk/release/*.apk

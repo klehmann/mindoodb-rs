@@ -5,12 +5,13 @@
 	};
 	objectVersion = 77;
 	objects = {
-		A0000000000000000000000B /* MindooDB.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A0000000000000000000000A /* MindooDB.xcframework */; };
-		A00000000000000000000001 = {isa = PBXGroup; children = (A00000000000000000000003, A0000000000000000000000A, A00000000000000000000002); sourceTree = "<group>"; };
+		A0000000000000000000000B /* MindooDB in Frameworks */ = {isa = PBXBuildFile; productRef = A0000000000000000000000C /* MindooDB */; };
+		A0000000000000000000000A /* The package beside this directory */ = {isa = XCLocalSwiftPackageReference; relativePath = ../swift; };
+		A0000000000000000000000C /* MindooDB */ = {isa = XCSwiftPackageProductDependency; productName = MindooDB; };
+		A00000000000000000000001 = {isa = PBXGroup; children = (A00000000000000000000003, A00000000000000000000002); sourceTree = "<group>"; };
 		A00000000000000000000002 /* Products */ = {isa = PBXGroup; children = (A00000000000000000000004); name = Products; sourceTree = "<group>"; };
 		A00000000000000000000003 /* Notes */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Notes; sourceTree = "<group>"; };
 		A00000000000000000000004 /* Notes.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Notes.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		A0000000000000000000000A /* MindooDB.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = MindooDB.xcframework; sourceTree = "<group>"; };
 		A00000000000000000000005 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		A00000000000000000000006 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A0000000000000000000000B); runOnlyForDeploymentPostprocessing = 0; };
 		A00000000000000000000007 /* Notes */ = {
@@ -21,6 +22,7 @@
 			dependencies = ();
 			fileSystemSynchronizedGroups = (A00000000000000000000003);
 			name = Notes;
+			packageProductDependencies = (A0000000000000000000000C);
 			productName = Notes;
 			productReference = A00000000000000000000004;
 			productType = "com.apple.product-type.application";
@@ -32,6 +34,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (en, Base);
 			mainGroup = A00000000000000000000001;
+			packageReferences = (A0000000000000000000000A);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A00000000000000000000002;
 			projectDirPath = "";

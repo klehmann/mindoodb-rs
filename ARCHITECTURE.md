@@ -141,14 +141,22 @@ closed, which gives back its memory.
 ## Native apps
 
 `core::app::App` is the small interface for them: a directory, a password, documents and queries as JSON, `sync`. It covers a tenant from
-founding it or joining with an invitation up to files. `crates/ffi` puts UniFFI around it, which writes the Swift and the Kotlin
-side; nothing there is written by hand. Whoever needs more adds a method to `App` and a line in `crates/ffi/src/app.rs`.
+founding it or joining with an invitation up to views, full text, history and files. Two layers are around it:
 
-Both examples in `bindings/ios` and `bindings/android` are built the same way:
+1. Generated: `crates/ffi` with UniFFI for Swift and Kotlin, `crates/dart` with flutter_rust_bridge. Calls block and JSON is text.
+2. Written by hand, thin, and what apps use: `Tenant` and `Database` in `bindings/swift/Sources`, `bindings/android/mindoodb` and
+   `bindings/dart/lib`. Calls are asynchronous, rows are typed in Swift and Kotlin, changes are an `AsyncSequence`, a `Flow` or a `Stream`.
 
-- One object holds the notes on screen. A query fills it, and `watch` says when to run the query again, whether the user or a sync
-  changed something.
-- Calls to the database go to a serial queue, a sync goes to another one. Both may use the same `Mindoo` at the same time.
+Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs` and `crates/dart/src/api.rs`, and to the three `Database` or
+`Tenant` classes. Each package has a test that goes through all of it.
+
+The library gets into an app as an xcframework, as an AAR with one `.so` per processor, and for Flutter by `hook/build.dart`, which
+picks the file for the platform out of `native/`.
+
+The three notes apps in `bindings` are built the same way:
+
+- One object holds the notes on screen. `observe` fills it, now and after every change, whether the user or a sync made it.
+- Calls go to background threads by themselves, also while a sync is running.
 - The password is random and only in the keychain or the Android keystore. SQLCipher and all keys depend on it.
 - A second device of a person has no keys at first: an administrator can let it in, but only the first device can give it the keys.
   `waiting_devices` lists it there with a code to compare, `decide_device` answers. Until then `is_approved` is false on the new one.

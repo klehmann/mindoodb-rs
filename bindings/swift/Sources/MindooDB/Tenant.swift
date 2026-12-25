@@ -14,13 +14,15 @@ private final class Listener: ChangeListener, @unchecked Sendable {
     init(_ tell: @escaping @Sendable () -> Void) { self.tell = tell }
     func changed() { tell() }
 }
-/// Changes that come faster than they are looked at count as one.
-func changes(_ start: @escaping (ChangeListener) throws -> AnyObject) -> AsyncThrowingStream<Void, Error> {
+/// Changes that come faster than they are looked at count as one. With `andNow` there is also one
+/// at the beginning, after which none is missed.
+func changes(andNow: Bool = false, _ start: @escaping (ChangeListener) throws -> AnyObject) -> AsyncThrowingStream<Void, Error> {
     AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { stream in
         queue.async {
             do {
                 let subscription = try start(Listener { stream.yield() })
                 stream.onTermination = { _ in withExtendedLifetime(subscription) {} }
+                if andNow { stream.yield() }
             } catch {
                 stream.finish(throwing: error)
             }

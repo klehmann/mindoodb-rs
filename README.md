@@ -17,9 +17,12 @@ which this spike does not change.
 | `crates/iroh` | direct connections between clients and servers, and between servers |
 | `crates/cli` | `mdb identity info\|change-password\|export-public` and `mdb add-to-network`; `mdb pull\|push\|verify\|create\|edit\|files` for tests and measurements |
 | `crates/ffi` | Swift and Kotlin interface (UniFFI) of `core::app`: what a native app needs |
-| `bindings/ios`, `bindings/android` | the same small notes app in SwiftUI and in Jetpack Compose |
-| `bindings/swift` | earlier Swift probe on the Mac |
-| `crates/dart`, `bindings/dart` | flutter_rust_bridge probe, run as a Dart program, not in a Flutter app |
+| `crates/dart` | the same interface for Dart (flutter_rust_bridge) |
+| `bindings/swift` | Swift package `MindooDB` for iOS and macOS |
+| `bindings/android/mindoodb` | Android library `de.mindoo:mindoodb` with coroutines |
+| `bindings/dart` | Flutter and Dart package `mindoodb` for iOS, Android and macOS |
+| `bindings/ios`, `bindings/android/app`, `bindings/dart/example` | the same small notes app with each of the three |
+| `docs` | drafts for the website |
 | `crates/wasm`, `bindings/web` | a tenant in the browser with its tests, run in Chromium and WebKit |
 | `interop` | seed, compatibility check, memory measurement |
 
@@ -47,12 +50,18 @@ MDB_TENANT=DIR cargo test -p mindoodb-core --test ts_tenant -- --ignored && node
 # Sealed documents both ways (see interop/sealed.cjs for the three steps):
 MDB_SEALED=DIR cargo test -p mindoodb-core --test ts_sealed -- --ignored sealed_for_typescript
 MDB_IDENTITY=FILE cargo test -p mindoodb-core --test ts_identity -- --ignored && node interop/identity.cjs FILE
-./bindings/ios/build.sh app                     # needs Xcode; ./bindings/android/build.sh needs ANDROID_HOME and JAVA_HOME
 PLAYWRIGHT_DIR=... node bindings/web/check.cjs   # tests in Chromium and WebKit
 cargo run --release -p mdb-server --example team -- DIR   # a server for both apps, prints an invitation
-./bindings/swift/build.sh && build/swift/swift-probe fix.json store.db
 ./bindings/web/build.sh && PLAYWRIGHT_DIR=... node bindings/web/probe.cjs fix.json chromium "Title"  # or webkit
-./bindings/dart/build.sh                        # needs flutter_rust_bridge_codegen 2.13.0
+```
+
+The packages for apps:
+
+```bash
+./bindings/swift/build.sh && (cd bindings/swift && swift test) && ./bindings/ios/build.sh      # needs Xcode
+./bindings/android/build.sh test && ./bindings/android/build.sh   # needs ANDROID_HOME and JAVA_HOME; library into build/maven
+./bindings/dart/build.sh && (cd bindings/dart && dart test)       # needs flutter_rust_bridge_codegen 2.13.0 and ANDROID_HOME
+cd bindings/dart/example && flutter test integration_test -d DEVICE
 ```
 
 `MINDOODB_DIR=DIR interop/invitations.sh` runs the TypeScript scenario for invitations against the Rust server.

@@ -16,8 +16,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
-import uniffi.mindoodb_ffi.MindooException
-import uniffi.mindoodb_ffi.Storage
 
 @Serializable data class Person(val name: String, val country: String, val age: Int)
 

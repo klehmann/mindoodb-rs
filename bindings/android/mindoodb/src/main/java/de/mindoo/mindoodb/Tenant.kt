@@ -9,22 +9,22 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import uniffi.mindoodb_ffi.ChangeListener
-import uniffi.mindoodb_ffi.JoinRequest
 import uniffi.mindoodb_ffi.Mindoo
-import uniffi.mindoodb_ffi.OwnDevice
-import uniffi.mindoodb_ffi.Storage
-import uniffi.mindoodb_ffi.SyncResult
 import uniffi.mindoodb_ffi.hasTenant
 import uniffi.mindoodb_ffi.setStorage
 
 /** The library waits for the disk and the network, so its calls run on [Dispatchers.IO]. */
 @PublishedApi internal suspend fun <T> inBackground(work: () -> T): T = withContext(Dispatchers.IO) { work() }
 
-/** Changes that come faster than they are looked at count as one. */
-internal fun changes(start: (ChangeListener) -> AutoCloseable): Flow<Unit> = callbackFlow {
+/**
+ * Changes that come faster than they are looked at count as one. With [andNow] there is also one at
+ * the beginning, after which none is missed.
+ */
+internal fun changes(andNow: Boolean = false, start: (ChangeListener) -> AutoCloseable): Flow<Unit> = callbackFlow {
     val subscription = start(object : ChangeListener {
         override fun changed() { trySend(Unit) }
     })
+    if (andNow) trySend(Unit)
     awaitClose { subscription.close() }
 }.conflate().flowOn(Dispatchers.IO)
 

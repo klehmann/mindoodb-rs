@@ -2,10 +2,7 @@ package de.mindoo.mindoodb
 
 import java.io.File
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -17,8 +14,8 @@ import uniffi.mindoodb_ffi.Mindoo
 @PublishedApi internal val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
 /** A document in the result of a query. */
-@Serializable data class Row<T>(val docId: String, val fields: T)
-@Serializable @PublishedApi internal data class Rows<T>(val rows: List<Row<T>>)
+@Serializable data class Doc<T>(val docId: String, val fields: T)
+@Serializable @PublishedApi internal data class Rows<T>(val rows: List<Doc<T>>)
 @Serializable data class Hit(val docId: String, val score: Double)
 /** A file of a document. */
 @Serializable data class Attachment(val attachmentId: String, val fileName: String, val mimeType: String, val size: Long)
@@ -81,10 +78,11 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
      * As `queryDocuments` of the TypeScript variant, with `filter`, `sortBy`, `limit`, `include`,
      * `related` and `text`.
      */
-    suspend inline fun <reified T> query(query: JsonObject): List<Row<T>> =
+    suspend inline fun <reified T> query(query: JsonObject): List<Doc<T>> =
         inBackground { json.decodeFromString<Rows<T>>(core.query(name, query.toString())).rows }
     /** The result now and after every change, for a list on the screen. */
-    inline fun <reified T> observe(query: JsonObject): Flow<List<Row<T>>> = merge(changes, flowOf(Unit)).conflate().map { query<T>(query) }
+    inline fun <reified T> observe(query: JsonObject): Flow<List<Doc<T>>> = changesAndNow.map { query<T>(query) }
+    @PublishedApi internal val changesAndNow: Flow<Unit> get() = changes(andNow = true) { core.watch(name, it) }
     /** Something changed, here or by a sync. */
     val changes: Flow<Unit> get() = changes { core.watch(name, it) }
     /** Totals by groups. */

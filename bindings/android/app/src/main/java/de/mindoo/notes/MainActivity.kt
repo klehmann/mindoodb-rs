@@ -138,12 +138,12 @@ private fun Notes(store: NoteStore) {
                 TextButton(add, enabled = new.isNotBlank()) { Text("Add") }
             }
             LazyColumn(Modifier.fillMaxSize()) {
-                items(store.notes, { it.id }) { note ->
+                items(store.notes, { it.docId }) { note ->
                     ListItem(
-                        { Text(note.title, textDecoration = if (note.done) TextDecoration.LineThrough else null) },
+                        { Text(note.fields.title, textDecoration = if (note.fields.done) TextDecoration.LineThrough else null) },
                         Modifier.animateItem().clickable { store.toggle(note) },
-                        supportingContent = { Text(note.author) },
-                        leadingContent = { Checkbox(note.done, { store.toggle(note) }) },
+                        supportingContent = { Text(note.fields.author) },
+                        leadingContent = { Checkbox(note.fields.done, { store.toggle(note) }) },
                         trailingContent = { TextButton({ store.delete(note) }) { Text("Delete") } },
                     )
                 }

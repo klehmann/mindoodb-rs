@@ -1,0 +1,11 @@
+package de.mindoo.mindoodb
+
+/** Everything that goes wrong in the library. */
+typealias MindooException = uniffi.mindoodb_ffi.MindooException
+/** Somebody who asks to join. */
+typealias JoinRequest = uniffi.mindoodb_ffi.JoinRequest
+/** A further device of the person at this one. */
+typealias OwnDevice = uniffi.mindoodb_ffi.OwnDevice
+/** How entries are kept. The keys and what is derived from documents are encrypted in any case. */
+typealias Storage = uniffi.mindoodb_ffi.Storage
+typealias SyncResult = uniffi.mindoodb_ffi.SyncResult
