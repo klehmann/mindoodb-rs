@@ -1,18 +1,20 @@
-//! The rows of a summary: a SQLite database in memory. It is a cache: whatever is wrong
-//! with it, it can be built again.
+//! The rows of a summary: a SQLite database, encrypted on disk or in memory. It is a cache:
+//! whatever is wrong with it, it can be built again.
 use super::config::SummaryConfig;
 use super::sql::{doc_key, path, Condition, SortColumn};
 use crate::collate::Collation;
 use crate::ids;
 use crate::sort_key::value_key;
+use crate::sqlite;
 use anyhow::{Context, Result};
 use rusqlite::types::ValueRef;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::cell::Cell;
 
 /// Raise it when the tables change: older files are thrown away.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const SCHEMA: &str = "
 CREATE TABLE row (
   doc_id TEXT PRIMARY KEY NOT NULL, doc_key TEXT NOT NULL, place INTEGER NOT NULL, seq INTEGER NOT NULL,
@@ -26,8 +28,6 @@ CREATE INDEX missing_key ON missing(key_id);
 CREATE TABLE redo (doc_id TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
 CREATE TABLE state (json TEXT NOT NULL);
 ";
-/// The file has the pages as they are: also what was deleted, if it is not wiped.
-const PRIVATE: &str = "PRAGMA secure_delete=ON";
 /// So many removals are remembered.
 const REMOVED: i64 = 5000;
 const LOST: usize = 1000;
@@ -77,8 +77,8 @@ pub struct SummaryChanges {
     pub removed: Vec<String>,
 }
 
-/// Goes into the file with the rows.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Always written together with the rows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct State {
     version: u32,
     pub epoch: String,
@@ -105,8 +105,11 @@ pub(crate) struct Table {
     pub keys: Option<String>,
     /// The next number must be far behind the last one in the file.
     loaded: bool,
-    /// Changes the file does not have.
-    pub unsaved: usize,
+    /// None in memory.
+    #[cfg(not(target_family = "wasm"))]
+    file: Option<sqlite::CacheFile>,
+    /// The file turned out to be broken.
+    damaged: Cell<bool>,
     collation: Collation,
 }
 
@@ -132,32 +135,110 @@ fn entry(r: &rusqlite::Row) -> rusqlite::Result<(SummaryEntry, String)> {
     Ok((e, r.get(1)?))
 }
 
+impl State {
+    fn new() -> Self {
+        let position = Position { generation: ids::uuid_v4(), seq: 0 };
+        Self { version: VERSION, position, ..Default::default() }
+    }
+}
 impl Table {
     pub fn new() -> Result<Self> {
-        let db = Connection::open_in_memory()?;
-        db.execute_batch(SCHEMA)?;
-        db.execute_batch(PRIVATE)?;
-        let position = Position { generation: ids::uuid_v4(), seq: 0 };
-        let state = State { version: VERSION, position, ..Default::default() };
-        let collation = Collation::default();
-        Ok(Self { db, state, removals: None, keys: None, loaded: false, unsaved: 0, collation })
+        let t = Self::with(Connection::open_in_memory()?, State::new());
+        t.create()?;
+        Ok(t)
+    }
+    /// Of a file, which is made if there is none. In memory if someone else has it open.
+    /// Fails for one of another version.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn open(path: &std::path::Path, key: &sqlite::Key) -> Result<Self> {
+        let Some((file, db)) = sqlite::CacheFile::open(path, key)? else {
+            let mut t = Self::with(sqlite::CacheFile::copy(path, key)?, State::new());
+            t.load()?;
+            return Ok(t);
+        };
+        let mut t = Self { file: Some(file), ..Self::with(db, State::new()) };
+        if t.db.prepare("SELECT 1 FROM sqlite_master")?.exists([])? {
+            t.load()?;
+        } else {
+            t.write(|t| t.create())?;
+        }
+        Ok(t)
+    }
+    fn with(db: Connection, state: State) -> Self {
+        let collation = Collation::of(&state.collation);
+        Self {
+            db,
+            state,
+            removals: None,
+            keys: None,
+            loaded: false,
+            #[cfg(not(target_family = "wasm"))]
+            file: None,
+            damaged: Cell::new(false),
+            collation,
+        }
+    }
+    fn create(&self) -> Result<()> {
+        self.db.execute_batch(SCHEMA)?;
+        self.keep()
+    }
+    fn keep(&self) -> Result<()> {
+        self.db.prepare_cached("DELETE FROM state")?.execute([])?;
+        self.db.prepare_cached("INSERT INTO state VALUES (?)")?.execute([serde_json::to_string(&self.state)?])?;
+        Ok(())
     }
     #[cfg(not(target_family = "wasm"))]
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let mut db = Connection::open_in_memory()?;
-        db.deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), false)?;
-        let json: String = db.query_row("SELECT json FROM state", [], |r| r.get(0))?;
+    fn load(&mut self) -> Result<()> {
+        let json: String = self.db.query_row("SELECT json FROM state", [], |r| r.get(0))?;
         let state: State = serde_json::from_str(&json)?;
         anyhow::ensure!(state.version == VERSION, "a summary of another version");
-        db.execute_batch(PRIVATE)?;
-        let collation = Collation::of(&state.collation);
-        Ok(Self { db, state, removals: None, keys: None, loaded: true, unsaved: 0, collation })
+        (self.collation, self.state, self.loaded) = (Collation::of(&state.collation), state, true);
+        Ok(())
+    }
+    /// For everything that changes rows or the state: all of it is kept, or nothing.
+    pub fn write<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.db.prepare_cached("BEGIN")?.execute([])?;
+        let before = (self.state.clone(), self.removals, self.keys.clone(), self.loaded, self.collation);
+        let done = f(self).and_then(|t| {
+            if self.state != before.0 {
+                self.keep()?;
+            }
+            self.db.prepare_cached("COMMIT")?.execute([])?;
+            Ok(t)
+        });
+        if done.is_err() {
+            if !self.db.is_autocommit() {
+                // The error before is the one that matters.
+                let _ = self.db.execute_batch("ROLLBACK");
+            }
+            (self.state, self.removals, self.keys, self.loaded, self.collation) = before;
+        }
+        self.noting(done)
+    }
+    fn noting<T>(&self, r: Result<T>) -> Result<T> {
+        if r.as_ref().is_err_and(sqlite::is_damaged) {
+            self.damaged.set(true);
+        }
+        r
+    }
+    /// It has to be built again.
+    pub fn is_damaged(&self) -> bool {
+        self.damaged.get()
     }
     #[cfg(not(target_family = "wasm"))]
-    pub fn image(&mut self) -> Result<Vec<u8>> {
-        self.db.execute("DELETE FROM state", [])?;
-        self.db.execute("INSERT INTO state VALUES (?)", [serde_json::to_string(&self.state)?])?;
-        Ok(self.db.serialize(rusqlite::MAIN_DB)?.to_vec())
+    pub fn settle(&self) -> Result<()> {
+        self.file.as_ref().map_or(Ok(()), |_| sqlite::CacheFile::settle(&self.db))
+    }
+    /// Without its file from now on, which is deleted. Empty unless `keep`.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn leave_file(&mut self, keep: bool) -> Result<()> {
+        let Some(file) = &self.file else { return Ok(()) };
+        if keep {
+            self.db = file.to_memory()?;
+        } else {
+            *self = Self { file: self.file.take(), ..Self::new()? };
+        }
+        self.file.take().map_or(Ok(()), sqlite::CacheFile::delete)
     }
     /// Empty, and no reader knows where it is.
     pub fn reset(&mut self) -> Result<()> {
@@ -166,7 +247,6 @@ impl Table {
         let position = Position { generation: ids::uuid_v4(), seq: 0 };
         self.state = State { version: VERSION, fingerprint, collation, indexes, position, ..Default::default() };
         (self.removals, self.keys, self.loaded) = (None, None, false);
-        self.unsaved += 1;
         Ok(())
     }
 
@@ -183,7 +263,6 @@ impl Table {
             }
         }
         self.state.position.seq += 1;
-        self.unsaved += 1;
         self.state.position.seq
     }
     pub fn len(&self) -> Result<usize> {
@@ -191,7 +270,7 @@ impl Table {
     }
     pub fn get(&self, id: &str) -> Result<Option<SummaryEntry>> {
         let mut q = self.db.prepare_cached(&format!("SELECT {COLUMNS} FROM row WHERE doc_id=?"))?;
-        q.query_row([id], entry).optional()?.map(read).transpose()
+        self.noting(q.query_row([id], entry).optional().map_err(Into::into))?.map(read).transpose()
     }
     pub fn remove(&mut self, id: &str) -> Result<()> {
         self.db.prepare_cached("DELETE FROM missing WHERE doc_id=?")?.execute([id])?;
@@ -214,7 +293,6 @@ impl Table {
             Found::Nothing => self.remove(id).map(|()| false),
             Found::Unreadable { key_id, why } => {
                 self.remove(id)?;
-                self.unsaved += 1;
                 self.db.prepare_cached("INSERT INTO missing VALUES (?,?,?)")?.execute([id, &key_id, &why])?;
                 Ok(false)
             }
@@ -262,7 +340,7 @@ impl Table {
             .prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'by\\_%' ESCAPE '\\'")?
             .query_map([], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
-        let tx = self.db.unchecked_transaction()?;
+        let tx = &self.db;
         for name in old {
             tx.execute_batch(&format!("DROP INDEX {name}"))?;
         }
@@ -294,14 +372,12 @@ impl Table {
                 tx.execute_batch(&format!("CREATE INDEX by_value{i} ON row({values})"))?;
             }
         }
-        tx.commit()?;
-        self.unsaved += 1;
         Ok(())
     }
 
     pub fn count(&self, c: &Condition) -> Result<usize> {
         let mut q = self.db.prepare_cached(&format!("SELECT count(*) FROM row WHERE {}", c.sql))?;
-        Ok(q.query_row(params_from_iter(&c.params), |r| r.get::<_, i64>(0))? as usize)
+        self.noting(q.query_row(params_from_iter(&c.params), |r| r.get::<_, i64>(0)).map_err(Into::into)).map(|n| n as usize)
     }
     /// Until `f` returns false.
     pub fn select(&self, c: &Condition, s: &Select, mut f: impl FnMut(SummaryEntry) -> Result<bool>) -> Result<()> {
@@ -310,7 +386,7 @@ impl Table {
         let sql = format!("SELECT {COLUMNS} FROM row WHERE {}{order} LIMIT {limit} OFFSET {}", c.sql, s.offset);
         let mut q = self.db.prepare_cached(&sql)?;
         let mut rows = q.query(params_from_iter(&c.params))?;
-        while let Some(r) = rows.next()? {
+        while let Some(r) = self.noting(rows.next().map_err(Into::into))? {
             if !f(read(entry(r)?)?)? {
                 break;
             }
@@ -323,7 +399,7 @@ impl Table {
         let mut q = self.db.prepare_cached(&format!("SELECT doc_id{list} FROM row WHERE {}", c.sql))?;
         let mut rows = q.query(params_from_iter(&c.params))?;
         let mut values = vec![];
-        while let Some(r) = rows.next()? {
+        while let Some(r) = self.noting(rows.next().map_err(Into::into))? {
             values.clear();
             for i in 1..=columns.len() {
                 values.push(match r.get_ref(i)? {

@@ -1,0 +1,149 @@
+# How this is built
+
+For someone who knows the TypeScript variant and wants to find their way here. The formats are the same: entries and their
+signatures, sync-v5, the SQLite tables of a store, identity files, key bags, the JSON of queries, views and formulas. The ideas are
+the same, too. What differs is how the parts are cut, and the last section says why.
+
+## The parts
+
+```mermaid
+flowchart TB
+  subgraph programs [Programs and bindings]
+    ffi["ffi: Swift and Kotlin"]
+    dart["dart: Flutter"]
+    wasm["wasm: browser"]
+    server["server: mdb-server"]
+    cli["cli: mdb"]
+  end
+  subgraph core [core]
+    app["app: what a native app needs"]
+    derived["summary, query, view, fulltext, timeline, activity"]
+    db["tenant, db, doc: documents"]
+    trust["trust, access, rights, guard: who may do what"]
+    sync["transfer, sync, rpc: exchange"]
+    store["store: entries"]
+    sqlite["sqlite: files, SQLCipher"]
+  end
+  iroh["iroh: direct connections"]
+  ffi --> app
+  dart --> db
+  wasm --> db
+  cli --> db
+  server --> trust & sync & store
+  server -.optional.-> iroh
+  app --> db & derived & sync
+  derived --> db
+  derived --> sqlite
+  db --> trust --> store
+  sync --> store --> sqlite
+  iroh --> sync
+```
+
+`core` is one library without an async runtime and almost without global state (only the logger). Every call waits until it is done.
+Some use several threads meanwhile, for reading many documents or for a sync; only a live channel keeps one afterwards. The bindings move calls to a background thread, the server gives each request a thread, and in a browser
+the whole library is in a worker. Only the server uses `tokio`, and `iroh`, which hides it.
+
+## From a change to the disk, and back
+
+A database is a list of **entries**. Each has a signed description (`EntryMeta`: id, document, type, author, time, what it builds on)
+and encrypted content, which is a change or a snapshot of an Automerge document. Entries are never changed, and their id is made
+from their content. Everything else can be computed from them.
+
+**Writing** (`Db::edit`): load the document, let the caller change a draft of it (`edit.rs`), ask the rules (`guard.rs`), take the new
+Automerge change, encrypt it with the document's key, sign it (`entry.rs`), put it in the store, tell whoever watches (`watch.rs`).
+
+**Reading** (`Db::get`): list the descriptions of the document's entries, leave out those whose author was not allowed to write them
+(`trust.rs` for the time of the change, `guard.rs` for the content), choose the best snapshot and what has to be replayed on it
+(`plan.rs`), decrypt and apply. `cache/docs.rs` keeps the result, so that the next time only new entries are applied. The cache never
+decides what counts: the first two steps are done every time.
+
+**Following**: a store numbers its entries in the order in which they arrive. Whoever keeps something derived from documents
+remembers the last number and asks for what came later (`feed.rs`, `Store::changed_docs`). That is how the summary follows the
+store. Queries read the summary, views and the full-text index follow it in the same way. Nothing of this runs in the background:
+it is brought up to date by the call that needs it. All of it can be deleted and is built again.
+
+**Syncing** (`transfer.rs`) is one function between two `Peer`s: ask one side what it has since the last time, ask the other what it is
+missing, move that. It sees only encrypted entries. A store, a server over HTTP (`sync.rs`), a server over Iroh and another device
+(`rpc/store.rs`) are all `Peer`s.
+
+## What can be replaced
+
+| Interface | For | What is there |
+|---|---|---|
+| `store::Backend` | where the entries of a database are (TypeScript: `ContentAddressedStore`) | `SqliteBackend`, `MemoryBackend`, one behind a link |
+| `store::Stores` | which backend a database gets (`ContentAddressedStoreFactory`) | `SqliteStores` (plain or encrypted), `MemoryStores`, `RemoteStores` |
+| `store::Link` | what connects an app with stores in another process or thread | none; `store::Host` answers on the other side |
+| `transfer::Peer` | the other side of a sync | a store, `HttpClient`, `rpc::store` |
+| `rpc` streams | what carries a direct connection | `crates/iroh`, `rpc::loopback` |
+| `cache::CacheStore` | where documents that were read are kept (`LocalCacheStore`) | SQLite, a directory, memory |
+| `fulltext::TextExtractor` | the text in attached files | none; an app brings its own |
+| `log::Logger` | where messages go | standard error |
+
+A backend has thirteen methods it must have and about as many it may have, if it can answer something faster than with the
+others. It knows nothing of rules: drafts, listeners and what a sync still needs are in `Store`, once for all backends. This is the
+main difference to TypeScript, where each store implements the whole `ContentAddressedStore`. `tests/backends.rs` compares backends with
+random operations; a new one only has to be added to its list.
+
+```rust
+let tenant = Tenant::open(id, admin_key, &user, password, keys, None)?.with_stores(Box::new(MyStores::new()));
+```
+
+## Who may do what
+
+`trust.rs` reads the `directory` database into a `Directory`: administrators, people, devices, servers whose receipts count, and since when.
+`access.rs` has the tenant's rules, `builtin.rs` those that no tenant can change. `rights.rs` answers questions for an open tenant.
+
+The rules are applied in two places. A **server** (`server/host.rs`) sees no content. It decides by the description of an entry, when it
+arrives and when it is handed out. A **client** (`guard.rs`) sees the content and decides again when it reads a document, because the
+server is not trusted. Both use the same functions of `access.rs` and `trust.rs`.
+
+People, not only devices, have keys (`person.rs`): documents for certain people are in `sealed.rs`, ways back after losing all devices in
+`recovery.rs` and `rescue.rs`. Guests without an account are in `guests.rs` (for the tenant) and `guest.rs` (what a guest does).
+
+## On disk
+
+```text
+<tenant>/<database>/docs/store.db    entries, SQLite with the tables of TypeScript
+<tenant>/<database>/docs/blobs/      contents of 64 KB and more, named by their hash
+<tenant>/<database>/attachments/     the same for files
+<tenant>/<database>/summary.cache    rows for queries, SQLite
+<tenant>/<database>/documents.cache  documents that were read, SQLite
+<tenant>/<database>/past/<time>.cache  summaries of a time in the past
+<tenant>/<database>/*.cache          full text, history and activity, each written as a whole
+<tenant>/views.cache                 rows of views
+```
+
+A client opens `store.db` and `summary.cache` with SQLCipher and a key derived from the user's signing key. The other files are
+encrypted as a whole or value by value. A server leaves `store.db` as it is, see the README.
+
+`summary.cache` is the one that has to be a real database on disk: queries sort and filter in it, and it can be large. A
+transaction moves its rows and the place in the store together, so it is always the state of some moment. Only one process writes to
+it, others work with a copy.
+
+## Server
+
+`hub.rs` has the data directory and opens tenants when they are needed. `host.rs` is one tenant as the server sees it: what to accept,
+what to hand out, receipts. `http.rs` translates requests; `direct.rs` sends the same requests through the same routes when they come over
+Iroh. `replicator.rs` keeps tenants in step with other servers and is a client of theirs. A tenant that nobody used for a while is
+closed, which gives back its memory.
+
+## Tests
+
+Unit tests are next to the code, all others in `crates/*/tests`. `ts_*.rs` are ports: the comment `// ts: <File> › <title>` names the
+original, and `PARITY.md` counts them. `tests/common/crew.rs` has people with keys and a tenant, `server/tests/common/net.rs` a server in the
+same process. `interop/` runs both implementations against each other: same directory, same server, same scenarios.
+
+`clock::fix` sets the time for a test. `each.py` runs each test program by itself and shows where a hanging one waits.
+
+## Differences to TypeScript, and why
+
+- **Waiting instead of promises.** One call stack from the app to the disk. No state can change between two lines unless a lock is
+  given back. An app needs a thread for it, which every platform has.
+- **Pull instead of events.** Summaries, views and live queries are brought up to date by who reads them. An app is told that something
+  changed (`watch.rs`) and asks when it wants to. Several changes in a row cost one update.
+- **One type per thing.** `BaseMindooDB.ts` is `db.rs`, `doc.rs`, `edit.rs`, `files.rs`, `history.rs`, `sealed.rs` and others here. They extend
+  `Db` with methods, so for the caller it is still one object.
+- **Sharing is explicit.** `Db` borrows the `Tenant`, so a database cannot outlive it. Stores are behind a lock (`SharedStore`). The order is
+  always: directory and keys, then a summary, then a store; attachments before documents.
+- **SQLite sorts and filters.** Values get a key whose bytes sort like the language (`collate.rs`, `sort_key.rs`), and expressions become SQL where
+  that is possible (`summary/sql.rs`). Where it is not, SQL finds too many rows and the expression decides (`expr/eval.rs`).

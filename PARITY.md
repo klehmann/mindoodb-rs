@@ -7,25 +7,25 @@ passes is what `cargo test` says.
 
 | Area | Suites | Tests | Ported |
 |---|---|---|---|
-| 1 entries, signatures, stores, codec | 23 | 205 | 150 |
-| 2 keys, identity, tenant | 39 | 331 | 327 |
+| 1 entries, signatures, stores, codec | 23 | 205 | 155 |
+| 2 keys, identity, tenant | 39 | 331 | 328 |
 | 3 documents and attachments | 45 | 414 | 405 |
 | 4 directory, access control, quarantine | 74 | 558 | 552 |
-| 5 sync and transport | 35 | 283 | 266 |
+| 5 sync and transport | 35 | 283 | 267 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 86 | 86 |
-| 7 cache, materialization, history | 20 | 227 | 213 |
+| 7 cache, materialization, history | 20 | 227 | 215 |
 | 8 queries, views, full text | 50 | 449 | 443 |
 | 9 server, join, guests, media | 25 | 267 | 267 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 49 |
-| **Total** | 358 | 2921 | 2758 |
+| **Total** | 358 | 2921 | 2767 |
 
 ## 1 entries, signatures, stores, codec
 
-BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddleware 5/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 3/3, ReceiptValidation 20/20, RpcContentAddressedStore 0/5, ServerSqliteStore 2/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 0/1, V2FormatFloor 11/11, V2FormatFloorTenant 4/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 0/23, indexeddb-virtual-view.spec 0/3
+BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddleware 5/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 3/3, ReceiptValidation 20/20, RpcContentAddressedStore 5/5, ServerSqliteStore 2/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 0/1, V2FormatFloor 11/11, V2FormatFloorTenant 4/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 0/23, indexeddb-virtual-view.spec 0/3
 
 ## 2 keys, identity, tenant
 
-BaseMindooTenant 27/28, BaseMindooTenantFactory 20/21, CanonicalSetupName 6/6, CreateTenantIdentityUserKey 2/2, DeviceCertificates 6/6, DeviceCertificatesServer 1/1, DeviceDiscovery 5/5, DeviceKeyIndex 9/9, DeviceKeyIndexServer 1/1, IdentityTools 8/8, JoinUserKeyWrap 2/2, KeyBag 56/56, KeyBagReconcileReentry 1/1, KeyDistributionUserKeyTargets 9/9, KeyVisibilityReconciliation 4/4, MultiKeyDeliveryReveal 7/7, PublicInfosKey 7/7, RpcStoreTenantIntegration 0/1, SealedVisibilityAfterUserKey 1/1, SystemAdmin 65/65, TenantCacheKeyGuard 2/3, TenantSettings 13/13, TenantSetupAdministrators 4/4, TenantSetupLabel 3/3, UserKeyDeviceEnrollment 10/10, UserKeyDeviceRemovalRotation 6/6, UserKeyDocumentId 2/2, UserKeyDocumentLifecycle 10/10, UserKeyFallbackKeepsWraps 1/1, UserKeyGenerationSignature 8/8, UserKeyLegacyDistributedDefault 4/4, UserKeyOrderMatrixLegacy 1/1, UserKeyOrderMatrixLegacySigned 1/1, UserKeyOrderMatrixNew 1/1, UserKeyPartialSyncCertifiedDevice 1/1, UserKeyRotation 1/1, UserKeyScanSkipsSealed 1/1, UsernameHashing 2/2, canonicalUsername 19/19
+BaseMindooTenant 27/28, BaseMindooTenantFactory 20/21, CanonicalSetupName 6/6, CreateTenantIdentityUserKey 2/2, DeviceCertificates 6/6, DeviceCertificatesServer 1/1, DeviceDiscovery 5/5, DeviceKeyIndex 9/9, DeviceKeyIndexServer 1/1, IdentityTools 8/8, JoinUserKeyWrap 2/2, KeyBag 56/56, KeyBagReconcileReentry 1/1, KeyDistributionUserKeyTargets 9/9, KeyVisibilityReconciliation 4/4, MultiKeyDeliveryReveal 7/7, PublicInfosKey 7/7, RpcStoreTenantIntegration 1/1, SealedVisibilityAfterUserKey 1/1, SystemAdmin 65/65, TenantCacheKeyGuard 2/3, TenantSettings 13/13, TenantSetupAdministrators 4/4, TenantSetupLabel 3/3, UserKeyDeviceEnrollment 10/10, UserKeyDeviceRemovalRotation 6/6, UserKeyDocumentId 2/2, UserKeyDocumentLifecycle 10/10, UserKeyFallbackKeepsWraps 1/1, UserKeyGenerationSignature 8/8, UserKeyLegacyDistributedDefault 4/4, UserKeyOrderMatrixLegacy 1/1, UserKeyOrderMatrixLegacySigned 1/1, UserKeyOrderMatrixNew 1/1, UserKeyPartialSyncCertifiedDevice 1/1, UserKeyRotation 1/1, UserKeyScanSkipsSealed 1/1, UsernameHashing 2/2, canonicalUsername 19/19
 
 ## 3 documents and attachments
 
@@ -37,7 +37,7 @@ AccessControlAdminApi 12/12, AccessControlSchema 32/32, AdminKeyWindows 7/7, App
 
 ## 5 sync and transport
 
-AuthChallenge 13/13, ChangeFeedEpoch 4/4, ChangefeedIndex 5/7, ChunkedPullIngest 6/6, DemoServerTwoUserSync 2/2, HttpTransport 18/18, IrohChangeFeed 7/7, IrohLiveNetwork 5/5, IrohLivePeerMesh 2/2, IrohMultiStream 3/3, IrohNetworkTransport 6/6, IrohNodeAdapter 1/1, IrohPeerMesh 7/7, IrohRpcArrayArgs 3/3, IrohServerRpc 5/5, LiveChannelHttp 1/1, NetworkSync 49/49, PeerDeviceDocuments 9/9, ReactiveSupport 14/14, RequestScheduler 7/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 22/22, SingleFlight 1/2, SqlRpc 0/11, SqlViewMixedLevelsRpc 0/3, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 10/10, SyncFastPaths 7/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 18/18, TokenExpiryHttp 1/1, UrlSafety 10/10, add-to-network 2/2
+AuthChallenge 13/13, ChangeFeedEpoch 4/4, ChangefeedIndex 5/7, ChunkedPullIngest 6/6, DemoServerTwoUserSync 2/2, HttpTransport 18/18, IrohChangeFeed 7/7, IrohLiveNetwork 5/5, IrohLivePeerMesh 2/2, IrohMultiStream 3/3, IrohNetworkTransport 6/6, IrohNodeAdapter 1/1, IrohPeerMesh 7/7, IrohRpcArrayArgs 3/3, IrohServerRpc 5/5, LiveChannelHttp 1/1, NetworkSync 49/49, PeerDeviceDocuments 9/9, ReactiveSupport 14/14, RequestScheduler 7/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 22/22, SingleFlight 2/2, SqlRpc 0/11, SqlViewMixedLevelsRpc 0/3, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 10/10, SyncFastPaths 7/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 18/18, TokenExpiryHttp 1/1, UrlSafety 10/10, add-to-network 2/2
 
 ## 6 sealed documents, recovery, purge, wipe
 
@@ -45,7 +45,7 @@ DocHistoryPurgeLocal 7/7, DocHistoryPurgeServer 2/2, DocHistoryPurgeStores 4/4, 
 
 ## 7 cache, materialization, history
 
-ActivityIndex 14/14, ActivityIndexMindooDB 3/3, CacheManagerFlush 0/2, DBCache 7/10, DocCacheBackgroundWarmer 14/16, DocCacheL2 15/15, DocCacheL2Delta 7/8, HistoryAgentActivity 1/1, HistoryAgentRuns 3/3, HistoryIndex 3/3, HistoryQueries 5/5, IterateChangesSince 21/21, LargeScaleQuickFixes 3/8, LocalCacheStore 39/39, Materialization 33/34, MaterializationPool 7/7, TimeTravel 19/19, TimeTravelAsOf 6/6, TimeTravelSummaryCache 6/6, VirtualViewCache 7/7
+ActivityIndex 14/14, ActivityIndexMindooDB 3/3, CacheManagerFlush 2/2, DBCache 7/10, DocCacheBackgroundWarmer 14/16, DocCacheL2 15/15, DocCacheL2Delta 7/8, HistoryAgentActivity 1/1, HistoryAgentRuns 3/3, HistoryIndex 3/3, HistoryQueries 5/5, IterateChangesSince 21/21, LargeScaleQuickFixes 3/8, LocalCacheStore 39/39, Materialization 33/34, MaterializationPool 7/7, TimeTravel 19/19, TimeTravelAsOf 6/6, TimeTravelSummaryCache 6/6, VirtualViewCache 7/7
 
 ## 8 queries, views, full text
 

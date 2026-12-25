@@ -2,7 +2,7 @@
 //! mechanism part of SqliteSchema.
 use mindoodb_core::bloom::{Bloom, BloomSummary};
 use mindoodb_core::schema::{add_column, migrate, SchemaTooNew, Step};
-use mindoodb_core::store::{is_missing_dependency, purge, MissingDependency, Purged, ScanFilter, Stats};
+use mindoodb_core::store::{is_missing_dependency, purge, MemoryBackend, MissingDependency, Purged, ScanFilter, Stats};
 use mindoodb_core::{now_ms, Entry, Store};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -613,6 +613,7 @@ fn scan_after_a_purge() {
 
 fn both_kinds(test: impl Fn(&mut dyn FnMut() -> Store)) {
     test(&mut || Store::in_memory().unwrap());
+    test(&mut || Store::new(Box::new(MemoryBackend::default())).unwrap());
     let dirs = std::cell::RefCell::new(vec![]);
     test(&mut || {
         let dir = Dir::new();

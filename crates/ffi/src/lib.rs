@@ -1,4 +1,6 @@
 //! UniFFI surface for Swift (and Kotlin).
+mod app;
+
 use mindoodb_core::session::Session;
 use std::sync::Arc;
 

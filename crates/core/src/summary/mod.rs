@@ -43,9 +43,6 @@ const PAST_OPEN: usize = 3;
 const SETUP_FIELD: &str = "summarySetup";
 /// So many written documents wait to be put into the summary without reading them again.
 const WRITTEN: usize = 10_000;
-/// The file is written on its own after so many changes, and a tenth of the rows.
-#[cfg(not(target_family = "wasm"))]
-const UNSAVED: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -246,7 +243,7 @@ impl<'a> Db<'a> {
             if let Some(path) = file(self, FILE).filter(|p| is_main && p.exists()) {
                 match shared {
                     Some(shared) => Summary { db: self.clone(), shared }.save()?,
-                    None => delete_file(&path)?,
+                    None => crate::sqlite::delete(&path)?,
                 }
             }
             #[cfg(target_family = "wasm")]
@@ -284,7 +281,7 @@ impl Shared {
     }
     fn remove(&self, doc_id: &str) -> Result<()> {
         self.written.lock().unwrap().remove(doc_id);
-        self.table().remove(doc_id)
+        self.table().write(|t| t.remove(doc_id))
     }
 }
 fn found(doc: &Document, c: &SummaryConfig) -> Result<Found> {
@@ -354,18 +351,19 @@ impl<'a> Summary<'a> {
             return Ok(c.clone());
         }
         let print = rules.config.fingerprint();
-        if t.state.fingerprint != print {
-            t.state.fingerprint = print;
-            // An empty one has nothing to read again.
-            t.state.backfill = (t.state.cursor > 0 || t.len()? > 0).then_some(0);
-            t.unsaved += 1;
-            for id in t.strings("SELECT doc_id FROM row UNION SELECT doc_id FROM missing")? {
-                if !rules.config.has_doc(&id) {
-                    t.remove(&id)?;
+        t.write(|t| {
+            if t.state.fingerprint != print {
+                t.state.fingerprint = print;
+                // An empty one has nothing to read again.
+                t.state.backfill = (t.state.cursor > 0 || t.len()? > 0).then_some(0);
+                for id in t.strings("SELECT doc_id FROM row UNION SELECT doc_id FROM missing")? {
+                    if !rules.config.has_doc(&id) {
+                        t.remove(&id)?;
+                    }
                 }
             }
-        }
-        t.index(&rules.config, self.db.tenant.collation())?;
+            t.index(&rules.config, self.db.tenant.collation())
+        })?;
         *current = Some(rules.clone());
         Ok(rules)
     }
@@ -463,7 +461,7 @@ impl<'a> Summary<'a> {
     }
     /// Throws all rows away. The next update reads every document.
     pub fn reset(&self) -> Result<()> {
-        self.shared.table().reset()
+        self.shared.table().write(Table::reset)
     }
     pub fn update(&self) -> Result<()> {
         self.update_with(&UpdateOptions::default()).map(|_| ())
@@ -471,12 +469,20 @@ impl<'a> Summary<'a> {
     /// Returns whether it is complete. `progress` must not update the same summary.
     pub fn update_with(&self, o: &UpdateOptions) -> Result<bool> {
         let _one = self.shared.updating.lock().unwrap();
+        self.replace_damaged()?;
+        let done = self.follow(o);
+        if done.is_err() && self.replace_damaged()? {
+            return self.follow(o);
+        }
+        done
+    }
+    fn follow(&self, o: &UpdateOptions) -> Result<bool> {
         let mut done = 0;
         loop {
             let now = self.db.settle()?;
             let rules = self.rules()?;
             // The language of the device may have changed.
-            self.shared.table().index(&rules.config, self.db.tenant.collation())?;
+            self.shared.table().write(|t| t.index(&rules.config, self.db.tenant.collation()))?;
             self.compare_with_store()?;
             let (cursor, redo) = {
                 let t = self.shared.table();
@@ -506,8 +512,10 @@ impl<'a> Summary<'a> {
             let backfill = {
                 let mut t = self.shared.table();
                 if t.state.cursor != now {
-                    t.state.cursor = now;
-                    t.unsaved += 1;
+                    t.write(|t| {
+                        t.state.cursor = now;
+                        Ok(())
+                    })?;
                 }
                 // Documents became readable by what was just read.
                 if !t.strings("SELECT doc_id FROM redo LIMIT 1")?.is_empty() {
@@ -524,8 +532,10 @@ impl<'a> Summary<'a> {
             }
             let mut t = self.shared.table();
             if self.shared.rules.lock().unwrap().as_ref().is_some_and(|r| r.serial == rules.serial) {
-                t.state.backfill = None;
-                t.unsaved += 1;
+                t.write(|t| {
+                    t.state.backfill = None;
+                    Ok(())
+                })?;
                 break;
             }
         }
@@ -533,7 +543,6 @@ impl<'a> Summary<'a> {
         if let Some(progress) = o.progress {
             progress(Progress { processed: done, total: done, origin: &self.db.origin(), what: "summary" });
         }
-        self.save_file(false)?;
         Ok(true)
     }
     /// Looks at documents in batches and writes down how far it got.
@@ -548,17 +557,19 @@ impl<'a> Summary<'a> {
                 if self.shared.rules.lock().unwrap().as_ref().is_none_or(|r| r.serial != rules.serial) {
                     return Ok(Step::Changed);
                 }
-                // Nobody sees half of a batch, and the file has none: no transaction.
-                for (id, place, found) in read {
-                    if t.set(id, place, found)? {
-                        // Whoever got the key of a group can read what is sealed for it.
-                        t.db.prepare_cached("INSERT OR IGNORE INTO redo SELECT doc_id FROM missing WHERE key_id=?")?
-                            .execute([sealed::key_id(id)])?;
+                t.write(|t| {
+                    for (id, place, found) in read {
+                        if t.set(id, place, found)? {
+                            // Whoever got the key of a group can read what is sealed for it.
+                            t.db.prepare_cached("INSERT OR IGNORE INTO redo SELECT doc_id FROM missing WHERE key_id=?")?
+                                .execute([sealed::key_id(id)])?;
+                        }
+                        if let Some(mark) = mark {
+                            mark(&mut t.state, place);
+                        }
                     }
-                    if let Some(mark) = mark {
-                        mark(&mut t.state, place);
-                    }
-                }
+                    Ok(())
+                })?;
             }
             *done += batch.len();
             if !rules.fixed && batch.iter().any(|(id, _)| id == SETUP_DOC) {
@@ -600,7 +611,9 @@ impl<'a> Summary<'a> {
         };
         let budget = load::budget();
         let keys = format!("{} {} {budget:?}", self.db.tenant.keys().cursor(), self.db.tenant.key_state()?);
-        let mut t = self.shared.table();
+        self.shared.table().write(|t| self.compare(t, epoch, removals, is_draft, keys))
+    }
+    fn compare(&self, t: &mut Table, epoch: String, removals: u64, is_draft: bool, keys: String) -> Result<()> {
         if t.state.epoch != epoch {
             if !t.state.epoch.is_empty() {
                 t.reset()?;
@@ -643,41 +656,41 @@ impl<'a> Summary<'a> {
     fn sealed_for(&self) -> String {
         self.db.until.map_or_else(|| self.db.id.clone(), |u| format!("{}<{}", self.db.id, u.before))
     }
-    /// One that cannot be read is built again.
+    /// One that cannot be read is built again. Without a file it stays in memory.
     #[cfg(not(target_family = "wasm"))]
     fn open_file(&self) {
         let Some(path) = self.file() else { return };
-        let open = || -> Result<Table> {
-            let plain = self.db.tenant.open_cache(&std::fs::read(path)?, &self.sealed_for())?;
-            Table::from_bytes(&plain)
-        };
-        if let Ok(t) = open() {
+        let key = self.db.tenant.cache_file_key(&self.sealed_for());
+        let table = Table::open(&path, &key).or_else(|_| {
+            crate::sqlite::delete(&path)?;
+            Table::open(&path, &key)
+        });
+        if let Ok(t) = table {
             *self.shared.table() = t;
         }
     }
-    /// Encrypted for this user. Without `now` only if many rows changed.
-    #[cfg(not(target_family = "wasm"))]
-    fn save_file(&self, now: bool) -> Result<()> {
-        let Some(path) = self.file() else { return Ok(()) };
-        let mut t = self.shared.table();
-        if t.unsaved == 0 || (!now && (t.unsaved < UNSAVED || t.unsaved < t.len()? / 10)) {
-            return Ok(());
-        }
-        let sealed = self.db.tenant.seal_cache(&t.image()?, &self.sealed_for())?;
-        replace_file(&path, &sealed)?;
-        t.unsaved = 0;
-        Ok(())
-    }
     #[cfg(target_family = "wasm")]
     fn open_file(&self) {}
-    #[cfg(target_family = "wasm")]
-    fn save_file(&self, _now: bool) -> Result<()> {
-        Ok(())
+    /// Returns whether it was. The new one is empty and has to follow from the beginning.
+    fn replace_damaged(&self) -> Result<bool> {
+        if !self.shared.table().is_damaged() {
+            return Ok(false);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        self.shared.table().leave_file(false)?;
+        self.open_file();
+        let config = self.shared.rules.lock().unwrap().take();
+        if let Some(r) = config {
+            self.apply_rules(r.config.clone(), r.fixed)?;
+        }
+        Ok(true)
     }
-    /// Writes the rows to disk, so that the next start need not read the documents.
-    /// Does nothing for a tenant in memory.
+    /// The rows are on disk as soon as they are known. This puts the last ones where a
+    /// loss of power cannot reach them, and leaves nothing of the older ones.
     pub fn save(&self) -> Result<()> {
-        self.save_file(true)
+        #[cfg(not(target_family = "wasm"))]
+        self.shared.table().settle()?;
+        Ok(())
     }
 }
 type Mark = fn(&mut State, i64);
@@ -757,18 +770,36 @@ impl Tenant {
     }
     /// Deletes what is kept of a time. Whoever has it open can go on reading.
     pub fn forget_past(&self, db_id: &str, at: i64) -> Result<()> {
-        self.summaries.lock().unwrap().remove(&(format!("past:{db_id}"), Some(Until { before: at, basis: TimeBasis::Author })));
+        let open = self.summaries.lock().unwrap().remove(&(format!("past:{db_id}"), Some(Until { before: at, basis: TimeBasis::Author })));
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(open) = open {
+            open.table().leave_file(true)?;
+        }
+        #[cfg(target_family = "wasm")]
+        drop(open);
         #[cfg(not(target_family = "wasm"))]
         if let Some(dir) = &self.dir {
             crate::validate::database_id(db_id)?;
-            delete_file(&dir.join(db_id).join(PAST).join(format!("{at}.cache")))?;
+            crate::sqlite::delete(&dir.join(db_id).join(PAST).join(format!("{at}.cache")))?;
         }
         Ok(())
     }
     pub(crate) fn forget_all_past(&self, db_id: &str) -> Result<()> {
-        let key = format!("past:{db_id}");
-        self.summaries.lock().unwrap().retain(|(id, _), _| *id != key);
         self.kept_past(db_id)?.into_iter().try_for_each(|at| self.forget_past(db_id, at))
+    }
+    /// Another one for each file, so that they cannot be exchanged.
+    #[cfg(not(target_family = "wasm"))]
+    fn cache_file_key(&self, db: &str) -> crate::sqlite::Key {
+        self.who.cache_file_key(&self.cache_context(db))
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn wipe_summaries(&self, db_id: &str) -> Result<()> {
+        for ((id, _), shared) in self.summaries.lock().unwrap().iter() {
+            if id == db_id {
+                shared.table().leave_file(false)?;
+            }
+        }
+        self.dir.as_ref().map_or(Ok(()), |dir| crate::sqlite::delete(&dir.join(db_id).join(FILE)))
     }
     pub(crate) fn seal_cache(&self, plain: &[u8], db: &str) -> Result<Vec<u8>> {
         let iv = crate::crypto::random();

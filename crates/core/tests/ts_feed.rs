@@ -501,7 +501,7 @@ fn authors_known_after_a_restart() {
             let db = t.open_db("contacts").unwrap();
             pull(&db, &b.open_db("contacts").unwrap());
             assert!(changes(&db, 0).is_empty());
-            let store = db.store();
+            let mut store = db.store();
             let marks = store.metas_starting("waiting").unwrap();
             assert!(!marks.is_empty());
             if forgets {

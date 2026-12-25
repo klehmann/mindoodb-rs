@@ -277,7 +277,7 @@ impl<'d> Court<'d> {
     fn log(&self, metas: &[EntryMeta], refused: &[Refused]) -> Result<()> {
         let db = self.db;
         let Some(first) = metas.first().filter(|_| db.until.is_none() && db.draft.is_none()) else { return Ok(()) };
-        let (key, store) = (format!("{LOG}{}", first.doc_id), db.store());
+        let (key, mut store) = (format!("{LOG}{}", first.doc_id), db.store());
         let old = store.meta(&key)?.map(|s| read_log(&s));
         let new = self.records(metas, refused);
         let verdict = |r: &[Quarantined]| r.iter().map(|r| (r.entry_id.clone(), r.reason)).collect::<Vec<_>>();

@@ -540,7 +540,9 @@ fn who_signs_a_change() {
 #[test]
 fn a_failed_write_leaves_no_trace() {
     let dir = TempDir::new();
-    let t = open_in(Some(dir.0.clone()));
+    // Not encrypted, so that the test can get at the file.
+    let plain = mindoodb_core::store::SqliteStores::plain(dir.0.clone());
+    let t = open_in(Some(dir.0.clone())).with_stores(Box::new(plain));
     t.register_user(&people().admin_key, &people().me.to_public(), None).unwrap();
     let db = main_db(&t);
     let mut doc = db.create_doc(with(json!({ "title": "start" }))).unwrap();

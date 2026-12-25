@@ -10,3 +10,13 @@ build/
 *.log
 build/
 !crates/core/tests/trust/**/*.db
+
+bindings/ios/MindooDB.xcframework
+bindings/ios/Notes/Generated
+bindings/ios/**/xcuserdata
+bindings/android/.gradle
+bindings/android/**/build
+bindings/android/local.properties
+bindings/android/app/src/main/jniLibs
+bindings/android/app/src/main/java/uniffi
+!crates/core/src/sqlite/commoncrypto.db

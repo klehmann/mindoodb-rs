@@ -173,6 +173,14 @@ impl Identity {
     pub(crate) fn cache_key(&self) -> [u8; 32] {
         hkdf(&self.signing.to_bytes(), "mindoodb-cache/v1")
     }
+    /// For a cache that is a SQLite file.
+    pub(crate) fn cache_file_key(&self, context: &str) -> crate::sqlite::Key {
+        crate::sqlite::Key::new(hkdf(&self.signing.to_bytes(), &format!("mindoodb-cache-file/v1 {context}")))
+    }
+    /// For the stores of a tenant. The same for all of this device, also with another password.
+    pub(crate) fn store_key(&self, tenant: &str) -> crate::sqlite::Key {
+        crate::sqlite::Key::new(hkdf(&self.signing.to_bytes(), &format!("mindoodb-store/v1 {tenant}")))
+    }
     pub fn encryption_public_pem(&self) -> Result<String> {
         use rsa::pkcs8::EncodePublicKey as _;
         Ok(pem(self.encryption.to_public_key().to_public_key_der()?.as_bytes()))

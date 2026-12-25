@@ -17,10 +17,12 @@ pub struct Flusher {
     pub interval_ms: i64,
     all: Mutex<Vec<Arc<dyn Cached>>>,
     due: Mutex<Option<i64>>,
+    /// One at a time, so that nothing older is written last.
+    writing: Mutex<()>,
 }
 impl Flusher {
     pub fn new(store: Arc<dyn CacheStore>) -> Self {
-        Self { store, interval_ms: 5000, all: Mutex::default(), due: Mutex::default() }
+        Self { store, interval_ms: 5000, all: Mutex::default(), due: Mutex::default(), writing: Mutex::default() }
     }
     pub fn register(&self, one: Arc<dyn Cached>) {
         self.all.lock().unwrap().push(one);
@@ -28,6 +30,7 @@ impl Flusher {
     /// Writes it down first.
     pub fn deregister(&self, one: &Arc<dyn Cached>) -> Result<()> {
         self.all.lock().unwrap().retain(|o| !Arc::ptr_eq(o, one));
+        let _alone = self.writing.lock().unwrap();
         if one.is_dirty() {
             one.flush(&*self.store)?;
         }
@@ -46,8 +49,10 @@ impl Flusher {
         }
     }
     /// One that fails does not keep the others from it. Returns the first error; what could
-    /// not be written is tried again with the next flush.
+    /// not be written is tried again with the next flush. Waits for one that is running and
+    /// then writes what has changed since.
     pub fn flush(&self) -> Result<()> {
+        let _alone = self.writing.lock().unwrap();
         *self.due.lock().unwrap() = None;
         let all = self.all.lock().unwrap().clone();
         let mut result = Ok(());

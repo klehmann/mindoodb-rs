@@ -1,0 +1,3 @@
+[env]
+# SQLCipher takes its cryptography from crates/core/src/sqlite/cipher.rs, not from OpenSSL or CommonCrypto.
+LIBSQLITE3_FLAGS = "-DSQLCIPHER_CRYPTO_CUSTOM=mindoodb_cipher_setup"

@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub const CHUNK_BYTES: usize = 256 * 1024;
 /// How much encrypted data waits in memory for one write.
@@ -154,7 +154,7 @@ impl Files<'_> {
         self.unmark()
     }
     fn unmark(&self) -> Result<()> {
-        let store = self.store.lock().unwrap();
+        let mut store = self.store.lock().unwrap();
         self.marks.take().iter().try_for_each(|m| store.delete_meta(m))
     }
     fn discard(&self, which: impl Fn(&str) -> bool) -> Result<()> {
@@ -481,7 +481,8 @@ pub struct Reclaimed {
 }
 
 impl Db<'_> {
-    pub(crate) fn files_store(&self) -> Result<SharedStore> {
+    /// Where the chunks of its files are.
+    pub fn files_store(&self) -> Result<Arc<Mutex<Store>>> {
         match &self.draft {
             Some(draft) => self.tenant.draft_store(draft, &self.id, Kind::Attachments),
             None if self.ephemeral => self.tenant.ephemeral_store(&self.id, Kind::Attachments),

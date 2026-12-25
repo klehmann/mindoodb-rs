@@ -12,10 +12,12 @@ serde_json.workspace = true
 base64.workspace = true
 # Text positions count UTF-16 units, as in the TypeScript variant.
 automerge = { version = "0.13", features = ["utf16-indexing"] }
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher"] }
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 aes-gcm = "0.11"
 sha2 = "0.11"
+aes = "0.9"
+cbc = "0.2"
 hmac = "0.13"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
@@ -27,12 +29,12 @@ argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-rusqlite = { version = "0.44", features = ["bundled", "serialize"] }
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher", "serialize"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "brotli"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { version = "0.4", features = ["sys_rng", "wasm_js"] }
-rusqlite = { version = "0.44", features = ["bundled", "wasm-bindgen"] }
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher", "wasm-bindgen"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["XmlHttpRequest", "XmlHttpRequestResponseType", "Window", "Storage", "console"] }

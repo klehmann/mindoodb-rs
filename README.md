@@ -1,7 +1,7 @@
 # mindoodb-rs (internal)
 
 Goal: feature parity with the TypeScript implementation, with every one of its tests
-reimplemented here and passing. `PARITY.md` shows how far that is.
+reimplemented here and passing. `PARITY.md` shows how far that is, `ARCHITECTURE.md` how it is built.
 
 Question: does a Rust core make MindooDB easier to embed in native apps, and does
 it give a predictable memory footprint on small devices (router with 1 GB RAM)?
@@ -12,11 +12,13 @@ which this spike does not change.
 
 | Path | Content |
 |---|---|
-| `crates/core` | entry layout v1 and signatures, AES-GCM/RSA-OAEP/PBKDF2, Automerge documents, SQLite store (same tables as TS), trust decisions from the directory, sync between stores and with sync-v5 servers, `Session` facade |
+| `crates/core` | entry layout v1 and signatures, AES-GCM/RSA-OAEP/PBKDF2, Automerge documents, a store interface with SQLite (same tables as TS, encrypted with SQLCipher) and memory behind it, trust decisions from the directory, sync between stores and with sync-v5 servers, `Session` facade |
 | `crates/server` | `mdb-server`: sync-v5 server for the tenants in a Node server's data directory: login, access rules, receipts, purge, remote wipe, change feed, rate limits, administration (`/system`), sync with other servers, time stamp proxy |
 | `crates/iroh` | direct connections between clients and servers, and between servers |
 | `crates/cli` | `mdb identity info\|change-password\|export-public` and `mdb add-to-network`; `mdb pull\|push\|verify\|create\|edit\|files` for tests and measurements |
-| `crates/ffi`, `bindings/swift` | UniFFI probe (Swift runs, Kotlin is only generated) |
+| `crates/ffi` | Swift and Kotlin interface (UniFFI) of `core::app`: what a native app needs |
+| `bindings/ios`, `bindings/android` | the same small notes app in SwiftUI and in Jetpack Compose |
+| `bindings/swift` | earlier Swift probe on the Mac |
 | `crates/dart`, `bindings/dart` | flutter_rust_bridge probe, run as a Dart program, not in a Flutter app |
 | `crates/wasm`, `bindings/web` | browser probe, run in Chromium and WebKit |
 | `interop` | seed, compatibility check, memory measurement |
@@ -45,6 +47,8 @@ MDB_TENANT=DIR cargo test -p mindoodb-core --test ts_tenant -- --ignored && node
 # Sealed documents both ways (see interop/sealed.cjs for the three steps):
 MDB_SEALED=DIR cargo test -p mindoodb-core --test ts_sealed -- --ignored sealed_for_typescript
 MDB_IDENTITY=FILE cargo test -p mindoodb-core --test ts_identity -- --ignored && node interop/identity.cjs FILE
+./bindings/ios/build.sh app                     # needs Xcode; ./bindings/android/build.sh needs ANDROID_HOME and JAVA_HOME
+cargo run --release -p mdb-server --example team -- DIR   # a server for both apps, prints an invitation
 ./bindings/swift/build.sh && build/swift/swift-probe fix.json store.db
 ./bindings/web/build.sh && PLAYWRIGHT_DIR=... node bindings/web/probe.cjs fix.json chromium "Title"  # or webkit
 ./bindings/dart/build.sh                        # needs flutter_rust_bridge_codegen 2.13.0
@@ -61,10 +65,27 @@ server for the comparison is the image from `../mindoodb/src/node/server/Dockerf
 A Rust test names its original in a comment, `// ts: <File> › <title>`. `node interop/parity.cjs` counts
 them into `PARITY.md` and fails when TypeScript has no such test (any more).
 
-Rust has one store, SQLite. Tests of the TypeScript file store count when they describe behaviour (restart,
+Rust keeps entries in SQLite or in memory. Tests of the TypeScript file store count when they describe behaviour (restart,
 cursors, purge) and stay open when they describe its segment files. The browser store tests stay open until the
 same tests run inside a browser. `Store::open_dir` uses the server's directory layout (`store.db`, `blobs/`);
 `interop/store-file.cjs` checks it in both directions.
+
+## Where entries are
+
+`store::Store` has the rules: drafts over a base, who is told about a change, what a sync still needs. Below it is the trait
+`store::Backend`, which only keeps entries and lists them. Thirteen methods are required, the others have a default built from
+those and are there for a backend that can do better. `SqliteBackend` is what everybody uses, `MemoryBackend` has nothing but
+the required methods. `tests/backends.rs` compares all of them with random operations, and all other tests pass on each.
+`store::Stores` says which backend a database gets. An app brings its own with `Tenant::with_stores`.
+
+Files of a client are encrypted with SQLCipher (`sqlite`), in the format of version 4, with a key derived from the user's signing
+key. Another program can read them with that key. A plain file, for example of a TypeScript client, is encrypted when it is
+opened, and TypeScript cannot open it any more. Encrypted payloads of 64 KB and more stay files of their own, named by their hash.
+`mdb-server` keeps plain files, because a Node server may use the same directory; payloads in them are encrypted anyway.
+`MINDOODB_ENCRYPT_STORES=on` encrypts these, too.
+
+The cryptography is `sqlite/cipher.rs`, from the crates that the core uses anyway: no OpenSSL. SQLCipher learns of it by a
+compiler flag in `.cargo/config.toml`. A workspace that uses `crates/core` needs the same line.
 
 ## Documents
 
@@ -136,10 +157,11 @@ refused. Once it has ended, handles that are still around cannot write any more.
 
 ## Queries, views and full text
 
-`expr` is the expression language with its formula syntax. `summary` keeps a few fields of every document in one encrypted SQLite
-image per database, `query` answers queries, aggregations and joins from it, `view` builds categorized views over one or several
+`expr` is the expression language with its formula syntax. `summary` keeps a few fields of every document in a SQLite
+file per database (`<db>/summary.cache`, encrypted with SQLCipher, 8 MB of it in memory at most), `query` answers queries, aggregations and joins from it, `view` builds categorized views over one or several
 databases, `filing.rs` files documents in folders. All of them are brought up to date when someone asks (`next(timeout)` waits
-for a change); nothing runs in the background.
+for a change); nothing runs in the background. One process at a time writes to the file of a summary, others work with a copy in
+memory.
 
 - `fulltext`: one index per database in memory (SQLite's FTS5), kept encrypted in `<db>/fulltext.cache`. It is built when
   somebody searches for the first time, if the setup document or `fulltext_with` turns it on. Queries, aggregations and views
@@ -269,7 +291,7 @@ Two gaps in the format's rules, found while comparing (access control on, entry 
 ## Browser
 
 The same core runs as WebAssembly in a dedicated worker, with SQLite on OPFS and synchronous requests. Not
-solved yet: several tabs at once (the OPFS pool allows one connection) and encryption of the local file.
+solved yet: several tabs at once (the OPFS pool allows one connection). SQLCipher builds for it, but the example does not use a key yet.
 
 ## Measurements
 

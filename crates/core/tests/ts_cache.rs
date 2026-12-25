@@ -6,7 +6,7 @@ use common::*;
 use mindoodb_core::cache::*;
 use mindoodb_core::clock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 
 const PASSWORD: &str = "test-password-123";
 
@@ -270,6 +270,69 @@ fn only_what_is_dirty() {
     all[0].dirty.store(true, Relaxed);
     f.flush().unwrap();
     assert_eq!(flushed(&all), [2, 1]);
+}
+
+/// Its first flush waits until the test lets it go on, and may fail then.
+#[derive(Default)]
+struct Slow {
+    version: AtomicUsize,
+    known: AtomicUsize,
+    written: Mutex<Vec<usize>>,
+    gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<bool>)>>,
+}
+impl Cached for Slow {
+    fn is_dirty(&self) -> bool {
+        self.version.load(Relaxed) != self.known.load(Relaxed)
+    }
+    fn flush(&self, _: &dyn CacheStore) -> anyhow::Result<()> {
+        let version = self.version.load(Relaxed);
+        let gate = self.gate.lock().unwrap().take();
+        if let Some((started, go_on)) = gate {
+            started.send(())?;
+            anyhow::ensure!(go_on.recv()?, "version {version} failed");
+        }
+        self.known.store(version, Relaxed);
+        self.written.lock().unwrap().push(version);
+        Ok(())
+    }
+}
+/// Changes it while it is written, and lets `others` more ask for a flush meanwhile. What the
+/// first one says, and which versions were written.
+fn during_a_flush(works: bool, others: usize) -> (anyhow::Result<()>, Vec<usize>) {
+    let (f, one) = (Flusher::new(Arc::new(MemoryCache::default())), Arc::new(Slow::default()));
+    f.register(one.clone());
+    let ((started, is_running), (go_on, gate)) = (mpsc::channel(), mpsc::channel());
+    *one.gate.lock().unwrap() = Some((started, gate));
+    one.version.store(1, Relaxed);
+    let first = std::thread::scope(|s| {
+        let first = s.spawn(|| f.flush());
+        is_running.recv().unwrap();
+        one.version.store(2, Relaxed);
+        let late: Vec<_> = (0..others).map(|_| s.spawn(|| f.flush())).collect();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        go_on.send(works).unwrap();
+        late.into_iter().for_each(|l| l.join().unwrap().unwrap());
+        first.join().unwrap()
+    });
+    let written = one.written.lock().unwrap().clone();
+    (first, written)
+}
+
+// ts: CacheManagerFlush › dispose during a running flush still persists the state changed since that flush started
+#[test]
+fn what_changes_during_a_flush_is_written_too() {
+    assert_eq!(during_a_flush(true, 1).1, [1, 2]);
+}
+// ts: CacheManagerFlush › coalesces flushes requested during a run into one follow-up
+#[test]
+fn many_flushes_become_one() {
+    assert_eq!(during_a_flush(true, 3).1, [1, 2]);
+}
+// ts: SingleFlight › still runs the follow-up when the in-flight run fails
+#[test]
+fn a_failed_flush_does_not_stop_the_next() {
+    let (first, written) = during_a_flush(false, 3);
+    assert_eq!((first.unwrap_err().to_string().as_str(), written), ("version 1 failed", vec![2]));
 }
 
 // ts: LocalCacheStore › should schedule flush on markDirty

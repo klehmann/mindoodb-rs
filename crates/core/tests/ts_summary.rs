@@ -386,6 +386,7 @@ fn a_file_of_another_configuration_is_used_until_it_is_read_again() {
     let s = Summary::stored(&db, None).unwrap();
     s.update().unwrap();
     s.save().unwrap();
+    drop(s);
     let s = Summary::stored(&db, Some(config(json!({ "exclude": ["secret"] })))).unwrap();
     first_batch(&s, 4);
     assert_eq!((s.coverage(), s.len().unwrap()), (Coverage::Rebuilding, 10));
@@ -393,6 +394,7 @@ fn a_file_of_another_configuration_is_used_until_it_is_read_again() {
     assert_eq!(left(&s), 6);
     // Another start in between goes on where this one was.
     s.save().unwrap();
+    drop(s);
     let s = Summary::stored(&db, Some(config(json!({ "exclude": ["secret"] })))).unwrap();
     let processed = Cell::new(0);
     let note = |p: Progress| {
@@ -577,51 +579,93 @@ fn written_under_other_rules() {
 // ts: SummaryStoreJournal › appends the changed entries instead of rewriting buckets, and restores
 // ts: SummaryStoreJournal › keeps two writers apart and survives a failed write
 #[test]
-fn the_file_is_replaced_as_a_whole() {
+fn the_file_has_every_change() {
     let dir = Dir::new("summary-file");
     let t = tenant_in(&dir);
     let db = t.open_db("main").unwrap();
     let values: Vec<_> = (0..600).map(|i| map(json!({ "subject": format!("s{i}"), "body": "x".repeat(200) }))).collect();
     let new: Vec<NewDoc> = values.into_iter().map(|values| NewDoc { values, ..Default::default() }).collect();
     let ids: Vec<String> = db.create_docs(&new).unwrap().into_iter().map(|d| d.id).collect();
-    let (a, b) = (Summary::stored(&db, None).unwrap(), Summary::stored(&db, None).unwrap());
+    let stored = || Summary::stored(&db, None).unwrap();
+    // The first has the file, the other one a copy.
+    let (a, b) = (stored(), stored());
     a.update().unwrap();
     b.update().unwrap();
-    let path = dir.0.join("main/summary.cache");
-    let time = || std::fs::metadata(&path).unwrap().modified().unwrap();
+    let (path, wal) = (dir.0.join("main/summary.cache"), dir.0.join("main/summary.cache-wal"));
+    let size = |p: &std::path::Path| std::fs::metadata(p).unwrap().len();
     a.save().unwrap();
-    b.save().unwrap();
-    let first = time();
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(size(&wal), 0);
     change(&db, &ids[0], json!({ "subject": "changed" }));
     db.delete(&ids[1]).unwrap();
     a.update().unwrap();
-    // A few changes are not worth the whole file, and without any nothing is written.
-    assert_eq!(time(), first);
-    a.save().unwrap();
-    let second = time();
-    a.save().unwrap();
-    assert_ne!(first, second);
-    assert_eq!(second, time());
-    let c = Summary::stored(&db, None).unwrap();
+    // Only what changed is written, and without a change nothing.
+    let written = size(&wal);
+    assert!((4096..100_000).contains(&written), "{written}");
+    a.update().unwrap();
+    assert_eq!(size(&wal), written);
+    // As after a crash: nobody saved.
+    let c = stored();
+    let read = db.store().payloads_read();
     c.update().unwrap();
-    assert_eq!(all(&c), all(&a));
+    assert_eq!((all(&c), db.store().payloads_read()), (all(&a), read));
     assert_eq!((&get(&c, &ids[0])["subject"], get(&c, &ids[1])), (&json!("changed"), Value::Null));
-    // The one behind writes what it has. Whoever reads that catches up.
+    // A copy writes nothing.
     b.remove(&ids[5]).unwrap();
     b.save().unwrap();
-    let c = Summary::stored(&db, None).unwrap();
-    c.update().unwrap();
-    assert_eq!(get(&c, &ids[0])["subject"], "changed");
-    // Nothing is lost when it cannot be written.
-    std::fs::create_dir(path.with_extension("new")).unwrap();
-    change(&db, &ids[3], json!({ "subject": "later" }));
-    a.update().unwrap();
-    assert!(a.save().is_err());
-    std::fs::remove_dir(path.with_extension("new")).unwrap();
+    assert_eq!(size(&wal), written);
     a.save().unwrap();
-    let c = Summary::stored(&db, None).unwrap();
-    c.update().unwrap();
+    assert!(size(&wal) == 0 && std::fs::read(&path).unwrap() != before);
+    // The next one has the file as soon as the first is gone.
+    drop(a);
+    let d = stored();
+    change(&db, &ids[3], json!({ "subject": "later" }));
+    d.update().unwrap();
+    drop(d);
+    let c = stored();
     assert_eq!((c.len().unwrap(), get(&c, &ids[3])["subject"].clone()), (599, json!("later")));
+    // What was removed is nowhere in it, not even with the key.
+    db.purge(&ids[3]).unwrap();
+    drop(c);
+    assert!(stored().get(&ids[3]).unwrap().is_none());
+}
+
+/// Damage inside of the file is found when that part is read. It is built again.
+#[test]
+fn a_damaged_file_is_built_again() {
+    let dir = Dir::new("summary-damaged");
+    let path = dir.0.join("main/summary.cache");
+    let ids: Vec<String> = {
+        let t = tenant_in(&dir);
+        let db = t.open_db("main").unwrap();
+        let ids = (0..400).map(|i| create(&db, json!({ "subject": format!("s{i}"), "body": "x".repeat(200) }))).collect();
+        db.summary().unwrap().update().unwrap();
+        t.save_caches().unwrap();
+        ids
+    };
+    let mut bytes = std::fs::read(&path).unwrap();
+    // The first pages have what is needed to open it.
+    let from = bytes.len() / 2;
+    bytes[from..].iter_mut().for_each(|b| *b ^= 1);
+    std::fs::write(&path, bytes).unwrap();
+    let t = open_in(Some(dir.0.clone()));
+    let db = t.open_db("main").unwrap();
+    let s = db.summary().unwrap();
+    s.update().unwrap();
+    if s.entries().is_err() {
+        s.update().unwrap();
+    }
+    assert_eq!(s.len().unwrap(), 400);
+    assert_eq!(get(&s, &ids[399])["subject"], "s399");
+    s.save().unwrap();
+    drop((s, db));
+    drop(t);
+    let t = open_in(Some(dir.0.clone()));
+    let db = t.open_db("main").unwrap();
+    let read = db.store().payloads_read();
+    let s = db.summary().unwrap();
+    s.update().unwrap();
+    assert_eq!((s.len().unwrap(), db.store().payloads_read()), (400, read));
 }
 
 // ts: SummaryValueInterning › keeps every value right for repeated and unique fields, also after a restore
@@ -657,26 +701,25 @@ fn positions_outlive_the_program() {
         s
     };
     let s = start();
-    s.save().unwrap();
     let mut at = s.position();
+    drop(s);
     // Starting changes nothing, however often.
     for _ in 0..25 {
         let s = start();
         assert_eq!((s.position(), s.changes_since(&at).unwrap().unwrap().entries.len()), (at.clone(), 0));
-        s.save().unwrap();
     }
     change(&db, &a, json!({ "name": "a2" }));
     let s = start();
     let c = s.changes_since(&at).unwrap().unwrap();
     assert_eq!((c.entries.len(), &c.entries[0].fields["name"], c.removed.len()), (1, &json!("a2"), 0));
-    s.save().unwrap();
     at = c.position;
     db.delete(&b).unwrap();
-    // This one ends before it writes the file: its numbers mean nothing later.
+    // This one has only a copy, as after a loss of power: its numbers mean nothing later.
     let crashed = start();
     let lost = crashed.position();
     assert_eq!(crashed.changes_since(&at).unwrap().unwrap().removed, std::slice::from_ref(&b));
     change(&db, &a, json!({ "name": "a3" }));
+    drop(s);
     let s = start();
     assert_eq!(s.changes_since(&lost).unwrap(), None);
     let c = s.changes_since(&at).unwrap().unwrap();

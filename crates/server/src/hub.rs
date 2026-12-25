@@ -10,6 +10,7 @@ use mindoodb_core::crypto::{sha256_hex, Witness};
 use mindoodb_core::keys::{KeyBag, WrappingKey, PUBLIC_INFOS_KEY};
 use mindoodb_core::log;
 use mindoodb_core::login::{admin_key_user, same_key, Known, LegacySignatures, Logins};
+use mindoodb_core::store::SqliteStores;
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{now_ms, validate, Identity, Tenant};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -121,6 +122,9 @@ pub struct Hub {
     pub legacy: Arc<LegacySignatures>,
     /// How long a sign-in lasts, for tenants opened from now on.
     pub token_ms: i64,
+    /// Encrypts the stores with a key made from the server's identity. A Node server cannot
+    /// use them any more. Only for tenants opened from now on.
+    pub encrypt_stores: bool,
     /// Join requests that wait, in all open tenants.
     join_requests: Arc<AtomicUsize>,
 }
@@ -145,6 +149,7 @@ impl Hub {
             known_servers,
             legacy: Arc::default(),
             token_ms: Logins::default().token_ms,
+            encrypt_stores: false,
             join_requests: Arc::default(),
         })
     }
@@ -246,7 +251,8 @@ impl Hub {
         let mut logins = Logins::default();
         logins.token_ms = self.token_ms;
         logins.known.push(admin);
-        let tenant = if keys.get(id, PUBLIC_INFOS_KEY).is_some() {
+        let plain = stores.clone().filter(|_| !self.encrypt_stores).map(SqliteStores::plain);
+        let mut tenant = if keys.get(id, PUBLIC_INFOS_KEY).is_some() {
             Tenant::open(id, root, &self.identity, &self.password, keys, stores)?
         } else {
             let users: Vec<Known> = config.users.unwrap_or_default().into_iter().map(ListedUser::known).collect();
@@ -254,6 +260,9 @@ impl Hub {
             let trusted = users.into_iter().map(|u| u.signing_key).collect();
             Tenant::open_listed(id, root, &self.identity, &self.password, keys, stores, trusted)?
         };
+        if let Some(plain) = plain {
+            tenant = tenant.with_stores(Box::new(plain));
+        }
         logins.servers = self.known_servers.clone();
         logins.legacy = self.legacy.clone();
         let witness = Witness::of(&self.unlock()?);

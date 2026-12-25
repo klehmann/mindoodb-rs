@@ -351,7 +351,8 @@ fn documents_with_a_chosen_id_converge() {
 #[ignore]
 fn directory_for_typescript() {
     let dir = PathBuf::from(std::env::var("MDB_TENANT").unwrap());
-    let (t, p) = (open_in(Some(dir.clone())), people());
+    let plain = mindoodb_core::store::SqliteStores::plain(&dir);
+    let (t, p) = (open_in(Some(dir.clone())).with_stores(Box::new(plain)), people());
     t.register_user(&p.admin_key, &p.me.to_public(), Some("desktop")).unwrap();
     t.register_user(&p.admin_key, &p.other.to_public(), None).unwrap();
     t.revoke_user(&p.admin_key, &p.other.username, None).unwrap();

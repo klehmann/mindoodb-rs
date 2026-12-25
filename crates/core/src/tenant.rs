@@ -7,6 +7,7 @@ use crate::keys::{KeyBag, PUBLIC_INFOS_KEY};
 use crate::person::{Half, Held};
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::sealed::SealedCache;
+use crate::store::{MemoryStores, SqliteStores, Stores};
 use crate::time::{TimeBasis, Until};
 use crate::trust::{norm, Directory, Docs, DIRECTORY_DB, HEAD};
 use crate::user::{KeyPair, PrivateUserId, PublicUserId, SELF_GRANT, USER_KEY};
@@ -37,7 +38,9 @@ pub struct Tenant {
     pub(crate) who: Identity,
     keys: Mutex<KeyBag>,
     /// None keeps everything in memory.
+    /// For caches.
     pub(crate) dir: Option<PathBuf>,
+    pub(crate) places: Box<dyn Stores>,
     pub(crate) stores: Mutex<HashMap<(String, Kind), SharedStore>>,
     /// Without whitespace: the user's key and those of administrators who wrote here.
     signers: Mutex<HashSet<String>>,
@@ -139,11 +142,17 @@ impl Tenant {
             self_grant: open(&user.device_self_grant_key_pair, SELF_GRANT),
             ..Default::default()
         };
+        let who = user.unlock(password)?;
+        let places: Box<dyn Stores> = match &dir {
+            Some(d) => Box::new(SqliteStores::encrypted(d, who.store_key(id))),
+            None => Box::new(MemoryStores),
+        };
         Ok(Self {
+            places,
             id: id.into(),
             root_admin_pem: root_admin_pem.into(),
             user: user.to_public(),
-            who: user.unlock(password)?,
+            who,
             identity: user.clone(),
             held: Mutex::new(held),
             sealed: Mutex::default(),
@@ -186,10 +195,14 @@ impl Tenant {
     pub(crate) fn held(&self) -> MutexGuard<'_, Held> {
         self.held.lock().unwrap()
     }
+    /// Keeps the entries elsewhere. Before any database is opened.
+    pub fn with_stores(self, places: Box<dyn Stores>) -> Self {
+        Self { places, ..self }
+    }
     /// The store if there is one already, without making its files.
     fn existing_store(&self, db_id: &str) -> Result<Option<SharedStore>> {
         let open = self.stores.lock().unwrap().get(&(db_id.to_string(), Kind::Docs)).cloned();
-        let on_disk = self.dir.as_ref().is_some_and(|d| d.join(db_id).join(Kind::Docs.name()).exists());
+        let on_disk = self.places.has(db_id, Kind::Docs);
         match open {
             None if on_disk => self.store(db_id, Kind::Docs).map(Some),
             open => Ok(open),
@@ -228,10 +241,7 @@ impl Tenant {
         if let Some(s) = stores.get(&key) {
             return Ok(s.clone());
         }
-        let store = match &self.dir {
-            Some(d) => Store::open_dir(d.join(db_id).join(kind.name()))?,
-            None => Store::in_memory()?,
-        };
+        let store = Store::new(self.places.open(db_id, kind)?)?;
         let store = Arc::new(Mutex::new(store));
         stores.insert(key, store.clone());
         Ok(store)
@@ -239,13 +249,7 @@ impl Tenant {
     /// All databases that are on this device.
     pub fn db_ids(&self) -> Result<BTreeSet<String>> {
         let mut dbs: BTreeSet<String> = self.stores.lock().unwrap().keys().map(|(db, _)| db.clone()).collect();
-        for d in self.dir.iter().filter(|d| d.exists()).map(std::fs::read_dir) {
-            for e in d? {
-                let e = e?;
-                let is_db = [Kind::Docs, Kind::Attachments].iter().any(|k| e.path().join(k.name()).is_dir());
-                dbs.extend(e.file_name().into_string().ok().filter(|_| is_db));
-            }
-        }
+        dbs.extend(self.places.db_ids()?);
         Ok(dbs)
     }
     /// Deletes everything of the tenant on this device, also its keys. Save the key bag
@@ -257,8 +261,10 @@ impl Tenant {
             }
             self.forget_all_past(&db)?;
             self.wipe_docs(&db)?;
+            #[cfg(not(target_family = "wasm"))]
+            self.wipe_summaries(&db)?;
             if let Some(dir) = &self.dir {
-                for file in [crate::summary::FILE, crate::fulltext::FILE, crate::timeline::FILE, crate::activity::FILE] {
+                for file in [crate::fulltext::FILE, crate::timeline::FILE, crate::activity::FILE] {
                     crate::summary::delete_file(&dir.join(&db).join(file))?;
                 }
             }
@@ -358,7 +364,7 @@ impl Tenant {
     pub fn close_db(&self, db_id: &str) -> Result<bool> {
         validate::database_id(db_id)?;
         ensure!(db_id != DIRECTORY_DB, "the directory stays open as long as the tenant");
-        ensure!(self.dir.is_some(), "database {db_id:?} exists only in memory: closing would delete it");
+        ensure!(self.places.are_durable(), "database {db_id:?} exists only in memory: closing would delete it");
         Ok(self.close(db_id))
     }
     /// Deletes what is in it. Returns whether it was open.

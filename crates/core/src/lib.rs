@@ -4,6 +4,8 @@ pub mod access;
 pub mod activity;
 pub mod admins;
 pub mod admissions;
+#[cfg(not(target_family = "wasm"))]
+pub mod app;
 pub mod archive;
 pub mod attribution;
 pub mod audience;
@@ -76,6 +78,7 @@ pub mod settings;
 pub mod shamir;
 pub mod shares;
 pub mod sort_key;
+pub mod sqlite;
 pub mod statement;
 pub mod store;
 pub mod summary;

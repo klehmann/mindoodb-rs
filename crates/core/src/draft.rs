@@ -121,7 +121,7 @@ pub struct CommittedDb {
 impl Tenant {
     pub fn create_draft(&self, label: Option<&str>) -> Result<TenantDraft<'_>> {
         let info = DraftInfo { id: ids::object_id(), created_at: clock::now(), label: label.map(String::from), databases: vec![] };
-        self.save_info(&self.infos()?.lock().unwrap(), &info)?;
+        self.save_info(&mut self.infos()?.lock().unwrap(), &info)?;
         Ok(TenantDraft { tenant: self, id: info.id })
     }
     /// The oldest first.
@@ -148,7 +148,7 @@ impl Tenant {
     fn infos(&self) -> Result<SharedStore> {
         self.store(DIRECTORY_DB, Kind::Docs)
     }
-    fn save_info(&self, store: &Store, info: &DraftInfo) -> Result<()> {
+    fn save_info(&self, store: &mut Store, info: &DraftInfo) -> Result<()> {
         store.set_meta(&format!("{INFO}{}", info.id), &serde_json::to_string(info)?)
     }
     /// What the draft wrote, with the live store behind it.
@@ -201,11 +201,11 @@ impl<'a> TenantDraft<'a> {
         let live = self.tenant.open_db(db_id)?;
         {
             let infos = self.tenant.infos()?;
-            let infos = infos.lock().unwrap();
+            let mut infos = infos.lock().unwrap();
             let mut info = self.read_info(&infos)?;
             if !info.databases.iter().any(|id| id == db_id) {
                 info.databases.push(db_id.into());
-                self.tenant.save_info(&infos, &info)?;
+                self.tenant.save_info(&mut infos, &info)?;
             }
         }
         Ok(Db { store: self.store(db_id, Kind::Docs)?, draft: Some(self.id.clone()), ..live })
@@ -364,6 +364,8 @@ impl<'a> TenantDraft<'a> {
         let ids: HashSet<String> = databases.iter().map(|db| store_id(&self.id, db)).collect();
         self.tenant.stores.lock().unwrap().retain(|(id, _), _| !ids.contains(id));
         for id in &ids {
+            // The same reason as below.
+            let _ = self.tenant.places.remove(id);
             if let Some(dir) = &self.tenant.dir {
                 // Windows keeps files that somebody has open. They are empty.
                 let _ = std::fs::remove_dir_all(dir.join(id));

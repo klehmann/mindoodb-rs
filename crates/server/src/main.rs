@@ -5,7 +5,8 @@
 //! MINDOODB_SERVER_PASSWORD_FILE, MINDOODB_JSON_BODY_LIMIT, MINDOODB_CORS_ORIGIN,
 //! MINDOODB_TRUST_PROXY, MINDOODB_ADMIN_ALLOWED_IPS, MINDOODB_ALLOW_INSECURE_SYNC_URLS,
 //! MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES, MINDOODB_TSA_PROVIDERS,
-//! MINDOODB_TENANT_IDLE_MINUTES.
+//! MINDOODB_TENANT_IDLE_MINUTES. MINDOODB_ENCRYPT_STORES=on is only for this server: it
+//! encrypts the stores with SQLCipher.
 //!
 //! With `"iroh": { "enabled": true }` in config.json others can also connect directly,
 //! with the ticket that is in the log. MINDOODB_IROH_RELAYS=off for a closed
@@ -70,6 +71,7 @@ fn main() -> Result<()> {
     }
     let mut hub = Hub::open(&a[1], &password()?)?;
     hub.legacy = LegacySignatures::new(env("MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES").as_deref()).into();
+    hub.encrypt_stores = env("MINDOODB_ENCRYPT_STORES").is_some_and(|v| v == "on");
     let insecure_peers = env("MINDOODB_ALLOW_INSECURE_SYNC_URLS").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let options = http::Options {
         max_body: env("MINDOODB_JSON_BODY_LIMIT").unwrap_or_else(|| "5mb".into()),

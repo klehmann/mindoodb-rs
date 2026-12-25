@@ -24,7 +24,7 @@ impl TimeBasis {
 }
 
 /// What there was before a time, that moment excluded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Until {
     pub before: i64,
     pub basis: TimeBasis,

@@ -295,7 +295,7 @@ impl Places for Mutex<Store> {
         Ok(self.lock().unwrap().meta(key)?.and_then(|s| serde_json::from_str(&s).ok()))
     }
     fn set_place(&self, key: &str, place: Option<&Place>) -> Result<()> {
-        let s = self.lock().unwrap();
+        let mut s = self.lock().unwrap();
         match place {
             Some(p) => s.set_meta(key, &serde_json::to_string(p)?),
             None => s.delete_meta(key),

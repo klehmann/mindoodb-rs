@@ -522,7 +522,7 @@ fn a_view_by_folder_after_a_restart() {
         f.move_to(&ids[0], Some(&["inbox"]), &["done"]).unwrap();
         f.add(&ids[2], &["inbox"]).unwrap();
     }
-    {
+    let old = {
         let t = open();
         let db = t.open_db("mail").unwrap();
         let f = db.filing("mail").unwrap();
@@ -536,9 +536,10 @@ fn a_view_by_folder_after_a_restart() {
         f.remove(&ids[1], None).unwrap();
         view.update().unwrap();
         t.save_caches().unwrap();
-        std::fs::write(&summary, old).unwrap();
         f.add(&ids[1], &["again"]).unwrap();
-    }
+        old
+    };
+    std::fs::write(dir.0.join("mail").join("summary.cache"), old).unwrap();
     let t = open();
     let db = t.open_db("mail").unwrap();
     let f = db.filing("mail").unwrap();

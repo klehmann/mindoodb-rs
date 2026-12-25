@@ -483,6 +483,10 @@ fn deposit_keys() {
 // ---- the same documents in TypeScript: interop/sealed.cjs
 
 const SHARED: [&str; 3] = ["directory", UD, "main"];
+/// TypeScript cannot read an encrypted store.
+fn plain(dir: &std::path::Path) -> Box<dyn mindoodb_core::store::Stores> {
+    Box::new(mindoodb_core::store::SqliteStores::plain(dir))
+}
 fn exchange() -> std::path::PathBuf {
     std::env::var("MDB_SEALED").unwrap().into()
 }
@@ -513,7 +517,7 @@ fn sealed_for_typescript() {
     let value = alice.seal_value(b"value", &to(&[bob]), &PLAIN).unwrap();
     let dir = exchange();
     let id = alice.private_user(PW).unwrap();
-    let disk = Tenant::open(T, admin_pem(), &id, PW, bag(), Some(dir.clone())).unwrap();
+    let disk = Tenant::open(T, admin_pem(), &id, PW, bag(), Some(dir.clone())).unwrap().with_stores(plain(&dir));
     SHARED.iter().for_each(|db| pull(&disk.open_db(db).unwrap(), &alice.open_db(db).unwrap()));
     pull_files(&disk, alice, "main");
     let info = json!({ "tenantId": T, "password": PW, "admin": people().admin, "alice": id, "bob": bob.private_user(PW).unwrap(),
