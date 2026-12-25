@@ -461,7 +461,10 @@ async fn sync_get(
     }
     blocking(move || {
         let db = db.unwrap_or_default();
-        let view = c.host.enter(&c.who, &db, c.kind)?;
+        let view = match op.as_str() {
+            "capabilities" => c.host.enter_to_put(&c.who, &db, c.kind)?,
+            _ => c.host.enter(&c.who, &db, c.kind)?,
+        };
         match op.as_str() {
             "capabilities" => Ok(Json(json!({ "capabilities": {
                 "protocolVersion": "sync-v5", "supportsCursorScan": true, "supportsIdBloomSummary": true,
@@ -499,10 +502,14 @@ async fn sync_post(
         }
         let body: Value = serde_json::from_slice(&body).map_err(|_| Fail::invalid("Invalid JSON body"))?;
         let db = body["dbId"].as_str().unwrap_or_default().to_string();
-        let view = c.host.enter(&c.who, &db, c.kind)?;
         if op == "putEntries" {
             return put_json_entries(&c, &db, &body);
         }
+        let view = match op.as_str() {
+            // What was delivered already is not sent again.
+            "hasEntries" => c.host.enter_to_put(&c.who, &db, c.kind)?,
+            _ => c.host.enter(&c.who, &db, c.kind)?,
+        };
         let store = c.host.store(&db, c.kind)?;
         let docs = |f: ScanFilter, known| metas(&store, &view, &f, known);
         let out = match op.as_str() {

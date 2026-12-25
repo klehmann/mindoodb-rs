@@ -62,7 +62,7 @@ pub fn check_clause(clause: &Value, op: &str) -> Result<()> {
     Ok(())
 }
 
-fn doc_id_prefixes(v: &Value, what: &str) -> Result<()> {
+pub(crate) fn doc_id_prefixes(v: &Value, what: &str) -> Result<()> {
     let Some(all) = v.as_array() else { bail!("{what} must be an array of strings") };
     let ok = |c: char| c.is_ascii_alphanumeric() || "_-".contains(c);
     for p in all {

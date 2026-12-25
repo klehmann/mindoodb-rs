@@ -15,6 +15,7 @@ use crate::certificates::{self, Certificate};
 use crate::crypto::{sha256_hex, KeyRing};
 use crate::entry::{Entry, EntryMeta};
 use crate::people::devices;
+use crate::shares::AllShares;
 use crate::{now_ms, Store};
 use anyhow::{Context, Result};
 use automerge::{AutoCommit, AutoSerde};
@@ -112,6 +113,8 @@ pub struct Directory {
     /// The part of `grants` that comes from certificates.
     certified: HashMap<String, Vec<(i64, i64)>>,
     pub(crate) certificates: Vec<Certificate>,
+    /// What people and teams share.
+    pub(crate) shares: AllShares,
     witnesses: HashMap<String, Vec<(i64, i64)>>,
     pub(crate) admins: HashMap<String, Vec<Revision>>,
     /// The last change to these has no receipt yet.
@@ -164,9 +167,10 @@ impl Directory {
         own: HashSet<String>,
     ) -> Result<Self> {
         let certificates = personal.map(|p| certificates::load(p, keys)).transpose()?.unwrap_or_default();
+        let shares = personal.map(|p| AllShares::load(p, keys)).transpose()?.unwrap_or_default();
         static READ: AtomicU64 = AtomicU64::new(1);
         let serial = READ.fetch_add(1, Ordering::Relaxed);
-        let mut d = Self { root: norm(root_admin_pem), own, certificates, serial, ..Default::default() };
+        let mut d = Self { root: norm(root_admin_pem), own, certificates, shares, serial, ..Default::default() };
         let mut docs: Vec<(String, Vec<Entry>)> = vec![];
         let mut after = String::new();
         loop {

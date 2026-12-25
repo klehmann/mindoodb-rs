@@ -403,7 +403,7 @@ fn closed_databases() {
     assert!(put(&token(admin_pem()), admin(), "scratch").unwrap().rejected.is_empty());
     assert!(matches!(lab.host.enter(&bob, "../x", Kind::Docs), Err(Refused::Invalid(_))));
     // Not supported yet, so closed for all but administrators.
-    denied(lab.host.enter(&alice, "mmail_abc", Kind::Docs), "personal databases");
+    denied(lab.host.enter(&alice, "mmail_abc", Kind::Docs), "without a matching grant");
     denied(lab.host.enter(&alice, "joinrequests", Kind::Docs), "admins only");
 }
 

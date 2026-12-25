@@ -894,11 +894,11 @@ fn administrators_without_a_grant() {
     a.x.push_directory();
     let client = login("secret").unwrap();
     client.head().unwrap();
-    let jane = |t: &Tenant| t.denies_db(&a.x.jane_key.signing_public_pem, "secret").unwrap();
-    assert!(jane(a.mine()).is_some() && a.mine().denies_db(&a.key.signing_public_pem, "secret").unwrap().is_none());
+    let jane = |t: &Tenant| t.db_access(&a.x.jane_key.signing_public_pem, "secret").unwrap().refusal("secret");
+    assert!(jane(a.mine()).is_some() && a.mine().db_access(&a.key.signing_public_pem, "secret").unwrap().refusal("secret").is_none());
     // Afterwards it is a key like any other.
     a.end(now_ms());
-    assert!(a.mine().denies_db(&a.key.signing_public_pem, "secret").unwrap().is_some());
+    assert!(a.mine().db_access(&a.key.signing_public_pem, "secret").unwrap().refusal("secret").is_some());
     assert!(client.head().is_err() && login("secret").is_err());
 
     let e = a.answer.accept(&crew::identity(2), PW, None);

@@ -315,15 +315,17 @@ fn databases_a_user_may_open() {
     t.register_user(admin, other, None).unwrap();
     t.set_policy(admin, None, &[]).unwrap();
     let me = &t.user().user_signing_public_key;
-    assert!(t.open_db("main").is_ok() && t.refuses_db(me, "main").unwrap().is_none());
+    assert!(t.open_db("main").is_ok() && t.db_access(me, "main").unwrap().refusal("main").is_none());
 
     t.set_policy(admin, None, &[("denyDocRead", json!(true))]).unwrap();
     t.set_rule(admin, &Rule { id: "read-main", op: "doc_read", db: "main", users: &[ME], ..Default::default() }).unwrap();
-    assert!(t.open_db("main").is_ok() && t.refuses_db(me, "main").unwrap().is_none());
+    assert!(t.open_db("main").is_ok() && t.db_access(me, "main").unwrap().refusal("main").is_none());
     assert!(t.open_db("secret").err().unwrap().to_string().contains("does not have read access"));
-    assert!(t.denies_db(&other.user_signing_public_key, "main").unwrap().is_some());
-    assert!(t.denies_db(admin_pem(), "secret").unwrap().is_none());
-    assert!(t.denies_db(&other.user_signing_public_key, "directory").unwrap().is_none() && t.open_db("directory").is_ok());
+    assert!(t.db_access(&other.user_signing_public_key, "main").unwrap().refusal("main").is_some());
+    assert!(t.db_access(admin_pem(), "secret").unwrap().refusal("secret").is_none());
+    assert!(
+        t.db_access(&other.user_signing_public_key, "directory").unwrap().refusal("directory").is_none() && t.open_db("directory").is_ok()
+    );
 }
 
 // ts: DirectoryRestrictedDbPolicy › defaults to open mode and allows any database id
@@ -341,7 +343,7 @@ fn listed_databases() {
     list(json!(["main"])).unwrap();
     assert!(t.open_db("main").is_ok() && t.open_db("directory").is_ok());
     assert!(t.open_db("other").err().unwrap().to_string().contains("not in the tenant's allowed database list"));
-    assert!(t.denies_db(admin_pem(), "other").unwrap().is_none());
+    assert!(t.db_access(admin_pem(), "other").unwrap().refusal("other").is_none());
     assert!(list(json!(["bad id with spaces"])).is_err());
 }
 

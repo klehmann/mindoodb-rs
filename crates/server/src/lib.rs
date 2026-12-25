@@ -7,5 +7,6 @@ pub mod host;
 pub mod http;
 pub mod hub;
 pub mod limits;
+pub mod mail;
 pub mod peer_url;
 pub mod purges;

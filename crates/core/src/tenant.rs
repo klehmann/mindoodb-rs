@@ -207,7 +207,7 @@ impl Tenant {
     /// one the tenant's rules keep the user out of.
     pub fn open_db(&self, db_id: &str) -> Result<Db<'_>> {
         validate::database_id(db_id)?;
-        if let Some(why) = self.denies_db(&self.who.signing_public_pem, db_id)? {
+        if let Some(why) = self.data_access(&self.who.signing_public_pem, db_id)?.refusal(db_id) {
             bail!(why);
         }
         if let Some(why) = self.denies_me(db_id)? {
@@ -254,7 +254,7 @@ impl Tenant {
         ensure!(db_id != DIRECTORY_DB, "ephemeral opens are not available for the directory");
         // Opened without the live one, which would create its files.
         validate::database_id(db_id)?;
-        if let Some(why) = self.denies_db(&self.who.signing_public_pem, db_id)? {
+        if let Some(why) = self.data_access(&self.who.signing_public_pem, db_id)?.refusal(db_id) {
             bail!(why);
         }
         Ok(self.db(db_id, self.ephemeral_store(db_id, Kind::Docs)?, true))

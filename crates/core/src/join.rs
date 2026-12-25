@@ -5,6 +5,7 @@
 use crate::crypto::{b64, challenge_bytes, rsa_wrap, seal_for, unb64, EncryptedPrivateKey, Identity};
 use crate::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use crate::people::Device;
+use crate::personal::PersonalRights;
 use crate::transport::Transport;
 use crate::trust::norm;
 use crate::user::{PrivateUserId, PublicUserId};
@@ -310,6 +311,8 @@ pub struct Approval<'a> {
     pub keys: Option<&'a [&'a str]>,
     /// The person may add more devices themselves.
     pub allow_self_grant: bool,
+    /// For a service, such as a mail gateway.
+    pub personal_rights: PersonalRights<'a>,
 }
 
 fn not_for_us(what: &str) -> String {
@@ -388,6 +391,10 @@ impl Tenant {
             user_encryption_public_key: r.encryption_public_key.clone(),
         };
         self.register_user_with(admin, &user, Some(label), Some(&[]))?;
+        let p = &a.personal_rights;
+        if p.deposit.or(p.access).is_some() || !p.deposit_ids.is_empty() || !p.deposit_dbs.is_empty() {
+            self.set_personal_rights(admin, name, p)?;
+        }
         if let Some(key) = person {
             self.create_pending_user_key(admin, name, key)?;
             // A further device brings a key that nobody else has.

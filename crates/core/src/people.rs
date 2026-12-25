@@ -511,7 +511,7 @@ impl Tenant {
 
     /// The documents of a group, oldest first. Devices that created it while offline
     /// made one each; all of them count.
-    fn group(&self, name: &str) -> Result<Vec<(String, Value)>> {
+    pub(crate) fn group(&self, name: &str) -> Result<Vec<(String, Value)>> {
         let name = group_name(name);
         let is_it =
             |v: &Value| v["form"] == "group" && v["type"] == "group" && v["groupName"].as_str().is_some_and(|n| group_name(n) == name);

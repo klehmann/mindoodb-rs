@@ -16,9 +16,6 @@ use std::collections::HashSet;
 /// Personal keys of the members, written by themselves.
 pub const USER_DIRECTORY_DB: &str = "userdirectory";
 pub const JOIN_REQUESTS_DB: &str = "joinrequests";
-/// Databases of one person or team. Each has its own rules for who may deposit
-/// or read, which are not supported yet.
-const PERSONAL: [&str; 10] = ["mmail_", "mmailout_", "mbusy_", "mcal_", "mcon_", "mshare_", "mshelf_", "majob_", "tmail_", "tcal_"];
 
 /// A rule to write. It names people, groups or pseudo names such as `$author`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -263,42 +260,6 @@ impl Tenant {
         let d = self.directory()?;
         let is_author = op == "doc_create" || created.is_some_and(|c| d.is_same_person(c, (key, HEAD)));
         Ok(rules.decide(op, db, &self.who(key, HEAD, is_author)?, Content::Unknown))
-    }
-
-    /// Why the rules keep a trusted device out of a database.
-    pub fn denies_db(&self, pem: &str, db: &str) -> Result<Option<String>> {
-        let d = self.directory()?;
-        if db == DIRECTORY_DB || db == USER_DIRECTORY_DB || d.is_admin_at(pem, HEAD) {
-            return Ok(None);
-        }
-        let rules = d.rules_at(HEAD);
-        if !rules.is_listed(db) {
-            return Ok(Some(format!("Database \"{db}\" is not in the tenant's allowed database list")));
-        }
-        let read = rules.decide("doc_read", db, &self.who(pem, HEAD, false)?, Content::Unknown);
-        Ok((!read.allowed).then(|| format!("Access denied to database \"{db}\": the user does not have read access ({})", read.reason)))
-    }
-
-    /// Why a server does not serve a database to a trusted device. More than
-    /// `denies_db`: what this server cannot check yet, it refuses.
-    pub fn refuses_db(&self, pem: &str, db: &str) -> Result<Option<String>> {
-        let d = self.directory()?;
-        if db == DIRECTORY_DB || db == USER_DIRECTORY_DB || d.is_admin_at(pem, HEAD) {
-            return Ok(None);
-        }
-        let no = |why: &str| Ok(Some(format!("Access denied to database \"{db}\": {why}")));
-        if db == JOIN_REQUESTS_DB {
-            return no("joinrequests: tenant admins only");
-        }
-        let rules = d.rules_at(HEAD);
-        let more = rules.default.as_ref().map(|d| strings(&d["personalDatabasePrefixes"])).unwrap_or_default();
-        if PERSONAL.into_iter().chain(more.iter().map(String::as_str)).any(|p| db.len() > p.len() && db.starts_with(p)) {
-            return no("this server does not support personal databases yet");
-        }
-        if let Some(why) = self.denies_db(pem, db)? {
-            return Ok(Some(why));
-        }
-        Ok(None)
     }
 
     /// Whether a device may only read and write the documents that its user created.

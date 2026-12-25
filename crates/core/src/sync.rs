@@ -5,7 +5,7 @@ use crate::entry::{Entry, EntryMeta};
 use crate::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
 use crate::store::{Cursor, Store};
 use crate::tenant::Kind;
-use crate::transfer::{self, Ack, Head, Options, Outcome, Peer, Scan};
+use crate::transfer::{self, AccessDenied, Ack, Head, Options, Outcome, Peer, Scan};
 use crate::transport::Transport;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -52,7 +52,12 @@ impl HttpClient {
         let (status, bytes) =
             self.http.post(&format!("{}/{path}", self.base), content_type, auth.as_deref(), body).with_context(|| path.to_string())?;
         if !(200..300).contains(&status) {
-            bail!("{path}: HTTP {status}: {}", String::from_utf8_lossy(&bytes[..bytes.len().min(500)]));
+            let why = format!("{path}: HTTP {status}: {}", String::from_utf8_lossy(&bytes[..bytes.len().min(500)]));
+            let is_denied = serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["type"] == "ACCESS_DENIED");
+            if is_denied {
+                return Err(AccessDenied(why).into());
+            }
+            bail!(why);
         }
         Ok(bytes)
     }

@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{Scope, ScopedJoinHandle};
 
 pub const PURGE_REQUEST_PREFIX: &str = "purgereq_";
+/// Stands for the epoch of a store that does not tell it.
+const DROP_ONLY: &str = "drop-only";
 /// One of these per entry the target holds, or…
 const BLOOM_BYTES: i64 = 2;
 /// …one of these per entry on offer: what is cheaper to ask.
@@ -89,6 +91,16 @@ pub struct Scan {
     pub has_more: bool,
     pub epoch: Option<String>,
 }
+
+/// The server does not let this device do that with the database.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccessDenied(pub String);
+impl std::fmt::Display for AccessDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for AccessDenied {}
 
 /// One side of a sync. Calls may come from several threads.
 pub trait Peer: Sync {
@@ -396,7 +408,9 @@ impl Run<'_> {
         if from.max_receipt_order == 0 {
             return Ok((self.out.into_inner().unwrap(), false));
         }
-        let to = self.target.head()?;
+        // Who may only drop documents there is told nothing about the store.
+        let to = self.target.head().map(Some).or_else(|e| if e.is::<AccessDenied>() { Ok(None) } else { Err(e) })?;
+        let to = to.unwrap_or_else(|| Head { epoch: DROP_ONLY.into(), max_receipt_order: 1, entry_count: None });
         let saved = if everything { None } else { self.places.place(self.key)? };
         let saved = saved.filter(|p| p.source_epoch == from.epoch && p.target_epoch == to.epoch);
         let (cursor, held) = saved.map_or((None, None), |p| (p.cursor, p.hold));
@@ -421,7 +435,7 @@ impl Run<'_> {
         // An empty target misses everything.
         let empty = to.max_receipt_order == 0;
         let offered = from.max_receipt_order - cursor.as_ref().map_or(0, |c| c.receipt_order);
-        let pays = to.entry_count.is_none_or(|n| offered * HAS_BYTES > n * BLOOM_BYTES);
+        let pays = to.epoch != DROP_ONLY && to.entry_count.is_none_or(|n| offered * HAS_BYTES > n * BLOOM_BYTES);
         let bloom = if empty || !pays { None } else { Some(Bloom::from_summary(self.target.bloom()?)?) };
         // Set as soon as the place stays in front of a refused entry.
         let mut hold: Option<(Option<Cursor>, (String, u32))> = None;
@@ -591,8 +605,16 @@ impl Db<'_> {
     /// go apart; a server's client says which it is.
     pub fn pull_from(&self, from: &dyn Peer, o: &Options) -> Result<Outcome> {
         let store = self.other_side(from, "pull entries from")?;
-        let purged = self.tenant.purged_docs(&self.id)?;
-        done(sync(from, &WithoutPurged { to: &*store, purged }, &*store, o)?, o)
+        let mut purged = self.tenant.purged_docs(&self.id)?;
+        purged.extend(self.purge_requested(false)?);
+        let out = sync(from, &WithoutPurged { to: &*store, purged }, &*store, o).inspect_err(|e| {
+            if e.is::<AccessDenied>() {
+                // The refusal matters more than whether this worked. The next pull tries again.
+                _ = self.drop_if_revoked();
+            }
+        })?;
+        self.after_pull(from.holds().map_or(Kind::Docs, |(_, kind)| kind))?;
+        done(out, o)
     }
     /// Sends everything new. What the other side refuses is in the outcome, see also
     /// `Tenant::record_refusals`.

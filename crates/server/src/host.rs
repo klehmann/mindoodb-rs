@@ -1,5 +1,6 @@
 //! A tenant as a server keeps it: who may read what, and which entries it takes
 //! (reference: `ServerNetworkContentAddressedStore.ts`). Knows nothing of HTTP.
+use crate::mail::Counters;
 use crate::purges::Purges;
 use anyhow::Result;
 use mindoodb_core::builtin::{self, is_personal_doc};
@@ -7,9 +8,11 @@ use mindoodb_core::crypto::{b64, rsa_wrap, sha256_hex, Witness};
 use mindoodb_core::join::Delivery;
 use mindoodb_core::keys::{Version, PUBLIC_INFOS_KEY};
 use mindoodb_core::login::{same_key, Logins, Token};
+use mindoodb_core::personal::{asked_to_purge, refuse_purge, Access, Deposit};
 use mindoodb_core::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
+use mindoodb_core::sealed::Block;
 use mindoodb_core::tenant::Kind;
-use mindoodb_core::transfer::{Ack, Class, Rejected};
+use mindoodb_core::transfer::{Ack, Class, Rejected, PURGE_REQUEST_PREFIX};
 use mindoodb_core::trust::{Directory, DIRECTORY_DB, HEAD};
 use mindoodb_core::{Entry, EntryMeta, Store, Tenant};
 use std::collections::{HashMap, HashSet};
@@ -33,6 +36,8 @@ impl From<anyhow::Error> for Refused {
 /// The entries of a store that a device may see.
 #[derive(Default)]
 pub struct View {
+    /// None for a device to be erased.
+    access: Option<Access>,
     /// Document keys the user has lost.
     revoked: HashSet<String>,
     /// A device to be erased sees at most the document that says so.
@@ -98,6 +103,7 @@ pub struct Host {
     /// Locked while entries are checked and written: then nothing that is being
     /// purged slips in again, and an entry gets one receipt only.
     purges: Mutex<Purges>,
+    mail: Mutex<HashMap<(String, Kind), Counters>>,
 }
 
 /// The first entry of a document, stored or on its way.
@@ -108,28 +114,39 @@ struct Origin {
 
 impl Host {
     pub fn new(tenant: Tenant, logins: Logins, witness: Witness, purges: Purges) -> Result<Self> {
-        let host = Self { tenant, logins, witness, purges: Mutex::new(purges) };
+        let host = Self { tenant, logins, witness, purges: Mutex::new(purges), mail: Mutex::default() };
         host.purge(&mut host.purges.lock().unwrap())?;
         Ok(host)
     }
 
-    /// Whether a device may use a database, and what it sees there.
+    /// Whether a device may read a database, and what it sees there.
     pub fn enter(&self, who: &Token, db: &str, kind: Kind) -> Result<View, Refused> {
+        let view = self.enter_to_put(who, db, kind)?;
+        if view.access.as_ref().is_some_and(|a| a.deposit().is_some()) {
+            return Err(Refused::Denied(format!("Database \"{db}\" allows this user to deposit sealed documents only, not to read")));
+        }
+        Ok(view)
+    }
+    /// The same, also for a device that may only drop documents there. Makes no files of a
+    /// database for someone who is refused.
+    pub fn enter_to_put(&self, who: &Token, db: &str, kind: Kind) -> Result<View, Refused> {
         mindoodb_core::validate::database_id(db).map_err(|e| Refused::Invalid(e.to_string()))?;
         let key = &who.device_signing_key;
         if who.wipe {
             let doc = if db == DIRECTORY_DB { self.tenant.wipe_doc(key)? } else { None };
             return Ok(View { only: Some(doc), ..Default::default() });
         }
-        if let Some(why) = self.tenant.refuses_db(key, db)? {
+        let access = self.tenant.db_access(key, db)?;
+        if let Some(why) = access.refusal(db) {
             return Err(Refused::Denied(why));
         }
         let revoked = if db == DIRECTORY_DB { HashSet::new() } else { self.tenant.revoked_keys(key)? };
-        let own = self.tenant.is_limited_to_own(key, db)?.then(|| -> Result<Own> {
+        let limited = access.reads() && self.tenant.is_limited_to_own(key, db)?;
+        let own = limited.then(|| -> Result<Own> {
             let docs = if kind == Kind::Attachments { Some(self.store(db, Kind::Docs)?) } else { None };
             Ok(Own { key: key.clone(), directory: self.tenant.directory()?, docs, decided: Mutex::default() })
         });
-        Ok(View { revoked, only: None, own: own.transpose()? })
+        Ok(View { access: Some(access), revoked, only: None, own: own.transpose()? })
     }
 
     /// What a device on a grant needs to open the tenant.
@@ -164,7 +181,7 @@ impl Host {
 
     /// Checks entries and stores the good ones. One bad entry does not stop the others.
     pub fn put(&self, who: &Token, db: &str, kind: Kind, entries: Vec<Entry>, now: i64) -> Result<Ack, Refused> {
-        let view = self.enter(who, db, kind)?;
+        let view = self.enter_to_put(who, db, kind)?;
         if who.wipe {
             return Err(Refused::Denied("Device is targeted for remote wipe and may not push entries".into()));
         }
@@ -177,11 +194,25 @@ impl Host {
             let metas = present.iter().map(|id| store.get_meta(id));
             metas.filter_map(Result::transpose).map(|m| m.map(|m| (m.id.clone(), m))).collect::<Result<_>>()?
         };
-        let check = Check { host: self, db, now, view, rules: self.tenant.directory()?.rules_at(HEAD), batch: first_entries(&entries) };
+        let mut entries = entries;
+        // They refer to documents that may be deleted by the same request.
+        entries.sort_by_key(|e| e.meta.doc_id.starts_with(PURGE_REQUEST_PREFIX));
+        let is_personal = self.tenant.owner_of(db)?.is_some();
+        let check = Check {
+            host: self,
+            who,
+            db,
+            kind,
+            is_personal,
+            now,
+            view,
+            rules: self.tenant.directory()?.rules_at(HEAD),
+            batch: first_entries(&entries),
+        };
         let (mut ack, mut good) = (Ack::default(), vec![]);
         for mut e in entries {
             if let Some((class, why)) = check.before_known(&e, &purges) {
-                ack.rejected.push(Rejected { reason: format!("Entry {} {why}", e.meta.id), id: e.meta.id, class });
+                ack.rejected.push(rejected(e, class, &why));
                 continue;
             }
             if let Some(stored) = known.get(&e.meta.id) {
@@ -190,8 +221,8 @@ impl Host {
             }
             let keeps = self.keeps_receipt(&e.meta, db);
             let judged_at = e.meta.received_at.filter(|_| keeps).unwrap_or(now);
-            if let Some((class, why)) = check.refuse(&e, judged_at)? {
-                ack.rejected.push(Rejected { reason: format!("Entry {} {why}", e.meta.id), id: e.meta.id, class });
+            if let Some((class, why)) = check.refuse(&e, judged_at, &good)? {
+                ack.rejected.push(rejected(e, class, &why));
                 continue;
             }
             let has_version = e.meta.extra.get("entryVersion").is_some_and(|v| !v.is_null());
@@ -204,6 +235,9 @@ impl Host {
         store.lock().unwrap().put(&good)?;
         if db == DIRECTORY_DB && !good.is_empty() {
             self.purge(&mut purges)?;
+        }
+        if is_personal && kind == Kind::Docs && !good.is_empty() {
+            self.purge_personal(&mut purges, db)?;
         }
         Ok(ack)
     }
@@ -243,6 +277,41 @@ impl Host {
         }
         Ok(())
     }
+    /// Carries out what the owner of a personal database asked to erase there.
+    fn purge_personal(&self, purges: &mut Purges, db: &str) -> Result<()> {
+        let store = self.store(db, Kind::Docs)?;
+        let mut asked = vec![];
+        {
+            let (store, mut after) = (store.lock().unwrap(), PURGE_REQUEST_PREFIX.to_string());
+            loop {
+                let ids = store.doc_ids(&after, 500)?;
+                let Some(last) = ids.last() else { break };
+                after.clone_from(last);
+                let more = after.starts_with(PURGE_REQUEST_PREFIX);
+                for id in ids.into_iter().filter(|id| id.starts_with(PURGE_REQUEST_PREFIX) && !purges.is_done(&format!("{db}/{id}"))) {
+                    asked.extend(store.doc_entries(&id)?.into_iter().find(|e| e.meta.entry_type == "doc_create"));
+                }
+                if !more {
+                    break;
+                }
+            }
+        }
+        for request in asked {
+            let Some(docs) = self.asked_to_purge(&request) else { continue };
+            let docs: Vec<String> = docs.into_iter().filter(|d| !d.starts_with(PURGE_REQUEST_PREFIX)).collect();
+            purges.add(db, &docs)?;
+            docs.iter().try_for_each(|d| self.erase(db, d))?;
+            purges.finish(format!("{db}/{}", request.meta.doc_id))?;
+        }
+        Ok(())
+    }
+    fn asked_to_purge(&self, request: &Entry) -> Option<Vec<String>> {
+        asked_to_purge(&self.tenant.decrypt(&request.data, &request.meta.decryption_key_id).ok()?)
+    }
+    /// How many documents and senders of internal mail are remembered for a store.
+    pub fn mail_counters(&self, db: &str, kind: Kind) -> (usize, usize) {
+        self.mail.lock().unwrap().get(&(db.to_string(), kind)).map_or((0, 0), Counters::sizes)
+    }
     fn erase(&self, db: &str, doc: &str) -> Result<()> {
         let (docs, files) = (self.store(db, Kind::Docs)?, self.store(db, Kind::Attachments)?);
         let mut files = files.lock().unwrap();
@@ -258,9 +327,17 @@ fn first_entries(entries: &[Entry]) -> HashMap<String, Entry> {
 
 type Why = Option<(Class, String)>;
 
+fn rejected(e: Entry, class: Class, why: &str) -> Rejected {
+    let gap = if why.starts_with(':') { "" } else { " " };
+    Rejected { reason: format!("Entry {}{gap}{why}", e.meta.id), id: e.meta.id, class }
+}
+
 struct Check<'a> {
     host: &'a Host,
+    who: &'a Token,
     db: &'a str,
+    kind: Kind,
+    is_personal: bool,
     now: i64,
     view: View,
     rules: mindoodb_core::access::Rules,
@@ -278,7 +355,8 @@ impl Check<'_> {
         purged.then(|| (Class::Purged, "belongs to a purged document and may not be pushed".into()))
     }
 
-    fn refuse(&self, e: &Entry, judged_at: i64) -> Result<Why> {
+    /// `good`: entries of this request that are accepted already.
+    fn refuse(&self, e: &Entry, judged_at: i64, good: &[Entry]) -> Result<Why> {
         let (m, tenant) = (&e.meta, &self.host.tenant);
         let author = m.created_by_public_key.as_str();
         let directory = tenant.directory()?;
@@ -311,6 +389,32 @@ impl Check<'_> {
         if e.verify().is_err() {
             return no(Class::Signature, "has an invalid author signature");
         }
+        let deposit = self.view.access.as_ref().and_then(Access::deposit);
+        if let Some(d) = deposit {
+            if let Some((class, why)) = self.refuse_deposit(e, d, good)? {
+                return Ok(Some((class, format!(": {why}"))));
+            }
+        }
+        if let Some(why) = self.view.access.as_ref().and_then(|a| a.refuses_write(self.db, &m.doc_id)) {
+            return no(Class::Policy, &format!(": {why}"));
+        }
+        if self.is_personal && self.kind == Kind::Docs && m.doc_id.starts_with(PURGE_REQUEST_PREFIX) {
+            let access = tenant.db_access(author, self.db)?;
+            let asked = self.host.asked_to_purge(e);
+            let docs = self.host.store(self.db, Kind::Docs)?;
+            let history = |doc: &str| {
+                let mut all = docs.lock().unwrap().doc_metas(doc)?;
+                all.extend(good.iter().filter(|g| g.meta.doc_id == doc).map(|g| g.meta.clone()));
+                Ok(all)
+            };
+            if let Some(why) = refuse_purge(m, &access, asked.as_deref(), history)? {
+                return no(Class::Policy, &format!(": {why}"));
+            }
+        }
+        if deposit.is_some() {
+            // The right to drop documents is all it needs.
+            return Ok(None);
+        }
         let origin = self.origin(e)?;
         if self.db == USER_DIRECTORY_DB {
             // As in the reference, these rules count from now even with an older receipt.
@@ -336,6 +440,45 @@ impl Check<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// What someone may drop who reads nothing: new sealed documents of their own.
+    fn refuse_deposit(&self, e: &Entry, d: &Deposit, good: &[Entry]) -> Result<Why> {
+        let m = &e.meta;
+        let no = |why: String| Ok(Some((Class::Policy, why)));
+        if !d.doc_ids.is_empty() && !d.doc_ids.iter().any(|p| m.doc_id.starts_with(p)) {
+            let all: Vec<String> = d.doc_ids.iter().map(|p| format!("\"{p}\"")).collect();
+            return no(format!("deposited document ids must start with {}", all.join(" or ")));
+        }
+        if m.doc_id.is_empty() || m.decryption_key_id != format!("$sealed:{}", m.doc_id) {
+            return no("deposit-only principals may only push documents sealed with their own key ($sealed:<docId>)".into());
+        }
+        if !same_key(&m.created_by_public_key, &self.who.device_signing_key) {
+            return no("deposit-only principals may only push entries they signed themselves".into());
+        }
+        let is_new = m.entry_type == "doc_create";
+        if m.entry_type == "attachment_chunk" {
+            if self.kind != Kind::Attachments {
+                return no("attachment chunks belong in the attachment store".into());
+            }
+        } else if !is_new {
+            return no(format!("deposit-only principals may only create documents, not push {}", m.entry_type));
+        } else {
+            let wraps = Block::of(m).map_or(0, |b| b.all_wraps().count());
+            if !(1..=d.max_recipients).contains(&wraps) {
+                return no(format!("a deposited document needs 1 to {} recipient wraps (has {wraps})", d.max_recipients));
+            }
+            let docs = self.host.store(self.db, self.kind)?;
+            let known = docs.lock().unwrap().has_doc(&m.doc_id)? || good.iter().any(|g| g.meta.doc_id == m.doc_id);
+            if known {
+                return Ok(Some((Class::Exists, format!("document {} already exists", m.doc_id))));
+            }
+        }
+        let Some(limits) = d.limits else { return Ok(None) };
+        let mut mail = self.host.mail.lock().unwrap();
+        let counters = mail.entry((self.db.into(), self.kind)).or_default();
+        let over = counters.count(limits, &m.doc_id, &m.created_by_public_key, e.data.len() as u64, is_new, self.now);
+        Ok(over.map(|why| (Class::Policy, why)))
     }
 
     /// Who created the entry's document. One that is stored counts more than what

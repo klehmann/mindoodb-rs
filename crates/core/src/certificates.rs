@@ -7,15 +7,14 @@
 //! from then on. Servers can read certificates.
 use crate::crypto::{fingerprint, verify_ed25519, KeyRing};
 use crate::db::NewDoc;
-use crate::entry::EntryMeta;
 use crate::keys::PUBLIC_INFOS_KEY;
 use crate::people::Device;
 use crate::person::SelfGrant;
 use crate::rights::USER_DIRECTORY_DB;
 use crate::trust::{norm, HEAD};
+use crate::written::{read_all, Written};
 use crate::{clock, Store, Tenant};
 use anyhow::{anyhow, bail, ensure, Result};
-use automerge::{AutoCommit, AutoSerde};
 use serde_json::{json, Map, Value};
 
 const PREFIX: &str = "dcert_";
@@ -90,31 +89,8 @@ impl Certificate {
 
 /// All certificates in the store of `userdirectory`, also withdrawn ones.
 pub(crate) fn load(store: &Store, keys: &KeyRing) -> Result<Vec<Certificate>> {
-    let mut out = vec![];
-    let mut after = PREFIX.to_string();
-    loop {
-        let ids = store.doc_ids(&after, 500)?;
-        for id in &ids {
-            if !id.starts_with(PREFIX) {
-                return Ok(out);
-            }
-            let entries = store.doc_entries(id)?;
-            let of = |kind: &'static str| entries.iter().filter(move |e| e.meta.entry_type == kind && e.verify().is_ok());
-            let time = |m: &EntryMeta| m.trusted_time(HEAD);
-            let withdrawn_at = of("doc_delete").map(|e| time(&e.meta)).min();
-            for e in of("doc_create") {
-                let content = || -> Result<Value> {
-                    let mut am = AutoCommit::new();
-                    am.load_incremental(&keys.decrypt(&e.meta.decryption_key_id, &e.data)?)?;
-                    Ok(serde_json::to_value(AutoSerde::from(&am))?)
-                };
-                let Some(c) = content().ok().and_then(|v| Certificate::read(id, &v)) else { continue };
-                out.push(Certificate { issued_at: time(&e.meta), withdrawn_at, ..c });
-            }
-        }
-        let Some(last) = ids.last() else { return Ok(out) };
-        after.clone_from(last);
-    }
+    let read = |w: Written| Some(Certificate { issued_at: w.at, withdrawn_at: w.withdrawn_at, ..Certificate::read(&w.doc, &w.value)? });
+    Ok(read_all(store, keys, PREFIX)?.into_iter().filter_map(read).collect())
 }
 
 /// The self-grant key a device made known, for the administrator to put into the grant.
