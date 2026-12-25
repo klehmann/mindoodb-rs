@@ -6,12 +6,15 @@
 //! were valid. Entries are judged at their trusted time, so revoking a device
 //! does not rewrite its earlier work.
 //!
-//! Not supported yet, therefore refused (never accepted unchecked): devices
-//! certified by a person (userkeys.md §9.6), guest tickets and join requests.
+//! Devices certified by a person count like those on the grant (`certificates`).
+//! Not supported yet, therefore refused (never accepted unchecked): guest tickets
+//! and join requests.
 //! WHAT an author may do is decided by `access`; `judge` does not ask it yet.
 use crate::access::{is_rule_type, Rules};
+use crate::certificates::{self, Certificate};
 use crate::crypto::{sha256_hex, KeyRing};
 use crate::entry::{Entry, EntryMeta};
+use crate::people::devices;
 use crate::{now_ms, Store};
 use anyhow::{Context, Result};
 use automerge::{AutoCommit, AutoSerde};
@@ -71,12 +74,17 @@ pub struct Directory {
     grants: HashMap<String, Vec<(i64, i64)>>,
     /// Signing key -> [from, to) with the hash of the user it belonged to.
     owners: HashMap<String, Vec<(i64, i64, String)>>,
+    /// The part of `grants` that comes from certificates.
+    certified: HashMap<String, Vec<(i64, i64)>>,
+    pub(crate) certificates: Vec<Certificate>,
     witnesses: HashMap<String, Vec<(i64, i64)>>,
     admins: HashMap<String, Vec<Revision>>,
     /// A default policy exists and does not switch the checks off.
     enforced: bool,
     /// From this trusted time on, entries need the signature over the metadata.
     metadata_signature_since: Option<i64>,
+    /// The same for the keys of people; see `person.rs`.
+    generation_signature_since: Option<i64>,
     /// All other `acl_` documents by id: policies, rules, key distributions, purges.
     acl: Vec<(String, Vec<Revision>)>,
     /// Current user grants, groups and settings by document id, oldest first.
@@ -88,8 +96,11 @@ pub struct Directory {
 }
 
 impl Directory {
-    pub fn load(store: &Store, keys: &KeyRing, root_admin_pem: &str) -> Result<Self> {
-        let mut d = Self { root: norm(root_admin_pem), ..Default::default() };
+    /// `personal` is the store of `userdirectory`, with the devices people added
+    /// themselves. Without it only those on grants count.
+    pub fn load(store: &Store, personal: Option<&Store>, keys: &KeyRing, root_admin_pem: &str) -> Result<Self> {
+        let certificates = personal.map(|p| certificates::load(p, keys)).transpose()?.unwrap_or_default();
+        let mut d = Self { root: norm(root_admin_pem), certificates, ..Default::default() };
         let mut docs: Vec<(String, Vec<Entry>)> = vec![];
         let mut after = String::new();
         loop {
@@ -151,9 +162,16 @@ impl Directory {
                 continue;
             }
             let revs = replay(good, keys, |m| m.trusted_time(HEAD))?;
-            let mut spans = HashMap::new();
+            let mut spans: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
             add_spans(&mut spans, &revs, granted_keys);
             let hash = revs.iter().rev().find_map(|r| r.data.as_ref()?["username_hash"].as_str()).unwrap_or_default();
+            for c in &d.certificates {
+                let valid = certified_spans(&revs, c);
+                if !valid.is_empty() {
+                    d.certified.entry(norm(&c.signing_public_key)).or_default().extend(&valid);
+                    spans.entry(norm(&c.signing_public_key)).or_default().extend(valid);
+                }
+            }
             for (key, spans) in spans {
                 d.owners.entry(key.clone()).or_default().extend(spans.iter().map(|(from, to)| (*from, *to, hash.to_string())));
                 d.grants.entry(key).or_default().extend(spans);
@@ -168,7 +186,9 @@ impl Directory {
             if id == DEFAULT_POLICY {
                 let head = revs.iter().rev().find_map(|r| r.data.as_ref()).filter(|v| is_acl(v, "defaultpolicy"));
                 d.enforced = head.is_some_and(|v| v["disableAllAccessChecksAndPolicies"] != true);
-                d.metadata_signature_since = head.and_then(|v| v["requireMetadataSignatureSince"].as_f64()).map(|v| v as i64);
+                let since = |k: &str| head.and_then(|v| v[k].as_f64()).map(|v| v as i64);
+                d.metadata_signature_since = since("requireMetadataSignatureSince");
+                d.generation_signature_since = since("requireUserKeyGenerationSignatureSince");
             }
             if id.starts_with("acl_") {
                 d.acl.push((id, revs));
@@ -228,6 +248,10 @@ impl Directory {
     pub fn is_granted_at(&self, pem: &str, at: i64) -> bool {
         covers(&self.grants, pem, at)
     }
+    /// Whether the person had added the device themselves.
+    pub fn is_certified_at(&self, pem: &str, at: i64) -> bool {
+        covers(&self.certified, pem, at)
+    }
     pub fn is_witness_at(&self, pem: &str, at: i64) -> bool {
         covers(&self.witnesses, pem, at)
     }
@@ -284,6 +308,20 @@ impl Directory {
         self.metadata_signature_since.is_some_and(|since| now >= since)
     }
 
+    pub(crate) fn generation_signature_since(&self) -> Option<i64> {
+        self.generation_signature_since
+    }
+    /// Whether an administrator signed the entry: at the time a server confirmed it, or
+    /// as of now without a receipt.
+    pub(crate) fn is_signed_by_admin(&self, m: &EntryMeta, db_id: &str) -> Result<bool> {
+        let by = &m.created_by_public_key;
+        match m.receipt_time() {
+            _ if norm(by) == self.root => Ok(true),
+            Some(at) => Ok(self.is_admin_at(by, at) && receipt_ok(m, db_id, &self.witnesses)?),
+            None => Ok(self.is_admin_at(by, HEAD)),
+        }
+    }
+
     /// Judges one entry of a data database. Expects a valid content hash and
     /// author signature (`Entry::verify`), which every pull checks.
     ///
@@ -299,7 +337,9 @@ impl Directory {
             return Ok(Some(Reason::InvalidWitnessReceipt));
         }
         let at = if self.enforced || receipt { m.trusted_time(HEAD) } else { HEAD };
-        let granted = self.is_granted_at(&m.created_by_public_key, if self.enforced { at } else { HEAD });
+        let by = &m.created_by_public_key;
+        // What a device signed before the person withdrew its certificate stays valid.
+        let granted = self.is_granted_at(by, if self.enforced { at } else { HEAD }) || receipt && self.is_certified_at(by, at);
         if !granted && !self.is_admin_at(&m.created_by_public_key, at) {
             return Ok(Some(Reason::UntrustedAuthor));
         }
@@ -343,6 +383,25 @@ fn add_spans(out: &mut HashMap<String, Vec<(i64, i64)>>, revs: &[Revision], keys
             out.entry(k).or_default().push((r.at, to));
         }
     }
+}
+
+/// When a certificate counted, by the versions of the grant it belongs to.
+fn certified_spans(revs: &[Revision], c: &Certificate) -> Vec<(i64, i64)> {
+    // An open span includes HEAD. One that ends there must not.
+    let end = c.withdrawn_at.map(|t| t.min(HEAD - 1));
+    let mut out = vec![];
+    for (i, r) in revs.iter().enumerate() {
+        let next = revs.get(i + 1).map_or(HEAD, |n| n.at);
+        let Some(grant) = r.data.as_ref().filter(|_| i + 1 == revs.len() || next != r.at) else { continue };
+        let (from, to) = (r.at.max(c.issued_at), end.map_or(next, |e| e.min(next)));
+        let ok = c.is_from(grant)
+            && !granted_keys(grant).is_empty()
+            && !devices(grant).iter().any(|d| d.revoked && norm(&d.signing_public_key) == norm(&c.signing_public_key));
+        if ok && (from < to || (from, to) == (HEAD, HEAD) && i + 1 == revs.len()) {
+            out.push((from, to));
+        }
+    }
+    out
 }
 
 /// States of one document in the order of `time`.

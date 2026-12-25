@@ -117,3 +117,11 @@ fn hash_from_the_first_entry() {
     assert_eq!(username_hash(&am.save()).unwrap().as_deref(), Some("h2"));
     assert_eq!(username_hash(&AutoCommit::new().save()).unwrap(), None);
 }
+
+// ts: PublishedSelfGrantKey › is a personal userdirectory document
+#[test]
+fn published_self_grant_key() {
+    assert!(mindoodb_core::builtin::is_personal_doc("sgk_abc"));
+    let mine = Write { doc: "sgk_abc", creator_hash: ALICE.signer_hash, ..ALICE };
+    assert_eq!(why(mine, "doc_create"), "fine");
+}

@@ -1,6 +1,6 @@
 //! Identity files: a user name with password-protected keys (same JSON as in
 //! TypeScript, `PrivateUserId`).
-use crate::crypto::{b64, lock_key, random, unlock_key, EncryptedPrivateKey, Identity};
+use crate::crypto::{lock_key, pem, random, unlock_key, EncryptedPrivateKey, Identity};
 use anyhow::{anyhow, Context, Result};
 use ed25519_dalek::{pkcs8::EncodePublicKey as _, SigningKey};
 use getrandom::{rand_core::UnwrapErr, SysRng};
@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 const SIGNING: &str = "signing";
 const ENCRYPTION: &str = "encryption";
-const USER_KEY: &str = "userkey";
-const SELF_GRANT: &str = "deviceselfgrant";
+pub(crate) const USER_KEY: &str = "userkey";
+pub(crate) const SELF_GRANT: &str = "deviceselfgrant";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,34 +20,40 @@ pub struct KeyPair {
     pub private_key: EncryptedPrivateKey,
 }
 
-fn pem(der: &[u8]) -> String {
-    let text = b64(der);
-    // Base64 is ASCII, so any cut is a character boundary.
-    let lines: Vec<&str> = (0..text.len()).step_by(64).map(|i| &text[i..text.len().min(i + 64)]).collect();
-    format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----", lines.join("\n"))
+/// A key pair that is not locked with a password.
+#[derive(Clone)]
+pub(crate) struct OpenPair {
+    pub public_key: String,
+    /// PKCS#8
+    pub private: Vec<u8>,
 }
-
-impl KeyPair {
-    fn ed25519(password: &str, purpose: &str) -> Result<Self> {
+impl OpenPair {
+    pub fn ed25519() -> Result<Self> {
         let seed = random::<32>();
         let public = SigningKey::from_bytes(&seed).verifying_key().to_public_key_der().map_err(|e| anyhow!("{e}"))?;
         // PKCS#8 version 1. The crate writes version 2, which WebCrypto does not read.
         let mut private = vec![0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
         private.extend(seed);
-        Ok(Self { public_key: pem(public.as_bytes()), private_key: lock_key(&private, password, purpose)? })
+        Ok(Self { public_key: pem(public.as_bytes()), private })
     }
-    fn rsa(password: &str, purpose: &str) -> Result<Self> {
+    pub fn rsa() -> Result<Self> {
         let key = rsa::PrivateKey::new(&mut UnwrapErr(SysRng), 3072)?;
         let public = key.to_public_key().to_public_key_der()?;
-        Ok(Self { public_key: pem(public.as_bytes()), private_key: lock_key(key.to_pkcs8_der()?.as_bytes(), password, purpose)? })
+        Ok(Self { public_key: pem(public.as_bytes()), private: key.to_pkcs8_der()?.as_bytes().to_vec() })
     }
+    pub fn lock(&self, password: &str, purpose: &str) -> Result<KeyPair> {
+        Ok(KeyPair { public_key: self.public_key.clone(), private_key: lock_key(&self.private, password, purpose)? })
+    }
+}
+
+impl KeyPair {
     /// Ed25519
     pub fn signing(password: &str) -> Result<Self> {
-        Self::ed25519(password, SIGNING)
+        OpenPair::ed25519()?.lock(password, SIGNING)
     }
     /// RSA-OAEP with 3072 bits
     pub fn encryption(password: &str) -> Result<Self> {
-        Self::rsa(password, ENCRYPTION)
+        OpenPair::rsa()?.lock(password, ENCRYPTION)
     }
     fn relock(&self, old: &str, new: &str, purpose: &str) -> Result<Self> {
         let private_key = lock_key(&unlock_key(&self.private_key, old, purpose)?, new, purpose)?;
@@ -104,10 +110,10 @@ impl PrivateUserId {
     /// Adds the keys of the person if they are missing.
     pub fn ensure_user_key(&mut self, password: &str) -> Result<()> {
         if self.user_key_pair.is_none() {
-            self.user_key_pair = Some(KeyPair::rsa(password, USER_KEY)?);
+            self.user_key_pair = Some(OpenPair::rsa()?.lock(password, USER_KEY)?);
         }
         if self.device_self_grant_key_pair.is_none() {
-            self.device_self_grant_key_pair = Some(KeyPair::ed25519(password, SELF_GRANT)?);
+            self.device_self_grant_key_pair = Some(OpenPair::ed25519()?.lock(password, SELF_GRANT)?);
         }
         Ok(())
     }

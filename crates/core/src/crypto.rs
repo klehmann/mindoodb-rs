@@ -137,6 +137,10 @@ impl Identity {
             encryption: RsaPrivateKey::from_pkcs8_der(encryption).map_err(|e| anyhow!("encryption key: {e}"))?,
         })
     }
+    pub fn encryption_public_pem(&self) -> Result<String> {
+        use rsa::pkcs8::EncodePublicKey as _;
+        Ok(pem(self.encryption.to_public_key().to_public_key_der()?.as_bytes()))
+    }
     pub fn sign(&self, msg: &[u8]) -> Vec<u8> {
         self.signing.sign(msg).to_bytes().to_vec()
     }
@@ -146,12 +150,70 @@ impl Identity {
     }
     /// Opens what [`seal_for`] made.
     pub fn open_sealed(&self, sealed: &[u8]) -> Result<Vec<u8>> {
-        let short = || anyhow!("encrypted data is cut off");
-        let (n, rest) = sealed.split_first_chunk::<2>().ok_or_else(short)?;
-        let (wrapped, rest) = rest.split_at_checked(u16::from_be_bytes(*n) as usize).ok_or_else(short)?;
-        let (iv, data) = rest.split_first_chunk::<12>().ok_or_else(short)?;
-        aes_open(&self.rsa_unwrap(wrapped)?, iv, data)
+        open_with(sealed, |wrapped| self.rsa_unwrap(wrapped))
     }
+}
+
+fn open_with(sealed: &[u8], unwrap: impl FnOnce(&[u8]) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+    let short = || anyhow!("encrypted data is cut off");
+    let (n, rest) = sealed.split_first_chunk::<2>().ok_or_else(short)?;
+    let (wrapped, rest) = rest.split_at_checked(u16::from_be_bytes(*n) as usize).ok_or_else(short)?;
+    let (iv, data) = rest.split_first_chunk::<12>().ok_or_else(short)?;
+    aes_open(&unwrap(wrapped)?, iv, data)
+}
+/// The same with an RSA key as PKCS#8.
+pub(crate) fn open_sealed_with(pkcs8: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
+    use rsa::pkcs8::DecodePrivateKey as _;
+    let key = RsaPrivateKey::from_pkcs8_der(pkcs8).map_err(|e| anyhow!("encryption key: {e}"))?;
+    open_with(sealed, |wrapped| Ok(key.decrypt_blinded(&mut UnwrapErr(SysRng), Oaep::<Sha256>::new(), wrapped)?))
+}
+
+pub(crate) fn pem(der: &[u8]) -> String {
+    let text = b64(der);
+    // Base64 is ASCII, so any cut is a character boundary.
+    let lines: Vec<&str> = (0..text.len()).step_by(64).map(|i| &text[i..text.len().min(i + 64)]).collect();
+    format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----", lines.join("\n"))
+}
+
+/// Short name of a public key, as people see it: `6f:0a:…`, 8 bytes.
+pub fn fingerprint(public_pem: &str) -> String {
+    let source = pem_der(public_pem).ok().filter(|d| !d.is_empty()).unwrap_or_else(|| public_pem.into());
+    let bytes: Vec<String> = Sha256::digest(&source)[..8].iter().map(|b| format!("{b:02x}")).collect();
+    bytes.join(":")
+}
+
+/// An Ed25519 key that signs for a person, not for a device.
+pub(crate) struct SignKey {
+    pub public_key: String,
+    key: SigningKey,
+}
+impl SignKey {
+    pub fn from_seed(seed: &[u8; 32]) -> Result<Self> {
+        Self::new(SigningKey::from_bytes(seed))
+    }
+    pub fn from_pkcs8(der: &[u8]) -> Result<Self> {
+        Self::new(<SigningKey as DecodePrivateKey>::from_pkcs8_der(der).map_err(|e| anyhow!("signing key: {e}"))?)
+    }
+    fn new(key: SigningKey) -> Result<Self> {
+        use ed25519_dalek::pkcs8::EncodePublicKey as _;
+        let public = key.verifying_key().to_public_key_der().map_err(|e| anyhow!("{e}"))?;
+        Ok(Self { public_key: pem(public.as_bytes()), key })
+    }
+    /// Base64
+    pub fn sign(&self, message: &[u8]) -> String {
+        b64(&self.key.sign(message).to_bytes())
+    }
+}
+
+/// HKDF with SHA-256, no salt and 32 bytes of output.
+pub(crate) fn hkdf(secret: &[u8], info: &str) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    let mac = |key: &[u8], data: &[u8]| -> [u8; 32] {
+        let mut m = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key).expect("any length");
+        m.update(data);
+        m.finalize().into_bytes().into()
+    };
+    mac(&mac(&[0; 32], secret), &[info.as_bytes(), &[1]].concat())
 }
 
 /// Encrypts data of any length for the owner of an RSA key: length of the wrapped

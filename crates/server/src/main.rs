@@ -41,6 +41,7 @@ fn main() -> Result<()> {
         insecure_peers: env("MINDOODB_ALLOW_INSECURE_SYNC_URLS").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
     };
     let server = Arc::new(http::Server::new(hub, options)?);
+    server.devices.index.start()?;
     let bind = format!("{}:{}", a.get(3).map_or("127.0.0.1", String::as_str), a[2]);
     // One thread for the network, few for the stores: memory stays predictable.
     tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(4).build()?.block_on(async {

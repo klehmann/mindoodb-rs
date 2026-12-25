@@ -6,9 +6,10 @@
 use crate::access::group_name;
 use crate::crypto::{b64, sha256_hex, unb64, Identity};
 use crate::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
-use crate::trust::{norm, DIRECTORY_DB};
+use crate::person::SelfGrant;
+use crate::trust::{norm, DIRECTORY_DB, HEAD};
 use crate::user::PublicUserId;
-use crate::{now_ms, Tenant};
+use crate::{clock, now_ms, Tenant};
 use anyhow::{ensure, Result};
 use serde_json::{json, Map, Value};
 use unicode_normalization::UnicodeNormalization;
@@ -35,10 +36,29 @@ pub struct DeviceKeys {
     pub revoked: Vec<String>,
 }
 
+/// What to change about a user. Devices are named by their signing key.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UserChange<'a> {
+    /// An empty label removes it.
+    pub labels: &'a [(&'a str, &'a str)],
+    pub revoke: &'a [&'a str],
+    pub restore: &'a [&'a str],
+    /// All devices to erase. None leaves it as it is.
+    pub wipe: Option<&'a [&'a str]>,
+    /// The key the person may add devices with; `Some(None)` ends the permission.
+    pub self_grant: Option<Option<&'a str>>,
+}
+
 pub(crate) const WIPE: &str = "wipeRequestedForSigningKeys";
 const KNOWN: [&str; 6] = ["signingPublicKey", "encryptionPublicKey", "label", "addedAt", "revokedAt", "revoked"];
 
+const WELCOME: &str = "joinResponseWrapped";
+
 impl Device {
+    /// For the device when it looks for its tenants on a server.
+    pub fn welcome(&self) -> Option<&str> {
+        self.extra.get(WELCOME)?.as_str().filter(|s| !s.is_empty())
+    }
     pub fn new(signing_public_key: &str, encryption_public_key: &str, label: Option<&str>) -> Self {
         Self {
             signing_public_key: signing_public_key.into(),
@@ -175,17 +195,34 @@ impl Tenant {
         }
         Ok(out)
     }
+    /// Of all devices that may work in the tenant.
+    pub fn signing_keys(&self) -> Result<Vec<String>> {
+        let d = self.directory()?;
+        let grants = d.records.iter().filter(|(_, v)| v["form"] == "useroperation" && v["type"] == "grantaccess");
+        let mut out: Vec<String> = grants.flat_map(|(_, v)| devices(v)).filter(|d| !d.revoked).map(|d| d.signing_public_key).collect();
+        let certified = d.certificates.iter().map(|c| &c.signing_public_key);
+        out.extend(certified.filter(|k| d.is_certified_at(k, HEAD)).cloned());
+        Ok(out)
+    }
     /// The device with this signing key, however the PEM is wrapped.
     pub fn device_by_signing_key(&self, pem: &str) -> Result<Option<Device>> {
         let key = norm(pem);
         let d = self.directory()?;
         let grants = d.records.iter().filter(|(_, v)| v["form"] == "useroperation" && v["type"] == "grantaccess");
-        Ok(grants.flat_map(|(_, v)| devices(v)).find(|d| !d.revoked && norm(&d.signing_public_key) == key))
+        if let Some(found) = grants.flat_map(|(_, v)| devices(v)).find(|d| !d.revoked && norm(&d.signing_public_key) == key) {
+            return Ok(Some(found));
+        }
+        let Some(hash) = d.user_hash_at(pem, HEAD).filter(|_| d.is_certified_at(pem, HEAD)) else { return Ok(None) };
+        Ok(self.certified_devices(hash)?.into_iter().find(|d| norm(&d.signing_public_key) == key))
     }
 
     /// Lets a device work in the tenant. A user with other devices gets one more.
-    // Does not distribute document keys yet; that needs the person's key.
     pub fn register_user(&self, admin: &Identity, user: &PublicUserId, label: Option<&str>) -> Result<()> {
+        self.register_user_with(admin, user, label, None)
+    }
+    /// The same with the document keys the user shall get; without a choice a new user
+    /// gets the tenant's. Needs the published key of the user, see `person.rs`.
+    pub fn register_user_with(&self, admin: &Identity, user: &PublicUserId, label: Option<&str>, keys: Option<&[&str]>) -> Result<()> {
         let device = Device::new(&user.user_signing_public_key, &user.user_encryption_public_key, label);
         let db = self.open_db(DIRECTORY_DB)?;
         let grants = self.grants(&user.username)?;
@@ -198,11 +235,13 @@ impl Tenant {
             if known {
                 return Ok(());
             }
-            return self.edit_grants(admin, &user.username, |all| {
+            self.edit_grants(admin, &user.username, |all| {
                 // Registering a revoked device again makes it active.
                 all.retain(|d| d.signing_public_key != device.signing_public_key);
                 all.push(device.clone());
-            });
+            })?;
+            // The other devices give the person's key to the new one.
+            return self.share_keys_with(admin, &user.username, keys.unwrap_or_default());
         }
         let mut fields = vec![
             ("form", json!("useroperation")),
@@ -216,7 +255,72 @@ impl Tenant {
         ];
         fields.extend(device_fields(&[device]));
         db.create_as(admin, None, PUBLIC_INFOS_KEY, &fields)?;
+        self.share_keys_with(admin, &user.username, keys.unwrap_or(&[DEFAULT_KEY]))
+    }
+
+    /// Several changes to a user and their devices at once.
+    pub fn update_user(&self, admin: &Identity, username: &str, c: &UserChange) -> Result<()> {
+        let grants = self.grants(username)?;
+        ensure!(!grants.is_empty(), "No active grant found for user \"{username}\"");
+        let (now, has) = (clock::now(), |list: &[&str], d: &Device| list.contains(&d.signing_public_key.as_str()));
+        let db = self.open_db(DIRECTORY_DB)?;
+        let directory = self.directory()?;
+        for (id, grant) in grants {
+            let mut all = devices(&grant);
+            let certified: Vec<_> = directory.certificates.iter().filter(|c| c.is_from(&grant)).collect();
+            let is_certified = |k: &str| certified.iter().any(|c| c.signing_public_key == k);
+            // Lifting a revocation does not put a device on the grant.
+            all.retain(|d| !(d.revoked && has(c.restore, d) && is_certified(&d.signing_public_key)));
+            for d in &mut all {
+                if let Some((_, label)) = c.labels.iter().find(|(k, _)| *k == d.signing_public_key) {
+                    d.label = Some(label.trim().to_string()).filter(|l| !l.is_empty());
+                }
+                if has(c.restore, d) {
+                    (d.revoked, d.revoked_at) = (false, None);
+                } else if has(c.revoke, d) && !d.revoked {
+                    (d.revoked, d.revoked_at) = (true, Some(now));
+                }
+            }
+            for cert in &certified {
+                let key = cert.signing_public_key.as_str();
+                if c.revoke.contains(&key) && all.iter().all(|d| d.signing_public_key != key) {
+                    let mut d = Device::new(key, &cert.encryption_public_key, cert.label.as_deref());
+                    (d.revoked, d.revoked_at) = (true, Some(now));
+                    all.push(d);
+                }
+            }
+            let mut fields = device_fields(&all);
+            fields.extend([("identity_hashes", json!(self.identity_hashes(username))), ("identity_hashes_v", json!(1))]);
+            let mut wipe = c.wipe.map_or_else(|| strings(&grant[WIPE]), |w| w.iter().map(|k| k.to_string()).collect());
+            wipe.retain(|k| (all.iter().any(|d| d.signing_public_key == *k) || is_certified(k)) && !c.restore.contains(&k.as_str()));
+            wipe.sort();
+            wipe.dedup();
+            fields.push((WIPE, json!(wipe)));
+            let old = SelfGrant::read(&grant);
+            let entry = |s: &SelfGrant| json!({ "signingPublicKey": s.signing_public_key, "grantedAt": s.granted_at });
+            match c.self_grant {
+                Some(Some(key)) => {
+                    ensure!(!key.trim().is_empty(), "deviceSelfGrant must be a PEM public key or null");
+                    if old.is_none_or(|o| o.revoked_at.is_some() || norm(&o.signing_public_key) != norm(key)) {
+                        fields.push(("deviceSelfGrant", json!({ "signingPublicKey": key.trim(), "grantedAt": now })));
+                    }
+                }
+                Some(None) => {
+                    if let Some(old) = old.filter(|o| o.revoked_at.is_none()) {
+                        let mut v = entry(&old);
+                        v["revokedAt"] = json!(now);
+                        fields.push(("deviceSelfGrant", v));
+                    }
+                }
+                None => {}
+            }
+            db.change_as(admin, &mut db.get(&id)?, &fields)?;
+        }
         Ok(())
+    }
+    /// Permits a person to add devices with this key, or no longer.
+    pub fn set_device_self_grant(&self, admin: &Identity, username: &str, key: Option<&str>) -> Result<()> {
+        self.update_user(admin, username, &UserChange { self_grant: Some(key), ..Default::default() })
     }
 
     /// Takes devices away from a user: those with the given signing keys, or all.
@@ -262,7 +366,13 @@ impl Tenant {
             }
             out.wipe.extend(strings(&g[WIPE]));
         }
-        let active: Vec<String> = out.active.iter().map(|k| norm(k)).collect();
+        let mut active: Vec<String> = out.active.iter().map(|k| norm(k)).collect();
+        for d in self.certified_devices(username)? {
+            if !active.contains(&norm(&d.signing_public_key)) {
+                active.push(norm(&d.signing_public_key));
+                out.active.push(d.signing_public_key);
+            }
+        }
         out.revoked.retain(|k| !active.contains(&norm(k)));
         Ok(out)
     }
@@ -270,10 +380,15 @@ impl Tenant {
     /// cannot read names. `grants` takes both.
     pub fn user_of_device(&self, signing_key: &str) -> Result<Option<String>> {
         let (d, key) = (self.directory()?, norm(signing_key));
-        let mut grants = d.records.iter().rev().filter(|(_, v)| v["type"] == "grantaccess");
-        let Some((_, g)) = grants.find(|(_, v)| devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key)) else {
-            return Ok(None);
+        let grants = || d.records.iter().rev().filter(|(_, v)| v["type"] == "grantaccess");
+        let listed = grants().find(|(_, v)| devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key));
+        // Also after an administrator revoked a device the person had added: it may have
+        // to be told to erase itself.
+        let certified = || {
+            let mut mine = d.certificates.iter().filter(|c| norm(&c.signing_public_key) == key);
+            mine.find_map(|c| grants().find(|(_, v)| c.is_from(v)))
         };
+        let Some((_, g)) = listed.or_else(certified) else { return Ok(None) };
         let open = |s: &str| serde_json::from_str::<Value>(&self.unseal(s)?).ok();
         let details = g["user_details_encrypted"].as_str().and_then(open);
         let name = details.as_ref().and_then(|d| d["username"].as_str()).or(g["username_hash"].as_str());
@@ -290,6 +405,15 @@ impl Tenant {
             db.change_as(admin, &mut db.get(&id)?, &device_fields(&all))?;
         }
         Ok(())
+    }
+
+    /// What the device learns when it finds the tenant on a server, encrypted for it.
+    pub(crate) fn attach_welcome(&self, admin: &Identity, username: &str, signing_key: &str, sealed: &str) -> Result<()> {
+        self.edit_grants(admin, username, |all| {
+            for d in all.iter_mut().filter(|d| norm(&d.signing_public_key) == norm(signing_key)) {
+                d.extra.insert(WELCOME.into(), json!(sealed));
+            }
+        })
     }
 
     fn group(&self, name: &str) -> Result<Option<(String, Value)>> {

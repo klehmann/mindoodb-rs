@@ -128,6 +128,7 @@ pub struct Limits {
     pub authenticate: Limiter,
     pub sync: Limiter,
     pub system: Limiter,
+    pub device: Limiter,
 }
 impl Limits {
     pub fn new(s: &Settings) -> Self {
@@ -142,6 +143,7 @@ impl Limits {
             authenticate: Limiter::new(auth),
             sync: Limiter::new(sync),
             system: Limiter::new(Limit::of(s.system, 30)),
+            device: Limiter::new(Limit { window_ms: MINUTE, max: 10 }),
         }
     }
 }

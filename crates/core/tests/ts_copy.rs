@@ -757,6 +757,7 @@ fn splitting_needs_no_key() {
     let t = alpha();
     let (db, _) = dbs(&t);
     let (id, file, bytes) = with_file(&db);
+    t.register_user(&people().admin_key, &people().other.to_public(), Some("server")).unwrap();
     let blind = server_of(&t);
     let (from, to) = (blind.open_db("source-db").unwrap(), blind.open_db("target-db").unwrap());
     pull(&from, &db);

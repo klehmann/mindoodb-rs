@@ -19,7 +19,7 @@ fn check(dir: &Path) {
     let mut keys = KeyRing::default();
     keys.add("default", unb64(s("defaultKey")).unwrap());
     keys.add("$publicinfos", unb64(s("publicInfosKey")).unwrap());
-    let directory = Directory::load(&Store::open(tmp.join("directory.db")).unwrap(), &keys, s("adminSigningPem")).unwrap();
+    let directory = Directory::load(&Store::open(tmp.join("directory.db")).unwrap(), None, &keys, s("adminSigningPem")).unwrap();
     assert_eq!(directory.is_enforced(), case["aclActive"] == true);
     // The ended admin's late registration of "dave".
     assert_eq!(directory.refused.len() as u64, case["directoryForged"].as_u64().unwrap());

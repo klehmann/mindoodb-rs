@@ -3,7 +3,9 @@
 use crate::purges::Purges;
 use anyhow::Result;
 use mindoodb_core::builtin::{self, is_personal_doc};
-use mindoodb_core::crypto::{sha256_hex, Witness};
+use mindoodb_core::crypto::{b64, rsa_wrap, sha256_hex, Witness};
+use mindoodb_core::join::Delivery;
+use mindoodb_core::keys::{Version, PUBLIC_INFOS_KEY};
 use mindoodb_core::login::{same_key, Logins, Token};
 use mindoodb_core::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use mindoodb_core::tenant::Kind;
@@ -105,6 +107,32 @@ impl Host {
         }
         let revoked = if db == DIRECTORY_DB { HashSet::new() } else { self.tenant.revoked_keys(key)? };
         Ok(View { revoked, only: None })
+    }
+
+    /// What a device on a grant needs to open the tenant.
+    pub fn deliver(&self, signing_key: &str) -> Result<Option<Delivery>> {
+        let Some(device) = self.tenant.device_by_signing_key(signing_key)? else { return Ok(None) };
+        // Copied: what follows needs the keys as well.
+        let versions: Vec<Version> = self.tenant.keys().versions(self.tenant.id(), PUBLIC_INFOS_KEY).into_iter().cloned().collect();
+        let wrap = |v: &Version| Ok(b64(&rsa_wrap(&device.encryption_public_key, &v.key)?));
+        let mut wrapped = versions.iter().map(wrap).collect::<Result<Vec<_>>>()?;
+        let Some(newest) = wrapped.first().cloned() else { return Ok(None) };
+        if wrapped.len() == 1 {
+            wrapped.clear();
+        }
+        let user = self.tenant.user_of_device(signing_key)?.unwrap_or_default();
+        let grants = self.tenant.grants(&user)?;
+        let first = grants.first().map(|(_, g)| g);
+        Ok(Some(Delivery {
+            tenant_id: self.tenant.id().into(),
+            admin_signing_public_key: self.tenant.root_admin().into(),
+            admin_encryption_public_key: self.logins.known.first().map(|a| a.encryption_key.clone()).unwrap_or_default(),
+            wrapped_public_infos_key: newest,
+            wrapped_public_infos_keys: wrapped,
+            wrapped_join_response: device.welcome().map(String::from),
+            username_hash: first.and_then(|g| g["username_hash"].as_str()).map(String::from),
+            identity_hashes: first.and_then(|g| serde_json::from_value(g["identity_hashes"].clone()).ok()).unwrap_or_default(),
+        }))
     }
 
     pub fn store(&self, db: &str, kind: Kind) -> Result<Arc<Mutex<Store>>> {

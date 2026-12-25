@@ -1,10 +1,12 @@
 //! An open tenant: one user's identity and keys, the databases and the directory
 //! that says whom to trust (reference: `BaseMindooTenant.ts`).
-use crate::crypto::{verify_ed25519, Identity, KeyRing};
+use crate::crypto::{unlock_key, verify_ed25519, Identity, KeyRing};
 use crate::db::Db;
 use crate::keys::{KeyBag, PUBLIC_INFOS_KEY};
+use crate::person::{Half, Held};
+use crate::rights::USER_DIRECTORY_DB;
 use crate::trust::{norm, Directory, DIRECTORY_DB, HEAD};
-use crate::user::{PrivateUserId, PublicUserId};
+use crate::user::{KeyPair, PrivateUserId, PublicUserId, SELF_GRANT, USER_KEY};
 use crate::{validate, Store};
 use anyhow::{bail, ensure, Result};
 use std::collections::HashMap;
@@ -13,17 +15,24 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) use crate::store::SharedStore;
 
+/// The last entries of `directory` and of `userdirectory`.
+type Positions = (i64, i64);
+
 pub struct Tenant {
     id: String,
     root_admin_pem: String,
     user: PublicUserId,
+    /// With locked keys, for saving it again.
+    pub(crate) identity: PrivateUserId,
+    held: Mutex<Held>,
+    pub(crate) reconciling: Mutex<()>,
     pub(crate) who: Identity,
     keys: Mutex<KeyBag>,
     /// None keeps everything in memory.
     pub(crate) dir: Option<PathBuf>,
     pub(crate) stores: Mutex<HashMap<(String, Kind), SharedStore>>,
-    /// With the store position it was read at.
-    directory: Mutex<Option<(i64, Arc<Directory>)>>,
+    /// With what it was read from.
+    directory: Mutex<Option<(Positions, Arc<Directory>)>>,
 }
 
 /// Each database has two stores.
@@ -50,11 +59,23 @@ impl Tenant {
             "Invalid openTenant configuration: currentUser must not be the administration identity"
         );
         ensure!(keys.get(id, PUBLIC_INFOS_KEY).is_some(), "Missing required directory access key {PUBLIC_INFOS_KEY} of tenant {id}");
+        let open = |pair: &Option<KeyPair>, purpose| {
+            let half = |p: &KeyPair| Half { public_key: p.public_key.clone(), private: unlock_key(&p.private_key, password, purpose).ok() };
+            pair.as_ref().map(half)
+        };
+        let held = Held {
+            user_key: open(&user.user_key_pair, USER_KEY),
+            self_grant: open(&user.device_self_grant_key_pair, SELF_GRANT),
+            ..Default::default()
+        };
         Ok(Self {
             id: id.into(),
             root_admin_pem: root_admin_pem.into(),
             user: user.to_public(),
             who: user.unlock(password)?,
+            identity: user.clone(),
+            held: Mutex::new(held),
+            reconciling: Mutex::default(),
             keys: Mutex::new(keys),
             dir,
             stores: Mutex::default(),
@@ -74,6 +95,18 @@ impl Tenant {
     /// The bag, for adding and removing keys. Holds a lock.
     pub fn keys(&self) -> MutexGuard<'_, KeyBag> {
         self.keys.lock().unwrap()
+    }
+    pub(crate) fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap()
+    }
+    /// The store if there is one already, without making its files.
+    fn existing_store(&self, db_id: &str) -> Result<Option<SharedStore>> {
+        let open = self.stores.lock().unwrap().get(&(db_id.to_string(), Kind::Docs)).cloned();
+        let on_disk = self.dir.as_ref().is_some_and(|d| d.join(db_id).join(Kind::Docs.name()).exists());
+        match open {
+            None if on_disk => self.store(db_id, Kind::Docs).map(Some),
+            open => Ok(open),
+        }
     }
     pub(crate) fn ring(&self) -> KeyRing {
         self.keys().ring(&self.id)
@@ -122,7 +155,30 @@ impl Tenant {
         if let Some(why) = self.denies_db(&self.who.signing_public_pem, db_id)? {
             bail!(why);
         }
+        if let Some(why) = self.denies_me(db_id)? {
+            bail!(why);
+        }
+        if db_id == USER_DIRECTORY_DB {
+            self.held().opened = true;
+        }
         Ok(self.db(db_id, self.store(db_id, Kind::Docs)?, false))
+    }
+    /// The own device needs a grant or a certificate. One that was revoked is told so.
+    fn denies_me(&self, db_id: &str) -> Result<Option<String>> {
+        let me = &self.who.signing_public_pem;
+        if db_id == DIRECTORY_DB || db_id == USER_DIRECTORY_DB || self.is_trusted(me)? {
+            return Ok(None);
+        }
+        let name = &self.user.username;
+        let keys = self.device_keys(name)?;
+        let has = |list: &[String]| list.iter().any(|k| norm(k) == norm(me));
+        Ok(Some(if has(&keys.wipe) {
+            format!("Device access revoked: the tenant admin revoked this device's access for \"{name}\" and requested that its local tenant data be deleted.")
+        } else if has(&keys.revoked) {
+            format!("Device access revoked: the tenant admin revoked this device's access for \"{name}\".")
+        } else {
+            format!("User \"{name}\" does not have tenant access yet; the tenant admin must grant access first.")
+        }))
     }
     fn db(&self, db_id: &str, store: SharedStore, ephemeral: bool) -> Db<'_> {
         Db {
@@ -192,13 +248,15 @@ impl Tenant {
     // entries; a larger directory needs an incremental version.
     pub fn directory(&self) -> Result<Arc<Directory>> {
         let store = self.store(DIRECTORY_DB, Kind::Docs)?;
+        let personal = self.existing_store(USER_DIRECTORY_DB)?;
         let store = store.lock().unwrap();
+        let personal = personal.as_ref().map(|p| p.lock().unwrap());
         let mut cached = self.directory.lock().unwrap();
-        let at = store.max_order();
+        let at = (store.max_order(), personal.as_ref().map_or(-1, |p| p.max_order()));
         match &*cached {
             Some((seen, d)) if *seen == at => Ok(d.clone()),
             _ => {
-                let d = Arc::new(Directory::load(&store, &self.ring(), &self.root_admin_pem)?);
+                let d = Arc::new(Directory::load(&store, personal.as_deref(), &self.ring(), &self.root_admin_pem)?);
                 *cached = Some((at, d.clone()));
                 Ok(d)
             }

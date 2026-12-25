@@ -2,6 +2,7 @@
 //! Node server's, so either can run on it (not both at a time).
 pub mod admin;
 pub mod config;
+pub mod devices;
 pub mod host;
 pub mod http;
 pub mod hub;

@@ -244,10 +244,12 @@ fn names_are_normalized() {
 fn revoke_and_register_again() {
     let (t, p) = (tenant(), people());
     let key = &p.me.user_signing_key_pair.public_key;
+    let db = t.open_db("main").unwrap();
     t.revoke_user(&p.admin_key, &p.me.username, None).unwrap();
     assert!(!t.is_trusted(key).unwrap() && t.user_devices(&p.me.username).unwrap().is_empty());
-    assert!(t.open_db("main").unwrap().create(Some("d"), &[("a", json!(1))]).is_ok());
-    assert!(t.open_db("main").unwrap().get("d").is_err(), "a revoked device's entry must not count");
+    assert!(why(t.open_db("main")).starts_with("Device access revoked"));
+    assert!(db.create(Some("d"), &[("a", json!(1))]).is_ok());
+    assert!(db.get("d").is_err(), "a revoked device's entry must not count");
     t.register_user(&p.admin_key, &p.me.to_public(), None).unwrap();
     assert!(t.is_trusted(key).unwrap());
     let grants = t.grants(&p.me.username).unwrap();

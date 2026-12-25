@@ -11,7 +11,7 @@ use crate::store::Purged;
 use crate::tenant::{SharedStore, Tenant};
 use crate::trust::{Directory, Reason, DIRECTORY_DB, HEAD};
 use crate::{ids, plan, value, Entry, EntryMeta, KeyRing, Store};
-use anyhow::{bail, ensure, Result};
+use anyhow::{anyhow, bail, ensure, Result};
 use automerge::ChangeHash;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -165,7 +165,11 @@ impl Db<'_> {
         // Before the store is locked: the directory may be this very store.
         let directory = self.tenant.directory()?;
         let keys = self.tenant.ring();
-        Document::load_until(&self.store(), &keys, doc_id, until, self.judge(&directory))
+        let store = self.store();
+        Document::load_until(&store, &keys, doc_id, until, self.judge(&directory)).or_else(|e| {
+            let mut missing = self.metas(&store, doc_id)?.into_iter().map(|m| m.decryption_key_id).filter(|k| !keys.has(k));
+            Err(missing.next().map_or(e, |k| anyhow!("document {doc_id} not found: its key {k} is not on this device")))
+        })
     }
     /// The state that some of the entries make up; None if they make up nothing.
     pub(crate) fn load_some(&self, doc_id: &str, pick: impl FnOnce(Vec<EntryMeta>) -> Vec<EntryMeta>) -> Result<Option<Document>> {

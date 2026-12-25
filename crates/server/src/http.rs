@@ -2,6 +2,7 @@
 //! Missing so far: peers, invitations, guests, live channels, time stamps.
 use crate::admin::{self, Admins};
 use crate::config::{Config, ConfigFile};
+use crate::devices::{Discovery, Index};
 use crate::host::{Host, Refused, View};
 use crate::hub::Hub;
 use crate::limits::{challenge_key, ip_key, sync_key, AllowList, Count, Limiter, Limits, TrustProxy};
@@ -16,8 +17,10 @@ use axum::{Json, Router};
 use mindoodb_core::crypto::{aes_seal, b64, random, rsa_wrap, seal_for, unb64};
 use mindoodb_core::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
 use mindoodb_core::login::{Denied, Token};
+use mindoodb_core::rights::USER_DIRECTORY_DB;
 use mindoodb_core::store::{is_missing_dependency, Cursor, ScanFilter};
 use mindoodb_core::tenant::Kind;
+use mindoodb_core::trust::DIRECTORY_DB;
 use mindoodb_core::{now_ms, validate, Entry, EntryMeta, Store};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -83,7 +86,8 @@ impl Default for Options {
 }
 
 pub struct Server {
-    pub hub: Hub,
+    pub hub: Arc<Hub>,
+    pub devices: Discovery,
     max_body: usize,
     max_body_text: String,
     origins: Vec<String>,
@@ -159,6 +163,11 @@ impl Server {
     pub fn new(hub: Hub, o: Options) -> Result<Self> {
         let config_file = ConfigFile(o.config_file.unwrap_or_else(|| hub.dir().join("config.json")));
         let config = config_file.load()?;
+        let hub = Arc::new(hub);
+        let (all, read, ask) = (hub.clone(), hub.clone(), hub.clone());
+        let keys = move |id: &str| read.host(id)?.tenant.signing_keys();
+        let index = Index::new(hub.dir().into(), Box::new(move || all.tenants()), Box::new(keys), Default::default());
+        let ask = move |id: &str, key: &str| ask.host(id)?.deliver(key);
         Ok(Self {
             max_body: bytes(&o.max_body).with_context(|| format!("{} is not a size", o.max_body))?,
             max_body_text: o.max_body,
@@ -171,6 +180,7 @@ impl Server {
             config: RwLock::new(config),
             config_file,
             insecure_peers: o.insecure_peers,
+            devices: Discovery::new(index, Arc::new(ask), Duration::from_secs(10)),
             hub,
         })
     }
@@ -243,6 +253,9 @@ impl Meter {
     pub fn authenticate(&self, app: &Server, tenant: &str) -> R<()> {
         self.spend(&app.limits.authenticate, &format!("{tenant}:{}", self.key()), TOO_MANY_LOGINS)
     }
+    fn device(&self, app: &Server) -> R<()> {
+        self.spend(&app.limits.device, &self.key(), "Too many device discovery requests, please try again later")
+    }
     fn headers(&self, h: &mut HeaderMap) {
         let Some(c) = *self.last.lock().unwrap() else { return };
         let mut set = |name: &'static str, value: String| {
@@ -263,6 +276,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/health", get(|| async { Json(json!({ "status": "ok", "timestamp": now_ms() })) }))
         .route("/.well-known/mindoodb-server-info", get(info))
         .route("/.well-known/mindoodb-tenants/{tenant}/publicinfos-fingerprints", get(fingerprints))
+        .route("/device/challenge", post(device_challenge))
+        .route("/device/discover", post(device_discover))
         .route("/{tenant}/auth/challenge", post(challenge))
         .route("/{tenant}/auth/authenticate", post(authenticate))
         .route("/{tenant}/sync/{kind}/{op}", get(sync_get).post(sync_post))
@@ -378,6 +393,27 @@ async fn authenticate(State(app): S, Path(tenant): Path<String>, Extension(meter
             Ok(token) => Json(json!({ "success": true, "token": token })).into_response(),
             Err(e) => (StatusCode::UNAUTHORIZED, Json(json!({ "success": false, "error": e.to_string() }))).into_response(),
         })
+    })
+    .await
+}
+
+fn required<'a>(body: &'a Value, name: &str) -> R<&'a str> {
+    let v = login_field(body, name).ok().flatten().map(str::trim).filter(|s| !s.is_empty());
+    v.ok_or_else(|| Fail::invalid(format!("{name} is required, at most {MAX_LOGIN_FIELD} characters")))
+}
+async fn device_challenge(State(app): S, Extension(meter): Extension<Meter>, body: Body) -> R<Json<Value>> {
+    meter.device(&app)?;
+    let body = app.json(body).await?;
+    Ok(Json(json!({ "challenge": app.devices.challenge(required(&body, "signingPublicKey")?) })))
+}
+async fn device_discover(State(app): S, Extension(meter): Extension<Meter>, body: Body) -> R<Json<Value>> {
+    meter.device(&app)?;
+    let body = app.json(body).await?;
+    blocking(move || {
+        let signature = unb64(required(&body, "signature")?).map_err(|_| Fail::invalid("signature must be base64"))?;
+        let found = app.devices.discover(required(&body, "challenge")?, &signature, app.hub.accept_legacy);
+        let found = found.map_err(|e| Fail(StatusCode::UNAUTHORIZED, None, e.to_string()))?;
+        Ok(Json(json!({ "tenants": found })))
     })
     .await
 }
@@ -734,6 +770,9 @@ fn put(c: &Caller, db: &str, entries: Vec<Entry>) -> R<Response> {
         let store = c.host.store(db, c.kind)?;
         let s = lock(&store);
         let data = json!({ "dbId": db, "storeKind": c.kind.name(), "epoch": s.epoch, "maxReceiptOrder": s.max_order() });
+        if c.kind == Kind::Docs && [DIRECTORY_DB, USER_DIRECTORY_DB].contains(&db) {
+            c.app.devices.index.changed(c.host.tenant.id());
+        }
         // An error only means that nobody listens.
         let _ = c.app.changes.send(Change { tenant: c.host.tenant.id().into(), kind: c.kind, data });
     }

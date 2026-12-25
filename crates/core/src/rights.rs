@@ -45,8 +45,11 @@ impl Tenant {
         if let Some((_, since)) = fields.iter().find(|(k, _)| *k == "requireMetadataSignatureSince") {
             ensure!(since.as_f64().is_some_and(|t| t >= 0.0), "requireMetadataSignatureSince must be a time in milliseconds");
         }
+        if let Some((_, since)) = fields.iter().find(|(k, _)| *k == "requireUserKeyGenerationSignatureSince") {
+            ensure!(since.as_f64().is_some_and(|t| t >= 0.0), "requireUserKeyGenerationSignatureSince must be a time in milliseconds");
+        }
         let id = db.map_or("acl_defaultpolicy".into(), |db| format!("acl_dbpolicy_{}", escape(db)));
-        self.write_acl(admin, &id, "defaultpolicy", fields)
+        self.write_kind(admin, &id, "defaultpolicy", fields)
     }
     /// Replaces the rule with the same id.
     pub fn set_rule(&self, admin: &Identity, r: &Rule) -> Result<()> {
@@ -65,7 +68,7 @@ impl Tenant {
             ("users_encrypted", json!(self.seal(&json!({ "usernames": r.users, "groups": r.groups }).to_string())?)),
             ("withfields", r.fields.cloned().unwrap_or(json!([]))),
         ];
-        self.write_acl(admin, &format!("acl_rule_{}", escape(r.id)), r.op, &fields)
+        self.write_kind(admin, &format!("acl_rule_{}", escape(r.id)), r.op, &fields)
     }
     /// Asks every server and device to erase documents with their whole history.
     pub fn request_purge(&self, admin: &Identity, request: &str, db: &str, docs: &[&str]) -> Result<()> {
@@ -78,15 +81,21 @@ impl Tenant {
             ("preparedByPublicKey", json!(self.user().user_signing_public_key)),
             ("requestedAt", json!(now_ms())),
         ];
-        self.write_acl(admin, &format!("acl_dochistorypurge_{}", escape(request)), "dochistorypurge", &fields)
+        self.write_kind(admin, &format!("acl_dochistorypurge_{}", escape(request)), "dochistorypurge", &fields)
     }
-    fn write_acl(&self, admin: &Identity, id: &str, kind: &str, fields: &[(&str, Value)]) -> Result<()> {
+    fn write_kind(&self, admin: &Identity, id: &str, kind: &str, fields: &[(&str, Value)]) -> Result<()> {
         let mut all = vec![("form", json!("accesscontrol")), ("type", json!(kind))];
         all.extend(fields.iter().cloned());
+        self.write_acl(admin, id, &all, &[])
+    }
+    pub(crate) fn write_acl(&self, admin: &Identity, id: &str, fields: &[(&str, Value)], remove: &[&str]) -> Result<()> {
         let db = self.open_db(DIRECTORY_DB)?;
         match db.find(id)? {
-            Some(mut doc) => db.change_as(admin, &mut doc, &all),
-            None => db.create_as(admin, Some(id), PUBLIC_INFOS_KEY, &all).map(|_| ()),
+            Some(mut doc) => {
+                let has: Vec<&str> = remove.iter().filter(|k| matches!(doc.get(**k), Ok(Some(_)))).copied().collect();
+                db.edit_as(admin, &mut doc, fields, &has)
+            }
+            None => db.create_as(admin, Some(id), PUBLIC_INFOS_KEY, fields).map(|_| ()),
         }
     }
 
@@ -118,7 +127,12 @@ impl Tenant {
             return Ok(who);
         }
         let holds = |v: &Value| v["type"] == "grantaccess" && devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key);
-        let Some((_, grant)) = d.records.iter().rev().find(|(_, v)| holds(v)) else { return Ok(who) };
+        let certified =
+            |v: &Value| d.is_certified_at(pem, at) && v["type"] == "grantaccess" && v["username_hash"].as_str() == d.user_hash_at(pem, at);
+        let mut grants = d.records.iter().rev();
+        let Some((_, grant)) = grants.clone().find(|(_, v)| holds(v)).or_else(|| grants.find(|(_, v)| certified(v))) else {
+            return Ok(who);
+        };
         who.hashes.extend(strings(&grant["identity_hashes"]));
         who.hashes.extend(grant["username_hash"].as_str().map(String::from));
         let details = grant["user_details_encrypted"].as_str().and_then(|s| self.unseal(s));

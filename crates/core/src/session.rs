@@ -32,7 +32,7 @@ impl Session {
         keys.add("default", unb64(s("defaultKey")?)?);
         keys.add("$publicinfos", unb64(s("publicInfosKey")?)?);
         let directory_store = Store::open(format!("{store_path}.directory"))?;
-        let directory = Directory::load(&directory_store, &keys, s("adminSigningPem")?)?;
+        let directory = Directory::load(&directory_store, None, &keys, s("adminSigningPem")?)?;
         Ok(Self {
             who: Identity::from_pkcs8(
                 s("username")?,
@@ -55,7 +55,7 @@ impl Session {
     pub fn sync(&self) -> Result<(u32, u32)> {
         let mut st = self.state.lock().unwrap();
         self.client(DIRECTORY_DB)?.pull(&mut st.directory_store, &self.who)?;
-        st.directory = Directory::load(&st.directory_store, &self.keys, &self.root_admin_pem)?;
+        st.directory = Directory::load(&st.directory_store, None, &self.keys, &self.root_admin_pem)?;
         let c = self.client(&self.db)?;
         let got = c.pull(&mut st.store, &self.who)?.transferred;
         Ok((got as u32, c.push(&mut st.store)?.transferred as u32))
