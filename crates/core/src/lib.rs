@@ -3,6 +3,7 @@
 pub mod access;
 pub mod archive;
 pub mod attribution;
+pub mod audience;
 pub mod bloom;
 pub mod builtin;
 pub mod certificates;
@@ -31,6 +32,7 @@ pub mod names;
 pub mod people;
 pub mod person;
 pub mod plan;
+pub mod policy;
 pub mod receipt;
 pub mod rights;
 pub mod schema;

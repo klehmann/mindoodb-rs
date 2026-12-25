@@ -470,3 +470,26 @@ fn granted_keys(v: &Value) -> Vec<String> {
     out.dedup();
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ts: AccessControlSchema › default policy id is a valid custom doc id
+    // ts: AccessControlSchema › produces regex-valid, reversible ids for component %j
+    // ts: AccessControlSchema › encodes distinct components to distinct ids (injective)
+    #[test]
+    fn names_in_document_ids() {
+        let fine =
+            |id: &str| id.starts_with(|c: char| c.is_ascii_lowercase()) && id.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_'));
+        assert!(fine(DEFAULT_POLICY));
+        let names = "directory|test-db|a.b/c|weird id with spaces|0190-uuid-7-style|under_score|ünïcode|TestDatabase|ALLCAPS";
+        for name in names.split('|') {
+            let id = escape(name);
+            assert!(fine(&format!("{DB_POLICY}{id}")), "{id}");
+            assert_eq!(unescape(&id).as_deref(), Some(name));
+        }
+        assert_eq!((escape("test-db"), escape("a_b"), escape("Sales")), ("test_2ddb".into(), "a_5fb".into(), "_53ales".into()));
+        assert_ne!(escape("ab"), escape("a_b"));
+    }
+}

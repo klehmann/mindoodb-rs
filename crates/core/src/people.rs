@@ -12,6 +12,7 @@ use crate::user::PublicUserId;
 use crate::{clock, now_ms, Tenant};
 use anyhow::{ensure, Result};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use unicode_normalization::UnicodeNormalization;
 
 /// One device in a grant.
@@ -47,6 +48,31 @@ pub struct UserChange<'a> {
     pub wipe: Option<&'a [&'a str]>,
     /// The key the person may add devices with; `Some(None)` ends the permission.
     pub self_grant: Option<Option<&'a str>>,
+    /// Texts about the person, such as `email`. Only members can read them.
+    pub details: Option<&'a [(&'a str, &'a str)]>,
+}
+
+/// All about a user in one place.
+#[derive(Clone, Debug, Default)]
+pub struct Profile {
+    /// None if this user cannot read them. Contains the name.
+    pub details: Option<BTreeMap<String, String>>,
+    pub active: Vec<Device>,
+    pub revoked: Vec<Device>,
+    /// Signing keys of the devices that shall erase the tenant.
+    pub wipe: Vec<String>,
+}
+
+/// The person behind a device.
+#[derive(Clone, Debug)]
+pub struct Holder {
+    /// The hash of the name if this user cannot read it.
+    pub username: String,
+    pub device: Device,
+    pub details: Option<BTreeMap<String, String>>,
+    pub identity_hashes: Vec<String>,
+    /// 0: a grant from before these hashes were stored.
+    pub identity_hashes_version: i64,
 }
 
 pub(crate) const WIPE: &str = "wipeRequestedForSigningKeys";
@@ -64,7 +90,7 @@ impl Device {
             signing_public_key: signing_public_key.into(),
             encryption_public_key: encryption_public_key.into(),
             label: label.map(str::trim).filter(|l| !l.is_empty()).map(String::from),
-            added_at: Some(now_ms()),
+            added_at: None,
             revoked_at: None,
             revoked: false,
             extra: Map::new(),
@@ -122,6 +148,22 @@ pub(crate) fn devices(grant: &Value) -> Vec<Device> {
         add(Device::read(&json!({ "signingPublicKey": s, "encryptionPublicKey": encryption.get(i) }), false));
     }
     out
+}
+
+/// Adds devices to a grant or replaces what it says about them.
+fn merge(all: &mut Vec<Device>, more: &[Device]) {
+    for d in more {
+        let Some(old) = all.iter_mut().find(|o| o.signing_public_key == d.signing_public_key) else {
+            all.push(d.clone());
+            continue;
+        };
+        let mut new = d.clone();
+        new.added_at = d.added_at.or(old.added_at);
+        for (k, v) in &old.extra {
+            new.extra.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        *old = new;
+    }
 }
 
 /// The current form plus the older ones for older clients.
@@ -296,6 +338,12 @@ impl Tenant {
             wipe.sort();
             wipe.dedup();
             fields.push((WIPE, json!(wipe)));
+            if let Some(d) = c.details {
+                let more = d.iter().filter(|(k, v)| *k != "username" && !v.trim().is_empty()).map(|(k, v)| (*k, *v));
+                let all: BTreeMap<&str, &str> = more.chain([("username", username)]).collect();
+                fields.push(("user_details_encrypted", json!(self.seal(&json!(all).to_string())?)));
+                fields.push(("user_details_encrypted_key", json!(DEFAULT_KEY)));
+            }
             let old = SelfGrant::read(&grant);
             let entry = |s: &SelfGrant| json!({ "signingPublicKey": s.signing_public_key, "grantedAt": s.granted_at });
             match c.self_grant {
@@ -321,6 +369,51 @@ impl Tenant {
     /// Permits a person to add devices with this key, or no longer.
     pub fn set_device_self_grant(&self, admin: &Identity, username: &str, key: Option<&str>) -> Result<()> {
         self.update_user(admin, username, &UserChange { self_grant: Some(key), ..Default::default() })
+    }
+
+    /// Adds devices to a user, or replaces what is known about them.
+    pub fn add_devices(&self, admin: &Identity, username: &str, more: &[Device]) -> Result<()> {
+        self.edit_grants(admin, username, |all| merge(all, more))
+    }
+    pub fn profile(&self, username: &str) -> Result<Profile> {
+        let mut out = Profile::default();
+        for (_, g) in self.grants(username)? {
+            for d in devices(&g) {
+                let known = |list: &[Device]| list.iter().any(|o| o.signing_public_key == d.signing_public_key);
+                if d.revoked && known(&out.active) {
+                    continue;
+                }
+                out.revoked.retain(|o| o.signing_public_key != d.signing_public_key);
+                out.active.retain(|o| o.signing_public_key != d.signing_public_key);
+                if d.revoked { &mut out.revoked } else { &mut out.active }.push(d);
+            }
+            out.wipe.extend(strings(&g[WIPE]));
+            out.details = self.details(&g).or(out.details);
+        }
+        Ok(out)
+    }
+    fn details(&self, grant: &Value) -> Option<BTreeMap<String, String>> {
+        let all: Value = serde_json::from_str(&self.unseal(grant["user_details_encrypted"].as_str()?)?).ok()?;
+        let texts =
+            all.as_object()?.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str().filter(|v| !v.trim().is_empty())?.to_string())));
+        Some(texts.collect::<BTreeMap<_, _>>()).filter(|t| !t.is_empty())
+    }
+    /// Who a device belongs to, however the PEM is wrapped.
+    pub fn holder(&self, signing_key: &str) -> Result<Option<Holder>> {
+        let Some(device) = self.device_by_signing_key(signing_key)? else { return Ok(None) };
+        let (d, key) = (self.directory()?, norm(signing_key));
+        let lists = |v: &Value| devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key);
+        let of_person = |v: &Value| v["username_hash"].as_str().is_some_and(|h| d.user_hash_at(signing_key, HEAD) == Some(h));
+        let mut grants = d.records.iter().rev().map(|(_, v)| v).filter(|v| v["type"] == "grantaccess");
+        let Some(g) = grants.clone().find(|v| lists(v)).or_else(|| grants.find(|v| of_person(v))) else { return Ok(None) };
+        let details = self.details(g);
+        let hash = g["username_hash"].as_str().unwrap_or_default();
+        let (identity_hashes, identity_hashes_version) = match g["identity_hashes"].is_array() {
+            true => (strings(&g["identity_hashes"]), g["identity_hashes_v"].as_f64().unwrap_or_default() as i64),
+            false => (vec![hash.to_string()], 0),
+        };
+        let username = details.as_ref().and_then(|d| d.get("username")).map_or(hash, String::as_str).to_string();
+        Ok(Some(Holder { username, device, details, identity_hashes, identity_hashes_version }))
     }
 
     /// Takes devices away from a user: those with the given signing keys, or all.
@@ -486,5 +579,112 @@ impl Tenant {
             Some((id, _)) => db.change_as(admin, &mut db.get(&id)?, &fields),
             None => db.create_as(admin, None, PUBLIC_INFOS_KEY, &fields).map(|_| ()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fields(all: &[Device]) -> Value {
+        Value::Object(device_fields(all).into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    }
+    fn device(n: &str, label: Option<&str>) -> Device {
+        Device::new(&format!("sign{n}"), &format!("enc{n}"), label)
+    }
+    fn revoked(mut d: Device, at: i64) -> Device {
+        (d.revoked, d.revoked_at) = (true, Some(at));
+        d
+    }
+    /// Signing key, key for encryption and whether it was taken away.
+    fn brief(v: &Value) -> Vec<(String, String, bool)> {
+        devices(v).into_iter().map(|d| (d.signing_public_key, d.encryption_public_key, d.revoked)).collect()
+    }
+    fn on(n: &str, revoked: bool) -> (String, String, bool) {
+        (format!("sign{n}"), format!("enc{n}"), revoked)
+    }
+
+    // ts: AccessControlSchema › reads the array form when present
+    // ts: AccessControlSchema › falls back to the legacy scalar form
+    // ts: AccessControlSchema › prefers the array form over the scalar form
+    // ts: AccessControlSchema › returns empty when all keys are removed (fully revoked)
+    // ts: AccessControlSchema › does not resurrect access from a stale scalar after revocation
+    // ts: AccessControlSchema › extracts wipe-requested signing keys
+    // ts: AccessControlSchema › reads paired keys and labels from userKeyPairs
+    // ts: AccessControlSchema › treats userKeyPairs as authoritative over legacy fields, even when empty
+    // ts: AccessControlSchema › reconstructs pairs from legacy parallel arrays by index
+    // ts: AccessControlSchema › treats userKeyPairs as authoritative for active keys even when only revokedUserKeyPairs has entries
+    #[test]
+    fn devices_of_all_forms() {
+        let old = json!({ "userSigningPublicKeys": ["sign1", "sign2"], "userEncryptionPublicKeys": ["enc1", "enc2"], "userSigningPublicKey": "x" });
+        assert_eq!(brief(&old), [on("1", false), on("2", false)]);
+        let shorter = json!({ "userSigningPublicKeys": ["sign1", "sign2"], "userEncryptionPublicKeys": ["enc1"] });
+        assert_eq!(brief(&shorter), [on("1", false), ("sign2".into(), String::new(), false)]);
+        assert_eq!(brief(&json!({ "userSigningPublicKey": "sign1", "userEncryptionPublicKey": "enc1" })), [on("1", false)]);
+        assert_eq!(brief(&json!({})), []);
+        let mut gone = json!({ "userSigningPublicKeys": [], "userSigningPublicKey": "x", "userEncryptionPublicKeys": [], "userEncryptionPublicKey": "y" });
+        assert_eq!(brief(&gone), []);
+        gone["userSigningPublicKeys"] = json!(["stale"]);
+        gone["userKeyPairs"] = json!([]);
+        assert_eq!(brief(&gone), []);
+        gone["revokedUserKeyPairs"] = json!([{ "signingPublicKey": "sign1", "encryptionPublicKey": "enc1", "revokedAt": 5 }]);
+        assert_eq!(brief(&gone), [on("1", true)]);
+        assert_eq!(devices(&gone)[0].revoked_at, Some(5));
+
+        let pairs = json!({ "userKeyPairs": [
+            { "signingPublicKey": "sign1", "encryptionPublicKey": "enc1", "label": "Phone" },
+            { "signingPublicKey": "sign2", "encryptionPublicKey": "enc2" },
+        ] });
+        assert_eq!(brief(&pairs), [on("1", false), on("2", false)]);
+        assert_eq!(devices(&pairs).iter().map(|d| d.label.as_deref()).collect::<Vec<_>>(), [Some("Phone"), None]);
+        assert_eq!(strings(&json!(["k1", "k2"])), ["k1", "k2"]);
+        assert!(strings(&json!({})[WIPE]).is_empty());
+    }
+
+    // ts: AccessControlSchema › applyKeyPairFields mirrors all three representations
+    // ts: AccessControlSchema › applyKeyPairFields writes empty arrays for a fully-revoked grant
+    // ts: AccessControlSchema › round-trips addedAt on active and revoked key pairs
+    // ts: AccessControlSchema › applyKeyPairFields partitions pairs into userKeyPairs (active) and revokedUserKeyPairs
+    // ts: AccessControlSchema › round-trips active and revoked pairs through the extractors
+    #[test]
+    fn devices_as_they_are_stored() {
+        let mut all = [device("1", Some("Phone")), device("2", None), revoked(device("3", Some("Old laptop")), 333)];
+        for (d, at) in all.iter_mut().zip([111, 112, 222]) {
+            d.added_at = Some(at);
+        }
+        let v = fields(&all);
+        let of =
+            |n: &str, at: i64| json!({ "signingPublicKey": format!("sign{n}"), "encryptionPublicKey": format!("enc{n}"), "addedAt": at });
+        let (mut one, mut three) = (of("1", 111), of("3", 222));
+        one["label"] = json!("Phone");
+        three["label"] = json!("Old laptop");
+        three["revokedAt"] = json!(333);
+        assert_eq!(v["userKeyPairs"], json!([one, of("2", 112)]));
+        assert_eq!(v["revokedUserKeyPairs"], json!([three]));
+        // For older clients only what is active.
+        assert_eq!(v["userSigningPublicKeys"], json!(["sign1", "sign2"]));
+        assert_eq!(v["userEncryptionPublicKeys"], json!(["enc1", "enc2"]));
+        assert_eq!((&v["userSigningPublicKey"], &v["userEncryptionPublicKey"]), (&json!("sign1"), &json!("enc1")));
+        assert_eq!(devices(&v), all);
+
+        assert!(fields(&[device("1", None)])["userKeyPairs"][0]["addedAt"].is_number());
+        let none = fields(&[]);
+        assert_eq!((&none["userKeyPairs"], &none["userSigningPublicKeys"], brief(&none).len()), (&json!([]), &json!([]), 0));
+    }
+
+    // ts: AccessControlSchema › mergeKeyPairs updates an existing pair by signing key
+    // ts: AccessControlSchema › mergeKeyPairs keeps an existing addedAt when the update omits it
+    // ts: AccessControlSchema › round-trips joinResponseWrapped on active pairs and preserves it on merge
+    #[test]
+    fn devices_added_again() {
+        let mut first = device("1", None);
+        first.added_at = Some(42);
+        first.extra.insert(WELCOME.into(), json!("wrapped-blob"));
+        let mut all = devices(&fields(&[first]));
+        assert_eq!(all[0].welcome(), Some("wrapped-blob"));
+        merge(&mut all, &[device("1", Some("Phone")), device("2", None)]);
+        assert_eq!(all.iter().map(|d| d.signing_public_key.as_str()).collect::<Vec<_>>(), ["sign1", "sign2"]);
+        let d = &all[0];
+        assert_eq!((d.label.as_deref(), d.added_at, d.welcome()), (Some("Phone"), Some(42), Some("wrapped-blob")));
     }
 }
