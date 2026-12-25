@@ -89,15 +89,24 @@ fn personal_documents() {
     }
 }
 
+// ts: JoinRequestInvitations › is a builtin database
+// ts: JoinRequestInvitations › only the server creates, and only jr_ documents
+// ts: JoinRequestInvitations › only admins change and undelete; admins and the server delete
 #[test]
 fn join_requests() {
     let jr = |w| Write { db: "joinrequests", doc: "jr_1", ..w };
     let server = Write { by_join_server: true, ..jr(BOB) };
     assert_eq!((why(server, "doc_create"), why(server, "doc_delete")), ("fine", "fine"));
-    assert_ne!(why(Write { doc: "x", ..server }, "doc_create"), "fine");
-    assert_ne!(why(jr(ROOT), "doc_create"), "fine");
+    assert_ne!(why(Write { doc: "invite_x", ..server }, "doc_create"), "fine");
+    for w in [jr(ROOT), jr(ALICE)] {
+        assert_ne!(why(w, "doc_create"), "fine");
+    }
+    assert_eq!(why(jr(ROOT), "doc_undelete"), "fine");
+    for op in ["doc_change", "doc_undelete"] {
+        assert_ne!(why(server, op), "fine");
+        assert_ne!(why(jr(ALICE), op), "fine");
+    }
     assert_eq!((why(jr(ROOT), "doc_change"), why(jr(ROOT), "doc_delete")), ("fine", "fine"));
-    assert_ne!(why(server, "doc_change"), "fine");
     assert_ne!(why(jr(ALICE), "doc_delete"), "fine");
 }
 

@@ -1,0 +1,38 @@
+{
+ "admin": {
+  "username": "CN=admin/O=acme",
+  "userSigningKeyPair": {
+   "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA6T8pSBn23b06RfZflcV2i+PKLVXE3767W3qtDLJ0Ugk=\n-----END PUBLIC KEY-----",
+   "privateKey": {
+    "ciphertext": "n5CzxQntzBqaak8ROmLxIiWKXsLTQcCN46iV7nSMZM0kJ+MIqLyVEwbryzHEf/nm",
+    "iv": "aUw4TB2wBZklb2U3",
+    "tag": "0TCffwuNPSseWPBDhb+bvQ==",
+    "salt": "plu4my/3w4KrbK5WZaOZDw==",
+    "iterations": 310000
+   }
+  },
+  "userEncryptionKeyPair": {
+   "publicKey": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnblsFDQ+ANk3E7/RrDX1\nNHgFLruKgDITdMDcYIt6rv0ntQVjKQV9e5DH2BlXPcFTMoMUCgICk5s20xMr4Vpo\n/QTG30MZf88ZwpwH1pjUBMh9NACs6KyNdH1EU0BF4XiaAEoQwrIhYGoZV0LKQWXf\nqW4K7CSXXsJvzorTpxhyaob2fok/d5whQhhuvb+Q+6t8KX6kKhAfCvSdg5azt++a\nBqbl8nhCEaRlguJiWLpTqe8Glo4N7NPcLg1lHrwnz6ylJ5IRvm3vDgqPLHRn5CLk\nq44AiUTQHPbC10fum1k6p2RcmRcMon8VvKmb9+T6q/QLpEBo7QDeY1O7LZ7TI0wi\n9nhxDjhivNddx6RORhApjXYH9pVOZbKbI0tjvECU6ZBJiX5sgmdZCTzhoi8NPn7x\n8EvVhZMOpQgkjt82Y1re6F7VLtfBHoupdczGmuIokLvM1nQH4oINCa2spoqvtPm1\nbIJJppqB1GFirL35I/toYn1IWXi/qYtyZQzgaWF/FsmzAgMBAAE=\n-----END PUBLIC KEY-----",
+   "privateKey": {
+    "ciphertext": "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",
+    "iv": "zJYmgUuiuH+C6t1f",
+    "tag": "JzhU3bbpabFgEAU9iu2FVQ==",
+    "salt": "OkuXKkMGx852IjIjpQ2aOg==",
+    "iterations": 310000
+   }
+  }
+ },
+ "fragment": "s=https%3A%2F%2Fsync.example.com%3A8443%2Fa+b&t=acme&i=u4c4bl26hr4zxwwm&n=wd2ggYZVgaXmfDE79bdH-w&f=V0uDS5IpNV1gxV83EVj2nA&l=Sch%C3%BCler+%26+Co.+*%7E%27%281%2B1%29",
+ "nonceHash": "2I5zOITfS0kpG_E6TBWp1ZIXRNqvhAsCSwW9Ydap2ps",
+ "prefill": "Nelpygge7hlH/LwrIMZNAEtiPc3gS/ZLFHNApF1s0WW9TKGFOoE+l/vhfqND0SRt72aAToCu/ibWmkhI9qRd1xpN2FZutfQR5KiXcGxJ8Z+3TXs=",
+ "username": "cn=Jörg \"J\" Ä/o=acme",
+ "proof": "RcRIacGzdfx8ewPUPkZEmbMzG1U+WivZmIXhoQyLFgc=",
+ "code": "960 662",
+ "seal": {
+  "v": 1,
+  "ciphertext": "iWWPE2vQVghP8XKTl3vfq75BBhFOXtR+71aDRVIN7NDyh/oMHmhi",
+  "wraps": {
+   "57:4b:83:4b:92:29:35:5d": "La175dTR3Otgcr1JSFMKAVTjDjrjH/BkqimrsToSoR+0NxiTeQWBq0R0krYVI10O/Zs8BubJSaHzoKzU9XvYsefA9CR+wvci77bT4JzOcRztnLIJMITE6KIlat7H6oymxF1vR0cCZ7+7yXm0kGoLTUyQPcHIYsMLug32swPdPRVXViQaJWecuIEgnNG/6JV0RzYuzNmGh3YlbgH5nBvPGrQe0HS2bdXfR0S08An1n19GsCX0oj3L1ce+o41012U+MnoRqMzQkxHC5mgvy05ouaPpiRcaxvQCV1B9Agps+PyCwgKgq8S3BuMbCN9tYMF277mUS1VOA7ZROYTIEnj7ILOEDCunCjsRLsB0xM80fOG+WvEM67zVfv8/TwQf4VcelISQCTPZByQ6q/A+nysKyRHjD59fYAlm7XDZWx3YQGztDPxwIVahw6SNN1fHSIYlEeeTrkMW8WSW8gu8NsuA41nMVON6h6Rqnjpg7dgWjuXzvCbHIcmEZom1mKpIg133"
+  }
+ }
+}

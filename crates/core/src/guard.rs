@@ -113,14 +113,29 @@ impl<'d> Court<'d> {
         Ok(Sifted { metas, refused: refused.into_iter().map(|r| (r.id, r.reason)).collect(), seen, strict: true })
     }
 
-    /// Entries of the user directory that break its fixed rules. The writer and the
-    /// server checked all of them already, so what cannot be decided here counts.
+    /// Entries that break the fixed rules of their database. In the user directory the
+    /// writer and the server checked all of them already, so what cannot be decided here counts.
     fn forbidden(&self, metas: &[EntryMeta]) -> Result<HashSet<String>> {
         let mut out = HashSet::new();
+        let d = &self.directory;
+        if self.db.id == JOIN_REQUESTS_DB {
+            for m in metas {
+                let write = builtin::Write {
+                    db: &self.db.id,
+                    op: &m.entry_type,
+                    doc: &m.doc_id,
+                    signer: &m.created_by_public_key,
+                    root_admin: &d.root,
+                    is_admin: d.is_signed_by_admin(m, &self.db.id)?,
+                    by_join_server: d.is_join_server(&m.created_by_public_key),
+                    ..Default::default()
+                };
+                out.extend(builtin::refuse(&write).map(|_| m.id.clone()));
+            }
+        }
         if self.db.id != USER_DIRECTORY_DB {
             return Ok(out);
         }
-        let d = &self.directory;
         let hash = |m: &EntryMeta| d.user_hash_at(&m.created_by_public_key, HEAD);
         let first = metas.iter().find(|m| m.entry_type == "doc_create");
         for m in metas {
@@ -241,6 +256,10 @@ impl<'d> Court<'d> {
             }
         }
         let decision = match &content {
+            // It is nobody in the tenant. The fixed rules say what it may do.
+            _ if db.id == JOIN_REQUESTS_DB && directory.is_join_server(&m.created_by_public_key) => {
+                Decision { allowed: true, reason: "server that takes join requests".into(), rule: None, by_fields: false }
+            }
             None => rules.decide(&m.entry_type, &db.id, &who, Content::Unknown),
             Some((b, a)) => rules.decide(&m.entry_type, &db.id, &who, Content::Known { before: b.as_ref(), after: a.as_ref() }),
         };
@@ -395,7 +414,7 @@ impl Db<'_> {
             signer_hash: d.user_hash_at(by, HEAD),
             doc_hash: doc_hash.as_deref(),
             creator_hash: creator,
-            by_join_server: false,
+            by_join_server: self.id == JOIN_REQUESTS_DB && d.is_join_server(by),
         }))
     }
     /// Fails if the user must not write this, whatever the tenant's rules say.

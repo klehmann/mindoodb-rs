@@ -129,9 +129,11 @@ pub struct Limits {
     pub sync: Limiter,
     pub system: Limiter,
     pub device: Limiter,
+    pub join: Limiter,
 }
 impl Limits {
-    pub fn new(s: &Settings, device: u64) -> Self {
+    /// `device`: device discovery within a minute, `join`: requests to join within an hour.
+    pub fn new(s: &Settings, device: u64, join: u64) -> Self {
         let (auth, sync) = (Limit::of(s.auth, 120), Limit::of(s.sync, 3000));
         let (global, shadows) = global(s.global, sync, auth);
         if shadows {
@@ -144,6 +146,7 @@ impl Limits {
             sync: Limiter::new(sync),
             system: Limiter::new(Limit::of(s.system, 30)),
             device: Limiter::new(Limit { window_ms: MINUTE, max: device }),
+            join: Limiter::new(Limit { window_ms: 60 * MINUTE, max: join }),
         }
     }
 }

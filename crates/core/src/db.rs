@@ -654,7 +654,7 @@ impl Db<'_> {
             ok,
             "Admin-only database: only the admin key can modify data. Signing key pair mismatch: the private key belongs to neither the root admin key nor an active delegated admin of this tenant"
         );
-        if self.id == DIRECTORY_DB || self.id == crate::rights::USER_DIRECTORY_DB {
+        if [DIRECTORY_DB, crate::rights::USER_DIRECTORY_DB, crate::rights::JOIN_REQUESTS_DB].contains(&self.id.as_str()) {
             self.tenant.note_signer(&who.signing_public_pem);
         }
         Ok(())

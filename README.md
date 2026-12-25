@@ -22,8 +22,7 @@ which this spike does not change.
 
 ## Not covered
 
-Server: cluster administration, TLS, peers, Iroh, live channels, invitations and
-guests, personal databases (refused), time stamps, response compression.
+Server: cluster administration, TLS, peers, Iroh, time stamps, response compression.
 Client: queries, views, full text.
 The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant and a static list of devices.
 
@@ -49,6 +48,7 @@ MDB_IDENTITY=FILE cargo test -p mindoodb-core --test ts_identity -- --ignored &&
 ./bindings/dart/build.sh                        # needs flutter_rust_bridge_codegen 2.13.0
 ```
 
+`MINDOODB_DIR=DIR interop/invitations.sh` runs the TypeScript scenario for invitations against the Rust server.
 `interop/vectors.cjs` rewrites the test vectors.
 The Linux binary (aarch64, musl, static) is built in `rust:1.97-alpine`; the Node
 server for the comparison is the image from `../mindoodb/src/node/server/Dockerfile`.

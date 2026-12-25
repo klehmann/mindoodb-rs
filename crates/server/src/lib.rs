@@ -7,6 +7,7 @@ pub mod guests;
 pub mod host;
 pub mod http;
 pub mod hub;
+pub mod join_requests;
 pub mod limits;
 pub mod live;
 pub mod mail;

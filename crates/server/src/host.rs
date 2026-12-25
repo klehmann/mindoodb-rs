@@ -1,6 +1,7 @@
 //! A tenant as a server keeps it: who may read what, and which entries it takes
 //! (reference: `ServerNetworkContentAddressedStore.ts`). Knows nothing of HTTP.
 use crate::guests::{Credentials, Desk, Reception, Status};
+use crate::join_requests::Inbox;
 use crate::mail::Counters;
 use crate::purges::Purges;
 use anyhow::Result;
@@ -176,6 +177,7 @@ pub struct Host {
     /// purged slips in again, and an entry gets one receipt only.
     purges: Mutex<Purges>,
     mail: Mutex<HashMap<(String, Kind), Counters>>,
+    pub(crate) inbox: Inbox,
 }
 
 /// The first entry of a document, stored or on its way.
@@ -187,7 +189,7 @@ struct Origin {
 impl Host {
     pub fn new(tenant: Tenant, logins: Logins, witness: Witness, purges: Purges) -> Result<Self> {
         let guests = Reception::default();
-        let host = Self { tenant, logins, guests, witness, purges: Mutex::new(purges), mail: Mutex::default() };
+        let host = Self { tenant, logins, guests, witness, purges: Mutex::new(purges), mail: Mutex::default(), inbox: Inbox::default() };
         host.purge(&mut host.purges.lock().unwrap())?;
         Ok(host)
     }
@@ -195,6 +197,19 @@ impl Host {
     /// Where the use of guest tickets is written down. Without it: only in memory.
     pub fn with_desk(self, desk: Desk) -> Self {
         Self { guests: Reception::new(desk), ..self }
+    }
+
+    /// Where requests to join are written down.
+    pub fn with_inbox(self, inbox: Inbox) -> Self {
+        Self { inbox, ..self }
+    }
+    /// The key of this server.
+    pub(crate) fn signing_key(&self) -> &str {
+        &self.witness.public_pem
+    }
+    /// Nobody can bring these documents back.
+    pub(crate) fn keep_out(&self, db: &str, docs: &[String]) -> Result<()> {
+        self.purges.lock().unwrap().add(db, docs)
     }
 
     /// A challenge for a device: of a member, an administrator, a server or a guest.
@@ -515,7 +530,7 @@ impl Host {
     pub fn mail_counters(&self, db: &str, kind: Kind) -> (usize, usize) {
         self.mail.lock().unwrap().get(&(db.to_string(), kind)).map_or((0, 0), Counters::sizes)
     }
-    fn erase(&self, db: &str, doc: &str) -> Result<()> {
+    pub(crate) fn erase(&self, db: &str, doc: &str) -> Result<()> {
         let (docs, files) = (self.store(db, Kind::Docs)?, self.store(db, Kind::Attachments)?);
         let mut files = files.lock().unwrap();
         let mut docs = docs.lock().unwrap();
@@ -565,6 +580,7 @@ impl Check<'_> {
         let author = m.created_by_public_key.as_str();
         let directory = tenant.directory()?;
         let no = |class, why: &str| Ok(Some((class, why.to_string())));
+        let by_join_server = self.db == JOIN_REQUESTS_DB && directory.is_join_server(author);
         let mut write = builtin::Write {
             db: self.db,
             op: &m.entry_type,
@@ -572,10 +588,9 @@ impl Check<'_> {
             signer: author,
             root_admin: tenant.root_admin(),
             is_admin: directory.is_admin_at(author, judged_at),
+            by_join_server,
             ..Default::default()
         };
-        // Join requests are not taken from outside at all yet, so no server key
-        // may create them either.
         if self.db == DIRECTORY_DB || self.db == JOIN_REQUESTS_DB {
             if let Some(why) = builtin::refuse(&write) {
                 return no(Class::Policy, &format!("denied: {why}"));
@@ -596,7 +611,7 @@ impl Check<'_> {
                 return no(Class::Policy, &format!(": a guest writes only its own documents ({prefix}) under the chat's key"));
             }
             true
-        } else if tenant.is_trusted(author)? || self.host.is_server(author) {
+        } else if by_join_server || tenant.is_trusted(author)? || self.host.is_server(author) {
             false
         } else {
             // The guest itself pushes it, or a member hands on what a server took from one.
@@ -656,8 +671,9 @@ impl Check<'_> {
                 return no(Class::Policy, &format!("denied by userdirectory invariant: {why}"));
             }
         }
-        if is_guests {
-            // The ticket or the admission takes the place of the rules.
+        if is_guests || by_join_server {
+            // The ticket or the admission takes the place of the rules. For the server that
+            // takes join requests the fixed ones do.
             return Ok(None);
         }
         let created = origin.as_ref().map(|o| (o.author.as_str(), o.at));

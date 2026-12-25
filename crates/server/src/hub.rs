@@ -3,6 +3,7 @@
 use crate::config::write_file;
 use crate::guests::Desk;
 use crate::host::Host;
+use crate::join_requests::Inbox;
 use crate::purges::Purges;
 use anyhow::{ensure, Context, Result};
 use mindoodb_core::crypto::{sha256_hex, Witness};
@@ -14,6 +15,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, RwLock};
 
 /// What a server tells about itself, and how it remembers others.
@@ -103,6 +105,8 @@ pub struct Hub {
     /// What the open tenants see of `servers`.
     known_servers: Arc<RwLock<Vec<Known>>>,
     pub legacy: Arc<LegacySignatures>,
+    /// Join requests that wait, in all open tenants.
+    join_requests: Arc<AtomicUsize>,
 }
 
 impl Hub {
@@ -124,6 +128,7 @@ impl Hub {
             servers: Mutex::new(servers),
             known_servers,
             legacy: Arc::default(),
+            join_requests: Arc::default(),
         })
     }
 
@@ -196,7 +201,8 @@ impl Hub {
         logins.legacy = self.legacy.clone();
         let witness = Witness::of(&self.identity.unlock(&self.password)?);
         let host = Host::new(tenant, logins, witness, Purges::open(dir.join("purged-docs.json"))?)?;
-        Ok(host.with_desk(Desk::open(dir.join("guest-tickets.json"))))
+        let inbox = Inbox::open(dir.join("join-requests.json"), self.join_requests.clone());
+        Ok(host.with_desk(Desk::open(dir.join("guest-tickets.json"))).with_inbox(inbox))
     }
 }
 

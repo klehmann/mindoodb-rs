@@ -327,7 +327,7 @@ impl Logins {
         let sync = "or the tenant's directory database may not have been synced to this server yet. Ask the tenant administrator to sync the directory.";
         let username = username.filter(|u| !u.is_empty());
         let device = device.filter(|d| !d.is_empty());
-        let user = match (username, device) {
+        let mut user = match (username, device) {
             (Some(u), _) => u.to_string(),
             (None, Some(d)) => self.user_of(tenant, d).map_err(internal)?.ok_or_else(|| {
                 Denied::Unknown(format!(
@@ -336,7 +336,15 @@ impl Logins {
             })?,
             _ => return Err(Denied::Unknown("A username or signing public key is required to request a challenge.".into())),
         };
-        let keys = self.keys(tenant, &user).map_err(internal)?;
+        let mut keys = self.keys(tenant, &user).map_err(internal)?;
+        if keys.active.is_empty() && keys.wipe.is_empty() {
+            // The name is unknown, but the key may not be: clients of an administrator
+            // make up a name from it, also for the first one, who has a real one.
+            if let Some(u) = device.map(|d| self.user_of(tenant, d)).transpose().map_err(internal)?.flatten() {
+                keys = self.keys(tenant, &u).map_err(internal)?;
+                user = u;
+            }
+        }
         if keys.active.is_empty() && keys.wipe.is_empty() {
             return Err(if keys.revoked.is_empty() {
                 Denied::Unknown(format!(

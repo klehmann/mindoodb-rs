@@ -15,9 +15,9 @@ passes is what `cargo test` says.
 | 6 sealed documents, recovery, purge, wipe | 25 | 86 | 80 |
 | 7 cache, materialization, history | 20 | 227 | 41 |
 | 8 queries, views, full text | 50 | 449 | 1 |
-| 9 server, join, guests, media | 25 | 267 | 239 |
+| 9 server, join, guests, media | 25 | 267 | 248 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 358 | 2921 | 1811 |
+| **Total** | 358 | 2921 | 1820 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -53,7 +53,7 @@ Aggregate 0/2, CollationKey 0/5, DocumentFullTextIndex 1/53, DocumentSummaryStor
 
 ## 9 server, join, guests, media
 
-CorsOrigins 3/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 10/10, ExampleServer 27/38, GuestAdmissionsChat 4/4, GuestCallsHttp 5/5, GuestTickets 17/17, GuestTicketsHttp 17/17, InternalMailCounters 3/3, JoinFlow 30/30, JoinNewUserServer 0/1, JoinRequestInboxServer 0/1, JoinRequestInvitations 0/8, JoinRequestUri 14/14, JoinSecondDeviceServer 0/1, MindooDBServer 2/2, MindooURI 25/25, PersonalDelegationHttp 8/8, PersonalDelegationMatrix 10/10, ServerCoreInMemory 0/5, ServerRateLimits 9/9, ShardDatabase 15/15, SystemIpAllowlist 7/7, TeamMailboxHttp 1/1
+CorsOrigins 3/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 10/10, ExampleServer 27/38, GuestAdmissionsChat 4/4, GuestCallsHttp 5/5, GuestTickets 17/17, GuestTicketsHttp 17/17, InternalMailCounters 3/3, JoinFlow 30/30, JoinNewUserServer 0/1, JoinRequestInboxServer 1/1, JoinRequestInvitations 8/8, JoinRequestUri 14/14, JoinSecondDeviceServer 0/1, MindooDBServer 2/2, MindooURI 25/25, PersonalDelegationHttp 8/8, PersonalDelegationMatrix 10/10, ServerCoreInMemory 0/5, ServerRateLimits 9/9, ShardDatabase 15/15, SystemIpAllowlist 7/7, TeamMailboxHttp 1/1
 
 ## 10 benchmarks, logging, platform adapters
 

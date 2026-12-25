@@ -8,7 +8,7 @@
 //!
 //! Devices certified by a person count like those on the grant (`certificates`).
 //! Guests have no grant; what they may leave counts by their ticket (`guests`).
-//! Not supported yet, therefore refused (never accepted unchecked): join requests.
+//! In `joinrequests` also the server counts that takes them (`is_join_server`).
 //! WHAT an author may do is decided by `access`; `judge` does not ask it yet.
 use crate::access::{group_name, is_rule_type, Rules};
 use crate::certificates::{self, Certificate};
@@ -16,6 +16,7 @@ use crate::crypto::{sha256_hex, KeyRing};
 use crate::entry::EntryMeta;
 use crate::guests::Guests;
 use crate::people::devices;
+use crate::rights::JOIN_REQUESTS_DB;
 use crate::shares::AllShares;
 use crate::{now_ms, Store};
 use anyhow::{ensure, Context, Result};
@@ -137,6 +138,8 @@ pub struct Directory {
     pub(crate) serial: u64,
     /// Current user grants, groups and settings by document id, oldest first.
     pub(crate) records: Vec<(String, Value)>,
+    /// Current invitations by document id.
+    pub(crate) invitations: Vec<(String, Value)>,
     /// All versions of the documents about groups.
     groups: Vec<States>,
     /// Documents left out for lack of a key.
@@ -247,6 +250,10 @@ impl Directory {
             {
                 d.records.push((id.clone(), v.clone()));
             }
+            if let Some(v) = revs.last().and_then(|r| r.data.as_ref()).filter(|_| id.starts_with(crate::invitations::PREFIX)) {
+                d.invitations.push((id.clone(), v.clone()));
+                continue;
+            }
             if !id.starts_with("acl_") && revs.iter().any(|r| r.data.as_ref().is_some_and(is_group)) {
                 d.epochs.extend(revs.iter().map(|r| r.at));
                 d.groups.push(revs);
@@ -299,6 +306,14 @@ impl Directory {
     }
     pub fn is_witness_at(&self, pem: &str, at: i64) -> bool {
         covers(&self.witnesses, pem, at)
+    }
+
+    /// Whether join requests with this signature count: of a witness, or of the server
+    /// that an administrator named in an invitation. For no other database.
+    pub fn is_join_server(&self, pem: &str) -> bool {
+        let key = norm(pem);
+        let named = |v: &Value| text(v, "serverSigningPublicKey").is_some_and(|k| norm(k) == key);
+        self.is_witness_at(pem, HEAD) || self.invitations.iter().any(|(_, v)| named(v))
     }
 
     /// Policies and rules as they were at `at`.
@@ -406,7 +421,11 @@ impl Directory {
         let by = &m.created_by_public_key;
         // What a device signed before the person withdrew its certificate stays valid.
         let granted = self.is_granted_at(by, if self.enforced { at } else { HEAD }) || receipt && self.is_certified_at(by, at);
-        if !granted && !self.is_admin_at(&m.created_by_public_key, at) && !self.guests.wrote(m, db_id) {
+        if !granted
+            && !self.is_admin_at(&m.created_by_public_key, at)
+            && !self.guests.wrote(m, db_id)
+            && !(db_id == JOIN_REQUESTS_DB && self.is_join_server(by))
+        {
             return Ok(Some(Reason::UntrustedAuthor));
         }
         if m.metadata_signature.is_none() && self.metadata_signature_since.is_some_and(|since| m.trusted_time(HEAD) >= since) {

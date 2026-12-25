@@ -362,7 +362,7 @@ impl Tenant {
     }
 
     /// The administrator the tenant is anchored in. `approver` is the one who is asked.
-    fn root_device(&self, approver: &Identity) -> Result<Device> {
+    pub(crate) fn root_device(&self, approver: &Identity) -> Result<Device> {
         let root = self.root_admin();
         if norm(&approver.signing_public_pem) == norm(root) {
             return Ok(Device::new(root, &approver.encryption_public_pem()?, None));

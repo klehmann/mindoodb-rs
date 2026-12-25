@@ -1,11 +1,12 @@
 //! sync-v5 over HTTP (reference: `MindooDBServerCore.ts`, `MindooDBServer.ts`).
-//! Missing so far: peers, invitations, time stamps.
+//! Missing so far: peers, time stamps.
 use crate::admin::{self, Admins};
 use crate::config::{Config, ConfigFile};
 use crate::devices::{Discovery, Index};
 use crate::guests::Credentials;
 use crate::host::{Host, Op, Refused, View};
 use crate::hub::Hub;
+use crate::join_requests::{self, JoinLimits};
 use crate::limits::{challenge_key, ip_key, sync_key, AllowList, Count, Limiter, Limits, TrustProxy};
 use crate::live::{self, Listener, News, Pace, What};
 use anyhow::{Context, Result};
@@ -19,7 +20,7 @@ use axum::{Json, Router};
 use mindoodb_core::crypto::{aes_seal, b64, random, rsa_wrap, seal_for, unb64};
 use mindoodb_core::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
 use mindoodb_core::login::{Denied, Token};
-use mindoodb_core::rights::USER_DIRECTORY_DB;
+use mindoodb_core::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use mindoodb_core::store::{is_missing_dependency, Cursor, ScanFilter};
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::trust::DIRECTORY_DB;
@@ -101,6 +102,7 @@ pub struct Server {
     news: broadcast::Sender<News>,
     pace: Pace,
     pub(crate) limits: Limits,
+    pub(crate) join_limits: JoinLimits,
     pub(crate) admins: Admins,
     pub(crate) admin_ips: AllowList,
     pub(crate) config: RwLock<Config>,
@@ -164,6 +166,7 @@ impl Server {
         let config_file = ConfigFile(o.config_file.unwrap_or_else(|| hub.dir().join("config.json")));
         let config = config_file.load()?;
         let hub = Arc::new(hub);
+        let join_limits = JoinLimits::read(config.json());
         let (all, read, ask) = (hub.clone(), hub.clone(), hub.clone());
         let keys = move |id: &str| read.host(id)?.tenant.signing_keys();
         let index = Index::new(hub.dir().into(), Box::new(move || all.tenants()), Box::new(keys), Default::default());
@@ -175,7 +178,8 @@ impl Server {
             proxies: o.proxies,
             news: broadcast::channel(256).0,
             pace: Pace::default(),
-            limits: Limits::new(&config.limits, o.device_requests),
+            limits: Limits::new(&config.limits, o.device_requests, join_limits.per_ip_and_hour),
+            join_limits,
             admins: Admins::default(),
             admin_ips: o.admin_ips,
             config: RwLock::new(config),
@@ -291,6 +295,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/{tenant}/auth/authenticate", post(authenticate))
         .route("/{tenant}/guest-tickets/status", post(ticket_status))
         .route("/{tenant}/sync/{kind}/{op}", get(sync_get).post(sync_post))
+        .merge(join_requests::router())
         .merge(admin::router(&server))
         .fallback(|| async { Fail::not_found("Not found") })
         .layer(middleware::from_fn_with_state(server.clone(), guard))
@@ -572,6 +577,9 @@ async fn sync_post(
             _ => Op::Survey,
         };
         let view = c.host.enter_for(&c.who, &db, c.kind, does)?;
+        if db == JOIN_REQUESTS_DB {
+            c.host.sweep_requests_if_due(5 * 60_000);
+        }
         let store = c.host.store(&db, c.kind)?;
         let docs = |f: ScanFilter, known| metas(&store, &view, &f, known);
         let out = match op.as_str() {
@@ -856,12 +864,18 @@ fn put(c: &Caller, db: &str, entries: Vec<Entry>) -> R<Response> {
     let ack = c.host.put(&c.who, db, c.kind, entries, now_ms())?;
     if !ack.receipts.is_empty() {
         let store = c.host.store(db, c.kind)?;
-        let s = lock(&store);
-        let data = json!({ "dbId": db, "storeKind": c.kind.name(), "epoch": s.epoch, "maxReceiptOrder": s.max_order() });
+        let data = {
+            let s = lock(&store);
+            json!({ "dbId": db, "storeKind": c.kind.name(), "epoch": s.epoch, "maxReceiptOrder": s.max_order() })
+        };
         if c.kind == Kind::Docs && [DIRECTORY_DB, USER_DIRECTORY_DB].contains(&db) {
             c.app.devices.index.changed(c.host.tenant.id());
         }
         c.app.tell(&c.host, What::Change(c.kind, data));
+        if c.kind == Kind::Docs && db == JOIN_REQUESTS_DB {
+            // An administrator may have decided.
+            c.host.sweep_requests_now();
+        }
     }
     Ok(Json(json!({ "success": true, "receipts": ack.receipts, "rejected": ack.rejected })).into_response())
 }

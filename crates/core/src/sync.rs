@@ -35,13 +35,17 @@ pub struct HttpClient {
 impl HttpClient {
     /// Challenge/response login with the device key.
     pub fn login(server: &str, tenant: &str, db: &str, who: &Identity) -> Result<Self> {
-        Self::login_as(server, tenant, db, who, &who.username)
+        Self::login_as(server, tenant, db, who, Some(&who.username))
     }
     /// For a delegated administrator, who has no grant and so no name there.
     pub fn login_as_admin(server: &str, tenant: &str, db: &str, who: &Identity) -> Result<Self> {
-        Self::login_as(server, tenant, db, who, &crate::login::admin_key_user(&who.signing_public_pem))
+        Self::login_as(server, tenant, db, who, Some(&crate::login::admin_key_user(&who.signing_public_pem)))
     }
-    fn login_as(server: &str, tenant: &str, db: &str, who: &Identity, username: &str) -> Result<Self> {
+    /// Without a name: the server knows whose key it is.
+    pub fn login_with_key(server: &str, tenant: &str, db: &str, who: &Identity) -> Result<Self> {
+        Self::login_as(server, tenant, db, who, None)
+    }
+    fn login_as(server: &str, tenant: &str, db: &str, who: &Identity, username: Option<&str>) -> Result<Self> {
         let base = format!("{}/{tenant}", server.trim_end_matches('/'));
         let (tenant, db, who) = (tenant.into(), db.into(), who.clone());
         let mut c = Self { http: Transport::default(), base, tenant, db, kind: Kind::Docs, token: String::new(), who };

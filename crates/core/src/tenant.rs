@@ -5,7 +5,7 @@ use crate::db::Db;
 use crate::guests::Guests;
 use crate::keys::{KeyBag, PUBLIC_INFOS_KEY};
 use crate::person::{Half, Held};
-use crate::rights::USER_DIRECTORY_DB;
+use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::sealed::SealedCache;
 use crate::trust::{norm, Directory, Docs, DIRECTORY_DB, HEAD};
 use crate::user::{KeyPair, PrivateUserId, PublicUserId, SELF_GRANT, USER_KEY};
@@ -245,6 +245,9 @@ impl Tenant {
     /// one the tenant's rules keep the user out of.
     pub fn open_db(&self, db_id: &str) -> Result<Db<'_>> {
         validate::database_id(db_id)?;
+        if db_id == JOIN_REQUESTS_DB && self.directory()?.is_join_server(&self.who.signing_public_pem) {
+            return Ok(self.db(db_id, self.store(db_id, Kind::Docs)?, false));
+        }
         if let Some(why) = self.data_access(&self.who.signing_public_pem, db_id)?.refusal(db_id) {
             bail!(why);
         }
