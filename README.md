@@ -24,7 +24,7 @@ which this spike does not change.
 
 Server: cluster administration, TLS, peers, Iroh, live channels, invitations and
 guests, personal databases and "own documents only" reading (both refused), time stamps, response compression.
-Client: tier 2 rules, sealed documents beyond their signature layout, views, full text, drafts.
+Client: queries, views, full text.
 The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant and a static list of devices.
 
 Fixture files contain the raw keys of throwaway test identities. Never use them
@@ -74,7 +74,7 @@ patches of the TypeScript client in their JSON shape (JSON, text, rich text, ste
 - `create` for an id that exists returns that document, restored if it was deleted.
 - JavaScript's proxies have no counterpart: a `Node` keeps hold of a list element while the list around it changes.
 - `Db::list` reads the metadata of the whole database each time. Large databases need the index that comes with views.
-- Clients do not check access rules before they write yet.
+- A write that a rule forbids fails with `AccessDenied` before anything is stored; `can_create`, `can_change`, `can_delete` ask only.
 
 ## Attachments
 
@@ -167,7 +167,9 @@ everything built on them. `crates/core/tests/trust` holds cases written by the T
 (`interop/trust.cjs`); both decide the same for every key at every checked time.
 
 Not supported yet and therefore refused: guest tickets.
-The server checks tier 1 rules and the fixed rules of the built-in databases. Clients do not check them yet, nor tier 2.
+The server checks tier 1 rules and the fixed rules of the built-in databases. Clients check these and tier 2 (rules about field
+values), see `guard.rs`: before they write, and again for every entry they read. What a rule forbids is left out together with
+everything built on it and listed in `Db::quarantine_log`.
 
 Two gaps in the format's rules, found while comparing (access control on, entry handed over without an honest server):
 

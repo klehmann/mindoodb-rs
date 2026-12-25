@@ -2,11 +2,11 @@
 //! (reference: `BaseMindooDB.ts`).
 use crate::attribution::Attribution;
 use crate::crypto::Identity;
-use crate::doc::{is_state, sort_out, Author, Document, Gone, Snapshots};
+use crate::doc::{is_state, Author, Document, Gone, Snapshots};
 use crate::draft::DraftNotAllowed;
 use crate::edit::{DocumentUpdate, Draft};
 use crate::files::{Files, NewFile};
-use crate::keys::DEFAULT_KEY;
+use crate::guard::Court;
 use crate::sealed::{self, Block, Reader};
 use crate::store::Purged;
 use crate::tenant::{SharedStore, Tenant};
@@ -33,6 +33,8 @@ pub struct Db<'a> {
     pub(crate) draft: Option<String>,
     /// Kept in memory only; see `Tenant::open_ephemeral_db`.
     pub(crate) ephemeral: bool,
+    /// See `without_precheck`.
+    pub(crate) unchecked: bool,
 }
 
 /// How to create a document. Everything has a default.
@@ -192,12 +194,12 @@ impl Db<'_> {
     }
     /// Also a deleted one.
     fn load(&self, doc_id: &str, until: Option<i64>) -> Result<Document> {
-        // Before the store is locked: the directory may be this very store.
-        let directory = self.tenant.directory()?;
         let mut metas = self.store().doc_metas(doc_id)?;
         let keys = self.ring_for(&metas)?;
         metas.retain(|m| until.is_none_or(|t| m.created_at <= t));
-        let doc = Document::load_from(&self.store(), &keys, doc_id, metas, self.judge(&directory));
+        // Before the store is locked.
+        let sifted = self.sift(Some(&keys), metas, until.is_none())?;
+        let doc = Document::load_from(&self.store(), &keys, doc_id, sifted);
         doc.or_else(|e| {
             let metas = plan::grounded(self.valid_metas(doc_id)?);
             match metas.first() {
@@ -210,12 +212,11 @@ impl Db<'_> {
     }
     /// The state that some of the entries make up; None if they make up nothing.
     pub(crate) fn load_some(&self, doc_id: &str, pick: impl FnOnce(Vec<EntryMeta>) -> Vec<EntryMeta>) -> Result<Option<Document>> {
-        let directory = self.tenant.directory()?;
         let metas = self.metas(&self.store(), doc_id)?;
         let keys = self.ring_for(&metas)?;
-        let metas = pick(metas);
+        let sifted = self.sift(Some(&keys), pick(metas), false)?;
         let store = self.store();
-        none_if_gone(Document::load_from(&store, &keys, doc_id, metas, self.judge(&directory)))
+        none_if_gone(Document::load_from(&store, &keys, doc_id, sifted))
     }
     pub(crate) fn metas(&self, store: &Store, doc_id: &str) -> Result<Vec<EntryMeta>> {
         let mut metas = store.doc_metas(doc_id)?;
@@ -256,7 +257,7 @@ impl Db<'_> {
     }
     /// The readable ones and the others.
     fn walk(&self, prefixes: &[&str], until: Option<i64>) -> Result<(Vec<Listed>, Vec<Unreadable>)> {
-        let directory = self.tenant.directory()?;
+        let mut court = Court::new(self)?;
         let wanted = |id: &str| prefixes.is_empty() || prefixes.iter().any(|p| ids::has_prefix(id, p));
         let mut docs: BTreeMap<String, Vec<EntryMeta>> = BTreeMap::new();
         let mut cursor = None;
@@ -272,9 +273,8 @@ impl Db<'_> {
         }
         let keys = self.ring(docs.values().flatten().map(|m| m.decryption_key_id.as_str()))?;
         let (mut out, mut unreadable) = (vec![], vec![]);
-        for (id, mut entries) in docs {
-            sort_out(&mut entries, self.judge(&directory))?;
-            let entries = plan::grounded(entries);
+        for (id, entries) in docs {
+            let entries = plan::grounded(court.sift(Some(&keys), entries, until.is_none())?.metas);
             let Some(first) = entries.iter().min_by_key(|m| m.created_at) else { continue };
             let created_at = first.created_at;
             if self.can_read(&keys, &entries) {
@@ -355,23 +355,33 @@ impl Db<'_> {
                     continue;
                 }
             }
+            let named = n.values.get("username_hash").and_then(Value::as_str).map(String::from);
             match n.id {
                 Some(id) if !n.assume_unique_id => {
+                    self.check_fixed_rules(who, "doc_create", id, None)?;
                     let (mut doc, first) = Document::create_named(id, key_id, &keys, who)?;
-                    entries.push(first);
+                    self.check_rules(who, "doc_create", &mut doc, None, true)?;
                     if !fields.is_empty() {
-                        entries.push(doc.write("doc_change", self.by(&keys, who), None, None, |d| crate::edit::set_all(d, &fields))?);
+                        self.check_fixed_rules(who, "doc_change", id, Some((&first.meta, named)))?;
+                        let before = doc.am.get_heads();
+                        let change = doc.write("doc_change", self.by(&keys, who), None, None, |d| crate::edit::set_all(d, &fields))?;
+                        self.check_rules(who, "doc_change", &mut doc, Some(&before), true)?;
+                        entries.extend([first, change]);
+                    } else {
+                        entries.push(first);
                     }
                     out.push(doc);
                 }
                 _ => {
                     let (block, list) = sealing.map(|s| (s.block, s.list)).unzip();
                     let files = (!n.attachments.is_empty()).then(|| self.files(&keys, who, &id, key_id)).transpose()?;
-                    let (doc, entry) = Document::create_with(&id, key_id, self.by(&keys, who), files.as_ref(), block, |d| {
+                    let (mut doc, entry) = Document::create_with(&id, key_id, self.by(&keys, who), files.as_ref(), block, |d| {
                         crate::edit::set_all(d, &fields)?;
                         list.map_or(Ok(()), |l| d.set(sealed::READERS, l))?;
                         n.attachments.iter().try_for_each(|f| d.add_attachment(f.name, f.mime_type, f.data).map(|_| ()))
                     })?;
+                    self.check_fixed_rules(who, "doc_create", &id, Some((&entry.meta, named)))?;
+                    self.check_rules(who, "doc_create", &mut doc, None, true)?;
                     uploads.extend(files);
                     entries.push(entry);
                     out.push(doc);
@@ -384,11 +394,14 @@ impl Db<'_> {
     }
     /// Short form of `create_docs`. `id` None makes a new id.
     pub fn create(&self, id: Option<&str>, fields: &[(&str, Value)]) -> Result<Document> {
-        self.create_as(&self.tenant.who, id, DEFAULT_KEY, fields)
+        self.create_new(&self.tenant.who, id, None, fields)
     }
     pub(crate) fn create_as(&self, who: &Identity, id: Option<&str>, key_id: &str, fields: &[(&str, Value)]) -> Result<Document> {
+        self.create_new(who, id, Some(key_id), fields)
+    }
+    fn create_new(&self, who: &Identity, id: Option<&str>, key_id: Option<&str>, fields: &[(&str, Value)]) -> Result<Document> {
         let values = fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-        self.create_docs(&[NewDoc { id, key_id: Some(key_id), values, signer: Some(who), ..Default::default() }]).map(|mut d| d.remove(0))
+        self.create_docs(&[NewDoc { id, key_id, values, signer: Some(who), ..Default::default() }]).map(|mut d| d.remove(0))
     }
 
     // ---- changing
@@ -494,12 +507,14 @@ impl Db<'_> {
         f: impl FnOnce(&mut Draft) -> Result<()>,
     ) -> Result<()> {
         doc.check_heads(&self.store())?;
-        let before = doc.am.get_heads();
+        self.check_fixed_rules(who, kind, &doc.id, None)?;
+        let (before, was) = (doc.am.get_heads(), (doc.deleted, doc.last_modified));
         let files = self.files(keys, who, &doc.id, doc.key_id())?;
         doc.next_block = seal.as_ref().map(|(b, _)| serde_json::to_value(b)).transpose()?;
         let mut entries = vec![];
         let done = doc.write(kind, self.by(keys, who), base, Some(&files), f).and_then(|e| {
             entries.push(e);
+            self.check_rules(who, kind, doc, Some(&before), false)?;
             if seal.as_ref().is_some_and(|(_, snapshot)| *snapshot) {
                 entries.push(doc.take_snapshot(self.by(keys, who))?);
             }
@@ -507,6 +522,7 @@ impl Db<'_> {
         });
         doc.next_block = None;
         if let Err(e) = done {
+            (doc.deleted, doc.last_modified) = was;
             return doc.back_to(&before).and(Err(e));
         }
         files.keep()?;
@@ -521,7 +537,7 @@ impl Db<'_> {
     }
     fn snapshot(&self, by: Author, doc: &mut Document) -> Result<()> {
         let e = doc.take_snapshot(by)?;
-        let rules = self.tenant.directory()?.rules_at(HEAD);
+        let rules = self.tenant.directory()?.rules_for(HEAD);
         // Servers would refuse it again and again.
         if self.id != DIRECTORY_DB && self.tenant.may_write(&rules, &e, &self.id, None)?.allowed {
             self.put(std::slice::from_ref(&e))?;
@@ -553,6 +569,7 @@ impl Db<'_> {
         ensure!(!self.is_read_only(), "database \"{}\" is opened in time travel read-only mode", self.id);
         let files = self.files_store()?;
         let purged = crate::store::purge(&mut self.store(), &mut files.lock().unwrap(), doc_id)?;
+        self.forget_quarantine(doc_id)?;
         if !self.ephemeral {
             self.tenant.purge_drafts(&self.id, doc_id)?;
         }
@@ -565,6 +582,8 @@ impl Db<'_> {
     }
     pub fn delete_as(&self, who: &Identity, doc_id: &str) -> Result<()> {
         self.check_writable(who)?;
+        // Before it is read: only its owner can read a personal one.
+        self.check_fixed_rules(who, "doc_delete", doc_id, None)?;
         let doc = self.load(doc_id, None).ok().filter(|d| !d.deleted);
         let Some(mut doc) = doc else { bail!("Document {doc_id} not found or already deleted") };
         self.end(who, &mut doc, "doc_delete")
@@ -575,10 +594,12 @@ impl Db<'_> {
         self.check_writable(who)?;
         let mut entries = vec![];
         for id in doc_ids {
+            self.check_fixed_rules(who, "doc_delete", id, None)?;
             match self.load(id, None) {
                 Ok(mut d) if !d.deleted => {
-                    let keys = self.ring([d.key_id()])?;
-                    entries.push(d.write("doc_delete", self.by(&keys, who), None, None, keep_attachments)?)
+                    let (keys, before) = (self.ring([d.key_id()])?, d.am.get_heads());
+                    entries.push(d.write("doc_delete", self.by(&keys, who), None, None, keep_attachments)?);
+                    self.check_rules(who, "doc_delete", &mut d, Some(&before), false)?;
                 }
                 Err(e) if e.downcast_ref::<Gone>().is_none() => return Err(e),
                 _ => {}
@@ -592,6 +613,7 @@ impl Db<'_> {
     }
     pub fn undelete_as(&self, who: &Identity, doc_id: &str) -> Result<()> {
         self.check_writable(who)?;
+        self.check_fixed_rules(who, "doc_undelete", doc_id, None)?;
         let mut doc = self.load(doc_id, None)?;
         if doc.deleted {
             self.end(who, &mut doc, "doc_undelete")

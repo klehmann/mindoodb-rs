@@ -89,11 +89,17 @@ impl Rules {
     }
     /// Rules of one kind that name the user. `prefixes`: `mail_*` matches too.
     fn matching<'a>(&'a self, op: &'a str, db: &'a str, who: &'a Who, prefixes: bool) -> impl Iterator<Item = &'a Value> {
-        self.rules.iter().filter(move |r| {
-            let of = r["dbid"].as_str().unwrap_or("*");
-            let here = of == "*" || of == db || prefixes && of.len() > 1 && of.strip_suffix('*').is_some_and(|p| db.starts_with(p));
-            r["type"] == op && here && strings(&r["users_hashes"]).any(|h| who.hashes.contains(h))
-        })
+        let named = |r: &Value| strings(&r["users_hashes"]).any(|h| who.hashes.contains(h));
+        self.rules.iter().filter(move |r| r["type"] == op && is_about(r, db, prefixes) && named(r))
+    }
+
+    /// Whether a decision may depend on what is in the document.
+    pub(crate) fn looks_at_fields(&self, op: &str, db: &str) -> bool {
+        self.rules.iter().any(|r| r["type"] == op && is_about(r, db, true) && clauses(r).next().is_some())
+    }
+    /// The key for new documents, if the policy names one.
+    pub(crate) fn default_key(&self, db: &str) -> Option<String> {
+        self.open(db).is_none().then(|| self.setting(db, "defaultCreateKeyId", Value::as_str).map(String::from))?
     }
 
     /// `op` is an entry type, `doc_read` or `doc_deposit`. A deny beats every allow.
@@ -184,6 +190,10 @@ impl Rules {
     }
 }
 
+fn is_about(rule: &Value, db: &str, prefixes: bool) -> bool {
+    let of = rule["dbid"].as_str().unwrap_or("*");
+    of == "*" || of == db || prefixes && of.len() > 1 && of.strip_suffix('*').is_some_and(|p| db.starts_with(p))
+}
 fn baseline(allowed: bool, op: &str) -> Decision {
     decision(allowed, format!("{} by baseline policy for {op}", if allowed { "allowed" } else { "denied" }))
 }

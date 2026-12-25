@@ -4,7 +4,7 @@
 use crate::attribution::Attribution;
 use crate::crypto::Identity;
 use crate::db::{keep_attachments, Db};
-use crate::doc::{sort_out, Document};
+use crate::doc::Document;
 use crate::edit;
 use crate::files::attachments;
 use crate::{clock, path, plan, EntryMeta, KeyRing};
@@ -107,10 +107,9 @@ impl Db<'_> {
     }
     /// The changes and snapshots of a document that count.
     pub(crate) fn valid_metas(&self, doc_id: &str) -> Result<Vec<EntryMeta>> {
-        let directory = self.tenant.directory()?;
-        let mut metas = self.metas(&self.store(), doc_id)?;
-        sort_out(&mut metas, self.judge(&directory))?;
-        Ok(metas)
+        let metas = self.metas(&self.store(), doc_id)?;
+        let keys = self.ring_for(&metas)?;
+        Ok(self.sift(Some(&keys), metas, true)?.metas)
     }
     /// None comes before one it builds on.
     fn events(&self, doc_id: &str) -> Result<Vec<Event>> {

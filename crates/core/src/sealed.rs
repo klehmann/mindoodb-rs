@@ -12,11 +12,11 @@
 use crate::copy::SEALED;
 use crate::crypto::{aes_open, aes_seal, b64, fingerprint, open_sealed_with, random, seal_for, sha256_hex, unb64, Identity, KeyRing};
 use crate::db::{Db, NewDoc};
-use crate::doc::{is_state, sort_out, Document};
+use crate::doc::{is_state, Document, Sifted};
 use crate::draft::DraftNotAllowed;
 use crate::entry::EntryMeta;
 use crate::people::devices;
-use crate::trust::Directory;
+use crate::trust::{DIRECTORY_DB, HEAD};
 use crate::user::OpenPair;
 use crate::{clock, names, path, Tenant};
 use anyhow::{anyhow, bail, ensure, Result};
@@ -310,21 +310,19 @@ impl Tenant {
 /// Finds the keys of sealed documents of one database. Remembers them for one call.
 struct Look<'d> {
     db: &'d Db<'d>,
-    directory: Arc<Directory>,
     series: HashMap<String, Option<Series>>,
     deposits: HashMap<String, Option<Arc<Vec<u8>>>>,
 }
 impl<'d> Look<'d> {
     fn new(db: &'d Db<'d>) -> Result<Self> {
-        Ok(Self { db, directory: db.tenant.directory()?, series: HashMap::new(), deposits: HashMap::new() })
+        Ok(Self { db, series: HashMap::new(), deposits: HashMap::new() })
     }
     /// Entries that count. An entry of someone without the right to write must not take
     /// a document away from its readers, nor hand them a key.
     fn metas(&self, doc_id: &str) -> Result<Vec<EntryMeta>> {
         let mut metas = self.db.store().doc_metas(doc_id)?;
         metas.retain(is_state);
-        sort_out(&mut metas, self.db.judge(&self.directory))?;
-        Ok(metas)
+        Ok(self.db.sift(None, metas, false)?.metas)
     }
     fn series(&mut self, doc_id: &str) -> Result<Option<Series>> {
         if let Some(s) = self.series.get(doc_id) {
@@ -390,7 +388,7 @@ impl<'d> Look<'d> {
         let Some(series) = self.series(&group)? else { return Ok(None) };
         let mut ring = KeyRing::default();
         series.put_in(&mut ring, &key_id(&group));
-        let doc = Document::load_from(&self.db.store(), &ring, &id, metas, |_| Ok(None));
+        let doc = Sifted::new(metas, |_| Ok(None)).and_then(|s| Document::load_from(&self.db.store(), &ring, &id, s));
         let read = |d: Document| (!d.deleted).then(|| DepositKey::read(&id, &d.to_json().ok()?)).flatten();
         let Some((key, private)) = doc.ok().and_then(read).filter(|(k, _)| k.group == group) else { return Ok(None) };
         // The document must hold the key its id names.
@@ -444,12 +442,22 @@ impl Db<'_> {
         ensure!(self.ring([id.as_str()])?.has(&id), "createDocument: you are not a member of group document \"{group}\"");
         Ok(id)
     }
+    fn key_of(&self, n: &NewDoc) -> Result<String> {
+        if let Some(id) = n.key_id {
+            return Ok(id.into());
+        }
+        let of_policy = match self.id == DIRECTORY_DB {
+            true => None,
+            false => self.tenant.directory()?.rules_for(HEAD).default_key(&self.id),
+        };
+        Ok(of_policy.unwrap_or(crate::keys::DEFAULT_KEY.into()))
+    }
     /// The key of a new document, and for one with readers of its own the block and the list.
     pub(crate) fn sealing(&self, n: &NewDoc, id: &str, who: &Identity) -> Result<(String, Option<Sealing>)> {
         if let Some(group) = n.group {
             return Ok((self.group_key(group)?, None));
         }
-        let Some(readers) = &n.readers else { return Ok((n.key_id.unwrap_or(crate::keys::DEFAULT_KEY).into(), None)) };
+        let Some(readers) = &n.readers else { return Ok((self.key_of(n)?, None)) };
         let to = self.tenant.targets(readers, !n.without_me, n.strict)?.0;
         let (key, key_id) = (random::<32>(), key_id(id));
         let block = seal(&[&key], 1, &to, &[])?;

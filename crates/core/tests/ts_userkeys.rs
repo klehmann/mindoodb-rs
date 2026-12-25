@@ -8,6 +8,7 @@ use crew::*;
 use mindoodb_core::crypto::{fingerprint, seal_for, unlock_key};
 use mindoodb_core::db::NewDoc;
 use mindoodb_core::distribution::Share;
+use mindoodb_core::doc::Document;
 use mindoodb_core::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::people::{Device, UserChange};
 use mindoodb_core::person::{doc_id, self_signed_generation, Blocked, DeviceStatus, Published, State};
@@ -55,8 +56,9 @@ fn id_of_the_document() {
     assert_eq!(id, "userkey_033p0_46h2_50_4e_47wn0y_54q_57p7_55_45");
     let t = tenant();
     let db = t.open_db(UD).unwrap();
-    assert!(db.create_doc(NewDoc { id: Some(&id), ..Default::default() }).is_ok());
-    assert!(why(db.create_doc(NewDoc { id: Some("userkey_033p0Fh2PNGwn0yTqWp7UE"), ..Default::default() })).contains("invalid document id"));
+    let new = |id| NewDoc { id: Some(id), signer: Some(&people().admin_key), ..Default::default() };
+    assert!(db.create_doc(new(&id)).is_ok());
+    assert!(why(db.create_doc(new("userkey_033p0Fh2PNGwn0yTqWp7UE"))).contains("invalid document id"));
 }
 
 // ---- UserKeyGenerationSignature.test.ts
@@ -299,8 +301,12 @@ fn forged_document() {
         signer,
         ..Default::default()
     };
-    // The host is another person of the tenant.
-    f.host.open_db(UD).unwrap().create_docs(&[new(None)]).unwrap();
+    // The host is another person of the tenant, whose program does not mind the rules.
+    assert!(why(f.host.open_db(UD).unwrap().create_docs(&[new(None)])).contains("matching username_hash"));
+    let host = people().me.unlock(PW).unwrap();
+    let fields: Vec<(&str, Value)> = values.as_object().unwrap().iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let (_, forged) = Document::create_as(&doc_id(&grant), PUBLIC_INFOS_KEY, &bag().ring(T), &host, &fields).unwrap();
+    f.host.open_db(UD).unwrap().store().put(&[forged]).unwrap();
     assert!(f.host.user_key_doc(&alice.user().username).unwrap().is_none());
     // The same from an administrator is fine.
     let other = Fixture::new();

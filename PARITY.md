@@ -10,14 +10,14 @@ passes is what `cargo test` says.
 | 1 entries, signatures, stores, codec | 23 | 202 | 138 |
 | 2 keys, identity, tenant | 39 | 331 | 291 |
 | 3 documents and attachments | 45 | 412 | 377 |
-| 4 directory, access control, quarantine | 74 | 557 | 272 |
+| 4 directory, access control, quarantine | 74 | 557 | 332 |
 | 5 sync and transport | 34 | 280 | 54 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 85 | 54 |
 | 7 cache, materialization, history | 20 | 227 | 41 |
 | 8 queries, views, full text | 48 | 444 | 1 |
 | 9 server, join, guests, media | 25 | 267 | 132 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 355 | 2906 | 1360 |
+| **Total** | 355 | 2906 | 1420 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -33,7 +33,7 @@ ApplyChangesInSlices 3/3, AssumeUniqueId 7/7, Attachments 44/45, BulkDocumentOpe
 
 ## 4 directory, access control, quarantine
 
-AccessControlAdminApi 12/12, AccessControlSchema 32/32, AdminKeyWindows 0/7, AppDistributionAdminApi 4/4, AuthorGrantLevel 0/5, AuthorScopedReadHttp 0/6, AuthorScopedReadPolicy 5/5, AuthorTrustReconcile 0/4, AuthorTrustSealedConsumers 0/2, AuthorTrustSealedSummary 0/1, AwaitingWitnessFlag 0/5, BuiltinDbInvariants 15/15, CapabilityMatcher 28/28, ClusterCapabilities 0/2, CrmWorkedExample 0/4, DatabaseReadAccessGate 4/4, DelegatedAdmins 0/9, DirectoryGrantIndex 0/3, DirectoryLegacyEntriesNoDeadlock 0/1, DirectoryPrivateGatewayConfig 0/1, DirectoryRestrictedDbPolicy 5/5, DirectorySealedFields 0/1, DirectoryStateIntegration 0/3, DirectoryStateNode 0/20, DirectoryTimeTravelHistory 0/5, DirectoryTimeTravelIndex 0/6, DirectoryTimeTravelOracle 0/3, DirectoryTimeTravelScenarios 0/5, DirectoryTrustCache 0/5, DocHistoryPurgeAdminApi 0/5, EvaluateAccess 46/46, EventGatewayPolicy 10/10, FirstSyncWitnessReceiptLoop 1/1, GrantAccess 5/6, GroupDepositKeys 5/5, GroupKeyConcurrentRotation 5/5, GroupKeyDocuments 8/8, GroupMailAddress 0/3, GroupManagement 0/25, InboundQuarantineLog 0/4, IrohPeerSyncGuards 0/8, LlmEndpointPolicy 19/19, MaterializationGuard 0/14, MediaGatewayPolicy 7/7, PeerIngestBuiltinInvariant 0/5, PersonalUserdirectoryDocuments 3/7, PublishedSelfGrantKey 4/4, PushQuarantineRecording 0/6, QuarantineCascade 0/6, QuarantineDocuments 0/12, QuarantineView 0/8, ReadAccessControlAdminApi 2/2, ReadIssuedToken 4/4, RecoveryAdminApprovalServer 0/1, RegisterUserScaling 0/4, ResubmitQuarantined 0/11, SealedGroupModel 1/1, ServerAccessControlHttp 8/8, ServerPublicInfosAccess 4/4, ServerWitnessStamping 23/27, ShardAccessControl 6/6, SimpleMindooDirectory 0/3, SyncRejectionClasses 0/9, SyncSetupPolicyAdminApi 5/5, TeamMailboxAccess 0/2, Tier2FieldOperators 0/2, Tier2Quarantine 0/3, Tier2QuarantineIncrementalSync 0/2, TrustModel 0/18, UserDirectoryDatabase 0/3, UserDirectoryInvariant 1/9, UserDirectoryInvariantComposition 0/3, VersionAwareTrustedTime 0/4, WriteAccessPrecheck 0/9
+AccessControlAdminApi 12/12, AccessControlSchema 32/32, AdminKeyWindows 0/7, AppDistributionAdminApi 4/4, AuthorGrantLevel 0/5, AuthorScopedReadHttp 0/6, AuthorScopedReadPolicy 5/5, AuthorTrustReconcile 0/4, AuthorTrustSealedConsumers 0/2, AuthorTrustSealedSummary 0/1, AwaitingWitnessFlag 0/5, BuiltinDbInvariants 15/15, CapabilityMatcher 28/28, ClusterCapabilities 0/2, CrmWorkedExample 4/4, DatabaseReadAccessGate 4/4, DelegatedAdmins 0/9, DirectoryGrantIndex 0/3, DirectoryLegacyEntriesNoDeadlock 0/1, DirectoryPrivateGatewayConfig 0/1, DirectoryRestrictedDbPolicy 5/5, DirectorySealedFields 0/1, DirectoryStateIntegration 0/3, DirectoryStateNode 0/20, DirectoryTimeTravelHistory 0/5, DirectoryTimeTravelIndex 0/6, DirectoryTimeTravelOracle 0/3, DirectoryTimeTravelScenarios 0/5, DirectoryTrustCache 0/5, DocHistoryPurgeAdminApi 0/5, EvaluateAccess 46/46, EventGatewayPolicy 10/10, FirstSyncWitnessReceiptLoop 1/1, GrantAccess 5/6, GroupDepositKeys 5/5, GroupKeyConcurrentRotation 5/5, GroupKeyDocuments 8/8, GroupMailAddress 0/3, GroupManagement 0/25, InboundQuarantineLog 4/4, IrohPeerSyncGuards 0/8, LlmEndpointPolicy 19/19, MaterializationGuard 14/14, MediaGatewayPolicy 7/7, PeerIngestBuiltinInvariant 5/5, PersonalUserdirectoryDocuments 3/7, PublishedSelfGrantKey 4/4, PushQuarantineRecording 0/6, QuarantineCascade 6/6, QuarantineDocuments 0/12, QuarantineView 0/8, ReadAccessControlAdminApi 2/2, ReadIssuedToken 4/4, RecoveryAdminApprovalServer 0/1, RegisterUserScaling 0/4, ResubmitQuarantined 0/11, SealedGroupModel 1/1, ServerAccessControlHttp 8/8, ServerPublicInfosAccess 4/4, ServerWitnessStamping 23/27, ShardAccessControl 6/6, SimpleMindooDirectory 0/3, SyncRejectionClasses 0/9, SyncSetupPolicyAdminApi 5/5, TeamMailboxAccess 0/2, Tier2FieldOperators 2/2, Tier2Quarantine 3/3, Tier2QuarantineIncrementalSync 2/2, TrustModel 0/18, UserDirectoryDatabase 0/3, UserDirectoryInvariant 9/9, UserDirectoryInvariantComposition 3/3, VersionAwareTrustedTime 0/4, WriteAccessPrecheck 9/9
 
 ## 5 sync and transport
 

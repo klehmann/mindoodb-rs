@@ -28,6 +28,7 @@ pub struct Tenant {
     held: Mutex<Held>,
     pub(crate) sealed: Mutex<SealedCache>,
     pub(crate) reconciling: Mutex<()>,
+    pub(crate) verdicts: crate::guard::Verdicts,
     pub(crate) changing_readers: Mutex<()>,
     pub(crate) who: Identity,
     keys: Mutex<KeyBag>,
@@ -80,6 +81,7 @@ impl Tenant {
             held: Mutex::new(held),
             sealed: Mutex::default(),
             reconciling: Mutex::default(),
+            verdicts: Default::default(),
             changing_readers: Mutex::default(),
             keys: Mutex::new(keys),
             dir,
@@ -197,6 +199,7 @@ impl Tenant {
             message: None,
             draft: None,
             ephemeral,
+            unchecked: false,
         }
     }
     /// A database that is never written to disk, apart from the one of the same id, for

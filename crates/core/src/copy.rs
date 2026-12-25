@@ -751,7 +751,8 @@ impl Job<'_> {
     fn create(&self, fill: &dyn Fn(&mut Draft) -> Result<()>) -> Result<()> {
         let keys = self.to.tenant.ring();
         let files = self.to.files(&keys, self.who, &self.doc_id, &self.key_id)?;
-        let (_, entry) = Document::create_with(&self.doc_id, &self.key_id, self.to.by(&keys, self.who), Some(&files), None, fill)?;
+        let (mut doc, entry) = Document::create_with(&self.doc_id, &self.key_id, self.to.by(&keys, self.who), Some(&files), None, fill)?;
+        self.to.check_rules(self.who, "doc_create", &mut doc, None, true)?;
         self.to.store().put(&[entry])?;
         Files::keep(files)
     }

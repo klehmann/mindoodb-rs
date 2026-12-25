@@ -22,6 +22,7 @@ pub mod fields;
 pub mod files;
 pub mod framing;
 pub mod graph;
+pub mod guard;
 pub mod history;
 pub mod ids;
 pub mod join;

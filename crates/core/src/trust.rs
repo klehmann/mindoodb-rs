@@ -20,6 +20,8 @@ use anyhow::{Context, Result};
 use automerge::{AutoCommit, AutoSerde};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 pub const DIRECTORY_DB: &str = "directory";
 /// "Now" as a decision time: the newest known directory state.
@@ -31,7 +33,7 @@ const DEFAULT_POLICY: &str = "acl_defaultpolicy";
 const DB_POLICY: &str = "acl_dbpolicy_";
 
 /// Why an entry does not count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
     InvalidSignature,
@@ -41,6 +43,25 @@ pub enum Reason {
     CascadeDependent,
     /// A second `doc_create`.
     OpTypeMismatch,
+    /// The fixed rules of the user directory do not allow it.
+    Forbidden,
+    /// A rule about fields of the document forbids it. Servers cannot see that.
+    Tier2Denied,
+    /// Another rule forbids it, or the policy.
+    Tier1RecheckDenied,
+}
+impl Reason {
+    pub fn explain(self) -> &'static str {
+        match self {
+            Reason::InvalidSignature => "has no valid signature",
+            Reason::UntrustedAuthor => "its author was not trusted at the time",
+            Reason::InvalidWitnessReceipt => "witness receipt did not verify",
+            Reason::CascadeDependent => "causally depends on a quarantined entry",
+            Reason::OpTypeMismatch => "signed doc_create but not a genesis change",
+            Reason::Forbidden => "breaks a fixed rule of this database",
+            Reason::Tier2Denied | Reason::Tier1RecheckDenied => "denied by the tenant's rules",
+        }
+    }
 }
 
 /// Document state after one entry; `data` is None while deleted.
@@ -62,7 +83,7 @@ impl EntryMeta {
     pub(crate) fn is_replay(&self) -> bool {
         matches!(self.entry_type.as_str(), "doc_create" | "doc_change" | "doc_delete" | "doc_undelete")
     }
-    fn receipt_time(&self) -> Option<i64> {
+    pub(crate) fn receipt_time(&self) -> Option<i64> {
         self.received_by_public_key.as_ref().and(self.received_date_signature.as_ref()).and(self.received_at)
     }
 }
@@ -87,6 +108,11 @@ pub struct Directory {
     generation_signature_since: Option<i64>,
     /// All other `acl_` documents by id: policies, rules, key distributions, purges.
     acl: Vec<(String, Vec<Revision>)>,
+    /// When the rules changed, and what they were from each time on.
+    epochs: Vec<i64>,
+    by_epoch: Mutex<HashMap<usize, Arc<Rules>>>,
+    /// Another one each time the directory is read.
+    pub(crate) serial: u64,
     /// Current user grants, groups and settings by document id, oldest first.
     pub(crate) records: Vec<(String, Value)>,
     /// Documents left out for lack of a key.
@@ -100,7 +126,9 @@ impl Directory {
     /// themselves. Without it only those on grants count.
     pub fn load(store: &Store, personal: Option<&Store>, keys: &KeyRing, root_admin_pem: &str) -> Result<Self> {
         let certificates = personal.map(|p| certificates::load(p, keys)).transpose()?.unwrap_or_default();
-        let mut d = Self { root: norm(root_admin_pem), certificates, ..Default::default() };
+        static READ: AtomicU64 = AtomicU64::new(1);
+        let serial = READ.fetch_add(1, Ordering::Relaxed);
+        let mut d = Self { root: norm(root_admin_pem), certificates, serial, ..Default::default() };
         let mut docs: Vec<(String, Vec<Entry>)> = vec![];
         let mut after = String::new();
         loop {
@@ -194,6 +222,9 @@ impl Directory {
                 d.acl.push((id, revs));
             }
         }
+        d.epochs = d.acl.iter().flat_map(|(_, revs)| revs.iter().map(|r| r.at)).collect();
+        d.epochs.sort_unstable();
+        d.epochs.dedup();
         Ok(d)
     }
 
@@ -276,6 +307,11 @@ impl Directory {
             out.rules.extend(rule.filter(|v| is_rule_type(v["type"].as_str().unwrap_or_default())).cloned());
         }
         out
+    }
+    /// The same, without putting them together each time.
+    pub(crate) fn rules_for(&self, at: i64) -> Arc<Rules> {
+        let epoch = self.epochs.partition_point(|e| *e <= at);
+        self.by_epoch.lock().unwrap().entry(epoch).or_insert_with(|| Arc::new(self.rules_at(at))).clone()
     }
     /// Current documents of one kind, such as `keydistribution`.
     pub(crate) fn acl_docs<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = (&'a String, &'a Value)> {
