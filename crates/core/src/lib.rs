@@ -66,6 +66,8 @@ pub mod receipt;
 pub mod recovery;
 pub mod rescue;
 pub mod rights;
+#[cfg(not(target_family = "wasm"))]
+pub mod rpc;
 pub mod schema;
 pub mod sealed;
 pub mod server_admin;

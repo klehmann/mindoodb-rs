@@ -15,10 +15,16 @@ tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time"] }
 tokio-stream = "0.1"
 http-body-util = "0.1"
 url = "2.5.9"
+tower = { version = "0.5", features = ["util"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 brotli = "8"
 flate2 = "1"
+mdb-iroh = { path = "../iroh", optional = true }
+
+[features]
+default = ["iroh"]
+# Direct connections. Without it the program is much smaller.
+iroh = ["dep:mdb-iroh"]
 
 [dev-dependencies]
-tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }

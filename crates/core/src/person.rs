@@ -142,6 +142,21 @@ pub struct UserKeys {
     /// Devices the person turned away, by fingerprint.
     pub rejected: Map<String, Value>,
 }
+const KNOWN_PERSONS: usize = 64;
+/// What a document of a person said after each of its changes.
+pub(crate) struct Known {
+    is_whole: bool,
+    /// Of the entries that counted.
+    ids: HashSet<String>,
+    states: HashMap<Vec<String>, Option<UserKeys>>,
+}
+/// Whether every change is here on its own, not only as part of a snapshot. Then the
+/// document can be read once, as of each of them.
+fn is_whole(metas: &[EntryMeta]) -> bool {
+    let changes: HashSet<&str> = metas.iter().filter(|m| m.is_replay()).map(|m| m.id.as_str()).collect();
+    !changes.is_empty() && metas.iter().filter(|m| m.is_replay()).all(|m| m.dependency_ids.iter().all(|d| changes.contains(d.as_str())))
+}
+
 impl UserKeys {
     fn read(v: &Value) -> Option<Self> {
         let hash = v["username_hash"].as_str().filter(|h| !h.is_empty() && v["form"] == "userdirectory" && v["type"] == "userkey")?;
@@ -559,7 +574,15 @@ impl Tenant {
     }
     fn generation_versions(&self, db: &Db, doc_id: &str) -> Result<Versions> {
         let metas = db.valid_metas(doc_id)?;
-        let mut states: HashMap<Vec<String>, Option<UserKeys>> = HashMap::new();
+        let ids: HashSet<String> = metas.iter().map(|m| m.id.clone()).collect();
+        let is_whole = is_whole(&metas);
+        let known = self.person_states.lock().unwrap().remove(doc_id);
+        // What a change led to never changes, as long as nothing it builds on is missing
+        // or no longer counts.
+        let known = known.filter(|k| if is_whole { k.is_whole && k.ids.is_subset(&ids) } else { k.ids == ids });
+        let mut states = known.map(|k| k.states).unwrap_or_default();
+        // Read once, and only if there is something new.
+        let mut whole: Option<Option<Document>> = None;
         let mut state = |heads: &[String]| -> Result<Option<UserKeys>> {
             if heads.is_empty() {
                 return Ok(None);
@@ -567,9 +590,19 @@ impl Tenant {
             if let Some(s) = states.get(heads) {
                 return Ok(s.clone());
             }
-            let wanted: Vec<&str> = heads.iter().map(String::as_str).collect();
-            let doc = db.load_some(doc_id, |all| plan::up_to(all, &wanted))?;
-            let keys = doc.map(|d| d.to_json()).transpose()?.as_ref().and_then(UserKeys::read);
+            if whole.is_none() {
+                let changes = |all: Vec<EntryMeta>| all.into_iter().filter(|m| m.is_replay() && ids.contains(&m.id)).collect();
+                whole = Some(if is_whole { db.load_some(doc_id, changes)? } else { None });
+            }
+            let then = match whole.as_mut().and_then(Option::as_mut).map(|d| d.json_at(heads)).transpose()?.flatten() {
+                Some(then) => Some(then),
+                None => {
+                    let wanted: Vec<&str> = heads.iter().map(String::as_str).collect();
+                    let doc = db.load_some(doc_id, |all| plan::up_to(all, &wanted))?;
+                    doc.map(|d| d.to_json()).transpose()?
+                }
+            };
+            let keys = then.as_ref().and_then(UserKeys::read);
             states.insert(heads.into(), keys.clone());
             Ok(keys)
         };
@@ -596,6 +629,11 @@ impl Tenant {
             }
         }
         out.values_mut().for_each(|l| l.sort_by_key(|v| v.at));
+        let mut all = self.person_states.lock().unwrap();
+        if all.len() >= KNOWN_PERSONS {
+            all.clear();
+        }
+        all.insert(doc_id.into(), Known { is_whole, ids, states });
         Ok(out)
     }
 

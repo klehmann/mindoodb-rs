@@ -1,6 +1,8 @@
 //! Blocking HTTP requests. Native code uses ureq; in the browser the core runs in a
 //! dedicated worker, where synchronous XMLHttpRequest is allowed. That keeps one
 //! blocking sync implementation for all platforms.
+#[cfg(not(target_family = "wasm"))]
+use crate::rpc::{self, Locator};
 use crate::value::parse_iso;
 use anyhow::Result;
 use std::time::Duration;
@@ -34,6 +36,10 @@ fn retry_after(v: &str, now: i64) -> Option<Duration> {
 
 /// `https://host:port` of an address, in lower case and without the usual port.
 pub(crate) fn origin(url: &str) -> Option<String> {
+    if url.starts_with("iroh:") {
+        // Case matters in none of its forms, but a ticket stays as it is.
+        return url.split('/').next().map(String::from);
+    }
     let (scheme, rest) = url.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
     let host = rest.split(['/', '\\', '?', '#']).next().filter(|h| !h.is_empty())?.to_ascii_lowercase();
@@ -77,16 +83,25 @@ impl Transport {
         Self(c.build().into())
     }
     pub fn post(&self, url: &str, content_type: &str, auth: Option<&str>, body: &[u8]) -> Result<Answer> {
+        if Locator::is_one(url) {
+            return rpc::ask("POST", url, auth, body);
+        }
         self.request(url, |url| {
             let req = self.0.post(url).header("content-type", content_type);
             auth.iter().fold(req, |r, a| r.header("authorization", *a)).send(body)
         })
     }
     pub fn get(&self, url: &str, auth: Option<&str>) -> Result<Answer> {
+        if Locator::is_one(url) {
+            return rpc::ask("GET", url, auth, &[]);
+        }
         self.request(url, |url| auth.iter().fold(self.0.get(url), |r, a| r.header("authorization", *a)).call())
     }
     /// Any method, with JSON.
     pub fn call(&self, method: &str, url: &str, auth: Option<&str>, body: Option<&[u8]>) -> Result<Answer> {
+        if Locator::is_one(url) {
+            return rpc::ask(method, url, auth, body.unwrap_or_default());
+        }
         self.request(url, |url| {
             let req = ureq::http::Request::builder().method(method).uri(url).header("content-type", "application/json");
             let req = auth.iter().fold(req, |r, a| r.header("authorization", *a));
@@ -115,18 +130,25 @@ impl Transport {
     }
     /// An answer that arrives bit by bit. Ends if the server is silent for too long.
     pub fn stream(url: &str, query: &[(&str, String)], auth: &str) -> Result<Stream> {
+        if Locator::is_one(url) {
+            return rpc::open_feed(url, query, auth);
+        }
         let agent = Self::with_patience(Duration::from_secs(90)).0;
         let req = agent.get(url).header("accept", "text/event-stream").header("authorization", auth);
         let res = query.iter().fold(req, |r, (k, v)| r.query(k, v)).call()?;
         let kind = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default();
-        Ok(Stream { status: res.status().as_u16(), is_events: kind.starts_with("text/event-stream"), body: res.into_body().into_reader() })
+        Ok(Stream {
+            status: res.status().as_u16(),
+            is_events: kind.starts_with("text/event-stream"),
+            body: Box::new(res.into_body().into_reader()),
+        })
     }
 }
 #[cfg(not(target_family = "wasm"))]
 pub struct Stream {
     pub status: u16,
     pub is_events: bool,
-    pub body: ureq::BodyReader<'static>,
+    pub body: Box<dyn std::io::Read + Send>,
 }
 
 #[cfg(target_family = "wasm")]

@@ -14,6 +14,7 @@ which this spike does not change.
 |---|---|
 | `crates/core` | entry layout v1 and signatures, AES-GCM/RSA-OAEP/PBKDF2, Automerge documents, SQLite store (same tables as TS), trust decisions from the directory, sync between stores and with sync-v5 servers, `Session` facade |
 | `crates/server` | `mdb-server`: sync-v5 server for the tenants in a Node server's data directory: login, access rules, receipts, purge, remote wipe, change feed, rate limits, administration (`/system`), sync with other servers, time stamp proxy |
+| `crates/iroh` | direct connections between clients and servers, and between servers |
 | `crates/cli` | `mdb identity info\|change-password\|export-public` and `mdb add-to-network`; `mdb pull\|push\|verify\|create\|edit\|files` for tests and measurements |
 | `crates/ffi`, `bindings/swift` | UniFFI probe (Swift runs, Kotlin is only generated) |
 | `crates/dart`, `bindings/dart` | flutter_rust_bridge probe, run as a Dart program, not in a Flutter app |
@@ -22,7 +23,7 @@ which this spike does not change.
 
 ## Not covered
 
-Server: TLS (a proxy in front does that), Iroh.
+Server: TLS (a proxy in front does that).
 The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant and a static list of devices.
 
 Fixture files contain the raw keys of throwaway test identities. Never use them
@@ -32,6 +33,8 @@ with a real tenant.
 
 ```bash
 ./test.sh                                       # all tests: layouts against TS vectors, store, directory, login, server
+./each.py ts_sync                               # the tests with this in their name, each by itself; a hanging one is stopped and sampled
+DIRECT=1 ./interop/peers.sh                     # a Node server, a client and the Rust server over Iroh, without leaving the machine
 ./interop/check.sh                              # clients of both kinds on one data directory: Node, Rust, Node server; a tenant founded on the Rust server
 MINDOODB_SERVER_PASSWORD=... target/release/mdb-server DATA 1894   # not while a Node server uses DATA
 # A fixture for the probes below:
@@ -228,6 +231,19 @@ connects again when the connection breaks. In a browser there are no threads: no
 - `purge.rs`: an administrator asks everyone to erase documents (`request_purge`). A pull does not bring them back.
 - Other than TypeScript, an entry with a wrong signature is left out when pulling instead of failing the pull, and a hold on the
   very first entry ends as well.
+
+## Direct connections
+
+An address `iroh:<ticket>` works wherever `https://...` does: for clients, and for servers that keep the same tenants. `rpc/`
+holds the protocol of the TypeScript version over any `Endpoint`; `crates/iroh` is the one for the network and
+`rpc::loopback` the one for tests. `rpc::use_endpoint` sets the one this process connects with. Nobody connects to itself.
+
+On the server `"iroh": { "enabled": true }` in `config.json` turns it on; the ticket is in the log. Every call becomes a
+request to the same router (`direct.rs`), so rules, limits and answers are those of HTTP; limits count by endpoint id. Live
+pages, guest tickets, join requests and most of the administration go only over HTTP.
+
+By default the relays and name servers of n0 help to find each other. They see who talks to whom, but not what.
+`MINDOODB_IROH_RELAYS=off` does without them, `=local` stays on this machine. The cargo feature `iroh` leaves it out.
 
 ## Trust
 

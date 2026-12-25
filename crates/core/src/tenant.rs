@@ -30,6 +30,8 @@ pub struct Tenant {
     held: Mutex<Held>,
     pub(crate) sealed: Mutex<SealedCache>,
     pub(crate) reconciling: Mutex<()>,
+    /// What documents of persons said after each of their changes.
+    pub(crate) person_states: Mutex<HashMap<String, crate::person::Known>>,
     pub(crate) verdicts: crate::guard::Verdicts,
     pub(crate) changing_readers: Mutex<()>,
     pub(crate) who: Identity,
@@ -146,6 +148,7 @@ impl Tenant {
             held: Mutex::new(held),
             sealed: Mutex::default(),
             reconciling: Mutex::default(),
+            person_states: Mutex::default(),
             verdicts: Default::default(),
             changing_readers: Mutex::default(),
             keys: Mutex::new(keys),

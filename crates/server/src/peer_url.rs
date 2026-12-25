@@ -2,6 +2,7 @@
 //! must not reach what is only meant for the machine or its network
 //! (reference: `urlSafety.ts`).
 use anyhow::{bail, ensure, Result};
+use mindoodb_core::rpc::Locator;
 use std::net::{IpAddr, Ipv4Addr};
 use url::{Host, Url};
 
@@ -32,6 +33,13 @@ pub fn check(url: &str, insecure: bool) -> Result<Url> {
     let parsed = check_host(url, insecure)?;
     ensure!(insecure || parsed.scheme() == "https", "Sync URL must use https (got \"{}:\")", parsed.scheme());
     Ok(parsed)
+}
+/// The address of another server: like `check`, or the one of an endpoint.
+pub fn check_peer(url: &str, insecure: bool) -> Result<()> {
+    if Locator::is_one(url) {
+        return Locator::parse(url).map(|_| ());
+    }
+    check(url, insecure).map(|_| ())
 }
 /// The same, but TLS does not matter.
 pub fn check_host(url: &str, insecure: bool) -> Result<Url> {

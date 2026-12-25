@@ -2,7 +2,7 @@
 use crate::bloom::BloomSummary;
 use crate::clock::now;
 use crate::crypto::{aes_open, b64, challenge_bytes, unb64, Identity};
-use crate::dense::{Needed, LIFECYCLE};
+use crate::dense;
 use crate::entry::{Entry, EntryMeta};
 use crate::files::ReadPlan;
 use crate::framing::{put_chunk, put_json, size, Reader, GET_FORMAT, PUT_FORMAT};
@@ -10,6 +10,8 @@ use crate::gate::{Gate, Paused};
 use crate::guest::GuestRefused;
 use crate::invitations::escape;
 use crate::login::Token;
+#[cfg(not(target_family = "wasm"))]
+use crate::rpc::{Locator, MAX_FRAME};
 use crate::store::{Cursor, Store};
 use crate::tenant::Kind;
 use crate::transfer::{self, AccessDenied, Ack, Head, InvalidToken, Options, Outcome, Peer, RateLimited, Scan, SignInRefused, TooLarge};
@@ -278,7 +280,7 @@ impl HttpClient {
         self.signed_in(|t| self.request(Some(t), path, "application/json", &serde_json::to_vec(body)?, 1)).map(|_| ())
     }
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn open_stream(&self, path: &str, query: &[(&str, String)]) -> Result<ureq::BodyReader<'static>> {
+    pub(crate) fn open_stream(&self, path: &str, query: &[(&str, String)]) -> Result<Box<dyn std::io::Read + Send>> {
         use std::io::Read;
         self.signed_in(|token| {
             let mut s = Transport::stream(&format!("{}/{path}", self.base), query, &format!("Bearer {token}"))?;
@@ -334,7 +336,13 @@ impl HttpClient {
             let a = self.patiently(1, || self.http.get(&url, None)).ok().filter(Answer::is_ok)?;
             let info: Value = serde_json::from_slice(&a.body).ok()?;
             let bytes = info["maxJsonRequestBodyBytes"].as_u64().filter(|n| *n > 0).map(|n| n as usize);
-            bytes.or_else(|| size(info["maxJsonRequestBodyLimit"].as_str()?))
+            let bytes = bytes.or_else(|| size(info["maxJsonRequestBodyLimit"].as_str()?));
+            #[cfg(not(target_family = "wasm"))]
+            if Locator::is_one(&self.base) {
+                // Entries are longer there, as text.
+                return Some(bytes.unwrap_or(MAX_FRAME).min(MAX_FRAME) / 10 * 7);
+            }
+            bytes
         })
     }
     /// One operation of the protocol, with its fields.
@@ -488,9 +496,18 @@ impl HttpClient {
     }
 
     /// Entries with their ids, IVs and payloads, as far as the server has and shows them.
-    fn fetch(&self, ids: &[&str], payload_only: bool, mut each: impl FnMut(Value, Vec<u8>) -> Result<()>) -> Result<()> {
+    fn fetch(&self, ids: &[&str], payload_only: bool, each: &mut dyn FnMut(Value, Vec<u8>) -> Result<()>) -> Result<()> {
         let body = json!({ "tenantId": self.tenant, "dbId": self.db, "ids": ids, "payloadOnly": payload_only });
-        let raw = self.send(&format!("sync/{}/getEntriesBinary", self.kind.name()), "application/json", &serde_json::to_vec(&body)?)?;
+        let path = format!("sync/{}/getEntriesBinary", self.kind.name());
+        let raw = match self.send(&path, "application/json", &serde_json::to_vec(&body)?) {
+            // Direct connections carry only so much at a time.
+            Err(e) if e.is::<TooLarge>() && ids.len() > 1 => {
+                let (a, b) = ids.split_at(ids.len() / 2);
+                self.fetch(a, payload_only, each)?;
+                return self.fetch(b, payload_only, each);
+            }
+            r => r?,
+        };
         let mut r = Reader(&raw);
         let header: Value = serde_json::from_slice(r.require()?)?;
         if header["format"] != GET_FORMAT {
@@ -508,7 +525,7 @@ impl HttpClient {
     /// server does not have or does not show.
     pub fn entries(&self, ids: &[&str]) -> Result<Vec<Entry>> {
         let mut out = vec![];
-        self.fetch(ids, false, |frame, data| {
+        self.fetch(ids, false, &mut |frame, data| {
             out.push(Entry { meta: serde_json::from_value(frame)?, data });
             Ok(())
         })?;
@@ -521,6 +538,11 @@ impl HttpClient {
 
 impl Peer for HttpClient {
     fn identity(&self) -> Result<String> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some((server, tenant)) = self.base.split_once('/').filter(|(s, _)| Locator::is_one(s)) {
+            // A server has many tickets in the course of time, but one key.
+            return Ok(format!("{}/{tenant}/{}/{}", Locator::parse(server)?.name(), self.db, self.kind.name()));
+        }
         Ok(format!("{}/{}/{}", self.base, self.db, self.kind.name()))
     }
     fn holds(&self) -> Option<(String, Kind)> {
@@ -544,7 +566,7 @@ impl Peer for HttpClient {
         let mut by_id: HashMap<&str, &EntryMeta> = metas.iter().map(|m| (m.id.as_str(), m)).collect();
         let ids: Vec<&str> = metas.iter().map(|m| m.id.as_str()).collect();
         let mut out = Vec::with_capacity(metas.len());
-        self.fetch(&ids, true, |frame, data| {
+        self.fetch(&ids, true, &mut |frame, data| {
             let id = frame["id"].as_str().unwrap_or_default();
             let meta = by_id.remove(id).ok_or_else(|| anyhow!("server sent an entry nobody asked for: {id}"))?;
             out.push(Entry { meta: meta.clone(), data });
@@ -557,34 +579,12 @@ impl Peer for HttpClient {
     }
 
     fn needed(&self) -> Result<Vec<String>> {
-        const DOCS: usize = 500;
         let can = self.capabilities()?.supports_batch_materialization_planning;
         ensure!(can, "Remote server does not support required batch materialization planning protocol");
-        let (mut out, mut docs, mut last) = (Needed::default(), vec![], vec![]);
-        for kind in LIFECYCLE {
-            let found: Vec<EntryMeta> = serde_json::from_value(self.sync("findEntries", json!({ "type": kind }))?["entries"].take())?;
-            if kind == "doc_create" {
-                docs.extend(found.iter().map(|m| m.doc_id.clone()));
-                out.add(found.into_iter().map(|m| m.id));
-            } else {
-                last.extend(found.into_iter().map(|m| m.id));
-            }
-        }
-        docs.sort();
-        docs.dedup();
-        for some in docs.chunks(DOCS) {
-            let answer = self.sync("planDocumentMaterializationBatch", json!({ "docIds": some }));
-            for p in answer.context("the server cannot tell which entries the present state needs")?["plan"]["plans"]
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                let applied = p["entryIdsToApply"].as_array().into_iter().flatten();
-                out.add([&p["snapshotEntryId"]].into_iter().chain(applied).filter_map(|id| id.as_str().map(String::from)));
-            }
-        }
-        out.add(last);
-        Ok(out.done())
+        dense::ask(
+            |kind| Ok(serde_json::from_value(self.sync("findEntries", json!({ "type": kind }))?["entries"].take())?),
+            |docs| Ok(self.sync("planDocumentMaterializationBatch", json!({ "docIds": docs }))?["plan"].take()),
+        )
     }
     fn by_id(&self, ids: &[String]) -> Result<Vec<Entry>> {
         self.entries(&ids.iter().map(String::as_str).collect::<Vec<_>>())

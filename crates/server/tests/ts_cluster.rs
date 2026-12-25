@@ -1,16 +1,16 @@
 //! Servers that keep each other's tenants, and their administration from afar. Ported from
-//! ServerPeerSync, ClusterCapabilities, ExampleServer and SystemAdmin.
-use mdb_server::cluster::Cluster;
+//! ServerPeerSync, ClusterCapabilities, ExampleServer, SystemAdmin, IrohPeerMesh
+//! and IrohServerRpc.
+use mdb_server::direct;
 use mdb_server::hub::TrustedServer;
 use mdb_server::peers::{in_order, redact, Direction, Role, Settings};
-use mdb_server::replicator::{Replicator, Scope};
-use mdb_server::{http, hub::Hub};
+use mdb_server::replicator::Scope;
 use mindoodb_core::bloom::Bloom;
-use mindoodb_core::crypto::{b64, challenge_bytes};
+use mindoodb_core::crypto::{b64, challenge_bytes, seal_for};
 use mindoodb_core::db::NewDoc;
-use mindoodb_core::keys::{KeyBag, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::purge::PurgeRequest;
-use mindoodb_core::server_admin::{AdminRefused, Principal, Scope as On, ServerAdmin};
+use mindoodb_core::rpc::{self, loopback::Loopback, Endpoint, Line, Refused, Stream};
+use mindoodb_core::server_admin::{AdminRefused, Principal, Scope as On};
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{HttpClient, Tenant};
@@ -23,16 +23,12 @@ mod common;
 use common::*;
 #[path = "../../core/tests/common/crew.rs"]
 mod crew;
+#[path = "common/node.rs"]
+mod node;
+use node::*;
 
-/// Administers the servers. Tenants belong to `people().admin`.
-fn boss() -> PrivateUserId {
-    PrivateUserId { username: "cn=sysadmin/o=test".into(), ..crew::identity(0) }
-}
 fn principal(p: &PrivateUserId) -> Principal<'_> {
     Principal { username: &p.username, key: &p.user_signing_key_pair.public_key }
-}
-fn admin_at(url: &str, who: &PrivateUserId) -> ServerAdmin {
-    ServerAdmin::new(url, &who.unlock(PW).unwrap())
 }
 fn status_of<T: std::fmt::Debug>(r: anyhow::Result<T>) -> u16 {
     r.unwrap_err().downcast_ref::<AdminRefused>().expect("an answer of the server").status
@@ -45,125 +41,6 @@ fn call(method: &str, url: &str, token: &str, body: Option<Value>) -> (u16, Valu
     let text = a.body_mut().read_to_string().unwrap();
     (a.status().as_u16(), serde_json::from_str(&text).unwrap_or(Value::Null))
 }
-fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !ok() {
-        assert!(start.elapsed() < Duration::from_secs(15), "waited too long: {what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-struct Node {
-    dir: Dir,
-    name: String,
-    id: PrivateUserId,
-    url: String,
-    server: Arc<http::Server>,
-    rt: Option<tokio::runtime::Runtime>,
-}
-impl Drop for Node {
-    fn drop(&mut self) {
-        self.server.cluster.stop();
-        // Streams of news may still be open.
-        self.rt.take().unwrap().shutdown_background();
-    }
-}
-impl Node {
-    fn new(name: &str, key: usize) -> Self {
-        Self::with(name, key, json!({}))
-    }
-    /// `more`: for the configuration.
-    fn with(name: &str, key: usize, more: Value) -> Self {
-        let dir = Dir::new(name);
-        std::fs::create_dir_all(&dir.0).unwrap();
-        let name = format!("CN={name}");
-        let id = PrivateUserId { username: name.clone(), ..crew::identity(key) };
-        std::fs::write(dir.0.join("server.identity.json"), json!(id).to_string()).unwrap();
-        let boss = boss();
-        let mut config = json!({
-            "capabilities": { "ALL:/system/*": [{ "username": boss.username, "publicsignkey": boss.user_signing_key_pair.public_key }] },
-            "rateLimits": { "system": { "windowMs": 60_000, "max": 10_000 } },
-        });
-        config.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        std::fs::write(dir.0.join("config.json"), config.to_string()).unwrap();
-        let options = http::Options { insecure_peers: true, ..Default::default() };
-        let server = Arc::new(http::Server::new(Hub::open(&dir.0, PW).unwrap(), options).unwrap());
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let app = http::router(server.clone());
-        rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self { dir, name, id, url, server, rt: Some(rt) }
-    }
-    fn cluster(&self) -> &Arc<Cluster> {
-        &self.server.cluster
-    }
-    fn admin(&self) -> ServerAdmin {
-        admin_at(&self.url, &boss())
-    }
-    fn trust(&self, other: &Node, settings: Value) {
-        let mut settings = settings.as_object().unwrap().clone();
-        settings.insert("url".into(), json!(other.url));
-        let server = TrustedServer { info: other.server.hub.info(), settings };
-        let is_new = !self.server.hub.trusted_servers().iter().any(|s| s.info.name == other.name);
-        assert!(self.server.hub.save_trusted(server, is_new).unwrap());
-        self.cluster().reload();
-    }
-    fn to(&self, other: &Node) -> Arc<Replicator> {
-        self.cluster().replicator(&other.name).unwrap()
-    }
-    fn ids(&self, tenant: &str, db: &str) -> Vec<String> {
-        let store = self.server.hub.host(tenant).unwrap().store(db, Kind::Docs).unwrap();
-        let mut ids = store.lock().unwrap().all_ids().unwrap();
-        ids.sort();
-        ids
-    }
-    fn entries(&self, tenant: &str, db: &str, doc: &str) -> usize {
-        let store = self.server.hub.host(tenant).unwrap().store(db, Kind::Docs).unwrap();
-        let n = store.lock().unwrap().doc_metas(doc).unwrap().len();
-        n
-    }
-}
-fn only(tenant: &str) -> Scope {
-    Scope { tenant: Some(tenant.into()), ..Default::default() }
-}
-
-/// Made once and then published to each server that should have it.
-fn seed(nodes: &[&Node], id: &str) -> Tenant {
-    let mut keys = KeyBag::new(people().wrapping.clone());
-    keys.set(id, DEFAULT_KEY, vec![1; 32], None).unwrap();
-    keys.set(id, PUBLIC_INFOS_KEY, vec![2; 32], None).unwrap();
-    let t = Tenant::open(id, admin_pem(), &people().me, PW, keys, None).unwrap();
-    t.register_user(&people().admin_key, &people().me.to_public(), Some("desktop")).unwrap();
-    for n in nodes {
-        t.publish_to_server(&n.admin(), &people().admin.to_public(), None).unwrap();
-    }
-    t
-}
-fn push(t: &Tenant, node: &Node, db: &str) {
-    let to = HttpClient::login(&node.url, t.id(), db, &people().admin_key).unwrap();
-    let out = t.open_db(db).unwrap().push_to(&to, &Default::default()).unwrap();
-    assert_eq!(out.rejected, []);
-}
-fn note(t: &Tenant, title: &str) -> String {
-    let values = json!({ "title": title }).as_object().unwrap().clone();
-    t.open_db("notes").unwrap().create_doc(NewDoc { values, ..Default::default() }).unwrap().id
-}
-/// Two servers that trust each other, and a tenant on both with something new on either.
-fn pair(tenant: &str) -> (Node, Node, Tenant) {
-    let (alpha, beta) = (Node::new("alpha", 1), Node::new("beta", 2));
-    let t = seed(&[&alpha, &beta], tenant);
-    push(&t, &alpha, "directory");
-    // Signed by the administrator, whom every server of the tenant knows.
-    let values = json!({ "title": "hello" }).as_object().unwrap().clone();
-    let first = NewDoc { values, signer: Some(&people().admin_key), ..Default::default() };
-    t.open_db("first").unwrap().create_doc(first).unwrap();
-    push(&t, &beta, "first");
-    alpha.trust(&beta, json!({}));
-    beta.trust(&alpha, json!({}));
-    (alpha, beta, t)
-}
-
 // ts: ServerPeerSync › directory and userdirectory come before application databases
 // ts: ServerPeerSync › the order holds when only one of the two system databases is present
 // ts: ServerPeerSync › application databases are ordered deterministically
@@ -751,4 +628,163 @@ fn earlier_configurations_from_afar() {
     std::fs::write(n.dir.0.join(name), before.to_string()).unwrap();
     assert_eq!(admin.config_backup(name).unwrap(), before);
     assert_eq!(status_of(admin.config_backup("config.2025-01-01T00-00-00.000Z.json")), 404);
+}
+
+// ---- without HTTP
+
+fn over_loopback(name: &str, key: usize) -> Node {
+    Node::new(name, key).over(Arc::new(Loopback::default()))
+}
+fn ask(line: &Line, method: &str, args: Value) -> Result<Value, Refused> {
+    line.call(method, args, &Default::default()).map_err(|e| e.downcast().unwrap())
+}
+fn signed(who: &PrivateUserId, challenge: &Value) -> Value {
+    let c = challenge_bytes(challenge["challenge"].as_str().unwrap()).unwrap();
+    json!({ "$bytes": b64(&who.unlock(PW).unwrap().sign(&c)) })
+}
+/// Signs in as a server.
+fn as_server(line: &Line, who: &Node) -> Value {
+    let c = ask(line, "peer.challenge", json!([who.id.user_signing_key_pair.public_key])).unwrap();
+    let mut a = ask(line, "peer.authenticate", json!([c["challenge"], signed(&who.id, &c)])).unwrap();
+    assert_eq!(a["success"], true);
+    a["token"].take()
+}
+fn shares(line: &Line, token: &Value, tenants: &[&str]) -> Value {
+    let mut b = Bloom::new(tenants.len() as u64);
+    tenants.iter().for_each(|t| b.insert(t));
+    ask(line, "peer.tenantBloom", json!([token, b.into_summary()])).unwrap()["tenantIds"].take()
+}
+fn frame(s: &Arc<dyn Stream>) -> Value {
+    serde_json::from_slice(&s.recv(Some(Duration::from_secs(25))).unwrap().unwrap()).unwrap()
+}
+
+// ts: IrohPeerMesh › challenge plus authenticate returns a peer JWT
+// ts: IrohPeerMesh › unknown peer is not distinguishable from a failed handshake
+// ts: IrohPeerMesh › tenant bloom intersects without leaking the full list
+// ts: IrohPeerMesh › peer.sync accepts a hint after the bloom handshake
+// ts: IrohPeerMesh › unauthenticated peer calls are rate limited
+#[test]
+fn a_server_signs_in_directly() {
+    let (alpha, beta) = (over_loopback("alpha", 1), Node::new("beta", 2));
+    let t = seed(&[&alpha], "acme");
+    seed(&[&alpha], "secret");
+    push(&t, &alpha, "directory");
+    let line = alpha.line();
+    let key = json!([beta.id.user_signing_key_pair.public_key]);
+    assert_eq!(ask(&line, "peer.challenge", key.clone()).unwrap_err().message, "Unknown peer");
+    alpha.trust(&beta, json!({}));
+    let c = ask(&line, "peer.challenge", key.clone()).unwrap();
+    let no = ask(&line, "peer.authenticate", json!([c["challenge"], { "$bytes": b64(b"no signature") }])).unwrap_err();
+    assert_eq!(no.status, Some(401));
+
+    let token = as_server(&line, &beta);
+    assert_eq!(shares(&line, &token, &["acme"]), json!(["acme"]));
+    let databases = |tenant: &str| ask(&line, "peer.listDatabases", json!([token, tenant]));
+    assert_eq!(databases("acme").unwrap()["databases"], json!(["directory"]));
+    assert!(databases("secret").unwrap_err().message.contains("Tenant not found"));
+    assert_eq!(ask(&line, "peer.sync", json!([token, { "tenantId": "acme" }])).unwrap(), json!({ "accepted": true }));
+    assert!(ask(&line, "peer.sync", json!(["made up", {}])).is_err());
+
+    let mut n = 0;
+    let no = loop {
+        n += 1;
+        assert!(n < 2000);
+        match ask(&line, "peer.challenge", key.clone()) {
+            Err(e) => break e,
+            Ok(_) => continue,
+        }
+    };
+    assert!(no.message.contains("Too many peer requests"), "{no}");
+}
+
+// ts: IrohPeerMesh › event feed skips the origin peer and tenants outside the intersection
+// ts: IrohPeerMesh › heartbeats do not emit changes and timers stop on close
+#[test]
+fn news_for_a_server() {
+    let (alpha, beta, t) = pair_of(over_loopback("alpha", 1), Node::new("beta", 2), "acme");
+    let secret = seed(&[&alpha], "secret");
+    let to = Arc::new(Loopback::default());
+    let line = Line::new(Arc::new(Loopback::default()), &to.ticket().unwrap());
+    let handler = direct::handler(&alpha.server, alpha.rt.as_ref().unwrap().handle().clone());
+    let o = rpc::Listening { heartbeat: Duration::from_millis(300), ..Default::default() };
+    std::thread::spawn(move || rpc::listen(&*to, handler, o));
+
+    let token = as_server(&line, &beta);
+    assert_eq!(shares(&line, &token, &["acme"]), json!(["acme"]));
+    let feed = line.listen("peer.subscribeEvents", json!([token]), &Default::default()).unwrap();
+    wait_for("the listener", || alpha.server.listeners() == 1);
+    // Its own, a stranger's, and then one it does not know yet.
+    let out = beta.to(&alpha).sync_now(&only("acme"));
+    assert!(out.errors.is_empty() && out.pushed > 0, "{:?}", out.errors);
+    push(&secret, &alpha, "directory");
+    let values = json!({ "title": "news" }).as_object().unwrap().clone();
+    t.open_db("news").unwrap().create_doc(NewDoc { values, signer: Some(&people().admin_key), ..Default::default() }).unwrap();
+    push(&t, &alpha, "news");
+    let mut beats = 0;
+    let first = loop {
+        match frame(&feed) {
+            f if f == json!({ "type": "heartbeat" }) => beats += 1,
+            f => break f,
+        }
+    };
+    assert_eq!((&first["tenantId"], &first["dbId"], &first["storeKind"]), (&json!("acme"), &json!("news"), &json!("docs")));
+    assert!(first["maxReceiptOrder"].as_i64().unwrap() > 0);
+    while beats < 2 {
+        assert_eq!(frame(&feed), json!({ "type": "heartbeat" }));
+        beats += 1;
+    }
+    feed.close();
+    wait_for("the end", || alpha.server.listeners() == 0);
+}
+
+// ts: IrohServerRpc › system admin challenge, authenticate, and registerTenant over loopback
+// ts: IrohServerRpc › system.registerTenant rejects a capability-denied principal
+#[test]
+fn a_tenant_goes_to_a_server_directly() {
+    let n = over_loopback("alpha", 1);
+    let line = n.line();
+    let (boss, auditor) = (boss(), PrivateUserId { username: "cn=auditor/o=test".into(), ..crew::identity(5) });
+    n.admin().grant_access(&principal(&auditor), &["GET:/system/tenants"]).unwrap();
+    let sign_in = |who: &PrivateUserId| {
+        let c = ask(&line, "system.requestChallenge", json!([who.username, who.user_signing_key_pair.public_key])).unwrap();
+        let mut a = ask(&line, "system.authenticate", json!([c["challenge"], signed(who, &c)])).unwrap();
+        assert_eq!(a["success"], true);
+        a["token"].take()
+    };
+    let admin = people().admin.to_public();
+    let sealed = seal_for(&n.server.hub.info().encryption_public_key, &[2; 32]).unwrap();
+    let tenant = json!({
+        "adminSigningPublicKey": admin.user_signing_public_key,
+        "adminEncryptionPublicKey": admin.user_encryption_public_key,
+        "adminUsername": admin.username,
+        "encryptedPublicInfosKey": b64(&sealed),
+    });
+    let no = ask(&line, "system.registerTenant", json!([sign_in(&auditor), "acme", tenant])).unwrap_err();
+    assert!(no.message.contains("Forbidden") && no.status == Some(403), "{no}");
+    assert!(n.server.hub.host("acme").is_err());
+    let made = ask(&line, "system.registerTenant", json!([sign_in(&boss), "acme", tenant])).unwrap();
+    assert_eq!((&made["success"], &made["tenantId"], &made["created"]), (&json!(true), &json!("acme"), &json!(true)));
+    assert!(n.server.hub.host("acme").is_ok());
+}
+
+#[test]
+fn servers_reach_each_other_directly() {
+    mesh(over_loopback("alpha", 1), over_loopback("beta", 2));
+}
+
+#[test]
+fn stopping_does_not_wait_for_a_silent_server() {
+    let (alpha, beta) = (Node::new("alpha", 1), Node::new("beta", 2));
+    // Takes connections and says nothing.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let info = beta.server.hub.info();
+    let settings = json!({ "url": format!("http://{}", silent.local_addr().unwrap()) }).as_object().unwrap().clone();
+    assert!(alpha.server.hub.save_trusted(TrustedServer { info, settings }, true).unwrap());
+    alpha.cluster().reload();
+    alpha.cluster().start();
+    let asked = silent.accept().unwrap();
+    let start = Instant::now();
+    alpha.cluster().stop();
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    drop(asked);
 }

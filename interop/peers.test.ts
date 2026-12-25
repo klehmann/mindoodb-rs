@@ -1,4 +1,7 @@
-/** A TypeScript server and a Rust server that keep the same tenant (see peers.sh). */
+/**
+ * A TypeScript server and a Rust server that keep the same tenant (see peers.sh). With
+ * DIRECT=1 they know only the Iroh address of each other, without relays.
+ */
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -9,9 +12,28 @@ import { BaseMindooTenantFactory } from "../core/BaseMindooTenantFactory";
 import { InMemoryContentAddressedStoreFactory } from "../appendonlystores/InMemoryContentAddressedStoreFactory";
 import { MindooDBServer } from "../node/server/MindooDBServer";
 import { StoreKind } from "../core/types";
+import { connectIrohStore } from "./_helpers/irohLiveServer";
 
 const crypto = new NodeCryptoAdapter();
 const T = "mixed";
+const DIRECT = process.env.DIRECT === "1";
+
+// Nothing leaves this machine: no relays and no name servers.
+jest.mock("@number0/iroh", () => {
+  const iroh = jest.requireActual("@number0/iroh");
+  const bind = async (o: any) => {
+    const b = iroh.Endpoint.builder();
+    b.applyMinimal();
+    b.relayMode(iroh.RelayMode.disabled());
+    b.bindAddr("127.0.0.1:0");
+    b.alpns(o.alpns);
+    b.secretKey(o.secretKey);
+    const e = await b.bind();
+    e.online = async () => {};
+    return e;
+  };
+  return { ...iroh, Endpoint: { bind } };
+});
 
 async function until(what: string, ok: () => Promise<boolean> | boolean) {
   for (let i = 0; !(await ok()); i++) {
@@ -27,6 +49,7 @@ test("servers of both kinds", async () => {
   const config = (more: object) => ({
     capabilities: { "ALL:/system/*": [{ username: boss.username, publicsignkey: boss.userSigningKeyPair.publicKey }] },
     rateLimits: { system: { windowMs: 60_000, max: 10_000 } },
+    ...(DIRECT ? { iroh: { enabled: true, secretKeyPath: "iroh-secret.key" } } : {}),
     ...more,
   });
   const prepare = async (name: string, c: object) => {
@@ -53,17 +76,24 @@ test("servers of both kinds", async () => {
   });
   const nodeUrl = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
 
+  if (DIRECT) await node.startIrohIfEnabled();
+  const nodeAddress = DIRECT ? `iroh:${node.getIrohStatus().ticket}` : nodeUrl;
+
   // The Rust server syncs by itself, the other one when asked.
-  const port = Number(process.env.RUST_PORT ?? 1896);
+  const port = Number(process.env.RUST_PORT ?? (DIRECT ? 1899 : 1896));
   const rustUrl = `http://127.0.0.1:${port}`;
   const rs = await prepare("rust", config({ cluster: { autoSync: true } }));
-  rs.write("trusted-servers.json", [ts.peer(nodeUrl)]);
-  node.getTenantManager().saveTrustedServer(rs.peer(rustUrl));
-  node.getClusterManager().syncReplicators();
-  const env = { ...process.env, MINDOODB_SERVER_PASSWORD: "pw" };
-  const rust = spawn(process.env.MDB_SERVER_BIN!, [rs.dir, String(port)], { env, stdio: "inherit" });
+  rs.write("trusted-servers.json", [ts.peer(nodeAddress)]);
+  const env = { ...process.env, MINDOODB_SERVER_PASSWORD: "pw", MINDOODB_IROH_RELAYS: "local", MINDOO_LOG_LEVEL: "info" };
+  const rust = spawn(process.env.MDB_SERVER_BIN!, [rs.dir, String(port)], { env });
+  let said = "";
+  for (const out of [rust.stdout, rust.stderr]) out.on("data", (d) => (said += d));
+  const ticket = () => /ticket (endpoint[a-z2-7]+)/.exec(said)?.[1];
   try {
     await until("start", () => fetch(`${rustUrl}/health`).then((r) => r.ok, () => false));
+    if (DIRECT) await until("the address", () => !!ticket());
+    node.getTenantManager().saveTrustedServer(rs.peer(DIRECT ? `iroh:${ticket()}` : rustUrl));
+    node.getClusterManager().syncReplicators();
     const { tenant, adminUser } = await factory.createTenant({
       tenantId: T, adminName: `cn=admin/o=${T}`, adminPassword: "admin", userName: `cn=user/o=${T}`, userPassword: "user",
     });
@@ -101,6 +131,16 @@ test("servers of both kinds", async () => {
     expect(run.errors).toEqual([]);
     expect(run.pushed).toBeGreaterThan(0);
     expect((await all("directory")).same).toBe(true);
+
+    if (DIRECT) {
+      // A client without HTTP.
+      const live: any = { info: { ticket: ticket(), tenantId: T, adminPassword: "admin" }, adminUser, crypto };
+      const { store, io } = await connectIrohStore(live, "directory");
+      const ids = await store.getAllIds();
+      expect(ids.sort()).toEqual((await all("directory")).a);
+      expect((await store.getEntries(ids)).map((e: any) => e.id).sort()).toEqual(ids);
+      await io.close?.();
+    }
 
     // To the Rust server, and fetched from there.
     await note("one", true);
@@ -143,6 +183,7 @@ test("servers of both kinds", async () => {
   } finally {
     rust.kill();
     await node.stopCluster();
+    if (DIRECT) await node.stopIroh();
     http.closeAllConnections();
     http.close();
     fs.rmSync(root, { recursive: true, force: true });

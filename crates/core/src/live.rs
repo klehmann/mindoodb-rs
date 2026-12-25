@@ -94,7 +94,7 @@ pub struct StoreChange {
 /// What a server reports. `next` waits, but at most until the server sends a sign of life,
 /// twice a minute. Ends when the connection breaks or the server is silent for too long.
 #[cfg(not(target_family = "wasm"))]
-pub struct Events(pub(crate) std::io::BufReader<ureq::BodyReader<'static>>);
+pub struct Events(pub(crate) std::io::BufReader<Box<dyn std::io::Read + Send>>);
 #[cfg(not(target_family = "wasm"))]
 impl Iterator for Events {
     type Item = Event;

@@ -7,6 +7,10 @@
 //! MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES, MINDOODB_TSA_PROVIDERS,
 //! MINDOODB_TENANT_IDLE_MINUTES.
 //!
+//! With `"iroh": { "enabled": true }` in config.json others can also connect directly,
+//! with the ticket that is in the log. MINDOODB_IROH_RELAYS=off for a closed
+//! network, =local for this machine alone.
+//!
 //! NOT for production yet, see README.
 use anyhow::{bail, Context, Result};
 use mdb_server::limits::{AllowList, TrustProxy};
@@ -40,6 +44,23 @@ fn idle_ms(minutes: Option<String>) -> Option<i64> {
         None => 30.0,
     };
     Some((minutes * 60_000.0) as i64).filter(|ms| *ms > 0)
+}
+
+#[cfg(feature = "iroh")]
+fn connect_directly(server: &Arc<http::Server>, key: &std::path::Path, rt: tokio::runtime::Handle) -> Result<()> {
+    use mindoodb_core::rpc::Endpoint;
+    let reach = match env("MINDOODB_IROH_RELAYS").as_deref() {
+        Some("off") => mdb_iroh::Reach::Network,
+        Some("local") => mdb_iroh::Reach::Machine,
+        _ => mdb_iroh::Reach::Everywhere,
+    };
+    let endpoint = mdb_iroh::IrohEndpoint::bind(mdb_iroh::secret_key(key)?, reach)?;
+    log!(Info, "direct connections: endpoint {}, ticket {}", endpoint.id(), endpoint.ticket()?);
+    mdb_server::direct::start(server, Arc::new(endpoint), rt)
+}
+#[cfg(not(feature = "iroh"))]
+fn connect_directly(_: &Arc<http::Server>, _: &std::path::Path, _: tokio::runtime::Handle) -> Result<()> {
+    bail!("this program was built without them")
 }
 
 fn main() -> Result<()> {
@@ -78,6 +99,15 @@ fn main() -> Result<()> {
     let bind = format!("{}:{}", a.get(3).map_or("127.0.0.1", String::as_str), a[2]);
     // One thread for the network, few for the stores: memory stays predictable.
     tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(4).build()?.block_on(async {
+        if let Some(file) = server.iroh_key() {
+            // It takes a while until a relay is found.
+            let (server, rt) = (server.clone(), tokio::runtime::Handle::current());
+            std::thread::spawn(move || {
+                if let Err(e) = connect_directly(&server, &file, rt) {
+                    log!(Error, "no direct connections: {e:#}");
+                }
+            });
+        }
         axum::serve(tokio::net::TcpListener::bind(&bind).await?, http::router(server).into_make_service_with_connect_info::<SocketAddr>())
             .await?;
         Ok(())

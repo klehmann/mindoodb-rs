@@ -13,7 +13,7 @@ use crate::hub::{Hub, ServerInfo, TrustedServer};
 use crate::live::{News, What};
 use crate::peer_url;
 use crate::peers::{redact, PeerLogins, Role, Settings, Trouble};
-use crate::replicator::{health, unique, Health, Replicator, Scope};
+use crate::replicator::{health, unique, Health, Replicator, Scope, LAST_CALL};
 use anyhow::Result;
 use axum::body::Body;
 use axum::extract::{Extension, Path, Query, State};
@@ -33,6 +33,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Instant;
 use tokio::sync::broadcast;
 
 const MAX_JOBS: usize = 200;
@@ -120,7 +121,9 @@ impl Cluster {
     pub fn stop(&self) {
         self.started.store(false, Ordering::Relaxed);
         let all = std::mem::take(&mut *self.replicators.lock().unwrap_or_else(|e| e.into_inner()));
-        all.iter().for_each(|r| r.stop());
+        all.iter().for_each(|r| r.halt());
+        let end = Instant::now() + LAST_CALL;
+        all.iter().for_each(|r| r.stop_until(end));
     }
     pub fn is_started(&self) -> bool {
         self.started.load(Ordering::Relaxed)
@@ -415,7 +418,7 @@ fn save(app: &Server, name: &str, body: &Value, is_new: bool, by: &str) -> R<Res
     }
     if let Some(url) = optional(body, "url")? {
         at_most_chars(&url, 2048, "url")?;
-        peer_url::check(&url, app.insecure_peers).map_err(|e| Fail::invalid(e.to_string()))?;
+        peer_url::check_peer(&url, app.insecure_peers).map_err(|e| Fail::invalid(e.to_string()))?;
     }
     for field in ["url", "direction", "role", "attachments"] {
         if !body[field].is_null() {

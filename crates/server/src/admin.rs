@@ -274,7 +274,7 @@ async fn trust(State(app): S, body: Body) -> R<Response> {
         let mut settings = Map::new();
         if let Some(url) = optional(&body, "url")? {
             at_most_chars(&url, 2048, "url")?;
-            peer_url::check(&url, app.insecure_peers).map_err(|e| Fail::invalid(e.to_string()))?;
+            peer_url::check_peer(&url, app.insecure_peers).map_err(|e| Fail::invalid(e.to_string()))?;
             settings.insert("url".into(), json!(url));
         }
         if let Some(bad) = Settings::invalid(&body) {

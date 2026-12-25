@@ -16,13 +16,16 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 /// Many changes in a row become one run.
 const COALESCE: Duration = Duration::from_millis(250);
 /// In case the other server's news got lost.
 const IDLE: Duration = Duration::from_secs(5 * 60);
+
+/// How long stopping waits for an answer that is still on its way.
+pub(crate) const LAST_CALL: Duration = Duration::from_secs(5);
 
 /// What to sync; everything by default.
 #[derive(Clone, Debug, Default)]
@@ -270,10 +273,20 @@ impl Replicator {
         self.cancel.store(true, Ordering::Relaxed);
         self.wake.notify_all();
     }
-    /// Also waits until nothing runs any more.
+    /// Also waits until nothing runs any more, but not for a server that does not answer:
+    /// whatever comes from it now is not stored.
     pub fn stop(&self) {
+        self.stop_until(Instant::now() + LAST_CALL);
+    }
+    pub(crate) fn stop_until(&self, end: Instant) {
         self.halt();
-        drop(self.busy.lock().unwrap_or_else(|e| e.into_inner()));
+        while let Err(TryLockError::WouldBlock) = self.busy.try_lock() {
+            if Instant::now() >= end {
+                log!(Warn, "replication with {} still waits for an answer", self.name);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
     pub fn pause(&self) {
         let mut s = self.state();
@@ -586,6 +599,8 @@ impl Replicator {
                 let mut all = cluster.hub.host(tenant)?.tenant.db_ids()?;
                 match link.databases(tenant) {
                     Ok(there) => all.extend(there.into_iter().filter(|d| mindoodb_core::validate::database_id(d).is_ok())),
+                    // Every further call would wait for it as well.
+                    Err(e) if Trouble::of(&e) == Trouble::Network => return Err(e),
                     // What is here can still go there.
                     Err(e) => log!(Warn, "replication with {}: {}", self.name, redact(&format!("{e:#}"))),
                 }

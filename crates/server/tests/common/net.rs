@@ -27,7 +27,7 @@ pub struct Net {
     pub host: Tenant,
     pub server: Arc<http::Server>,
     next: std::cell::Cell<usize>,
-    _rt: tokio::runtime::Runtime,
+    rt: tokio::runtime::Runtime,
 }
 /// A person or service on one device.
 pub struct Member {
@@ -87,9 +87,12 @@ impl Net {
         let host = tenant();
         // Otherwise its receipts count for nothing once access control is on.
         host.trust_witness(admin(), &people().other.user_signing_key_pair.public_key, None).unwrap();
-        let net = Self { dir, url, host, server, next: Default::default(), _rt: rt };
+        let net = Self { dir, url, host, server, next: Default::default(), rt };
         net.push_directory();
         net
+    }
+    pub fn runtime(&self) -> tokio::runtime::Handle {
+        self.rt.handle().clone()
     }
     pub fn at(&self, who: &Identity, db: &str) -> HttpClient {
         HttpClient::login(&self.url, T, db, who).unwrap()

@@ -1,30 +1,32 @@
 //! Only what makes up the present state of the documents: for a new device with a slow
 //! connection. What a snapshot stands for stays away, and so do attachments, which are
 //! fetched when somebody opens them. A later sync without this brings the rest.
+use crate::entry::EntryMeta;
 use crate::store::{ScanFilter, Store};
 use crate::transfer::{Options, Outcome, Peer, Phase, Progress};
-use anyhow::Result;
+use anyhow::{Context, Result};
+use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 /// Creations first: nothing counts without them.
-pub(crate) const LIFECYCLE: [&str; 3] = ["doc_create", "doc_delete", "doc_undelete"];
+const LIFECYCLE: [&str; 3] = ["doc_create", "doc_delete", "doc_undelete"];
 
 /// Puts together what several answers name, each entry once.
 #[derive(Default)]
-pub(crate) struct Needed {
+struct Needed {
     ids: Vec<String>,
     known: HashSet<String>,
 }
 impl Needed {
-    pub fn add(&mut self, ids: impl IntoIterator<Item = String>) {
+    fn add(&mut self, ids: impl IntoIterator<Item = String>) {
         for id in ids {
             if self.known.insert(id.clone()) {
                 self.ids.push(id);
             }
         }
     }
-    pub fn done(self) -> Vec<String> {
+    fn done(self) -> Vec<String> {
         self.ids
     }
 }
@@ -49,6 +51,33 @@ pub(crate) fn needed(store: &Store) -> Result<Vec<String>> {
             out.add(plan.snapshot.into_iter().chain(plan.apply));
         }
         after.clone_from(end);
+    }
+    out.add(last);
+    Ok(out.done())
+}
+
+/// The same from another device or a server. `find` gives the entries of a kind, `plan`
+/// what to read of these documents.
+pub(crate) fn ask(find: impl Fn(&str) -> Result<Vec<EntryMeta>>, plan: impl Fn(&[String]) -> Result<Value>) -> Result<Vec<String>> {
+    const DOCS: usize = 500;
+    let (mut out, mut docs, mut last) = (Needed::default(), vec![], vec![]);
+    for kind in LIFECYCLE {
+        let found = find(kind)?;
+        if kind == "doc_create" {
+            docs.extend(found.iter().map(|m| m.doc_id.clone()));
+            out.add(found.into_iter().map(|m| m.id));
+        } else {
+            last.extend(found.into_iter().map(|m| m.id));
+        }
+    }
+    docs.sort();
+    docs.dedup();
+    for some in docs.chunks(DOCS) {
+        let answer = plan(some).context("the server cannot tell which entries the present state needs")?;
+        for p in answer["plans"].as_array().into_iter().flatten() {
+            let applied = p["entryIdsToApply"].as_array().into_iter().flatten();
+            out.add([&p["snapshotEntryId"]].into_iter().chain(applied).filter_map(|id| id.as_str().map(String::from)));
+        }
     }
     out.add(last);
     Ok(out.done())

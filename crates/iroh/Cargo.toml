@@ -1,0 +1,14 @@
+[package]
+name = "mdb-iroh"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+mindoodb-core.workspace = true
+anyhow.workspace = true
+# Without "fast-apple-datapath": it uses private functions, which the App Store refuses.
+iroh = { version = "1.7", default-features = false, features = ["tls-ring", "portmapper"] }
+iroh-tickets = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }

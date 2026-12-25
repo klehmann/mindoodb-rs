@@ -5,6 +5,7 @@ use crate::cluster::{self, Cluster};
 use crate::compress;
 use crate::config::{Config, ConfigFile};
 use crate::devices::{Discovery, Index};
+use crate::direct::Endpoint;
 use crate::guests::Credentials;
 use crate::host::{Host, Op, Refused, View};
 use crate::hub::Hub;
@@ -214,6 +215,13 @@ impl Server {
     pub fn wants_auto_sync(&self) -> bool {
         self.config.read().unwrap().json()["cluster"]["autoSync"] == true
     }
+    /// The file with the key for direct connections, if the configuration turns them on.
+    pub fn iroh_key(&self) -> Option<PathBuf> {
+        let config = self.config.read().unwrap();
+        let iroh = &config.json()["iroh"];
+        let file = iroh["secretKeyPath"].as_str().unwrap_or("iroh-secret.key");
+        (iroh["enabled"] == true).then(|| self.hub.dir().join(file))
+    }
     /// Streams that are open now.
     pub fn listeners(&self) -> usize {
         self.news.receiver_count()
@@ -253,13 +261,15 @@ fn too_large() -> Fail {
 #[derive(Clone)]
 pub(crate) struct Meter {
     pub ip: Option<IpAddr>,
+    /// Set for direct connections, which have no address.
+    caller: Option<String>,
     /// How the client stands with the limit that was checked last.
     last: Arc<Mutex<Option<Count>>>,
 }
 impl Meter {
     /// What a limit per address counts under.
     pub fn key(&self) -> String {
-        ip_key(self.ip)
+        self.caller.as_ref().map_or_else(|| ip_key(self.ip), |id| format!("iroh:{id}"))
     }
     pub fn spend(&self, limiter: &Limiter, key: &str, message: &str) -> R<()> {
         let count = limiter.hit(key);
@@ -319,7 +329,8 @@ async fn guard(State(app): S, mut req: Request, next: Next) -> Response {
     let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
     // A proxy may add a header of its own instead of extending the one it got.
     let forwarded: Vec<&str> = req.headers().get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).collect();
-    let meter = Meter { ip: app.proxies.client(peer, Some(&forwarded.join(","))), last: Arc::default() };
+    let caller = req.extensions().get::<Endpoint>().map(|c| c.0.clone());
+    let meter = Meter { ip: app.proxies.client(peer, Some(&forwarded.join(","))), caller, last: Arc::default() };
     let origin = req.headers().get(header::ORIGIN).cloned();
     let allowed = origin.filter(|o| app.origins.iter().any(|a| a == "*" || a.as_bytes() == o.as_bytes()));
     let preflight = req.method() == Method::OPTIONS;

@@ -5,6 +5,7 @@ pub mod cluster;
 pub mod compress;
 pub mod config;
 pub mod devices;
+pub mod direct;
 pub mod guests;
 pub mod host;
 pub mod http;

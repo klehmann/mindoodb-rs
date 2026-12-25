@@ -307,6 +307,19 @@ impl Document {
     pub fn to_json(&self) -> Result<Value> {
         value::read(&self.am, &ROOT, ObjType::Map, As::Plain)
     }
+    /// What `to_json` gave when these entries were the newest. None if one is not in it.
+    pub(crate) fn json_at(&mut self, entries: &[String]) -> Result<Option<Value>> {
+        let hash = |id: &String| id.rsplit_once('_')?.1.parse::<ChangeHash>().ok();
+        let Some(heads) = entries.iter().map(hash).collect::<Option<Vec<_>>>() else { return Ok(None) };
+        let missing = self.am.get_missing_deps(&heads);
+        if heads.iter().any(|h| missing.contains(h)) {
+            return Ok(None);
+        }
+        self.am.isolate(&heads);
+        let then = self.to_json();
+        self.am.integrate();
+        then.map(Some)
+    }
     pub fn get(&self, path: impl Into<Path>) -> Result<Option<Value>> {
         edit::get(&self.am, &path.into())
     }
@@ -690,4 +703,34 @@ fn refuse(entries: &mut Vec<EntryMeta>, judge: impl Fn(&EntryMeta) -> Result<Opt
     }
     entries.retain(|e| !bad.contains(&e.id));
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_as_of_parallel_changes() {
+        let put = |am: &mut AutoCommit, key: &str| {
+            am.put(ROOT, key, 1).unwrap();
+            am.commit();
+            format!("d_0_{}", am.get_heads()[0])
+        };
+        let mut doc = Document::empty("d", "default", 0);
+        let first = put(&mut doc.am, "first");
+        let mut other = doc.am.fork();
+        let (left, right) = (put(&mut doc.am, "left"), put(&mut other, "right"));
+        doc.am.merge(&mut other).unwrap();
+        put(&mut doc.am, "last");
+        let now = doc.to_json().unwrap();
+        let mut at = |ids: &[&String]| doc.json_at(&ids.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        assert_eq!(at(&[&first]), Some(json!({ "first": 1 })));
+        assert_eq!(at(&[&left]), Some(json!({ "first": 1, "left": 1 })));
+        assert_eq!(at(&[&right]), Some(json!({ "first": 1, "right": 1 })));
+        assert_eq!(at(&[&left, &right]), Some(json!({ "first": 1, "left": 1, "right": 1 })));
+        assert_eq!(at(&[&"not_there".to_string()]), None);
+        assert_eq!(at(&[&first, &format!("d_0_{}", "0".repeat(64))]), None);
+        assert_eq!(doc.to_json().unwrap(), now);
+        assert_eq!(now["last"], 1);
+    }
 }
