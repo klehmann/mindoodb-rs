@@ -74,7 +74,7 @@ impl Tenant {
             None => db.create_as(admin, Some(SETUP_DOC), PUBLIC_INFOS_KEY, fields).map(|_| ()),
         }
     }
-    fn open_text(&self, v: &Value, field: &str) -> Option<String> {
+    pub(crate) fn open_text(&self, v: &Value, field: &str) -> Option<String> {
         let key = v[format!("{field}_key")].as_str().unwrap_or(DEFAULT_KEY);
         let text = String::from_utf8(self.decrypt(&unb64(v[field].as_str()?).ok()?, key).ok()?).ok()?;
         Some(text.trim().to_string()).filter(|t| !t.is_empty())

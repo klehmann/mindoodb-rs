@@ -3,7 +3,7 @@
 //!
 //! Servers read the directory without the tenant key, so names are stored as
 //! hashes, and in clear only encrypted for members of the tenant.
-use crate::access::group_name;
+use crate::access::{group_name, Who};
 use crate::crypto::{b64, sha256_hex, unb64, Identity};
 use crate::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use crate::person::SelfGrant;
@@ -509,64 +509,76 @@ impl Tenant {
         })
     }
 
-    fn group(&self, name: &str) -> Result<Option<(String, Value)>> {
+    /// The documents of a group, oldest first. Devices that created it while offline
+    /// made one each; all of them count.
+    fn group(&self, name: &str) -> Result<Vec<(String, Value)>> {
         let name = group_name(name);
-        Ok(self
-            .directory()?
-            .records
-            .iter()
-            .rev()
-            .find(|(_, v)| v["form"] == "group" && v["type"] == "group" && v["groupName"] == name)
-            .cloned())
+        let is_it =
+            |v: &Value| v["form"] == "group" && v["type"] == "group" && v["groupName"].as_str().is_some_and(|n| group_name(n) == name);
+        Ok(self.directory()?.records.iter().filter(|(_, v)| is_it(v)).cloned().collect())
     }
     pub fn groups(&self) -> Result<Vec<String>> {
         let d = self.directory()?;
         let mut out: Vec<String> =
-            d.records.iter().filter(|(_, v)| v["form"] == "group").filter_map(|(_, v)| v["groupName"].as_str()).map(String::from).collect();
+            d.records.iter().filter(|(_, v)| v["form"] == "group").filter_map(|(_, v)| v["groupName"].as_str()).map(group_name).collect();
         out.sort();
         out.dedup();
         Ok(out)
     }
     /// Members whose names this user can read.
     pub fn group_members(&self, group: &str) -> Result<Vec<String>> {
-        let Some((_, g)) = self.group(group)? else { return Ok(vec![]) };
         let mut out: Vec<String> = vec![];
-        for name in strings(&g["members_encrypted"]).iter().filter_map(|s| self.unseal(s)).map(|n| n.trim().to_string()) {
-            if !name.is_empty() && !out.contains(&name) {
-                out.push(name);
+        for (_, g) in self.group(group)? {
+            for name in strings(&g["members_encrypted"]).iter().filter_map(|s| self.unseal(s)).map(|n| n.trim().to_string()) {
+                if !name.is_empty() && !out.contains(&name) {
+                    out.push(name);
+                }
             }
         }
         Ok(out)
     }
+    /// The names under which rules can mean a person: their own, those with a wildcard
+    /// and their groups, also those that have one of their groups as a member.
+    pub fn names_of(&self, username: &str) -> Result<Vec<String>> {
+        let mut who = Who { usernames: with_wildcards(username), ..Default::default() };
+        who.hashes.extend(who.usernames.iter().flat_map(|v| self.name_hashes(v)));
+        self.add_groups(&mut who, HEAD)?;
+        Ok(who.usernames.into_iter().chain(who.groups).collect())
+    }
     /// Creates the group if it is new.
     pub fn add_to_group(&self, admin: &Identity, group: &str, usernames: &[&str]) -> Result<()> {
-        let old = self.group(group)?;
+        let mut old = self.group(group)?;
+        let known: Vec<String> = old.iter().flat_map(|(_, g)| strings(&g["members_hashes"])).collect();
+        let last = old.pop();
         let (mut hashes, mut sealed) =
-            old.as_ref().map_or_else(Default::default, |(_, g)| (strings(&g["members_hashes"]), strings(&g["members_encrypted"])));
+            last.as_ref().map_or_else(Default::default, |(_, g)| (strings(&g["members_hashes"]), strings(&g["members_encrypted"])));
         for u in usernames {
-            if !self.name_hashes(u).iter().any(|h| hashes.contains(h)) {
+            if !self.name_hashes(u).iter().any(|h| known.contains(h) || hashes.contains(h)) {
                 hashes.push(self.name_hash(u));
                 sealed.push(self.seal(u)?);
             }
         }
-        self.write_group(admin, group, old, hashes, sealed)
+        self.write_group(admin, group, last.map(|(id, _)| id), hashes, sealed)
     }
     pub fn remove_from_group(&self, admin: &Identity, group: &str, usernames: &[&str]) -> Result<()> {
-        let Some((id, g)) = self.group(group)? else { return Ok(()) };
         let gone: Vec<String> = usernames.iter().flat_map(|u| self.name_hashes(u)).collect();
-        // Hash and name of a member have the same position.
-        let members = strings(&g["members_hashes"]).into_iter().zip(strings(&g["members_encrypted"]));
-        let (hashes, sealed) = members.filter(|(h, _)| !gone.contains(h)).unzip();
-        self.write_group(admin, group, Some((id, g)), hashes, sealed)
+        for (id, g) in self.group(group)? {
+            // Hash and name of a member have the same position.
+            let members = strings(&g["members_hashes"]);
+            if members.iter().any(|h| gone.contains(h)) {
+                let left = members.into_iter().zip(strings(&g["members_encrypted"])).filter(|(h, _)| !gone.contains(h));
+                let (hashes, sealed) = left.unzip();
+                self.write_group(admin, group, Some(id), hashes, sealed)?;
+            }
+        }
+        Ok(())
     }
-    fn write_group(
-        &self,
-        admin: &Identity,
-        group: &str,
-        old: Option<(String, Value)>,
-        hashes: Vec<String>,
-        sealed: Vec<String>,
-    ) -> Result<()> {
+    /// All of its documents. Rules that name the group stay.
+    pub fn delete_group(&self, admin: &Identity, group: &str) -> Result<()> {
+        let db = self.open_db(DIRECTORY_DB)?;
+        self.group(group)?.iter().try_for_each(|(id, _)| db.delete_as(admin, id))
+    }
+    fn write_group(&self, admin: &Identity, group: &str, old: Option<String>, hashes: Vec<String>, sealed: Vec<String>) -> Result<()> {
         let fields = [
             ("form", json!("group")),
             ("type", json!("group")),
@@ -576,7 +588,7 @@ impl Tenant {
         ];
         let db = self.open_db(DIRECTORY_DB)?;
         match old {
-            Some((id, _)) => db.change_as(admin, &mut db.get(&id)?, &fields),
+            Some(id) => db.change_as(admin, &mut db.get(&id)?, &fields),
             None => db.create_as(admin, None, PUBLIC_INFOS_KEY, &fields).map(|_| ()),
         }
     }

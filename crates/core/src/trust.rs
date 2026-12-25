@@ -10,7 +10,7 @@
 //! Not supported yet, therefore refused (never accepted unchecked): guest tickets
 //! and join requests.
 //! WHAT an author may do is decided by `access`; `judge` does not ask it yet.
-use crate::access::{is_rule_type, Rules};
+use crate::access::{group_name, is_rule_type, Rules};
 use crate::certificates::{self, Certificate};
 use crate::crypto::{sha256_hex, KeyRing};
 use crate::entry::{Entry, EntryMeta};
@@ -19,7 +19,7 @@ use crate::{now_ms, Store};
 use anyhow::{Context, Result};
 use automerge::{AutoCommit, AutoSerde};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -77,9 +77,9 @@ impl Reason {
 }
 
 /// Document state after one entry; `data` is None while deleted.
-struct Revision {
-    at: i64,
-    data: Option<Value>,
+pub(crate) struct Revision {
+    pub at: i64,
+    pub data: Option<Value>,
 }
 
 /// PEM without whitespace, the form in which keys are compared.
@@ -102,7 +102,9 @@ impl EntryMeta {
 
 #[derive(Default)]
 pub struct Directory {
-    root: String,
+    pub(crate) root: String,
+    /// Keys this device writes with.
+    own: HashSet<String>,
     /// Signing key -> [from, to) spans in which some grant listed it.
     grants: HashMap<String, Vec<(i64, i64)>>,
     /// Signing key -> [from, to) with the hash of the user it belonged to.
@@ -111,7 +113,9 @@ pub struct Directory {
     certified: HashMap<String, Vec<(i64, i64)>>,
     pub(crate) certificates: Vec<Certificate>,
     witnesses: HashMap<String, Vec<(i64, i64)>>,
-    admins: HashMap<String, Vec<Revision>>,
+    pub(crate) admins: HashMap<String, Vec<Revision>>,
+    /// The last change to these has no receipt yet.
+    pub(crate) unstamped_admins: HashSet<String>,
     /// A default policy exists and does not switch the checks off.
     enforced: bool,
     /// From this trusted time on, entries need the signature over the metadata.
@@ -127,20 +131,42 @@ pub struct Directory {
     pub(crate) serial: u64,
     /// Current user grants, groups and settings by document id, oldest first.
     pub(crate) records: Vec<(String, Value)>,
+    /// All versions of the documents about groups.
+    groups: Vec<Vec<Revision>>,
     /// Documents left out for lack of a key.
     pub unreadable: Vec<String>,
     /// Directory entries that were ignored.
     pub refused: Vec<(String, Reason)>,
 }
 
+/// The directory at one time. Keys are without whitespace.
+pub struct State {
+    pub rules: Arc<Rules>,
+    /// Signing keys of all devices with a grant.
+    pub devices: BTreeSet<String>,
+    pub witnesses: BTreeSet<String>,
+    /// Hashes of the members, by the name of the group.
+    pub groups: BTreeMap<String, BTreeSet<String>>,
+}
+
 impl Directory {
     /// `personal` is the store of `userdirectory`, with the devices people added
     /// themselves. Without it only those on grants count.
     pub fn load(store: &Store, personal: Option<&Store>, keys: &KeyRing, root_admin_pem: &str) -> Result<Self> {
+        Self::load_for(store, personal, keys, root_admin_pem, HashSet::new())
+    }
+    /// `own`: signing keys of this device, without whitespace.
+    pub(crate) fn load_for(
+        store: &Store,
+        personal: Option<&Store>,
+        keys: &KeyRing,
+        root_admin_pem: &str,
+        own: HashSet<String>,
+    ) -> Result<Self> {
         let certificates = personal.map(|p| certificates::load(p, keys)).transpose()?.unwrap_or_default();
         static READ: AtomicU64 = AtomicU64::new(1);
         let serial = READ.fetch_add(1, Ordering::Relaxed);
-        let mut d = Self { root: norm(root_admin_pem), certificates, serial, ..Default::default() };
+        let mut d = Self { root: norm(root_admin_pem), own, certificates, serial, ..Default::default() };
         let mut docs: Vec<(String, Vec<Entry>)> = vec![];
         let mut after = String::new();
         loop {
@@ -171,10 +197,13 @@ impl Directory {
             let (mine, foreign): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| norm(&e.meta.created_by_public_key) == d.root);
             d.refused.extend(foreign.into_iter().map(|e| (e.meta.id, Reason::UntrustedAuthor)));
             if id.starts_with(ADMIN_KEY) {
+                let last = mine.iter().max_by(|a, b| a.meta.replay_order().cmp(&b.meta.replay_order()));
+                let unstamped = last.is_some_and(|e| e.meta.receipt_time().is_none());
                 let revs = replay(mine, keys, |m| m.received_at.unwrap_or(m.created_at))?;
                 let key = revs.iter().rev().find_map(|r| text(r.data.as_ref()?, "signingPublicKey")).map(norm);
                 // The document id is derived from the key it speaks for.
                 if let Some(k) = key.filter(|k| id == admin_doc_id(k)) {
+                    d.unstamped_admins.extend(unstamped.then(|| k.clone()));
                     d.admins.insert(k, revs);
                 }
             } else {
@@ -223,6 +252,11 @@ impl Directory {
             {
                 d.records.push((id.clone(), v.clone()));
             }
+            if !id.starts_with("acl_") && revs.iter().any(|r| r.data.as_ref().is_some_and(is_group)) {
+                d.epochs.extend(revs.iter().map(|r| r.at));
+                d.groups.push(revs);
+                continue;
+            }
             if id == DEFAULT_POLICY {
                 let head = revs.iter().rev().find_map(|r| r.data.as_ref()).filter(|v| is_acl(v, "defaultpolicy"));
                 d.enforced = head.is_some_and(|v| v["disableAllAccessChecksAndPolicies"] != true);
@@ -234,57 +268,30 @@ impl Directory {
                 d.acl.push((id, revs));
             }
         }
-        d.epochs = d.acl.iter().flat_map(|(_, revs)| revs.iter().map(|r| r.at)).collect();
+        let changed = d.acl.iter().flat_map(|(_, revs)| revs.iter().map(|r| r.at));
+        d.epochs.extend(changed);
         d.epochs.sort_unstable();
         d.epochs.dedup();
         Ok(d)
     }
 
-    /// A delegated admin's entry counts only with the receipt of a witness that
-    /// was trusted then. An offline or backdated one never makes it in.
+    /// An administrator's entry without a receipt counts on the device that wrote it.
+    fn counts_here(&self, by: &str) -> bool {
+        self.own.contains(&norm(by)) && self.is_admin_at(by, HEAD)
+    }
+    /// A delegated admin's entry counts elsewhere only with the receipt of a witness
+    /// that was trusted then. An offline or backdated one never makes it in.
     fn judge_directory_entry(&self, m: &EntryMeta, witnesses: &HashMap<String, Vec<(i64, i64)>>) -> Result<Option<Reason>> {
         if norm(&m.created_by_public_key) == self.root {
             return Ok(None);
         }
         let Some(at) = m.receipt_time() else {
-            return Ok(Some(Reason::UntrustedAuthor));
+            return Ok((!self.counts_here(&m.created_by_public_key)).then_some(Reason::UntrustedAuthor));
         };
         if !self.is_admin_at(&m.created_by_public_key, at) {
             return Ok(Some(Reason::UntrustedAuthor));
         }
         Ok((!receipt_ok(m, DIRECTORY_DB, witnesses)?).then_some(Reason::InvalidWitnessReceipt))
-    }
-
-    /// Root always; a delegated admin while its window covers `at`.
-    pub fn is_admin_at(&self, pem: &str, at: i64) -> bool {
-        let key = norm(pem);
-        if key == self.root {
-            return true;
-        }
-        let at = if at == HEAD { now_ms() } else { at };
-        let mut window: Option<(i64, i64)> = None;
-        for r in self.admins.get(&key).into_iter().flatten().filter(|r| r.at <= at) {
-            let active = window.filter(|(from, to)| (*from..*to).contains(&r.at));
-            window =
-                r.data.as_ref().filter(|v| is_acl(v, "adminkey") && text(v, "signingPublicKey").is_some_and(|k| norm(k) == key)).map(|v| {
-                    let ms = |k: &str| v[k].as_f64().map(|x| x as i64);
-                    let asked = ms("validFrom");
-                    // Neither end may lie before the revision that set it.
-                    let from = match active {
-                        Some((from, _)) if asked.is_none_or(|a| a <= r.at) => from,
-                        _ => asked.unwrap_or(r.at).max(r.at),
-                    };
-                    (from, ms("validUntil").map_or(HEAD, |u| u.max(r.at)))
-                });
-        }
-        window.is_some_and(|(from, to)| (from..to).contains(&at))
-    }
-
-    /// Public keys (signing, encryption) of a delegated administrator, as long as
-    /// the appointment lasts.
-    pub fn delegated_admin(&self, pem: &str) -> Option<(&str, &str)> {
-        let v = self.admins.get(&norm(pem)).filter(|_| self.is_admin_at(pem, HEAD))?.last()?.data.as_ref()?;
-        Some((text(v, "signingPublicKey")?, text(v, "encryptionPublicKey")?))
     }
 
     /// Whether a user grant listed the key as an active device at `at`.
@@ -324,6 +331,22 @@ impl Directory {
     pub(crate) fn rules_for(&self, at: i64) -> Arc<Rules> {
         let epoch = self.epochs.partition_point(|e| *e <= at);
         self.by_epoch.lock().unwrap().entry(epoch).or_insert_with(|| Arc::new(self.rules_at(at))).clone()
+    }
+    /// Members of the groups at `at`, as hashes. Several documents may be about one group.
+    pub(crate) fn groups_at(&self, at: i64) -> BTreeMap<String, BTreeSet<String>> {
+        let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let then = self.groups.iter().filter_map(|revs| revs[..revs.partition_point(|r| r.at <= at)].last()?.data.as_ref());
+        for g in then.filter(|v| is_group(v)) {
+            let Some(name) = text(g, "groupName") else { continue };
+            let members = g["members_hashes"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            out.entry(group_name(name)).or_default().extend(members.map(String::from));
+        }
+        out
+    }
+    /// What the directory said at `at`.
+    pub fn state_at(&self, at: i64) -> State {
+        let then = |all: &HashMap<String, Vec<(i64, i64)>>| all.keys().filter(|k| covers(all, k, at)).cloned().collect();
+        State { rules: self.rules_for(at), devices: then(&self.grants), witnesses: then(&self.witnesses), groups: self.groups_at(at) }
     }
     /// Current documents of one kind, such as `keydistribution`.
     pub(crate) fn acl_docs<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = (&'a String, &'a Value)> {
@@ -366,7 +389,7 @@ impl Directory {
         match m.receipt_time() {
             _ if norm(by) == self.root => Ok(true),
             Some(at) => Ok(self.is_admin_at(by, at) && receipt_ok(m, db_id, &self.witnesses)?),
-            None => Ok(self.is_admin_at(by, HEAD)),
+            None => Ok(self.counts_here(by)),
         }
     }
 
@@ -427,6 +450,8 @@ fn add_spans(out: &mut HashMap<String, Vec<(i64, i64)>>, revs: &[Revision], keys
         if to == r.at && i + 1 < revs.len() {
             continue;
         }
+        // An open span includes HEAD. One that a change without a receipt ends must not.
+        let to = if i + 1 < revs.len() { to.min(HEAD - 1) } else { to };
         for k in r.data.iter().flat_map(&keys) {
             out.entry(k).or_default().push((r.at, to));
         }
@@ -487,16 +512,19 @@ fn unescape(id: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v[key].as_str().filter(|s| !s.trim().is_empty())
 }
-fn is_acl(v: &Value, kind: &str) -> bool {
+fn is_group(v: &Value) -> bool {
+    v["form"] == "group" && v["type"] == "group"
+}
+pub(crate) fn is_acl(v: &Value, kind: &str) -> bool {
     v["form"] == "accesscontrol" && v["type"] == kind
 }
 
 /// `acl_adminkey_` + fingerprint; the fingerprint is lower-case hex, which the
 /// document id encoding leaves as it is.
-fn admin_doc_id(normalized_pem: &str) -> String {
+pub(crate) fn admin_doc_id(normalized_pem: &str) -> String {
     format!("{ADMIN_KEY}{}", sha256_hex(normalized_pem.as_bytes()))
 }
 

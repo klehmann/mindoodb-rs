@@ -132,6 +132,10 @@ impl Db<'_> {
     pub fn is_same(&self, other: &Db) -> bool {
         Arc::ptr_eq(&self.store, &other.store) && self.until == other.until
     }
+    /// Whether only administrators may write: in the directory, however it is opened.
+    pub fn is_admin_only(&self) -> bool {
+        self.id == crate::trust::DIRECTORY_DB
+    }
     pub fn is_ephemeral(&self) -> bool {
         self.ephemeral
     }
@@ -479,7 +483,7 @@ impl Db<'_> {
         f: impl FnOnce(&mut Draft) -> Result<()>,
     ) -> Result<()> {
         self.check_writable(who)?;
-        self.refresh(doc)?;
+        self.catch_up(doc)?;
         ensure!(!doc.deleted, Gone::Deleted(doc.id.clone()));
         self.write(who, doc, "doc_change", base, f)
     }
@@ -547,6 +551,14 @@ impl Db<'_> {
     }
     /// Reads the document again if the store has entries it does not know.
     pub fn refresh(&self, doc: &mut Document) -> Result<()> {
+        self.catch_up(doc)?;
+        if doc.is_awaiting_witness() {
+            doc.note_receipts(&self.store().doc_metas(&doc.id)?);
+        }
+        Ok(())
+    }
+    /// The same without a look at receipts, before a change.
+    fn catch_up(&self, doc: &mut Document) -> Result<()> {
         ensure!(self.store().has_doc(&doc.id)?, Gone::NotFound(doc.id.clone()));
         let ids = self.store().replay_ids(&doc.id)?;
         // Entries are missing for a good reason only where they were discarded with a draft.
@@ -640,8 +652,11 @@ impl Db<'_> {
         let ok = self.id != DIRECTORY_DB || self.tenant.directory()?.is_admin_at(&who.signing_public_pem, HEAD);
         ensure!(
             ok,
-            "Signing key pair mismatch: the private key belongs to neither the root admin key nor an active delegated admin of this tenant"
+            "Admin-only database: only the admin key can modify data. Signing key pair mismatch: the private key belongs to neither the root admin key nor an active delegated admin of this tenant"
         );
+        if self.id == DIRECTORY_DB || self.id == crate::rights::USER_DIRECTORY_DB {
+            self.tenant.note_signer(&who.signing_public_pem);
+        }
         Ok(())
     }
 }

@@ -660,3 +660,247 @@ fn nobody_writes_what_they_cannot_read() {
     x.jane.record_refusals(INBOX, &r.rejected);
     assert_eq!(x.jane.refusals(Some(INBOX), None).unwrap()[0].doc, old);
 }
+
+// ---- DelegatedAdmins.test.ts
+
+use mindoodb_core::admins::{AdminApproval, AdminRequest, AdminResponse, NewAdmin, Status};
+use mindoodb_core::now_ms;
+use mindoodb_core::people::Device;
+use mindoodb_core::trust::HEAD;
+use mindoodb_core::user::PrivateUserId;
+
+/// Jane has become an administrator, with an identity just for that.
+struct Admins {
+    x: Inbox,
+    id: PrivateUserId,
+    key: Identity,
+    answer: AdminResponse,
+}
+fn root() -> &'static Identity {
+    &people().admin_key
+}
+fn pause(ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+}
+impl Admins {
+    fn new() -> Self {
+        let x = Inbox::new();
+        let id = PrivateUserId { username: "CN=jane-admin/O=testtenant".into(), ..crew::identity(1) };
+        let asked = AdminRequest::new(&id, Some(T), Some("Jane"), Some("Laptop")).to_uri().unwrap();
+        assert!(asked.starts_with("mdb://admin-request/"));
+        let a = AdminApproval { server_url: Some(&x.url), ..Default::default() };
+        let answer = x.lab.client.approve_admin(root(), &AdminRequest::from_uri(&asked).unwrap(), &a).unwrap().to_uri().unwrap();
+        assert!(answer.starts_with("mdb://admin-response/"));
+        let answer = AdminResponse::from_uri(&answer).unwrap();
+        x.push_directory();
+        answer.accept(&id, PW, None).unwrap();
+        assert_eq!(answer.admin_signing_public_key, admin_pem());
+        assert_eq!(answer.encrypted_doc_keys.iter().map(|k| k.key_id.as_str()).collect::<Vec<_>>(), [DEFAULT_KEY, PUBLIC_INFOS_KEY]);
+        Self { x, key: id.unlock(PW).unwrap(), id, answer }
+    }
+    fn rule(&self, id: &str) -> anyhow::Result<()> {
+        write_rule(&self.x.jane, &self.key, id)
+    }
+    fn push(&self) -> Outcome {
+        self.x.push(self.x.janes(), "directory")
+    }
+    fn mine(&self) -> &Tenant {
+        &self.x.lab.client
+    }
+    fn end(&self, at: i64) {
+        self.mine().end_admin_key(root(), &self.key.signing_public_pem, at).unwrap();
+        self.x.push(self.x.mine(), "directory");
+        pause(10);
+    }
+    fn is_admin(&self, at: i64) -> bool {
+        self.mine().directory().unwrap().is_admin_at(&self.key.signing_public_pem, at)
+    }
+    /// My rules after a sync.
+    fn my_rules(&self) -> Vec<String> {
+        self.x.pull(self.x.mine(), "directory");
+        rules(self.mine())
+    }
+    fn status(&self) -> Status {
+        self.mine().admin_keys_at(HEAD).unwrap()[0].status
+    }
+}
+fn write_rule(t: &Tenant, by: &Identity, id: &str) -> anyhow::Result<()> {
+    t.set_rule(by, &Rule { id, op: "doc_read", db: "main", users: &["$everyone"], ..Default::default() })
+}
+fn rules(t: &Tenant) -> Vec<String> {
+    let mut all: Vec<String> = t.list_rules(None, None).unwrap().into_iter().map(|r| r.id).collect();
+    all.sort();
+    all
+}
+fn by_policy(o: &Outcome) -> usize {
+    o.rejected.iter().filter(|r| r.class == Class::Policy).count()
+}
+
+// ts: DelegatedAdmins › a delegated admin's directory writes count everywhere once a witness stamped them
+// ts: DelegatedAdmins › an entry relayed peer to peer without a witness stamp does not count
+#[test]
+fn administrators_write_through_the_server() {
+    let a = Admins::new();
+    let listed = a.mine().admin_keys_at(HEAD).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].name.as_deref(), listed[0].label.as_deref()), (Some("Jane"), Some("Laptop")));
+    assert_eq!((listed[0].status, listed[0].is_active(), listed[0].pending), (Status::Active, true, false));
+
+    a.rule("jane_rule").unwrap();
+    assert_eq!((rules(&a.x.jane), a.my_rules()), (vec!["jane_rule".to_string()], vec![]));
+    // Straight from her device: nobody has checked when she wrote it.
+    let third = tenant();
+    let (from, to) = (a.x.jane.open_db("directory").unwrap(), third.open_db("directory").unwrap());
+    pull(&to, &from);
+    assert!(rules(&third).is_empty());
+    let metas = from.store().scan(None, 1000).unwrap().0;
+    let new = metas.iter().find(|m| m.created_by_public_key == a.key.signing_public_pem && m.received_at.is_none()).unwrap();
+    let new = from.store().get(std::slice::from_ref(&new.id)).unwrap().remove(0);
+    assert!(a.mine().open_db("directory").unwrap().refuses_from_peer(&new, &[]).unwrap().is_some());
+
+    assert!(a.push().rejected.is_empty());
+    assert_eq!(a.my_rules(), ["jane_rule"]);
+    assert!(a.mine().administrators().unwrap().iter().any(|a| a.username.as_deref() == Some("Jane")));
+}
+
+// ts: DelegatedAdmins › the root stays unchanged
+// ts: DelegatedAdmins › a delegated admin cannot write admin keys or trusted witnesses
+#[test]
+fn the_root_stays_the_root() {
+    let a = Admins::new();
+    let d = a.mine().directory().unwrap();
+    assert!(d.is_admin_at(admin_pem(), 0) && d.is_admin_at(admin_pem(), HEAD));
+    write_rule(a.mine(), root(), "root_rule").unwrap();
+    assert!(a.x.push(a.x.mine(), "directory").rejected.is_empty());
+    a.x.pull(a.x.janes(), "directory");
+    assert_eq!(rules(&a.x.jane), ["root_rule"]);
+    assert_eq!(a.x.jane.root_admin(), admin_pem());
+
+    let other = crew::identity(2);
+    let key = other.user_signing_key_pair.public_key.as_str();
+    let new = NewAdmin {
+        signing_public_key: key,
+        encryption_public_key: &other.user_encryption_key_pair.public_key,
+        name: "Mallory",
+        ..Default::default()
+    };
+    let own = &a.key.signing_public_pem;
+    for e in [
+        a.x.jane.add_admin_key(&a.key, &new),
+        a.x.jane.resume_admin_key(&a.key, own),
+        a.x.jane.end_admin_key(&a.key, own, HEAD),
+        a.x.jane.trust_witness(&a.key, key, None),
+    ] {
+        assert!(why(e).contains("Only the root admin key"));
+    }
+    // Written without asking: it counts nowhere.
+    let compact: String = key.split_whitespace().collect();
+    let id = format!("acl_adminkey_{}", mindoodb_core::crypto::sha256_hex(compact.as_bytes()));
+    let fields = [("form", json!("accesscontrol")), ("type", json!("adminkey")), ("signingPublicKey", json!(key))];
+    let (_, e) = Document::create_as(&id, PUBLIC_INFOS_KEY, &bag().ring(T), &a.key, &fields).unwrap();
+    a.x.jane.open_db("directory").unwrap().store().put(&[e]).unwrap();
+    assert!(!a.x.jane.directory().unwrap().is_admin_at(key, HEAD));
+    let out = a.push();
+    assert!(by_policy(&out) == 1 && out.rejected[0].reason.contains("Only the root admin key"), "{:?}", out.rejected);
+}
+
+// ts: DelegatedAdmins › an entry written offline before the deactivation and pushed after it is refused
+// ts: DelegatedAdmins › reactivation starts a new window; the gap stays a gap
+#[test]
+fn an_end_and_a_new_beginning() {
+    let a = Admins::new();
+    a.rule("before").unwrap();
+    assert!(a.push().rejected.is_empty());
+    let inside = now_ms();
+    a.rule("offline").unwrap();
+    a.end(now_ms());
+    // The server's clock decides, not when she says she wrote it.
+    let out = a.push();
+    assert!(by_policy(&out) > 0, "{:?}", out.rejected);
+    assert_eq!(a.my_rules(), ["before"]);
+    assert!(a.is_admin(inside) && !a.is_admin(HEAD));
+    assert_eq!(a.status(), Status::Ended);
+    a.x.pull(a.x.janes(), "directory");
+    assert!(why(a.rule("after_end")).contains("Signing key pair mismatch"));
+
+    let gap = now_ms();
+    pause(10);
+    a.mine().resume_admin_key(root(), &a.key.signing_public_pem).unwrap();
+    assert!(a.mine().admin_keys_at(HEAD).unwrap()[0].pending);
+    a.x.push_directory();
+    let now = &a.mine().admin_keys_at(HEAD).unwrap()[0];
+    assert_eq!((now.status, now.pending), (Status::Active, false));
+    a.rule("again").unwrap();
+    a.push();
+    assert_eq!(a.my_rules(), ["again", "before"]);
+    assert!(!a.is_admin(gap) && a.is_admin(HEAD) && a.is_admin(inside));
+}
+
+// ts: DelegatedAdmins › a deactivation in the future ends the admin at that time
+#[test]
+fn an_end_in_the_future() {
+    let a = Admins::new();
+    let ends = now_ms() + 2500;
+    a.end(ends);
+    a.x.pull(a.x.janes(), "directory");
+    let now = &a.mine().admin_keys_at(HEAD).unwrap()[0];
+    assert_eq!((now.status, now.is_active(), now.window.until), (Status::Ending, true, Some(ends)));
+    a.rule("in_time").unwrap();
+    assert!(a.push().rejected.is_empty());
+    a.rule("too_late").unwrap();
+    pause((ends - now_ms()).max(0) as u64 + 50);
+    assert!(by_policy(&a.push()) > 0);
+    assert!(why(a.rule("after_end")).contains("Signing key pair mismatch"));
+    assert_eq!((a.my_rules(), a.status()), (vec!["in_time".to_string()], Status::Ended));
+}
+
+// ts: DelegatedAdmins › a userkey document a delegated admin created stays valid after the deactivation
+#[test]
+fn what_an_administrator_did_stays() {
+    let a = Admins::new();
+    let bob = PrivateUserId { username: "CN=bob/O=testtenant".into(), ..crew::identity(3) };
+    // What a tenant has on record from the start.
+    let p = &people().admin;
+    let device = Device::new(admin_pem(), &p.user_encryption_key_pair.public_key, None);
+    a.mine().add_administrator(root(), &p.username, &[device]).unwrap();
+    a.x.push_directory();
+    a.x.jane.approve_join(&a.key, &bob.join_request(Some("Bob")), &Default::default()).unwrap();
+    assert_eq!(by_policy(&a.push()) + by_policy(&a.x.push(a.x.janes(), "userdirectory")), 0);
+    a.x.pull(a.x.mine(), "directory");
+    a.x.pull(a.x.mine(), "userdirectory");
+    let before = a.mine().published_user_key(&bob.username).unwrap().unwrap();
+    a.end(now_ms());
+    assert!(!a.is_admin(HEAD));
+    assert_eq!(a.mine().published_user_key(&bob.username).unwrap().unwrap().fingerprint, before.fingerprint);
+}
+
+/// The other half of `DelegatedAdmins › the exceptions of the root apply to delegated
+/// admins` needs personal databases.
+#[test]
+fn administrators_without_a_grant() {
+    let a = Admins::new();
+    // The answer has all that the identity needs to open the tenant.
+    let mut keys = a.id.new_key_bag(PW).unwrap();
+    a.answer.accept(&a.id, PW, Some(&mut keys)).unwrap();
+    let t = Tenant::open(T, admin_pem(), &a.id, PW, keys, None).unwrap();
+    assert!(write_rule(&t, &a.key, "too_early").is_err());
+    let login = |db: &str| HttpClient::login_as_admin(&a.x.url, T, db, &a.key);
+    t.open_db("directory").unwrap().pull_from(&login("directory").unwrap(), &Default::default()).unwrap();
+    write_rule(&t, &a.key, "from_the_answer").unwrap();
+    assert_eq!(rules(&t), ["from_the_answer"]);
+    let policy = [("disableAllAccessChecksAndPolicies", json!(false)), ("denyDocRead", json!(true))];
+    a.mine().set_policy(root(), None, &policy).unwrap();
+    a.mine().set_rule(root(), &Rule { id: "secret", op: "doc_read", db: "secret", users: &["$admin"], ..Default::default() }).unwrap();
+    a.x.push_directory();
+    let client = login("secret").unwrap();
+    client.head().unwrap();
+    let jane = |t: &Tenant| t.denies_db(&a.x.jane_key.signing_public_pem, "secret").unwrap();
+    assert!(jane(a.mine()).is_some() && a.mine().denies_db(&a.key.signing_public_pem, "secret").unwrap().is_none());
+    // Afterwards it is a key like any other.
+    a.end(now_ms());
+    assert!(a.mine().denies_db(&a.key.signing_public_pem, "secret").unwrap().is_some());
+    assert!(client.head().is_err() && login("secret").is_err());
+
+    let e = a.answer.accept(&crew::identity(2), PW, None);
+    assert!(why(e).contains("different admin key"));
+}

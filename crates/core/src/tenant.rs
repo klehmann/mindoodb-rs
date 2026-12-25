@@ -9,8 +9,8 @@ use crate::sealed::SealedCache;
 use crate::trust::{norm, Directory, DIRECTORY_DB, HEAD};
 use crate::user::{KeyPair, PrivateUserId, PublicUserId, SELF_GRANT, USER_KEY};
 use crate::{validate, Store};
-use anyhow::{bail, ensure, Result};
-use std::collections::HashMap;
+use anyhow::{anyhow, bail, ensure, Result};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -35,6 +35,8 @@ pub struct Tenant {
     /// None keeps everything in memory.
     pub(crate) dir: Option<PathBuf>,
     pub(crate) stores: Mutex<HashMap<(String, Kind), SharedStore>>,
+    /// Without whitespace: the user's key and those of administrators who wrote here.
+    signers: Mutex<HashSet<String>>,
     /// With what it was read from.
     directory: Mutex<Option<(Positions, Arc<Directory>)>>,
 }
@@ -51,6 +53,28 @@ impl Kind {
             Kind::Docs => "docs",
             Kind::Attachments => "attachments",
         }
+    }
+}
+
+/// The administrator has taken this device out of the tenant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceAccessRevoked {
+    pub username: String,
+    /// They also want [`Tenant::wipe`].
+    pub wipe_requested: bool,
+}
+const REVOKED: &str = "Device access revoked: the tenant admin revoked this device's access for";
+impl std::fmt::Display for DeviceAccessRevoked {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let more = if self.wipe_requested { " and requested that its local tenant data be deleted" } else { "" };
+        write!(f, "{REVOKED} \"{}\"{more}.", self.username)
+    }
+}
+impl std::error::Error for DeviceAccessRevoked {}
+impl DeviceAccessRevoked {
+    /// The same where only the text of an error is left.
+    pub fn is_in(text: &str) -> bool {
+        text.contains(REVOKED)
     }
 }
 
@@ -86,6 +110,7 @@ impl Tenant {
             keys: Mutex::new(keys),
             dir,
             stores: Mutex::default(),
+            signers: Mutex::new([norm(&user.user_signing_key_pair.public_key)].into()),
             directory: Mutex::default(),
         })
     }
@@ -156,6 +181,28 @@ impl Tenant {
         stores.insert(key, store.clone());
         Ok(store)
     }
+    /// Deletes everything of the tenant on this device, also its keys. Save the key bag
+    /// afterwards; it may have the keys of other tenants.
+    pub fn wipe(&self) -> Result<()> {
+        let mut dbs: HashSet<String> = self.stores.lock().unwrap().keys().map(|(db, _)| db.clone()).collect();
+        for d in self.dir.iter().filter(|d| d.exists()).map(std::fs::read_dir) {
+            for e in d? {
+                let e = e?;
+                let is_db = [Kind::Docs, Kind::Attachments].iter().any(|k| e.path().join(k.name()).is_dir());
+                dbs.extend(e.file_name().into_string().ok().filter(|_| is_db));
+            }
+        }
+        for db in dbs {
+            for kind in [Kind::Docs, Kind::Attachments] {
+                self.store(&db, kind)?.lock().unwrap().clear()?;
+            }
+        }
+        *self.directory.lock().unwrap() = None;
+        *self.sealed.lock().unwrap() = Default::default();
+        self.verdicts.lock().unwrap().clear();
+        self.keys().delete_tenant(&self.id);
+        Ok(())
+    }
     /// The same database for the same id, as long as the tenant is open. Fails for
     /// one the tenant's rules keep the user out of.
     pub fn open_db(&self, db_id: &str) -> Result<Db<'_>> {
@@ -164,7 +211,7 @@ impl Tenant {
             bail!(why);
         }
         if let Some(why) = self.denies_me(db_id)? {
-            bail!(why);
+            return Err(why);
         }
         if db_id == USER_DIRECTORY_DB {
             self.held().opened = true;
@@ -172,7 +219,7 @@ impl Tenant {
         Ok(self.db(db_id, self.store(db_id, Kind::Docs)?, false))
     }
     /// The own device needs a grant or a certificate. One that was revoked is told so.
-    fn denies_me(&self, db_id: &str) -> Result<Option<String>> {
+    fn denies_me(&self, db_id: &str) -> Result<Option<anyhow::Error>> {
         let me = &self.who.signing_public_pem;
         if db_id == DIRECTORY_DB || db_id == USER_DIRECTORY_DB || self.is_trusted(me)? {
             return Ok(None);
@@ -180,12 +227,11 @@ impl Tenant {
         let name = &self.user.username;
         let keys = self.device_keys(name)?;
         let has = |list: &[String]| list.iter().any(|k| norm(k) == norm(me));
-        Ok(Some(if has(&keys.wipe) {
-            format!("Device access revoked: the tenant admin revoked this device's access for \"{name}\" and requested that its local tenant data be deleted.")
-        } else if has(&keys.revoked) {
-            format!("Device access revoked: the tenant admin revoked this device's access for \"{name}\".")
+        let wipe_requested = has(&keys.wipe);
+        Ok(Some(if wipe_requested || has(&keys.revoked) {
+            DeviceAccessRevoked { username: name.clone(), wipe_requested }.into()
         } else {
-            format!("User \"{name}\" does not have tenant access yet; the tenant admin must grant access first.")
+            anyhow!("User \"{name}\" does not have tenant access yet; the tenant admin must grant access first.")
         }))
     }
     fn db(&self, db_id: &str, store: SharedStore, ephemeral: bool) -> Db<'_> {
@@ -264,6 +310,12 @@ impl Tenant {
     /// Who is trusted, up to the last stored directory entry.
     // Reads the whole directory again after every change. Good for thousands of
     // entries; a larger directory needs an incremental version.
+    /// What this administrator writes here counts here before a server has received it.
+    pub(crate) fn note_signer(&self, pem: &str) {
+        if self.signers.lock().unwrap().insert(norm(pem)) {
+            *self.directory.lock().unwrap() = None;
+        }
+    }
     pub fn directory(&self) -> Result<Arc<Directory>> {
         let store = self.store(DIRECTORY_DB, Kind::Docs)?;
         let personal = self.existing_store(USER_DIRECTORY_DB)?;
@@ -274,7 +326,13 @@ impl Tenant {
         match &*cached {
             Some((seen, d)) if *seen == at => Ok(d.clone()),
             _ => {
-                let d = Arc::new(Directory::load(&store, personal.as_deref(), &self.ring(), &self.root_admin_pem)?);
+                let d = Arc::new(Directory::load_for(
+                    &store,
+                    personal.as_deref(),
+                    &self.ring(),
+                    &self.root_admin_pem,
+                    self.signers.lock().unwrap().clone(),
+                )?);
                 *cached = Some((at, d.clone()));
                 Ok(d)
             }

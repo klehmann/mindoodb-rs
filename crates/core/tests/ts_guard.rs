@@ -1,6 +1,6 @@
 //! Ported from WriteAccessPrecheck, Tier2Quarantine, Tier2FieldOperators,
 //! Tier2QuarantineIncrementalSync, CrmWorkedExample, MaterializationGuard,
-//! QuarantineCascade and InboundQuarantineLog.
+//! QuarantineCascade and InboundQuarantineLog, and AuthorGrantLevel.
 use mindoodb_core::access::Decision;
 use mindoodb_core::crypto::{sha256_hex, Witness};
 use mindoodb_core::db::{Db, NewDoc};
@@ -568,4 +568,68 @@ fn key_for_new_documents() {
     assert_eq!((new(&db), new(&main)), ("crmkey".into(), "default".into()));
     let chosen = db.create_doc(NewDoc { key_id: Some("default"), ..Default::default() }).unwrap();
     assert_eq!(chosen.key_id(), "default");
+}
+
+// ---- AuthorGrantLevel.test.ts
+
+/// Only authors may change and delete. Bob's keys are Alice's second device.
+fn authors() -> (Lab, Identity) {
+    let lab = Lab::new();
+    let (admin, bob) = (admin(), lab.t.user_of_device(&lab.bob.signing_public_pem).unwrap().unwrap());
+    lab.t.revoke_user(admin, &bob, None).unwrap();
+    let phone = mindoodb_core::user::PrivateUserId { username: lab.alice_name.clone(), ..crew::identity(1) };
+    lab.t.register_user(admin, &phone.to_public(), Some("laptop")).unwrap();
+    lab.t.register_user(admin, &people().other.to_public(), None).unwrap();
+    let deny = ["denyDocCreate", "denyDocChange", "denyDocDelete", "denyDocUndelete"].map(|k| (k, json!(true)));
+    lab.t.set_policy(admin, None, &[]).unwrap();
+    lab.t.set_policy(admin, Some("crm"), &deny).unwrap();
+    lab.rule(Rule { id: "create_everyone", op: "doc_create", pseudo: &["$everyone"], ..Default::default() });
+    lab.rule(Rule { id: "change_author", op: "doc_change", pseudo: &["$author"], ..Default::default() });
+    lab.rule(Rule { id: "delete_author", op: "doc_delete", pseudo: &["$author"], ..Default::default() });
+    (lab, people().other.unlock(PW).unwrap())
+}
+
+// ts: AuthorGrantLevel › lets a second device of the creator change and delete the document
+// ts: AuthorGrantLevel › denies a foreign user even when $author is the only allow rule
+#[test]
+fn all_devices_of_the_author() {
+    let (lab, foreign) = authors();
+    let (db, laptop) = (lab.db(), lab.bob);
+    let doc = create(&db, lab.alice, json!({ "v": 1 })).unwrap();
+    assert_eq!(denied(set(&db, &foreign, &doc.id, "v", json!(99))).op, "doc_change");
+    set(&db, laptop, &doc.id, "v", json!(2)).unwrap();
+    assert_eq!(field(&db, &doc.id, "v"), 2);
+    db.delete_as(laptop, &doc.id).unwrap();
+    assert!(db.get(&doc.id).is_err());
+}
+
+// ts: AuthorGrantLevel › denies a device that was revoked before the change, even if it created the document
+// ts: AuthorGrantLevel › keeps authorship after the creating device is retired
+#[test]
+fn a_retired_device_leaves_the_author() {
+    let (lab, _) = authors();
+    let (db, laptop) = (lab.db(), lab.bob);
+    lab.t.trust_witness(admin(), &Witness::from_seed(&[7; 32]).unwrap().public_pem, None).unwrap();
+    stamp(&lab.t, "directory", 1000);
+    let doc = create(&db, laptop, json!({ "v": 1 })).unwrap();
+    stamp(&lab.t, "crm", 2000);
+    lab.t.revoke_user(admin(), &lab.alice_name, Some(&[&laptop.signing_public_pem])).unwrap();
+    assert_eq!(denied(set(&db, laptop, &doc.id, "v", json!(2))).op, "doc_change");
+    set(&db, lab.alice, &doc.id, "v", json!(3)).unwrap();
+    assert_eq!(field(&db, &doc.id, "v"), 3);
+}
+
+// ts: AuthorGrantLevel › keeps a change that was allowed at the time even after the signing device is later revoked
+#[test]
+fn what_a_retired_device_wrote_stays() {
+    let (lab, _) = authors();
+    let (db, laptop) = (lab.db(), lab.bob);
+    lab.t.trust_witness(admin(), &Witness::from_seed(&[7; 32]).unwrap().public_pem, None).unwrap();
+    stamp(&lab.t, "directory", 1000);
+    let doc = create(&db, lab.alice, json!({ "v": 1 })).unwrap();
+    set(&db, laptop, &doc.id, "v", json!(2)).unwrap();
+    stamp(&lab.t, "crm", 2000);
+    lab.t.revoke_user(admin(), &lab.alice_name, Some(&[&laptop.signing_public_pem])).unwrap();
+    stamp(&lab.t, "directory", 3000);
+    assert_eq!(field(&lab.reader().open_db("crm").unwrap(), &doc.id, "v"), 2);
 }

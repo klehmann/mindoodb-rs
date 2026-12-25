@@ -159,6 +159,12 @@ A new reader sees the whole history or only what comes after (`without_history`,
 groups, `join.rs` creates tenants, answers join requests, reads and writes `mdb://` links and asks a server which tenants know
 this device. A device that a person certified counts like one the administrator registered.
 
+- `admins.rs`: the root administrator appoints further ones, each for a window of time (`add_admin_key`, `end_admin_key`,
+  `resume_admin_key`). One asks with an `AdminRequest` and gets an `AdminResponse`; both fit into a link. On a server they log
+  in with `HttpClient::login_as_admin`. What they write without a connection counts for others once a server has confirmed it.
+- Groups can hold groups. Two documents about one group, made on two devices without a connection, count together.
+- `Tenant::open_db` fails with `DeviceAccessRevoked` on a device that was taken out. `Tenant::wipe` deletes its data and keys.
+
 ## Sync
 
 `transfer.rs` moves entries between any two `Peer`s: a store on this device, a server (`HttpClient`) or something of your own.
@@ -177,7 +183,7 @@ this device. A device that a person certified counts like one the administrator 
 
 `trust.rs` derives from the `directory` database who may sign: root admin key, delegated admins with
 their windows, trusted witnesses, user grants and revocations. `Document::load` leaves out entries that do not count and
-everything built on them. `crates/core/tests/trust` holds cases written by the TypeScript implementation
+everything built on them. `Directory::state_at` tells rules, devices, witnesses and groups as they were at an earlier time. `crates/core/tests/trust` holds cases written by the TypeScript implementation
 (`interop/trust.cjs`); both decide the same for every key at every checked time.
 
 Not supported yet and therefore refused: guest tickets.

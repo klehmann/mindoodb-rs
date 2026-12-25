@@ -223,6 +223,29 @@ impl JoinResponse {
     }
 }
 
+impl SharedKey {
+    fn check(&self) -> Result<()> {
+        let whole = !self.key_id.is_empty() && !self.versions.is_empty();
+        ensure!(whole, "Invalid join response: encryptedDocKeys entries must include a keyId and versions");
+        Ok(())
+    }
+}
+impl JoinResponse {
+    /// Keys that were encrypted for the device `who`.
+    pub(crate) fn import(tenant: &str, shared: &[SharedKey], who: &Identity, keys: &mut KeyBag) -> Result<()> {
+        for k in shared {
+            k.check()?;
+            for v in &k.versions {
+                let wrapped = v.wrapped_key.as_deref();
+                let wrapped = wrapped.ok_or_else(|| anyhow!("Invalid join response: v3 versions must include wrappedKey"))?;
+                let key = unb64(wrapped).and_then(|w| who.rsa_unwrap(&w)).with_context(|| not_for_us("decrypt join response"))?;
+                keys.set(tenant, &k.key_id, key, v.created_at)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What a device that finds the tenant on a server learns from its grant. Encrypted for
 /// that device, as the server must not see names.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -384,11 +407,6 @@ impl Tenant {
             }
         }
         let root = self.root_device(admin)?;
-        let versions = self.keys().versions(self.id(), PUBLIC_INFOS_KEY).into_iter().cloned().collect::<Vec<_>>();
-        let wrap = |v: &crate::keys::Version| {
-            let wrapped_key = Some(b64(&rsa_wrap(&r.encryption_public_key, &v.key)?));
-            Ok(SharedVersion { created_at: v.created_at, wrapped_key, encrypted_key: None })
-        };
         let tenant_label = clean(a.tenant_label).map(String::from).or_else(|| self.label().ok().flatten());
         let admin_username = clean(a.admin_username).map(String::from);
         let welcome = Welcome { username: name.into(), tenant_label: tenant_label.clone(), admin_username: admin_username.clone() };
@@ -408,14 +426,21 @@ impl Tenant {
             admin_signing_public_key: self.root_admin().into(),
             admin_encryption_public_key: root.encryption_public_key,
             username: Some(name.into()),
-            encrypted_doc_keys: vec![SharedKey {
-                key_id: PUBLIC_INFOS_KEY.into(),
-                versions: versions.iter().map(wrap).collect::<Result<_>>()?,
-            }],
+            encrypted_doc_keys: vec![self.share_versions(PUBLIC_INFOS_KEY, &r.encryption_public_key)?],
             server_url: a.server_url.filter(|u| !u.is_empty()).map(String::from),
             admin_username,
             tenant_label,
         })
+    }
+
+    /// All versions of a document key, encrypted for a device.
+    pub(crate) fn share_versions(&self, key_id: &str, encryption_key: &str) -> Result<SharedKey> {
+        let versions: Vec<_> = self.keys().versions(self.id(), key_id).into_iter().cloned().collect();
+        let wrap = |v: &crate::keys::Version| {
+            let wrapped_key = Some(b64(&rsa_wrap(encryption_key, &v.key)?));
+            Ok(SharedVersion { created_at: v.created_at, wrapped_key, encrypted_key: None })
+        };
+        Ok(SharedKey { key_id: key_id.into(), versions: versions.iter().map(wrap).collect::<Result<_>>()? })
     }
 
     /// Opens the tenant on the device that asked. `keys` gets the keys from the answer.
@@ -432,23 +457,18 @@ impl Tenant {
         let has = r.encrypted_doc_keys.iter().any(|k| k.key_id == PUBLIC_INFOS_KEY);
         ensure!(has, "Invalid join response: missing required \"{PUBLIC_INFOS_KEY}\" document key");
         let who = user.unlock(password)?;
-        for k in &r.encrypted_doc_keys {
-            let whole = !k.key_id.is_empty() && !k.versions.is_empty();
-            ensure!(whole, "Invalid join response: encryptedDocKeys entries must include a keyId and versions");
+        if r.v == 3 {
+            JoinResponse::import(&r.tenant_id, &r.encrypted_doc_keys, &who, &mut keys)?;
+        }
+        for k in r.encrypted_doc_keys.iter().filter(|_| r.v == 2) {
+            k.check()?;
             for v in &k.versions {
-                if r.v == 3 {
-                    let wrapped =
-                        v.wrapped_key.as_deref().ok_or_else(|| anyhow!("Invalid join response: v3 versions must include wrappedKey"))?;
-                    let key = unb64(wrapped).and_then(|w| who.rsa_unwrap(&w)).with_context(|| not_for_us("decrypt join response"))?;
-                    keys.set(&r.tenant_id, &k.key_id, key, v.created_at)?;
-                } else {
-                    let share = share_password.filter(|p| !p.is_empty());
-                    let share = share.ok_or_else(|| anyhow!("This join response requires a sharePassword (legacy v2)"))?;
-                    let sealed = v.encrypted_key.as_ref();
-                    let sealed = sealed.ok_or_else(|| anyhow!("Invalid join response: v2 versions must include encryptedKey"))?;
-                    let sealed = EncryptedPrivateKey { created_at: v.created_at.or(sealed.created_at), ..sealed.clone() };
-                    keys.import(&r.tenant_id, &k.key_id, &sealed, share)?;
-                }
+                let share = share_password.filter(|p| !p.is_empty());
+                let share = share.ok_or_else(|| anyhow!("This join response requires a sharePassword (legacy v2)"))?;
+                let sealed = v.encrypted_key.as_ref();
+                let sealed = sealed.ok_or_else(|| anyhow!("Invalid join response: v2 versions must include encryptedKey"))?;
+                let sealed = EncryptedPrivateKey { created_at: v.created_at.or(sealed.created_at), ..sealed.clone() };
+                keys.import(&r.tenant_id, &k.key_id, &sealed, share)?;
             }
         }
         Self::open_as(&r.tenant_id, &r.admin_signing_public_key, user, r.username.as_deref(), password, keys, dir)

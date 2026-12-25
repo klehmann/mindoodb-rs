@@ -57,6 +57,10 @@ pub struct Document {
     /// The newest snapshot's time, and how many entries came after it.
     snapshot_at: Option<i64>,
     since_snapshot: usize,
+    /// Whether one of its entries is from a client that expects receipts, and whether
+    /// one has none yet.
+    versioned: bool,
+    unwitnessed: bool,
     /// Who can read it, if it is sealed; see `sealed.rs`.
     pub(crate) block: Option<Block>,
     /// For the next entry.
@@ -70,6 +74,10 @@ pub(crate) struct Author<'a> {
     pub who: &'a Identity,
     /// Message of the change; see `attribution.rs`.
     pub message: Option<&'a str>,
+}
+
+fn is_versioned(m: &EntryMeta) -> bool {
+    m.extra.get("entryVersion").is_some_and(|v| !v.is_null())
 }
 
 impl Document {
@@ -135,6 +143,8 @@ impl Document {
             seen,
             since_snapshot: replay().filter(|m| snapshot_at.is_none_or(|t| m.created_at > t)).count(),
             snapshot_at,
+            versioned: metas.iter().any(is_versioned),
+            unwitnessed: metas.iter().any(EntryMeta::is_provisional),
             block,
             next_block: None,
         })
@@ -154,6 +164,8 @@ impl Document {
             seen: HashSet::new(),
             snapshot_at: None,
             since_snapshot: 0,
+            versioned: false,
+            unwitnessed: false,
             block: None,
             next_block: None,
         }
@@ -168,6 +180,8 @@ impl Document {
             self.entry_ids.insert(h.into(), m.id.clone());
         }
         self.seen.insert(m.id.clone());
+        self.versioned |= is_versioned(m);
+        self.unwitnessed |= m.is_provisional();
         self.last_modified = m.created_at;
         Ok(before != self.am.get_heads())
     }
@@ -185,6 +199,15 @@ impl Document {
     pub fn spans(&self, path: impl Into<Path>) -> Result<Vec<RichSpan>> {
         edit::spans(&self.am, &path.into())
     }
+    /// Whether no server has received a part of it yet, as of when it was read. Entries
+    /// from before receipts never get one and do not count.
+    pub fn is_awaiting_witness(&self) -> bool {
+        self.unwitnessed
+    }
+    /// Whether a server has received all of it. No for documents from before receipts.
+    pub fn is_witnessed(&self) -> bool {
+        self.versioned && !self.unwitnessed
+    }
     pub fn key_id(&self) -> &str {
         &self.key_id
     }
@@ -200,6 +223,10 @@ impl Document {
     /// Where the marks are now, or were at `heads`.
     pub fn resolve_cursors(&self, path: impl Into<Path>, cursors: &[String], heads: Option<&[String]>) -> Result<Vec<usize>> {
         edit::resolve_cursors(&self.am, &path.into(), cursors, heads.map(edit::heads).transpose()?.as_deref())
+    }
+    pub(crate) fn note_receipts(&mut self, metas: &[EntryMeta]) {
+        self.unwitnessed =
+            metas.iter().any(|m| self.seen.contains(&m.id) && !self.refused.iter().any(|(id, _)| *id == m.id) && m.is_provisional());
     }
     pub(crate) fn knows(&self, entry_id: &str) -> bool {
         self.seen.contains(entry_id)
@@ -337,6 +364,7 @@ impl Document {
         self.entry_ids.insert(hash, id.clone());
         self.seen.insert(id);
         self.since_snapshot += 1;
+        (self.versioned, self.unwitnessed) = (true, true);
         match kind {
             "doc_delete" => self.deleted = true,
             "doc_undelete" => self.deleted = false,

@@ -125,7 +125,7 @@ impl Tenant {
         self.root_only(admin, "remove trusted witnesses")?;
         self.delete_acl(admin, &witness_doc(public_key))
     }
-    fn root_only(&self, admin: &Identity, what: &str) -> Result<()> {
+    pub(crate) fn root_only(&self, admin: &Identity, what: &str) -> Result<()> {
         ensure!(norm(&admin.signing_public_pem) == norm(self.root_admin()), "Only the root admin key may {what}");
         Ok(())
     }
@@ -140,10 +140,10 @@ impl Tenant {
     pub fn was_allowed_at(&self, op: &str, username: &str, db: &str, at: i64, doc: Option<&Value>) -> Result<Decision> {
         let mut who = Who { username: username.into(), usernames: with_wildcards(username), ..Default::default() };
         who.hashes.extend(who.usernames.iter().flat_map(|v| self.name_hashes(v)));
-        self.add_groups(&mut who)?;
-        who.hashes.insert(EVERYONE.into());
         // Rules no server has stamped yet count from now on.
         let at = if at >= now_ms() { HEAD } else { at };
+        self.add_groups(&mut who, at)?;
+        who.hashes.insert(EVERYONE.into());
         who.hashes.extend((op == "doc_create").then(|| AUTHOR.to_string()));
         Ok(self.directory()?.rules_at(at).decide(op, db, &who, Content::Known { before: doc, after: doc }))
     }
@@ -212,23 +212,20 @@ impl Tenant {
     pub fn who(&self, pem: &str, at: i64, is_author: bool) -> Result<Who> {
         let d = self.directory()?;
         let mut who = self.person(pem, at)?;
-        self.add_groups(&mut who)?;
+        self.add_groups(&mut who, at)?;
         who.hashes.insert(EVERYONE.into());
         who.hashes.extend(d.is_admin_at(pem, at).then(|| ADMIN.to_string()));
         who.hashes.extend(is_author.then(|| AUTHOR.to_string()));
         Ok(who)
     }
-    /// The groups of the person whose hashes are known already.
-    pub(crate) fn add_groups(&self, who: &mut Who) -> Result<()> {
-        let d = self.directory()?;
+    /// The groups at `at` of the person whose hashes are known already.
+    pub(crate) fn add_groups(&self, who: &mut Who, at: i64) -> Result<()> {
+        let groups = self.directory()?.groups_at(at);
         // Groups can be members of groups.
-        let groups = d.records.iter().filter(|(_, v)| v["form"] == "group" && v["type"] == "group");
-        let groups: Vec<(&str, Vec<String>)> =
-            groups.filter_map(|(_, v)| Some((v["groupName"].as_str()?, strings(&v["members_hashes"])))).collect();
         while let Some((name, _)) =
-            groups.iter().find(|(name, members)| !who.groups.iter().any(|g| g == name) && members.iter().any(|m| who.hashes.contains(m)))
+            groups.iter().find(|(name, members)| !who.groups.contains(name) && members.iter().any(|m| who.hashes.contains(m)))
         {
-            who.groups.push(name.to_string());
+            who.groups.push(name.clone());
             who.hashes.extend(self.name_hashes(name));
         }
         Ok(())

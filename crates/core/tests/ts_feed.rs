@@ -267,3 +267,179 @@ fn a_change_before_its_document() {
     assert_eq!(field(&to.get(&id).unwrap(), "index"), 0);
     assert_eq!(revisions(to.revisions_since(place).unwrap()).len(), 2);
 }
+
+// ---- VersionAwareTrustedTime, AwaitingWitnessFlag and DirectoryTimeTravelScenarios
+
+const DB: &str = "main";
+/// Entries of the document as they were written before servers gave receipts.
+fn make_legacy(t: &Tenant, id: &str, which: &str) {
+    let store = t.store(DB, Kind::Docs).unwrap();
+    let mut store = store.lock().unwrap();
+    let mut old = store.doc_entries(id).unwrap();
+    old.retain(|e| e.meta.entry_type == which);
+    store.delete(&old.iter().map(|e| e.meta.id.clone()).collect::<Vec<_>>()).unwrap();
+    for e in &mut old {
+        e.meta.extra.remove("entryVersion");
+        e.meta.metadata_signature = None;
+    }
+    store.put(&old).unwrap();
+}
+fn all(db: &Db, after: i64) -> (i64, Vec<Revision>) {
+    let feed = db.revisions_since(after).unwrap();
+    (feed.cursor, revisions(feed))
+}
+fn is_witnessed(r: &Revision) -> bool {
+    r.entry.received_at.is_some()
+}
+
+// ts: VersionAwareTrustedTime › a legacy (no entryVersion) un-witnessed entry takes its stable createdAt
+// ts: VersionAwareTrustedTime › a versioned un-witnessed entry floats to the provisional head (now)
+// ts: VersionAwareTrustedTime › lets the resume cursor advance past legacy un-witnessed entries but parks before versioned ones
+#[test]
+fn entries_without_a_receipt() {
+    let t = tenant();
+    let db = t.open_db(DB).unwrap();
+    let old = db.create(None, &[]).unwrap();
+    make_legacy(&t, &old.id, "doc_create");
+    let (cursor, r) = all(&db, 0);
+    assert_eq!((r.len(), is_witnessed(&r[0]), r[0].trusted_time), (1, false, r[0].entry.created_at));
+    assert!(all(&db, cursor).1.is_empty(), "it will never get one");
+
+    let new = db.create(None, &[]).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    for _ in 0..2 {
+        let before = mindoodb_core::now_ms();
+        let (next, r) = all(&db, cursor);
+        assert_eq!((r.len(), &r[0].doc.id, is_witnessed(&r[0]), next), (1, &new.id, false, cursor));
+        assert!(r[0].trusted_time >= before && r[0].trusted_time <= mindoodb_core::now_ms() && r[0].trusted_time > r[0].entry.created_at);
+    }
+}
+
+// ts: VersionAwareTrustedTime › orders a legacy un-witnessed create before a later witnessed edit
+#[test]
+fn an_old_document_with_a_new_change() {
+    let t = tenant();
+    let db = t.open_db(DB).unwrap();
+    let mut doc = db.create(None, &[]).unwrap();
+    db.change(&mut doc, &[("edited", json!(true))]).unwrap();
+    make_legacy(&t, &doc.id, "doc_create");
+    let later = doc.created_at + 60_000;
+    let store = t.store(DB, Kind::Docs).unwrap();
+    let mut change = store.lock().unwrap().doc_metas(&doc.id).unwrap();
+    change.retain(|m| m.entry_type == "doc_change");
+    mindoodb_core::crypto::Witness::from_seed(&[7; 32]).unwrap().stamp(&mut change[0], DB, later);
+    store.lock().unwrap().apply_receipts(&change).unwrap();
+    let r = all(&db, 0).1;
+    let seen: Vec<_> = r.iter().map(|r| (r.entry.entry_type.as_str(), r.trusted_time)).collect();
+    assert_eq!(seen, [("doc_create", doc.created_at), ("doc_change", later)]);
+}
+
+// ts: AwaitingWitnessFlag › is true for a versioned, un-witnessed local document
+// ts: AwaitingWitnessFlag › is false for a legacy (no entryVersion) un-witnessed document
+// ts: AwaitingWitnessFlag › is false for a witnessed document
+// ts: AwaitingWitnessFlag › clears once a witness receipt arrives and re-delivers the doc on the metadata feed
+#[test]
+fn documents_that_wait_for_a_receipt() {
+    let t = tenant();
+    let db = t.open_db(DB).unwrap();
+    let flags = |d: &Document| (d.is_awaiting_witness(), d.is_witnessed());
+    let mut doc = db.create(None, &[]).unwrap();
+    assert_eq!(flags(&doc), (true, false));
+    assert_eq!(flags(&db.get(&doc.id).unwrap()), (true, false));
+    let place = db.latest_change();
+    stamp(&t, DB, 1000);
+    assert_eq!(flags(&db.get(&doc.id).unwrap()), (false, true));
+    assert_eq!(ids(&changes(&db, place)), [doc.id.clone()]);
+    db.refresh(&mut doc).unwrap();
+    assert_eq!(flags(&doc), (false, true));
+    // One open change is enough.
+    db.change(&mut doc, &[("a", json!(1))]).unwrap();
+    assert_eq!([flags(&doc), flags(&db.get(&doc.id).unwrap())], [(true, false); 2]);
+
+    let old = db.create(None, &[]).unwrap();
+    make_legacy(&t, &old.id, "doc_create");
+    assert_eq!(flags(&db.get(&old.id).unwrap()), (false, false));
+}
+
+fn print(r: &[Revision]) -> Vec<String> {
+    r.iter().map(|r| format!("{} {} {} {}", r.entry.id, r.trusted_time, is_witnessed(r), r.doc.to_json().unwrap())).collect()
+}
+
+// ts: DirectoryTimeTravelScenarios › folds a document in trusted-time order even when receipts arrive out of order
+#[test]
+fn a_receipt_from_before_the_others() {
+    let t = tenant();
+    let db = t.open_db(DB).unwrap();
+    let mut doc = db.create(None, &[]).unwrap();
+    db.change(&mut doc, &[("step", json!("first"))]).unwrap();
+    db.change(&mut doc, &[("second", json!(true))]).unwrap();
+    let mut n = 10;
+    let order: BTreeMap<String, i64> = all(&db, 0).1.iter().map(|r| (n += 1, (r.entry.id.clone(), n)).1).collect();
+    let last = order.iter().max_by_key(|(_, n)| **n).unwrap().0;
+    stamp_by(&t, DB, |m| if m.id == *last { -1 } else { order[&m.id] });
+    let r = all(&db, 0).1;
+    assert!(r.windows(2).all(|w| w[0].trusted_time <= w[1].trusted_time));
+    assert_eq!(r.last().unwrap().doc.to_json().unwrap(), db.get(&doc.id).unwrap().to_json().unwrap());
+}
+
+// ts: DirectoryTimeTravelScenarios › treats an un-witnessed change as a head overlay, then absorbs it on witness re-stamp
+// ts: DirectoryTimeTravelScenarios › incremental advance from a cursor does only the new work (no re-emission of the witnessed prefix)
+#[test]
+fn only_what_is_new() {
+    let t = tenant();
+    let db = t.open_db(DB).unwrap();
+    let first = fill(&db, 4);
+    stamp(&t, DB, 1000);
+    let (cursor, r) = all(&db, 0);
+    assert!(r.len() == 8 && r.iter().all(is_witnessed));
+    assert!(all(&db, cursor).1.is_empty());
+
+    db.change(&mut db.get(&first[0]).unwrap(), &[("v", json!("local"))]).unwrap();
+    let (stays, local) = all(&db, cursor);
+    assert!(stays == cursor && local.len() == 1 && !is_witnessed(&local[0]) && local[0].trusted_time > 1000);
+    stamp(&t, DB, 2000);
+    let (cursor, r) = all(&db, cursor);
+    assert_eq!(r.iter().map(|r| (&r.entry.id, r.trusted_time)).collect::<Vec<_>>(), [(&local[0].entry.id, 2000)]);
+
+    let second = fill(&db, 3);
+    stamp(&t, DB, 3000);
+    let r = all(&db, cursor).1;
+    assert!(r.len() == 6 && r.iter().all(|r| second.contains(&r.doc.id)));
+    assert_eq!(all(&db, 0).1.len(), 15);
+}
+
+// ts: DirectoryTimeTravelScenarios › LRU eviction at every size bound yields the identical revision sequence
+// ts: DirectoryTimeTravelScenarios › a cold reopen seeded from a snapshot reproduces the full revision sequence
+#[test]
+fn every_reader_sees_the_same_revisions() {
+    let dir = Dir::new("feed");
+    let read = |t: &Tenant| print(&all(&t.open_db(DB).unwrap(), 0).1);
+    let warm = {
+        let t = open_in(Some(dir.0.clone()));
+        t.register_user(&people().admin_key, &people().me.to_public(), None).unwrap();
+        let db = t.open_db(DB).unwrap().with_snapshots(Snapshots { min_changes: 2, cooldown_ms: 0 });
+        let docs = fill(&db, 4);
+        for round in 0..3 {
+            docs.iter().for_each(|id| db.change(&mut db.get(id).unwrap(), &[("round", json!(round))]).unwrap());
+        }
+        assert!(docs.iter().all(|id| db.store().doc_metas(id).unwrap().iter().any(|m| m.entry_type == "doc_snapshot")));
+        let mut at = 0;
+        let order: BTreeMap<String, i64> = all(&db, 0).1.iter().map(|r| (at += 1, (r.entry.id.clone(), at)).1).collect();
+        stamp_by(&t, DB, |m| order.get(&m.id).copied().unwrap_or(1000));
+        // Document by document, with others read in between.
+        let mut one_by_one = vec![];
+        for id in &{
+            let mut d = docs.clone();
+            d.sort();
+            d
+        } {
+            for r in db.doc_revisions_since(id, 0).unwrap() {
+                db.get(&docs[one_by_one.len() % 4]).unwrap();
+                one_by_one.extend(print(&[r.unwrap()]));
+            }
+        }
+        assert_eq!((one_by_one.len(), &one_by_one), (4 + 4 * 4, &read(&t)));
+        one_by_one
+    };
+    assert_eq!(read(&open_in(Some(dir.0.clone()))), warm);
+}

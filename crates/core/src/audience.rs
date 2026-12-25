@@ -6,6 +6,7 @@ use crate::crypto::Identity;
 use crate::keys::DEFAULT_KEY;
 use crate::people::strings;
 use crate::trust::escape;
+use crate::trust::HEAD;
 use crate::Tenant;
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
@@ -199,7 +200,7 @@ impl Tenant {
     /// Hashes of a person and of their groups.
     fn targets_of(&self, username: &str) -> Result<HashSet<String>> {
         let mut who = Who { hashes: self.name_hashes(username).into_iter().collect(), ..Default::default() };
-        self.add_groups(&mut who)?;
+        self.add_groups(&mut who, HEAD)?;
         Ok(who.hashes)
     }
 }

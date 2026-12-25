@@ -25,10 +25,17 @@ pub struct HttpClient {
 impl HttpClient {
     /// Challenge/response login with the device key.
     pub fn login(server: &str, tenant: &str, db: &str, who: &Identity) -> Result<Self> {
+        Self::login_as(server, tenant, db, who, &who.username)
+    }
+    /// For a delegated administrator, who has no grant and so no name there.
+    pub fn login_as_admin(server: &str, tenant: &str, db: &str, who: &Identity) -> Result<Self> {
+        Self::login_as(server, tenant, db, who, &crate::login::admin_key_user(&who.signing_public_pem))
+    }
+    fn login_as(server: &str, tenant: &str, db: &str, who: &Identity, username: &str) -> Result<Self> {
         let base = format!("{}/{tenant}", server.trim_end_matches('/'));
         let (tenant, db, who) = (tenant.into(), db.into(), who.clone());
         let mut c = Self { http: Transport::default(), base, tenant, db, kind: Kind::Docs, token: String::new(), who };
-        let r = c.post("auth/challenge", &json!({ "username": c.who.username, "signingPublicKey": c.who.signing_public_pem }))?;
+        let r = c.post("auth/challenge", &json!({ "username": username, "signingPublicKey": c.who.signing_public_pem }))?;
         let challenge = r["challenge"].as_str().ok_or_else(|| anyhow!("no challenge"))?;
         let signature = b64(&c.who.sign(&challenge_bytes(challenge)?));
         let r = c.post("auth/authenticate", &json!({ "challenge": challenge, "signature": signature }))?;
