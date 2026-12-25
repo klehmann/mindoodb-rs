@@ -1,11 +1,13 @@
 //! sync-v5 over HTTP (reference: `MindooDBServerCore.ts`, `MindooDBServer.ts`).
-//! Missing so far: peers, invitations, guests, live channels, time stamps.
+//! Missing so far: peers, invitations, time stamps.
 use crate::admin::{self, Admins};
 use crate::config::{Config, ConfigFile};
 use crate::devices::{Discovery, Index};
-use crate::host::{Host, Refused, View};
+use crate::guests::Credentials;
+use crate::host::{Host, Op, Refused, View};
 use crate::hub::Hub;
 use crate::limits::{challenge_key, ip_key, sync_key, AllowList, Count, Limiter, Limits, TrustProxy};
+use crate::live::{self, Listener, News, Pace, What};
 use anyhow::{Context, Result};
 use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{ConnectInfo, Extension, Path, Query, Request, State};
@@ -92,20 +94,14 @@ pub struct Server {
     max_body_text: String,
     origins: Vec<String>,
     proxies: TrustProxy,
-    changes: broadcast::Sender<Change>,
+    news: broadcast::Sender<News>,
+    pace: Pace,
     pub(crate) limits: Limits,
     pub(crate) admins: Admins,
     pub(crate) admin_ips: AllowList,
     pub(crate) config: RwLock<Config>,
     pub(crate) config_file: ConfigFile,
     pub(crate) insecure_peers: bool,
-}
-/// Tells listeners that a store has something new, not what.
-#[derive(Clone)]
-struct Change {
-    tenant: String,
-    kind: Kind,
-    data: Value,
 }
 pub(crate) type S = State<Arc<Server>>;
 
@@ -173,7 +169,8 @@ impl Server {
             max_body_text: o.max_body,
             origins: o.origins,
             proxies: o.proxies,
-            changes: broadcast::channel(256).0,
+            news: broadcast::channel(256).0,
+            pace: Pace::default(),
             limits: Limits::new(&config.limits),
             admins: Admins::default(),
             admin_ips: o.admin_ips,
@@ -183,6 +180,14 @@ impl Server {
             devices: Discovery::new(index, Arc::new(ask), Duration::from_secs(10)),
             hub,
         })
+    }
+    fn tell(&self, host: &Host, what: What) {
+        // An error only means that nobody listens.
+        let _ = self.news.send(News { tenant: host.tenant.id().into(), what });
+    }
+    /// Streams that are open now.
+    pub fn listeners(&self) -> usize {
+        self.news.receiver_count()
     }
     fn host(&self, tenant: &str) -> R<Arc<Host>> {
         let id = tenant.to_lowercase();
@@ -280,6 +285,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/device/discover", post(device_discover))
         .route("/{tenant}/auth/challenge", post(challenge))
         .route("/{tenant}/auth/authenticate", post(authenticate))
+        .route("/{tenant}/guest-tickets/status", post(ticket_status))
         .route("/{tenant}/sync/{kind}/{op}", get(sync_get).post(sync_post))
         .merge(admin::router(&server))
         .fallback(|| async { Fail::not_found("Not found") })
@@ -369,7 +375,7 @@ async fn challenge(State(app): S, Path(tenant): Path<String>, Extension(meter): 
         if user.is_some_and(|u| u.is_empty() || u.chars().count() > 256 || u.contains(|c: char| c.is_ascii_control())) {
             return Err(Fail::invalid("username must have 1 to 256 characters and no control characters"));
         }
-        let c = host.logins.challenge(&host.tenant, user, device).map_err(|e| match e {
+        let c = host.challenge(user, device).map_err(|e| match e {
             Denied::Unknown(m) => Fail(StatusCode::NOT_FOUND, Some("USER_NOT_FOUND"), m),
             Denied::Revoked(m) => Fail(StatusCode::FORBIDDEN, Some("USER_REVOKED"), m),
             Denied::Failed(m) => anyhow::anyhow!("challenge: {m}").into(),
@@ -389,10 +395,47 @@ async fn authenticate(State(app): S, Path(tenant): Path<String>, Extension(meter
             return Err(Fail::invalid("challenge and signature are required"));
         };
         let signature = unb64(signature).map_err(|_| Fail::invalid("signature must be base64"))?;
-        Ok(match host.logins.authenticate(&host.tenant, c, &signature) {
-            Ok(token) => Json(json!({ "success": true, "token": token })).into_response(),
-            Err(e) => (StatusCode::UNAUTHORIZED, Json(json!({ "success": false, "error": e.to_string() }))).into_response(),
-        })
+        // Only guests send these.
+        let short = |v: &Value, name: &str, max: usize| match v {
+            Value::String(s) if s.chars().count() > max => Err(Fail::invalid(format!("{name} must be at most {max} characters"))),
+            Value::Null | Value::String(_) => Ok(v.as_str().map(String::from)),
+            _ => Err(Fail::invalid(format!("{name} must be a string"))),
+        };
+        let pin = short(&body["pin"], "pin", 256)?;
+        let encryption_key = short(&body["encryptionPublicKey"], "encryptionPublicKey", MAX_LOGIN_FIELD)?;
+        let remember = short(&body["rememberDevice"], "rememberDevice", 1024)?;
+        let device = short(&body["renew"]["devicePublicKey"], "renew.devicePublicKey", 1024)?;
+        let device_signature = short(&body["renew"]["deviceSignature"], "renew.deviceSignature", 512)?;
+        let guest = Credentials {
+            pin: pin.as_deref(),
+            encryption_key: encryption_key.as_deref(),
+            remember: remember.as_deref(),
+            renew: device.as_deref().zip(device_signature.as_deref()),
+        };
+        let (ok, answer) = host.authenticate(c, &signature, &guest);
+        Ok((if ok { StatusCode::OK } else { StatusCode::UNAUTHORIZED }, Json(answer)).into_response())
+    })
+    .await
+}
+
+/// How the server sees guest tickets, for whoever owns them.
+async fn ticket_status(
+    State(app): S,
+    Path(tenant): Path<String>,
+    Extension(meter): Extension<Meter>,
+    headers: HeaderMap,
+    body: Body,
+) -> R<Json<Value>> {
+    meter.authenticate(&app, &tenant.to_lowercase())?;
+    let body = app.json(body).await?;
+    let token = bearer(&headers)?;
+    blocking(move || {
+        let list = body["ticketIds"].as_array().filter(|l| l.iter().all(Value::is_string));
+        let list = list.ok_or_else(|| Fail::invalid("ticketIds must be an array of strings"))?;
+        at_most(list.len(), 500, "ticketIds")?;
+        let host = app.host(&tenant)?;
+        let who = host.validate(&token).filter(|t| !t.is_guest()).ok_or_else(|| Fail::token("Invalid or expired token"))?;
+        Ok(Json(json!({ "statuses": host.ticket_status(&who, &ids(&body, "ticketIds")?)? })))
     })
     .await
 }
@@ -426,22 +469,24 @@ struct Caller {
     kind: Kind,
 }
 
+fn bearer(headers: &HeaderMap) -> R<String> {
+    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    token.map(String::from).ok_or_else(|| Fail::token("Missing or invalid Authorization header"))
+}
 async fn caller(app: &Arc<Server>, tenant: String, kind: &str, headers: &HeaderMap, meter: Meter) -> R<Caller> {
     let kind = match kind {
         "docs" => Kind::Docs,
         "attachments" => Kind::Attachments,
         _ => return Err(Fail::not_found("Not found")),
     };
-    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
-    let token = token.map(String::from);
+    let token = bearer(headers);
     let app = app.clone();
     blocking(move || {
         let host = app.host(&tenant)?;
-        let device = token.as_ref().and_then(|t| host.logins.read(&host.tenant, t)).map(|t| t.device_signing_key);
+        let device = token.as_ref().ok().and_then(|t| host.logins.read(&host.tenant, t)).map(|t| t.device_signing_key);
         let key = sync_key(host.tenant.id(), device.as_deref(), &meter.key());
         meter.spend(&app.limits.sync, &key, "Too many sync requests, please try again later")?;
-        let token = token.ok_or_else(|| Fail::token("Missing or invalid Authorization header"))?;
-        let who = host.logins.validate(&host.tenant, &token).ok_or_else(|| Fail::token("Invalid or expired token"))?;
+        let who = host.validate(&token?).ok_or_else(|| Fail::token("Invalid or expired token"))?;
         Ok(Caller { app, host, who, kind })
     })
     .await
@@ -457,12 +502,12 @@ async fn sync_get(
     let c = caller(&app, tenant, &kind, &headers, meter).await?;
     let db = query.get("dbId").filter(|d| !d.is_empty()).cloned();
     if op == "events" {
-        return events(c, db.unwrap_or_else(|| "directory".into())).await;
+        return events(c, query).await;
     }
     blocking(move || {
         let db = db.unwrap_or_default();
         let view = match op.as_str() {
-            "capabilities" => c.host.enter_to_put(&c.who, &db, c.kind)?,
+            "capabilities" => c.host.enter_for(&c.who, &db, c.kind, Op::Probe)?,
             _ => c.host.enter(&c.who, &db, c.kind)?,
         };
         match op.as_str() {
@@ -472,7 +517,7 @@ async fn sync_get(
                 "supportsBatchMaterializationPlanning": true, "supportsAttachmentReadPlanning": false,
                 "serverTime": now_ms(), "supportsAccessControlV1": true, "supportsRemoteWipeV1": true,
                 "supportsStoreHead": true, "supportsSessionKeyWrap": true, "supportsBinaryEntries": true,
-                "supportsPayloadOnlyEntries": true, "supportsChangeEvents": true,
+                "supportsPayloadOnlyEntries": true, "supportsChangeEvents": true, "supportsLiveChannel": true,
             } }))
             .into_response()),
             "getAllIds" => {
@@ -505,11 +550,24 @@ async fn sync_post(
         if op == "putEntries" {
             return put_json_entries(&c, &db, &body);
         }
-        let view = match op.as_str() {
+        if op == "publishLive" {
+            let message = live::message(&c.host, &c.who, c.kind, &body, &c.app.pace)?;
+            c.app.tell(&c.host, What::Live(message));
+            return Ok(Json(json!({ "ok": true })).into_response());
+        }
+        let does = match op.as_str() {
             // What was delivered already is not sent again.
-            "hasEntries" => c.host.enter_to_put(&c.who, &db, c.kind)?,
-            _ => c.host.enter(&c.who, &db, c.kind)?,
+            "hasEntries" => Op::Put,
+            "scanEntriesSince"
+            | "getEntries"
+            | "getEntriesBinary"
+            | "findEntries"
+            | "findNewEntries"
+            | "findNewEntriesForDoc"
+            | "getEntryMetadata" => Op::Read,
+            _ => Op::Survey,
         };
+        let view = c.host.enter_for(&c.who, &db, c.kind, does)?;
         let store = c.host.store(&db, c.kind)?;
         let docs = |f: ScanFilter, known| metas(&store, &view, &f, known);
         let out = match op.as_str() {
@@ -552,7 +610,8 @@ async fn sync_post(
                 let mut known: Vec<String> = asked.into_iter().filter(|i| present.contains(i)).collect();
                 if !view.knows_all() {
                     let metas = known.iter().map(|id| s.get_meta(id)).collect::<Result<Vec<_>>>()?;
-                    known = metas.into_iter().flatten().filter(|m| view.admits(m)).map(|m| m.id).collect();
+                    let told = metas.into_iter().flatten().map(|m| Ok(view.knows(&s, &m)?.then_some(m.id)));
+                    known = told.filter_map(Result::transpose).collect::<Result<_>>()?;
                 }
                 json!({ "ids": known })
             }
@@ -690,7 +749,7 @@ fn scan(store: &Mutex<Store>, view: &View, body: &Value) -> R<Response> {
 /// Payloads are encrypted once more for the device that asked.
 fn get_entries(c: &Caller, store: Arc<Mutex<Store>>, view: View, body: &Value, binary: bool) -> R<Response> {
     let asked = ids(body, "ids")?;
-    let device = c.host.logins.encryption_key(&c.host.tenant, &c.who.device_signing_key)?;
+    let device = c.host.encryption_key(&c.who)?;
     let device =
         device.ok_or_else(|| Fail(StatusCode::NOT_FOUND, Some("USER_NOT_FOUND"), "No encryption key is known for this device".into()))?;
     let key = random::<32>();
@@ -798,20 +857,15 @@ fn put(c: &Caller, db: &str, entries: Vec<Entry>) -> R<Response> {
         if c.kind == Kind::Docs && [DIRECTORY_DB, USER_DIRECTORY_DB].contains(&db) {
             c.app.devices.index.changed(c.host.tenant.id());
         }
-        // An error only means that nobody listens.
-        let _ = c.app.changes.send(Change { tenant: c.host.tenant.id().into(), kind: c.kind, data });
+        c.app.tell(&c.host, What::Change(c.kind, data));
     }
     Ok(Json(json!({ "success": true, "receipts": ack.receipts, "rejected": ack.rejected })).into_response())
 }
 
-/// Server-sent events: which databases of the tenant have something new.
-async fn events(c: Caller, db: String) -> R<Response> {
-    let mut changes = c.app.changes.subscribe();
-    let c = blocking(move || {
-        c.host.enter(&c.who, &db, c.kind)?;
-        Ok(c)
-    })
-    .await?;
+/// Server-sent events: which databases of the tenant have something new, and messages.
+async fn events(c: Caller, query: HashMap<String, String>) -> R<Response> {
+    let mut news = c.app.news.subscribe();
+    let listener = blocking(move || Listener::new(&c.host, &c.who, c.kind, &query)).await?;
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
     tokio::spawn(async move {
         let mut frame = "event: hello\ndata: {\"protocolVersion\":\"sync-v5\"}\n\n".to_string();
@@ -823,9 +877,8 @@ async fn events(c: Caller, db: String) -> R<Response> {
             tokio::select! {
                 _ = tx.closed() => return,
                 _ = beat.tick() => frame = format!(": heartbeat {}\n\n", now_ms()),
-                change = changes.recv() => match change {
-                    Ok(x) if x.kind == c.kind && x.tenant == c.host.tenant.id() => frame = format!("event: change\ndata: {}\n\n", x.data),
-                    Ok(_) => {}
+                n = news.recv() => match n {
+                    Ok(n) => frame = listener.frame(&n).unwrap_or_default(),
                     // Too slow, something is lost: the client connects again and catches up.
                     Err(_) => return,
                 },

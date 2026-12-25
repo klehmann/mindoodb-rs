@@ -2,7 +2,7 @@
 //! the TypeScript repo): `mmail_<grant>` is the mailbox of the person with that grant,
 //! `tmail_<id>` that of the group with that `team_mailbox_id`. Who may read, write or only
 //! drop something there is fixed. The tenant's rules can take away from it, never add.
-use crate::access::{Content, Decision};
+use crate::access::{group_name, Content, Decision};
 use crate::crypto::Identity;
 use crate::db::{Db, NewDoc};
 use crate::draft::DraftNotAllowed;
@@ -14,12 +14,12 @@ use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::shares::{is_prefix, Right};
 use crate::tenant::Kind;
 use crate::transfer::PURGE_REQUEST_PREFIX;
-use crate::trust::{norm, DIRECTORY_DB, HEAD};
+use crate::trust::{norm, Directory, DIRECTORY_DB, HEAD};
 use crate::written::first_content;
 use crate::{clock, Tenant};
 use anyhow::{bail, ensure, Result};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const PERSONAL: [&str; 8] = ["mmail_", "mmailout_", "mbusy_", "mcal_", "mcon_", "mshare_", "mshelf_", "majob_"];
 const TEAM: [&str; 2] = ["tmail_", "tcal_"];
@@ -90,7 +90,7 @@ pub struct Access {
     pub reason: String,
 }
 impl Access {
-    fn new(mode: Mode, reason: impl Into<String>) -> Self {
+    pub fn new(mode: Mode, reason: impl Into<String>) -> Self {
         Self { mode, reason: reason.into() }
     }
     fn none(reason: impl Into<String>) -> Self {
@@ -139,13 +139,35 @@ fn decided_by_rule(d: &Decision) -> bool {
     d.allowed && d.rule.is_some()
 }
 
-impl Tenant {
-    fn more_prefixes(&self) -> Result<Vec<String>> {
-        Ok(self.directory()?.rules_for(HEAD).default.as_ref().map(|d| strings(&d["personalDatabasePrefixes"])).unwrap_or_default())
+impl Directory {
+    /// Prefixes of personal databases that the tenant's policy adds.
+    pub(crate) fn more_prefixes(&self) -> Vec<String> {
+        self.rules_for(HEAD).default.as_ref().map(|d| strings(&d["personalDatabasePrefixes"])).unwrap_or_default()
     }
+    /// The grant with this document id.
+    pub(crate) fn grant(&self, id: &str) -> Option<&Value> {
+        let found = self.records.iter().find(|(i, v)| i == id && v["form"] == "useroperation" && v["type"] == "grantaccess");
+        found.map(|(_, v)| v)
+    }
+    fn team_mailboxes(&self) -> Vec<(String, String)> {
+        let mut out = BTreeMap::new();
+        for (_, g) in self.records.iter().filter(|(_, v)| v["form"] == "group" && v["type"] == "group") {
+            // Of several documents about one group the last one counts.
+            if let (Some(name), Some(id)) = (g["groupName"].as_str(), g["team_mailbox_id"].as_str().filter(|id| !id.is_empty())) {
+                out.insert(group_name(name), id.to_string());
+            }
+        }
+        out.into_iter().collect()
+    }
+    pub(crate) fn team_group(&self, mailbox: &str) -> Option<String> {
+        self.team_mailboxes().into_iter().find(|(_, id)| id == mailbox).map(|(group, _)| group)
+    }
+}
+
+impl Tenant {
     /// Whose database it is, if it is a personal one.
     pub fn owner_of(&self, db: &str) -> Result<Option<Owner>> {
-        Ok(Owner::of(db, &self.more_prefixes()?))
+        Ok(Owner::of(db, &self.directory()?.more_prefixes()))
     }
 
     /// What a trusted device may do with a database, as a server decides it.
@@ -319,9 +341,7 @@ impl Tenant {
 
     /// The grant with this document id.
     pub(crate) fn grant(&self, id: &str) -> Result<Option<Value>> {
-        let d = self.directory()?;
-        let found = d.records.iter().find(|(i, v)| i == id && v["form"] == "useroperation" && v["type"] == "grantaccess");
-        Ok(found.map(|(_, v)| v.clone()))
+        Ok(self.directory()?.grant(id).cloned())
     }
     /// The grants that list a device, or for one the person added themselves all of theirs.
     pub(crate) fn grants_of_device(&self, pem: &str) -> Result<Vec<(String, Value)>> {
@@ -382,17 +402,11 @@ impl Tenant {
 
     /// The group that a mailbox belongs to.
     pub(crate) fn team_group(&self, mailbox: &str) -> Result<Option<String>> {
-        Ok(self.team_mailboxes()?.into_iter().find(|(_, id)| id == mailbox).map(|(group, _)| group))
+        Ok(self.directory()?.team_group(mailbox))
     }
     /// Groups with the id of their mailbox, by name.
     pub fn team_mailboxes(&self) -> Result<Vec<(String, String)>> {
-        let mut out = vec![];
-        for group in self.groups()? {
-            let ids = self.group(&group)?.into_iter().rev().filter_map(|(_, g)| g["team_mailbox_id"].as_str().map(String::from));
-            let id = ids.into_iter().find(|id| !id.is_empty());
-            out.extend(id.map(|id| (group, id)));
-        }
-        Ok(out)
+        Ok(self.directory()?.team_mailboxes())
     }
     /// Gives a group the databases `tmail_<id>` and `tcal_<id>`. None takes them away.
     pub fn set_team_mailbox(&self, admin: &Identity, group: &str, id: Option<&str>) -> Result<()> {

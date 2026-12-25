@@ -11,13 +11,13 @@ passes is what `cargo test` says.
 | 2 keys, identity, tenant | 39 | 331 | 291 |
 | 3 documents and attachments | 45 | 412 | 381 |
 | 4 directory, access control, quarantine | 74 | 557 | 502 |
-| 5 sync and transport | 34 | 280 | 84 |
+| 5 sync and transport | 34 | 280 | 85 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 85 | 64 |
 | 7 cache, materialization, history | 20 | 227 | 41 |
 | 8 queries, views, full text | 48 | 444 | 1 |
-| 9 server, join, guests, media | 25 | 267 | 186 |
+| 9 server, join, guests, media | 25 | 267 | 229 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 355 | 2906 | 1688 |
+| **Total** | 355 | 2906 | 1732 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -37,7 +37,7 @@ AccessControlAdminApi 12/12, AccessControlSchema 32/32, AdminKeyWindows 7/7, App
 
 ## 5 sync and transport
 
-AuthChallenge 9/13, ChangeFeedEpoch 0/4, ChangefeedIndex 0/7, ChunkedPullIngest 0/6, DemoServerTwoUserSync 0/2, HttpTransport 0/18, IrohChangeFeed 0/7, IrohLiveNetwork 0/5, IrohLivePeerMesh 0/2, IrohMultiStream 0/3, IrohNetworkTransport 0/6, IrohNodeAdapter 0/1, IrohPeerMesh 0/7, IrohRpcArrayArgs 0/3, IrohServerRpc 0/5, LiveChannelHttp 0/1, NetworkSync 31/49, PeerDeviceDocuments 0/9, ReactiveSupport 0/14, RequestScheduler 0/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 0/22, SingleFlight 0/2, SqlRpc 0/11, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 0/10, SyncFastPaths 6/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 0/18, TokenExpiryHttp 0/1, UrlSafety 10/10, add-to-network 0/2
+AuthChallenge 9/13, ChangeFeedEpoch 0/4, ChangefeedIndex 0/7, ChunkedPullIngest 0/6, DemoServerTwoUserSync 0/2, HttpTransport 0/18, IrohChangeFeed 0/7, IrohLiveNetwork 0/5, IrohLivePeerMesh 0/2, IrohMultiStream 0/3, IrohNetworkTransport 0/6, IrohNodeAdapter 0/1, IrohPeerMesh 0/7, IrohRpcArrayArgs 0/3, IrohServerRpc 0/5, LiveChannelHttp 1/1, NetworkSync 31/49, PeerDeviceDocuments 0/9, ReactiveSupport 0/14, RequestScheduler 0/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 0/22, SingleFlight 0/2, SqlRpc 0/11, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 0/10, SyncFastPaths 6/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 0/18, TokenExpiryHttp 0/1, UrlSafety 10/10, add-to-network 0/2
 
 ## 6 sealed documents, recovery, purge, wipe
 
@@ -53,7 +53,7 @@ Aggregate 0/2, CollationKey 0/5, DocumentFullTextIndex 1/53, DocumentSummaryStor
 
 ## 9 server, join, guests, media
 
-CorsOrigins 3/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 0/10, ExampleServer 27/38, GuestAdmissionsChat 0/4, GuestCallsHttp 0/5, GuestTickets 0/17, GuestTicketsHttp 0/17, InternalMailCounters 3/3, JoinFlow 30/30, JoinNewUserServer 0/1, JoinRequestInboxServer 0/1, JoinRequestInvitations 0/8, JoinRequestUri 14/14, JoinSecondDeviceServer 0/1, MindooDBServer 2/2, MindooURI 25/25, PersonalDelegationHttp 8/8, PersonalDelegationMatrix 10/10, ServerCoreInMemory 0/5, ServerRateLimits 9/9, ShardDatabase 15/15, SystemIpAllowlist 7/7, TeamMailboxHttp 1/1
+CorsOrigins 3/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 0/10, ExampleServer 27/38, GuestAdmissionsChat 4/4, GuestCallsHttp 5/5, GuestTickets 17/17, GuestTicketsHttp 17/17, InternalMailCounters 3/3, JoinFlow 30/30, JoinNewUserServer 0/1, JoinRequestInboxServer 0/1, JoinRequestInvitations 0/8, JoinRequestUri 14/14, JoinSecondDeviceServer 0/1, MindooDBServer 2/2, MindooURI 25/25, PersonalDelegationHttp 8/8, PersonalDelegationMatrix 10/10, ServerCoreInMemory 0/5, ServerRateLimits 9/9, ShardDatabase 15/15, SystemIpAllowlist 7/7, TeamMailboxHttp 1/1
 
 ## 10 benchmarks, logging, platform adapters
 

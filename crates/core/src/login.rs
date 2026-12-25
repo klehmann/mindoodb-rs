@@ -1,10 +1,10 @@
 //! Login of devices at a server: challenge, signature, token
-//! (reference: `AuthenticationService.ts`; guests are not part of it yet).
+//! (reference: `AuthenticationService.ts`). How guests sign in is up to the server.
 use crate::crypto::{challenge_bytes, random, verify_ed25519};
 use crate::people::DeviceKeys;
 use crate::trust::norm;
 use crate::{ids, now_ms, Tenant};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as URL64, Engine};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex, RwLock};
 
 /// A delegated administrator has no name, only this and the key.
 const ADMIN_KEY_USER: &str = "$adminkey:";
+/// User names of guests: with this and the id of a ticket, or of an admission.
+pub const GUEST: &str = "$guest:";
+pub const ADMITTED: &str = "$guest-admitted:";
 /// More open challenges than this push out the oldest: nobody is logged in yet
 /// when asking for one.
 const MAX_CHALLENGES: usize = 10_000;
@@ -45,6 +48,50 @@ pub struct Token {
     /// The device gets nothing but the request to erase the tenant.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wipe: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_ticket_id: Option<String>,
+    /// A guest with a ticket has no grant that names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_encryption_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_admission_id: Option<String>,
+}
+impl Token {
+    pub fn new(sub: impl Into<String>, tenant: &str, key: &str, valid_ms: i64) -> Self {
+        let now = now_ms() / 1000;
+        Self {
+            sub: sub.into(),
+            iat: now,
+            exp: now + valid_ms / 1000,
+            tenant_id: tenant.into(),
+            device_signing_key: key.into(),
+            wipe: false,
+            guest_ticket_id: None,
+            guest_encryption_public_key: None,
+            guest_admission_id: None,
+        }
+    }
+    pub fn is_guest(&self) -> bool {
+        self.guest_ticket_id.is_some() || self.guest_admission_id.is_some()
+    }
+    /// For whoever got the token: what it says, without a check who signed it.
+    pub(crate) fn peek(token: &str) -> Result<Self> {
+        let body = token.split('.').nth(1).context("no token")?;
+        Ok(serde_json::from_slice(&URL64.decode(body)?)?)
+    }
+}
+
+/// What a remembered device of a guest signs instead of sending the PIN.
+pub(crate) fn device_renewal_bytes(challenge: &str) -> Vec<u8> {
+    format!("mindoodb-guest-device-renewal-v1\n{challenge}").into_bytes()
+}
+/// Whether that device signed the challenge (ECDSA with P-256, `r || s`).
+pub fn device_signed(key: &str, challenge: &str, signature: &[u8]) -> bool {
+    use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
+    use p256::pkcs8::DecodePublicKey;
+    let key = crate::crypto::pem_der(key).ok().and_then(|der| VerifyingKey::from_public_key_der(&der).ok());
+    let signature = Signature::from_slice(signature).ok();
+    key.zip(signature).is_some_and(|(k, s)| k.verify(&device_renewal_bytes(challenge), &s).is_ok())
 }
 
 /// Open challenges and what each is for. Each works once.
@@ -76,6 +123,9 @@ impl<T: Clone> Challenges<T> {
         map.insert(c.clone(), Challenge { subject, expires: now + valid_ms, used: false });
         order.push_back(c.clone());
         c
+    }
+    pub fn has(&self, challenge: &str) -> bool {
+        self.0.lock().unwrap().0.contains_key(challenge)
     }
     pub fn take(&self, challenge: &str) -> Result<T, Denied> {
         let fail = |m: &str| Err(Denied::Failed(m.into()));
@@ -202,7 +252,8 @@ impl Logins {
         keys.active.extend(self.known(|k| k.name.to_lowercase() == user.to_lowercase()).into_iter().map(|k| k.signing_key));
         Ok(keys)
     }
-    fn user_of(&self, tenant: &Tenant, device: &str) -> Result<Option<String>> {
+    /// Name of the member, administrator or server with a key.
+    pub fn user_of(&self, tenant: &Tenant, device: &str) -> Result<Option<String>> {
         if let Some(user) = tenant.user_of_device(device)? {
             return Ok(Some(user));
         }
@@ -279,18 +330,14 @@ impl Logins {
         let Some(key) = candidates.find(|k| signed_by(k, challenge, signature, self.accept_legacy)) else {
             return Err(Denied::Failed("Invalid signature".into()));
         };
-        let now = now_ms() / 1000;
-        let token = Token {
-            sub: user,
-            iat: now,
-            exp: now + self.token_ms / 1000,
-            tenant_id: tenant.id().into(),
-            device_signing_key: key.clone(),
-            wipe: has(&keys.wipe, key),
-        };
-        self.secret.sign(&token).map_err(internal)
+        let mut token = Token::new(user, tenant.id(), key, self.token_ms);
+        token.wipe = has(&keys.wipe, key);
+        self.sign(&token).map_err(internal)
     }
 
+    pub fn sign(&self, token: &Token) -> Result<String> {
+        self.secret.sign(token)
+    }
     /// What a token of this server says, even if the user was revoked since.
     pub fn read(&self, tenant: &Tenant, token: &str) -> Option<Token> {
         let t: Token = self.secret.read(token)?;

@@ -118,6 +118,36 @@ pub(crate) struct Files<'a> {
     pub marks: RefCell<HashSet<String>>,
 }
 
+impl<'a> Files<'a> {
+    /// For chunks that go to a server instead of a database here.
+    pub fn in_memory(keys: &'a KeyRing, who: &'a Identity, doc_id: &str, key_id: &str) -> Result<Self> {
+        Ok(Self {
+            store: Arc::new(std::sync::Mutex::new(Store::in_memory()?)),
+            keys,
+            who,
+            doc_id: doc_id.into(),
+            key_id: key_id.into(),
+            chunk: CHUNK_BYTES,
+            written: Default::default(),
+            marks: Default::default(),
+        })
+    }
+    /// The chunks in the order in which they were written.
+    pub fn entries(&self) -> Result<Vec<Entry>> {
+        let ids: Vec<String> = self.written.borrow().iter().map(|(_, id)| id.clone()).collect();
+        self.store.lock().unwrap().get(&ids)
+    }
+}
+/// A whole file whose chunks are all here, without asking who wrote them.
+pub(crate) fn read_all(store: &Store, keys: &KeyRing, file: &Attachment) -> Result<Vec<u8>> {
+    let (chunks, _) = walk(store, file, 0, file.size)?;
+    let mut out = vec![];
+    for e in store.get(&Vec::from(chunks))? {
+        out.extend(keys.decrypt_file(&e.meta.decryption_key_id, &e.data)?);
+    }
+    ensure!(out.len() as u64 == file.size, "Attachment {} is incomplete", file.attachment_id);
+    Ok(out)
+}
 impl Files<'_> {
     pub fn keep(self) -> Result<()> {
         self.written.take();

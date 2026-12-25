@@ -74,7 +74,7 @@ pub struct TeamShares {
     pub written_at: i64,
 }
 
-fn text(v: &Value) -> Option<String> {
+pub(crate) fn text(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(String::from)
 }
 /// `mmail_`, or another one of that form.

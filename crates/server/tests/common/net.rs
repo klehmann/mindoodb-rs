@@ -25,6 +25,7 @@ pub struct Net {
     pub url: String,
     /// Writes the directory for the administrator.
     pub host: Tenant,
+    pub server: Arc<http::Server>,
     next: std::cell::Cell<usize>,
     _rt: tokio::runtime::Runtime,
 }
@@ -78,12 +79,12 @@ impl Net {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let app = http::router(server);
+        let app = http::router(server.clone());
         rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
         let host = tenant();
         // Otherwise its receipts count for nothing once access control is on.
         host.trust_witness(admin(), &people().other.user_signing_key_pair.public_key, None).unwrap();
-        let net = Self { dir, url, host, next: Default::default(), _rt: rt };
+        let net = Self { dir, url, host, server, next: Default::default(), _rt: rt };
         net.push_directory();
         net
     }

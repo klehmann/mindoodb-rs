@@ -2,6 +2,8 @@
 //! certificates and what people share. Only the first entry of the document counts, and
 //! deleting it takes the record back. Read straight from the store, since whom to trust
 //! follows from some of them. Servers can read them.
+//!
+//! Tickets for guests are read here as well. They may be changed, by the same person.
 use crate::crypto::KeyRing;
 use crate::entry::EntryMeta;
 use crate::trust::HEAD;
@@ -19,6 +21,25 @@ pub(crate) struct Written {
     pub at: i64,
     pub withdrawn_at: Option<i64>,
     pub value: Value,
+    first: Vec<u8>,
+    changes: Vec<Change>,
+}
+#[derive(Clone, Debug)]
+struct Change {
+    by: String,
+    at: i64,
+    data: Vec<u8>,
+}
+impl Written {
+    /// With the changes of everyone whom `counts` accepts, by key and time.
+    pub fn changed(&self, counts: impl Fn(&str, i64) -> bool) -> Result<Value> {
+        let mut am = AutoCommit::new();
+        am.load_incremental(&self.first)?;
+        for c in self.changes.iter().filter(|c| counts(&c.by, c.at)) {
+            am.load_incremental(&c.data)?;
+        }
+        Ok(serde_json::to_value(AutoSerde::from(&am))?)
+    }
 }
 
 /// The content of a first entry.
@@ -41,11 +62,21 @@ pub(crate) fn read_all(store: &Store, keys: &KeyRing, prefix: &str) -> Result<Ve
             let entries = store.doc_entries(id)?;
             let of = |kind: &'static str| entries.iter().filter(move |e| e.meta.entry_type == kind && e.verify().is_ok());
             let time = |m: &EntryMeta| m.trusted_time(HEAD);
+            let open = |e: &crate::Entry| keys.decrypt(&e.meta.decryption_key_id, &e.data);
             let withdrawn_at = of("doc_delete").map(|e| time(&e.meta)).min();
             for e in of("doc_create") {
-                let content = keys.decrypt(&e.meta.decryption_key_id, &e.data).and_then(|p| first_content(&p));
-                let Ok(value) = content else { continue };
-                out.push(Written { doc: id.clone(), by: e.meta.created_by_public_key.clone(), at: time(&e.meta), withdrawn_at, value });
+                let Ok((first, value)) = open(e).and_then(|p| first_content(&p).map(|v| (p, v))) else { continue };
+                let change =
+                    |e: &crate::Entry| Some(Change { by: e.meta.created_by_public_key.clone(), at: time(&e.meta), data: open(e).ok()? });
+                out.push(Written {
+                    doc: id.clone(),
+                    by: e.meta.created_by_public_key.clone(),
+                    at: time(&e.meta),
+                    withdrawn_at,
+                    value,
+                    first,
+                    changes: of("doc_change").filter_map(change).collect(),
+                });
             }
         }
         let Some(last) = ids.last() else { return Ok(out) };

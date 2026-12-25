@@ -31,7 +31,7 @@ fn stamped(client: &Tenant) -> Tenant {
     server
 }
 fn token(pem: &str) -> Token {
-    Token { sub: String::new(), iat: 0, exp: 0, tenant_id: T.into(), device_signing_key: pem.into(), wipe: false }
+    Token::new("", T, pem, 0)
 }
 fn all(t: &Tenant, db: &str, kind: Kind) -> Vec<Entry> {
     let store = t.store(db, kind).unwrap();

@@ -7,13 +7,14 @@
 //! does not rewrite its earlier work.
 //!
 //! Devices certified by a person count like those on the grant (`certificates`).
-//! Not supported yet, therefore refused (never accepted unchecked): guest tickets
-//! and join requests.
+//! Guests have no grant; what they may leave counts by their ticket (`guests`).
+//! Not supported yet, therefore refused (never accepted unchecked): join requests.
 //! WHAT an author may do is decided by `access`; `judge` does not ask it yet.
 use crate::access::{group_name, is_rule_type, Rules};
 use crate::certificates::{self, Certificate};
 use crate::crypto::{sha256_hex, KeyRing};
 use crate::entry::{Entry, EntryMeta};
+use crate::guests::Guests;
 use crate::people::devices;
 use crate::shares::AllShares;
 use crate::{now_ms, Store};
@@ -115,6 +116,8 @@ pub struct Directory {
     pub(crate) certificates: Vec<Certificate>,
     /// What people and teams share.
     pub(crate) shares: AllShares,
+    /// Read last, because who may let guests in follows from all the rest.
+    pub(crate) guests: Guests,
     witnesses: HashMap<String, Vec<(i64, i64)>>,
     pub(crate) admins: HashMap<String, Vec<Revision>>,
     /// The last change to these has no receipt yet.
@@ -415,7 +418,7 @@ impl Directory {
         let by = &m.created_by_public_key;
         // What a device signed before the person withdrew its certificate stays valid.
         let granted = self.is_granted_at(by, if self.enforced { at } else { HEAD }) || receipt && self.is_certified_at(by, at);
-        if !granted && !self.is_admin_at(&m.created_by_public_key, at) {
+        if !granted && !self.is_admin_at(&m.created_by_public_key, at) && !self.guests.wrote(m, db_id) {
             return Ok(Some(Reason::UntrustedAuthor));
         }
         if m.metadata_signature.is_none() && self.metadata_signature_since.is_some_and(|since| m.trusted_time(HEAD) >= since) {

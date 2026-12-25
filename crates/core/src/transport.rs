@@ -4,6 +4,7 @@
 use anyhow::Result;
 
 #[cfg(not(target_family = "wasm"))]
+#[derive(Clone)]
 pub struct Transport(ureq::Agent);
 
 #[cfg(not(target_family = "wasm"))]
@@ -25,10 +26,16 @@ impl Transport {
         let bytes = res.body_mut().with_config().limit(MAX_BODY).read_to_vec()?;
         Ok((res.status().as_u16(), bytes))
     }
+    /// An answer that arrives bit by bit.
+    pub fn stream(&self, url: &str, query: &[(&str, String)], auth: &str) -> Result<(u16, ureq::BodyReader<'static>)> {
+        let req = self.0.get(url).header("accept", "text/event-stream").header("authorization", auth);
+        let res = query.iter().fold(req, |r, (k, v)| r.query(k, v)).call()?;
+        Ok((res.status().as_u16(), res.into_body().into_reader()))
+    }
 }
 
 #[cfg(target_family = "wasm")]
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Transport;
 
 #[cfg(target_family = "wasm")]

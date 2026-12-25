@@ -21,6 +21,8 @@ unicode-normalization = "0.1"
 rsa = "0.10"
 pbkdf2 = { version = "0.13", features = ["hmac"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
+p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 ureq = { version = "3", default-features = false }
@@ -31,4 +33,7 @@ rusqlite = { version = "0.44", features = ["bundled", "wasm-bindgen"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["XmlHttpRequest", "XmlHttpRequestResponseType"] }
+
+[dev-dependencies]
+blake2 = "0.11.0"
 

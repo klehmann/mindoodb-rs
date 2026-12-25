@@ -1,7 +1,8 @@
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine;
 use ed25519_dalek::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use getrandom::{rand_core::UnwrapErr, SysRng};
@@ -16,6 +17,13 @@ pub fn b64(b: &[u8]) -> String {
 }
 pub fn unb64(s: &str) -> Result<Vec<u8>> {
     Ok(STANDARD.decode(s)?)
+}
+/// For links.
+pub fn b64url(b: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(b)
+}
+pub fn unb64url(s: &str) -> Result<Vec<u8>> {
+    Ok(URL_SAFE_NO_PAD.decode(s)?)
 }
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -32,6 +40,16 @@ pub fn random<const N: usize>() -> [u8; N] {
 pub fn aes_seal(key: &[u8], iv: &[u8; 12], plain: &[u8]) -> Result<Vec<u8>> {
     let c = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("AES-256 key must be 32 bytes"))?;
     c.encrypt(&Nonce::from(*iv), plain).map_err(|_| anyhow!("AES-GCM encrypt failed"))
+}
+/// The same with bytes that are not encrypted but must be the same when opening.
+pub(crate) fn aes_seal_with(key: &[u8], iv: &[u8; 12], plain: &[u8], context: &[u8]) -> Result<Vec<u8>> {
+    let c = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("AES-256 key must be 32 bytes"))?;
+    c.encrypt(&Nonce::from(*iv), Payload { msg: plain, aad: context }).map_err(|_| anyhow!("AES-GCM encrypt failed"))
+}
+pub(crate) fn aes_open_with(key: &[u8], iv: &[u8], data: &[u8], context: &[u8]) -> Result<Vec<u8>> {
+    let iv: [u8; 12] = iv.try_into().context("IV must be 12 bytes")?;
+    let c = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("AES-256 key must be 32 bytes"))?;
+    c.decrypt(&Nonce::from(iv), Payload { msg: data, aad: context }).map_err(|_| anyhow!("AES-GCM authentication failed"))
 }
 pub fn aes_open(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     let iv: [u8; 12] = iv.try_into().context("IV must be 12 bytes")?;

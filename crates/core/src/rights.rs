@@ -7,7 +7,7 @@ use crate::access::{group_name, Content, Decision, Rules, Who, ADMIN, AUTHOR, EV
 use crate::crypto::sha256_hex;
 use crate::keys::PUBLIC_INFOS_KEY;
 use crate::people::{devices, strings, with_wildcards, WIPE};
-use crate::trust::{escape, norm, DIRECTORY_DB, HEAD, WITNESS};
+use crate::trust::{escape, norm, Directory, DIRECTORY_DB, HEAD, WITNESS};
 use crate::{now_ms, policy, Entry, Identity, Tenant};
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
@@ -207,17 +207,24 @@ impl Tenant {
 
     /// The person behind a key as rules see them at `at`.
     pub fn who(&self, pem: &str, at: i64, is_author: bool) -> Result<Who> {
-        let d = self.directory()?;
-        let mut who = self.person(pem, at)?;
-        self.add_groups(&mut who, at)?;
+        Ok(self.who_in(&*self.directory()?, pem, at, is_author))
+    }
+    /// The same for a directory that is just being read.
+    pub(crate) fn who_in(&self, d: &Directory, pem: &str, at: i64, is_author: bool) -> Who {
+        let mut who = self.person(d, pem, at);
+        self.add_groups_in(d, &mut who, at);
         who.hashes.insert(EVERYONE.into());
         who.hashes.extend(d.is_admin_at(pem, at).then(|| ADMIN.to_string()));
         who.hashes.extend(is_author.then(|| AUTHOR.to_string()));
-        Ok(who)
+        who
     }
     /// The groups at `at` of the person whose hashes are known already.
     pub(crate) fn add_groups(&self, who: &mut Who, at: i64) -> Result<()> {
-        let groups = self.directory()?.groups_at(at);
+        self.add_groups_in(&*self.directory()?, who, at);
+        Ok(())
+    }
+    fn add_groups_in(&self, d: &Directory, who: &mut Who, at: i64) {
+        let groups = d.groups_at(at);
         // Groups can be members of groups.
         while let Some((name, _)) =
             groups.iter().find(|(name, members)| !who.groups.contains(name) && members.iter().any(|m| who.hashes.contains(m)))
@@ -225,22 +232,21 @@ impl Tenant {
             who.groups.push(name.clone());
             who.hashes.extend(self.name_hashes(name));
         }
-        Ok(())
     }
     /// Without groups. Empty for an administrator, who is no person of the
     /// tenant, and for a device without a grant.
-    fn person(&self, pem: &str, at: i64) -> Result<Who> {
-        let (d, key) = (self.directory()?, norm(pem));
+    fn person(&self, d: &Directory, pem: &str, at: i64) -> Who {
+        let key = norm(pem);
         let mut who = Who::default();
         if d.is_admin_at(pem, at) || !d.is_granted_at(pem, at) {
-            return Ok(who);
+            return who;
         }
         let holds = |v: &Value| v["type"] == "grantaccess" && devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key);
         let certified =
             |v: &Value| d.is_certified_at(pem, at) && v["type"] == "grantaccess" && v["username_hash"].as_str() == d.user_hash_at(pem, at);
         let mut grants = d.records.iter().rev();
         let Some((_, grant)) = grants.clone().find(|(_, v)| holds(v)).or_else(|| grants.find(|(_, v)| certified(v))) else {
-            return Ok(who);
+            return who;
         };
         who.hashes.extend(strings(&grant["identity_hashes"]));
         who.hashes.extend(grant["username_hash"].as_str().map(String::from));
@@ -250,7 +256,7 @@ impl Tenant {
             who.hashes.extend(who.usernames.iter().flat_map(|v| self.name_hashes(v)));
             who.username = name;
         }
-        Ok(who)
+        who
     }
 
     /// Whether an entry that arrives now may be stored. `created` is the author of
@@ -274,7 +280,8 @@ impl Tenant {
     /// Document keys that were taken away from the user: a server neither sends
     /// them entries under these keys nor takes any.
     pub fn revoked_keys(&self, pem: &str) -> Result<HashSet<String>> {
-        let (d, who) = (self.directory()?, self.person(pem, HEAD)?);
+        let d = self.directory()?;
+        let who = self.person(&d, pem, HEAD);
         let is_his = |(_, v): &(&String, &Value)| strings(&v["pullfrom_users_hashes"]).iter().any(|h| who.hashes.contains(h));
         let keys = d.acl_docs("keydistribution").filter(is_his).filter_map(|(_, v)| v["keyId"].as_str());
         Ok(keys.filter(|k| *k != PUBLIC_INFOS_KEY).map(String::from).collect())

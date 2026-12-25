@@ -1,6 +1,7 @@
 //! The data directory of a server and the tenants in it (layout of the Node
 //! server, see `TenantManager.ts`).
 use crate::config::write_file;
+use crate::guests::Desk;
 use crate::host::Host;
 use crate::purges::Purges;
 use anyhow::{ensure, Context, Result};
@@ -164,7 +165,8 @@ impl Hub {
         logins.servers = self.known_servers.clone();
         logins.accept_legacy = self.accept_legacy;
         let witness = Witness::of(&self.identity.unlock(&self.password)?);
-        Host::new(tenant, logins, witness, Purges::open(dir.join("purged-docs.json"))?)
+        let host = Host::new(tenant, logins, witness, Purges::open(dir.join("purged-docs.json"))?)?;
+        Ok(host.with_desk(Desk::open(dir.join("guest-tickets.json"))))
     }
 }
 

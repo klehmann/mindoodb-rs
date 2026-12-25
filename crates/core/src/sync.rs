@@ -3,6 +3,7 @@ use crate::bloom::BloomSummary;
 use crate::crypto::{aes_open, b64, challenge_bytes, unb64, Identity};
 use crate::entry::{Entry, EntryMeta};
 use crate::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
+use crate::guest::GuestRefused;
 use crate::store::{Cursor, Store};
 use crate::tenant::Kind;
 use crate::transfer::{self, AccessDenied, Ack, Head, Options, Outcome, Peer, Scan};
@@ -12,6 +13,15 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+/// What a guest gets for signing in.
+pub(crate) struct SignedIn {
+    pub token: String,
+    pub remembered_until: Option<i64>,
+    /// The end of the admission.
+    pub until: Option<i64>,
+}
+
+#[derive(Clone)]
 pub struct HttpClient {
     http: Transport,
     base: String,
@@ -42,32 +52,87 @@ impl HttpClient {
         c.token = r["token"].as_str().ok_or_else(|| anyhow!("login failed: {r}"))?.into();
         Ok(c)
     }
+    /// Guests have no name there. `more`: what goes with the signature.
+    pub(crate) fn sign_in_as_guest(server: &str, tenant: &str, who: &Identity, more: impl FnOnce(&str) -> Value) -> Result<SignedIn> {
+        let http = Transport::default();
+        let post = |path: &str, body: &Value| {
+            let url = format!("{}/{tenant}/auth/{path}", server.trim_end_matches('/'));
+            let (status, answer) = http.post(&url, "application/json", None, body.to_string().as_bytes())?;
+            let v: Value = serde_json::from_slice(&answer).unwrap_or_default();
+            if !(200..300).contains(&status) {
+                return Err(anyhow::Error::new(GuestRefused {
+                    message: v["error"].as_str().map_or_else(|| format!("sign-in: HTTP {status}"), String::from),
+                    locked: v["locked"] == true,
+                    attempts_left: v["remainingPinAttempts"].as_u64().map(|n| n as u32),
+                }));
+            }
+            Ok(v)
+        };
+        let r = post("challenge", &json!({ "signingPublicKey": who.signing_public_pem }))?;
+        let challenge = r["challenge"].as_str().ok_or_else(|| anyhow!("no challenge"))?;
+        let mut body = more(challenge);
+        body["challenge"] = challenge.into();
+        body["signature"] = b64(&who.sign(&challenge_bytes(challenge)?)).into();
+        let r = post("authenticate", &body)?;
+        let token = r["token"].as_str().ok_or_else(|| anyhow!("no token"))?.into();
+        Ok(SignedIn { token, remembered_until: r["guestRememberedUntil"].as_i64(), until: r["guestAdmissionExpiresAt"].as_i64() })
+    }
+    pub(crate) fn with_token(server: &str, tenant: &str, db: &str, who: &Identity, token: &str) -> Self {
+        let base = format!("{}/{tenant}", server.trim_end_matches('/'));
+        let (tenant, db, who, token) = (tenant.into(), db.into(), who.clone(), token.into());
+        Self { http: Transport::default(), base, tenant, db, kind: Kind::Docs, token, who }
+    }
     /// The same login for the other store of the database.
     pub fn of(self, kind: Kind) -> Self {
         Self { kind, ..self }
+    }
+
+    pub fn db_id(&self) -> &str {
+        &self.db
+    }
+    pub fn kind(&self) -> Kind {
+        self.kind
     }
 
     fn send(&self, path: &str, content_type: &str, body: &[u8]) -> Result<Vec<u8>> {
         let auth = (!self.token.is_empty()).then(|| format!("Bearer {}", self.token));
         let (status, bytes) =
             self.http.post(&format!("{}/{path}", self.base), content_type, auth.as_deref(), body).with_context(|| path.to_string())?;
-        if !(200..300).contains(&status) {
-            let why = format!("{path}: HTTP {status}: {}", String::from_utf8_lossy(&bytes[..bytes.len().min(500)]));
-            let is_denied = serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["type"] == "ACCESS_DENIED");
-            if is_denied {
-                return Err(AccessDenied(why).into());
-            }
-            bail!(why);
-        }
+        check(path, status, &bytes)?;
         Ok(bytes)
     }
-    fn post(&self, path: &str, body: &Value) -> Result<Value> {
+    pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Value> {
         Ok(serde_json::from_slice(&self.send(path, "application/json", &serde_json::to_vec(body)?)?)?)
     }
-    fn sync(&self, op: &str, mut body: Value) -> Result<Value> {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn open_stream(&self, path: &str, query: &[(&str, String)]) -> Result<ureq::BodyReader<'static>> {
+        use std::io::Read;
+        let (status, mut body) = self.http.stream(&format!("{}/{path}", self.base), query, &format!("Bearer {}", self.token))?;
+        if status != 200 {
+            let mut why = vec![];
+            body.by_ref().take(4096).read_to_end(&mut why)?;
+            check(path, status, &why)?;
+            bail!("{path}: HTTP {status}");
+        }
+        Ok(body)
+    }
+    /// One operation of the protocol, with its fields.
+    pub fn sync(&self, op: &str, mut body: Value) -> Result<Value> {
         body["tenantId"] = json!(self.tenant);
         body["dbId"] = json!(self.db);
         self.post(&format!("sync/{}/{op}", self.kind.name()), &body)
+    }
+
+    /// Everything but the entries with these ids.
+    pub fn new_entries(&self, known: &[String]) -> Result<Vec<EntryMeta>> {
+        Ok(serde_json::from_value(self.sync("findNewEntries", json!({ "haveIds": known }))?["entries"].take())?)
+    }
+    pub fn entries_of(&self, doc_id: &str, known: &[String]) -> Result<Vec<EntryMeta>> {
+        Ok(serde_json::from_value(self.sync("findNewEntriesForDoc", json!({ "docId": doc_id, "haveIds": known }))?["entries"].take())?)
+    }
+    /// How a server uses the caller's guest tickets: wrong PINs, sign-ins and what was left.
+    pub fn ticket_status(&self, ids: &[&str]) -> Result<Vec<Value>> {
+        Ok(serde_json::from_value(self.post("guest-tickets/status", &json!({ "ticketIds": ids }))?["statuses"].take())?)
     }
 
     /// Brings everything new into `store`. Continues where the last pull stopped.
@@ -78,6 +143,18 @@ impl HttpClient {
     pub fn push(&self, store: &Mutex<Store>) -> Result<Outcome> {
         transfer::sync(store, self, store, &Options::default())
     }
+}
+
+fn check(path: &str, status: u16, answer: &[u8]) -> Result<()> {
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    let why = format!("{path}: HTTP {status}: {}", String::from_utf8_lossy(&answer[..answer.len().min(500)]));
+    let is_denied = serde_json::from_slice::<Value>(answer).is_ok_and(|v| v["type"] == "ACCESS_DENIED");
+    if is_denied {
+        return Err(AccessDenied(why).into());
+    }
+    bail!(why)
 }
 
 impl Peer for HttpClient {

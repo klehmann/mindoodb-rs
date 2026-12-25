@@ -1,20 +1,24 @@
 //! A tenant as a server keeps it: who may read what, and which entries it takes
 //! (reference: `ServerNetworkContentAddressedStore.ts`). Knows nothing of HTTP.
+use crate::guests::{Credentials, Desk, Reception, Status};
 use crate::mail::Counters;
 use crate::purges::Purges;
 use anyhow::Result;
+use mindoodb_core::admissions::{AdmissionInfo, GuestRight};
 use mindoodb_core::builtin::{self, is_personal_doc};
 use mindoodb_core::crypto::{b64, rsa_wrap, sha256_hex, Witness};
+use mindoodb_core::guests::{deposit_prefix, Limits, TicketMode};
 use mindoodb_core::join::Delivery;
 use mindoodb_core::keys::{Version, PUBLIC_INFOS_KEY};
-use mindoodb_core::login::{same_key, Logins, Token};
-use mindoodb_core::personal::{asked_to_purge, refuse_purge, Access, Deposit};
+use mindoodb_core::login::{same_key, Denied, Logins, Token};
+use mindoodb_core::personal::{asked_to_purge, refuse_purge, Access, Deposit, Mode};
 use mindoodb_core::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use mindoodb_core::sealed::Block;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::transfer::{Ack, Class, Rejected, PURGE_REQUEST_PREFIX};
 use mindoodb_core::trust::{Directory, DIRECTORY_DB, HEAD};
-use mindoodb_core::{Entry, EntryMeta, Store, Tenant};
+use mindoodb_core::{now_ms, Entry, EntryMeta, Store, Tenant};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -33,6 +37,24 @@ impl From<anyhow::Error> for Refused {
     }
 }
 
+/// What a request does with a database. Guests may do little of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    /// Looks up or fetches entries.
+    Read,
+    /// Any other question about the store.
+    Survey,
+    /// Pushes entries or asks which ones are here already.
+    Put,
+    /// Asks what the server can do.
+    Probe,
+    /// Waits for news or tells others something.
+    Listen,
+}
+
+/// A chat guest writes as much as this into the chat.
+const CHAT_LIMITS: Limits = Limits { docs: 2000, uses: 0, bytes: 200 << 20 };
+
 /// The entries of a store that a device may see.
 #[derive(Default)]
 pub struct View {
@@ -44,6 +66,43 @@ pub struct View {
     only: Option<Option<String>>,
     /// Only documents of the user's own.
     own: Option<Own>,
+    guest: Option<Guest>,
+}
+enum Guest {
+    /// Drops documents with this ticket.
+    Deposit(String, Limits),
+    Chat(Box<ChatView>),
+}
+/// The chat of a guest, from when it was let in.
+struct ChatView {
+    info: AdmissionInfo,
+    creators: Creators,
+}
+impl ChatView {
+    /// By when the document was created. A later change of an older one stays hidden.
+    fn has(&self, store: &Store, doc: &str) -> Result<bool> {
+        let a = &self.info.admission;
+        let Some(chat) = &a.chat else { return Ok(false) };
+        if doc == chat.group_doc_id {
+            return Ok(true);
+        }
+        if !chat.may_read(None, doc, 0) {
+            return Ok(false);
+        }
+        Ok(self.creators.of(store, doc)?.is_some_and(|(_, at)| chat.may_read(a.read_from, doc, at)))
+    }
+}
+/// Attachments name their document, which is in the other store. That one is always
+/// locked second.
+struct Creators(Option<Arc<Mutex<Store>>>);
+impl Creators {
+    /// `store`: where the entry in question is.
+    fn of(&self, store: &Store, doc: &str) -> Result<Option<(String, i64)>> {
+        match &self.0 {
+            Some(docs) => docs.lock().unwrap().creator(doc),
+            None => store.creator(doc),
+        }
+    }
 }
 impl View {
     pub fn is_open(&self) -> bool {
@@ -52,14 +111,24 @@ impl View {
     /// Without `own`: for questions about ids the device has already. Would the answer
     /// be no, it would offer the entries again and again.
     pub fn knows_all(&self) -> bool {
-        self.revoked.is_empty() && self.only.is_none()
+        self.revoked.is_empty() && self.only.is_none() && self.chat().is_none()
     }
-    pub fn admits(&self, m: &EntryMeta) -> bool {
+    fn chat(&self) -> Option<&ChatView> {
+        match &self.guest {
+            Some(Guest::Chat(c)) => Some(c),
+            _ => None,
+        }
+    }
+    /// Whether the device may learn that an entry is here; see `knows_all`.
+    pub fn knows(&self, store: &Store, m: &EntryMeta) -> Result<bool> {
+        Ok(self.admits(m) && self.chat().map_or(Ok(true), |c| c.has(store, &m.doc_id))?)
+    }
+    fn admits(&self, m: &EntryMeta) -> bool {
         self.only.as_ref().is_none_or(|doc| doc.as_deref() == Some(&m.doc_id)) && !self.revoked.contains(&m.decryption_key_id)
     }
     /// `store` is the one the entry is in.
     pub fn shows(&self, store: &Store, m: &EntryMeta) -> Result<bool> {
-        Ok(self.admits(m) && self.own.as_ref().map_or(Ok(true), |o| o.has(store, &m.doc_id))?)
+        Ok(self.knows(store, m)? && self.own.as_ref().map_or(Ok(true), |o| o.has(store, &m.doc_id))?)
     }
     /// Another one for a limited view. When the limit goes, clients start over instead
     /// of missing what they were not shown.
@@ -72,9 +141,7 @@ impl View {
 struct Own {
     key: String,
     directory: Arc<Directory>,
-    /// Attachments name their document, which is in the other store. That one is
-    /// always locked second.
-    docs: Option<Arc<Mutex<Store>>>,
+    creators: Creators,
     decided: Mutex<HashMap<String, bool>>,
 }
 impl Own {
@@ -86,19 +153,24 @@ impl Own {
         if let Some(known) = self.decided.lock().unwrap().get(doc) {
             return Ok(*known);
         }
-        let creator = match &self.docs {
-            Some(docs) => docs.lock().unwrap().creator(doc)?,
-            None => store.creator(doc)?,
-        };
+        let creator = self.creators.of(store, doc)?;
         let mine = creator.is_some_and(|(key, at)| self.is_mine((&key, at)));
         self.decided.lock().unwrap().insert(doc.into(), mine);
         Ok(mine)
     }
 }
 
+/// Where a guest may publish and listen.
+pub struct GuestChannels {
+    pub db: String,
+    /// Let in: the channels of calls. Else the guest knocks in the lobby.
+    pub in_call: bool,
+}
+
 pub struct Host {
     pub tenant: Tenant,
     pub logins: Logins,
+    pub guests: Reception,
     witness: Witness,
     /// Locked while entries are checked and written: then nothing that is being
     /// purged slips in again, and an entry gets one receipt only.
@@ -114,23 +186,143 @@ struct Origin {
 
 impl Host {
     pub fn new(tenant: Tenant, logins: Logins, witness: Witness, purges: Purges) -> Result<Self> {
-        let host = Self { tenant, logins, witness, purges: Mutex::new(purges), mail: Mutex::default() };
+        let guests = Reception::default();
+        let host = Self { tenant, logins, guests, witness, purges: Mutex::new(purges), mail: Mutex::default() };
         host.purge(&mut host.purges.lock().unwrap())?;
         Ok(host)
     }
 
+    /// Where the use of guest tickets is written down. Without it: only in memory.
+    pub fn with_desk(self, desk: Desk) -> Self {
+        Self { guests: Reception::new(desk), ..self }
+    }
+
+    /// A challenge for a device: of a member, an administrator, a server or a guest.
+    pub fn challenge(&self, user: Option<&str>, device: Option<&str>) -> Result<String, Denied> {
+        let device = device.filter(|d| !d.is_empty());
+        if let Some(d) = device.filter(|_| user.is_none_or(str::is_empty)) {
+            let known = self.logins.user_of(&self.tenant, d).map_err(|e| Denied::Failed(e.to_string()))?;
+            if let Some(c) = known.is_none().then(|| self.guests.challenge(&self.tenant, d, self.logins.challenge_ms)).flatten() {
+                return c;
+            }
+        }
+        self.logins.challenge(&self.tenant, user, device)
+    }
+    /// The answer to a signed challenge, and whether it is a yes.
+    pub fn authenticate(&self, challenge: &str, signature: &[u8], c: &Credentials) -> (bool, Value) {
+        if self.guests.is_ours(challenge) {
+            return self.guests.authenticate(&self.tenant, &self.logins, challenge, signature, c);
+        }
+        match self.logins.authenticate(&self.tenant, challenge, signature) {
+            Ok(token) => (true, json!({ "success": true, "token": token })),
+            Err(e) => (false, json!({ "success": false, "error": e.to_string() })),
+        }
+    }
+    /// The token if its device may still work in the tenant now.
+    pub fn validate(&self, token: &str) -> Option<Token> {
+        let t = self.logins.read(&self.tenant, token)?;
+        if t.is_guest() {
+            return self.guests.is_active(&self.tenant, &t).then_some(t);
+        }
+        self.logins.validate(&self.tenant, token)
+    }
+    pub fn ticket_status(&self, who: &Token, tickets: &[String]) -> Result<Vec<Status>> {
+        self.guests.desk.status(&self.tenant, &who.device_signing_key, tickets)
+    }
+    /// The key that payloads for a device are encrypted with.
+    pub fn encryption_key(&self, who: &Token) -> Result<Option<String>> {
+        if who.guest_ticket_id.is_some() {
+            return Ok(who.guest_encryption_public_key.clone());
+        }
+        if who.guest_admission_id.is_some() {
+            return Ok(self.tenant.admission_of(&who.device_signing_key)?.map(|a| a.admission.guest_encryption_key));
+        }
+        self.logins.encryption_key(&self.tenant, &who.device_signing_key)
+    }
+    /// The channels of calls that a guest may use.
+    pub fn guest_channels(&self, who: &Token) -> Result<Option<GuestChannels>> {
+        if let Some(id) = &who.guest_ticket_id {
+            let t = self.tenant.ticket(id)?.map(|t| t.ticket).filter(|t| t.mode == TicketMode::Knock);
+            return Ok(t.map(|t| GuestChannels { db: t.db_id, in_call: false }));
+        }
+        let a = self.tenant.check_admission(&who.device_signing_key, now_ms())?;
+        let a = a.admission.filter(|x| a.refused.is_none() && x.admission.may(GuestRight::Call));
+        Ok(a.map(|a| GuestChannels { db: a.admission.db_id, in_call: true }))
+    }
+
     /// Whether a device may read a database, and what it sees there.
     pub fn enter(&self, who: &Token, db: &str, kind: Kind) -> Result<View, Refused> {
-        let view = self.enter_to_put(who, db, kind)?;
-        if view.access.as_ref().is_some_and(|a| a.deposit().is_some()) {
+        self.enter_for(who, db, kind, Op::Survey)
+    }
+    /// Makes no files of a database for someone who is refused.
+    pub fn enter_for(&self, who: &Token, db: &str, kind: Kind, op: Op) -> Result<View, Refused> {
+        mindoodb_core::validate::database_id(db).map_err(|e| Refused::Invalid(e.to_string()))?;
+        if who.is_guest() {
+            let view =
+                if who.guest_ticket_id.is_some() { self.enter_with_ticket(who, db, op)? } else { self.enter_chat(who, db, kind, op)? };
+            return view.map_err(|why| Refused::Denied(format!("Access denied to database \"{db}\": {why}")));
+        }
+        let view = self.enter_as_member(who, db, kind)?;
+        // Who may only drop documents there may push and ask about them.
+        if ![Op::Put, Op::Probe].contains(&op) && view.access.as_ref().is_some_and(|a| a.deposit().is_some()) {
             return Err(Refused::Denied(format!("Database \"{db}\" allows this user to deposit sealed documents only, not to read")));
         }
         Ok(view)
     }
-    /// The same, also for a device that may only drop documents there. Makes no files of a
-    /// database for someone who is refused.
-    pub fn enter_to_put(&self, who: &Token, db: &str, kind: Kind) -> Result<View, Refused> {
-        mindoodb_core::validate::database_id(db).map_err(|e| Refused::Invalid(e.to_string()))?;
+    fn enter_with_ticket(&self, who: &Token, db: &str, op: Op) -> Result<Result<View, String>> {
+        let no = |why: &str| Ok(Err(why.to_string()));
+        if op == Op::Listen {
+            return no("not available to guest tickets");
+        }
+        if db == DIRECTORY_DB {
+            return no("guest tickets cannot open this database");
+        }
+        let found = self.tenant.check_ticket(&who.device_signing_key, now_ms())?;
+        let limits = match found.limits {
+            Ok(l) => l,
+            Err(why) => return Ok(Err(why)),
+        };
+        let ticket = found.ticket.map(|t| t.ticket).filter(|t| Some(&t.ticket_id) == who.guest_ticket_id.as_ref());
+        let Some(t) = ticket else { return no("not the guest ticket's database") };
+        if t.db_id != db {
+            return no("a guest ticket opens one database only");
+        }
+        Ok(Ok(match t.mode {
+            TicketMode::Knock => return no("a knock ticket opens no documents"),
+            TicketMode::Deposit if ![Op::Put, Op::Probe].contains(&op) => {
+                return no("a deposit guest ticket may only deposit sealed documents")
+            }
+            TicketMode::Deposit => {
+                let may = Deposit { max_recipients: 1, doc_ids: vec![deposit_prefix(&t.ticket_id)], limits: None };
+                let access = Access::new(Mode::Deposit(may), "guest ticket (deposit)");
+                View { access: Some(access), guest: Some(Guest::Deposit(t.ticket_id, limits)), ..Default::default() }
+            }
+            TicketMode::Read if ![Op::Read, Op::Probe].contains(&op) => return no("a read guest ticket may only read its one document"),
+            TicketMode::Read => {
+                let access = Access::new(Mode::WriteOnly(vec![]), "guest ticket (read one document)");
+                View { access: Some(access), only: Some(t.doc_id), ..Default::default() }
+            }
+        }))
+    }
+    fn enter_chat(&self, who: &Token, db: &str, kind: Kind, op: Op) -> Result<Result<View, String>> {
+        let no = |why: &str| Ok(Err(why.to_string()));
+        if [Op::Listen, Op::Survey].contains(&op) {
+            return no("not available to guests");
+        }
+        let found = self.tenant.check_admission(&who.device_signing_key, now_ms())?;
+        let info = found.admission.filter(|a| {
+            let a = &a.admission;
+            found.refused.is_none() && a.db_id == db && db != DIRECTORY_DB && a.may(GuestRight::ChatRead) && a.chat.is_some()
+        });
+        let Some(info) = info else { return no("an admitted guest opens no documents here") };
+        let mode = if info.admission.may(GuestRight::ChatWrite) { Mode::Read } else { Mode::WriteOnly(vec![]) };
+        let guest = Guest::Chat(Box::new(ChatView { info, creators: self.creators(db, kind)? }));
+        Ok(Ok(View { access: Some(Access::new(mode, "guest in a chat")), guest: Some(guest), ..Default::default() }))
+    }
+    fn creators(&self, db: &str, kind: Kind) -> Result<Creators> {
+        Ok(Creators(if kind == Kind::Attachments { Some(self.store(db, Kind::Docs)?) } else { None }))
+    }
+    fn enter_as_member(&self, who: &Token, db: &str, kind: Kind) -> Result<View, Refused> {
         let key = &who.device_signing_key;
         if who.wipe {
             let doc = if db == DIRECTORY_DB { self.tenant.wipe_doc(key)? } else { None };
@@ -143,10 +335,9 @@ impl Host {
         let revoked = if db == DIRECTORY_DB { HashSet::new() } else { self.tenant.revoked_keys(key)? };
         let limited = access.reads() && self.tenant.is_limited_to_own(key, db)?;
         let own = limited.then(|| -> Result<Own> {
-            let docs = if kind == Kind::Attachments { Some(self.store(db, Kind::Docs)?) } else { None };
-            Ok(Own { key: key.clone(), directory: self.tenant.directory()?, docs, decided: Mutex::default() })
+            Ok(Own { key: key.clone(), directory: self.tenant.directory()?, creators: self.creators(db, kind)?, decided: Mutex::default() })
         });
-        Ok(View { access: Some(access), revoked, only: None, own: own.transpose()? })
+        Ok(View { access: Some(access), revoked, own: own.transpose()?, ..Default::default() })
     }
 
     /// What a device on a grant needs to open the tenant.
@@ -181,7 +372,7 @@ impl Host {
 
     /// Checks entries and stores the good ones. One bad entry does not stop the others.
     pub fn put(&self, who: &Token, db: &str, kind: Kind, entries: Vec<Entry>, now: i64) -> Result<Ack, Refused> {
-        let view = self.enter_to_put(who, db, kind)?;
+        let view = self.enter_for(who, db, kind, Op::Put)?;
         if who.wipe {
             return Err(Refused::Denied("Device is targeted for remote wipe and may not push entries".into()));
         }
@@ -215,13 +406,15 @@ impl Host {
                 ack.rejected.push(rejected(e, class, &why));
                 continue;
             }
-            if let Some(stored) = known.get(&e.meta.id) {
+            // A guest learns nothing about what others wrote.
+            let tells = |m: &&EntryMeta| !who.is_guest() || same_key(&m.created_by_public_key, &who.device_signing_key);
+            if let Some(stored) = known.get(&e.meta.id).filter(tells) {
                 ack.receipts.push(stored.clone());
                 continue;
             }
             let keeps = self.keeps_receipt(&e.meta, db);
             let judged_at = e.meta.received_at.filter(|_| keeps).unwrap_or(now);
-            if let Some((class, why)) = check.refuse(&e, judged_at, &good)? {
+            if let Some((class, why)) = check.refuse(&e, judged_at, keeps, &good)? {
                 ack.rejected.push(rejected(e, class, &why));
                 continue;
             }
@@ -231,6 +424,9 @@ impl Host {
             }
             ack.receipts.push(e.meta.clone());
             good.push(e);
+        }
+        if check.view.guest.is_some() {
+            self.guests.desk.save()?;
         }
         store.lock().unwrap().put(&good)?;
         if db == DIRECTORY_DB && !good.is_empty() {
@@ -355,8 +551,9 @@ impl Check<'_> {
         purged.then(|| (Class::Purged, "belongs to a purged document and may not be pushed".into()))
     }
 
-    /// `good`: entries of this request that are accepted already.
-    fn refuse(&self, e: &Entry, judged_at: i64, good: &[Entry]) -> Result<Why> {
+    /// `keeps`: it has the receipt of a server that is trusted here. `good`: entries of
+    /// this request that are accepted already.
+    fn refuse(&self, e: &Entry, judged_at: i64, keeps: bool, good: &[Entry]) -> Result<Why> {
         let (m, tenant) = (&e.meta, &self.host.tenant);
         let author = m.created_by_public_key.as_str();
         let directory = tenant.directory()?;
@@ -377,9 +574,31 @@ impl Check<'_> {
                 return no(Class::Policy, &format!("denied: {why}"));
             }
         }
-        if !tenant.is_trusted(author)? && !self.host.is_server(author) {
-            return no(Class::UntrustedKey, "was not signed by a trusted user");
-        }
+        let own = same_key(author, &self.who.device_signing_key);
+        let is_guests = if let Some(chat) = self.view.chat() {
+            if let Some(why) = self.view.access.as_ref().and_then(|a| a.refuses_write(self.db, &m.doc_id)) {
+                return no(Class::Policy, &format!(": {why}"));
+            }
+            if !own {
+                return no(Class::Policy, ": a guest pushes only what it signed");
+            }
+            // Judged as of now, whatever time the entry claims.
+            let now = EntryMeta { received_at: Some(self.now), ..m.clone() };
+            if !chat.info.allows(&now, self.db) {
+                let prefix = chat.info.admission.chat.as_ref().and_then(|c| c.write_prefix.as_deref()).unwrap_or("none");
+                return no(Class::Policy, &format!(": a guest writes only its own documents ({prefix}) under the chat's key"));
+            }
+            true
+        } else if tenant.is_trusted(author)? || self.host.is_server(author) {
+            false
+        } else {
+            // The guest itself pushes it, or a member hands on what a server took from one.
+            let dropped = own && self.view.guest.is_some();
+            if !dropped && !(keeps && self.db != DIRECTORY_DB && tenant.is_guest_entry(m, self.db)?) {
+                return no(Class::UntrustedKey, "was not signed by a trusted user");
+            }
+            true
+        };
         if sha256_hex(&e.data) != m.content_hash {
             return no(Class::Signature, "content hash does not match its payload");
         }
@@ -394,6 +613,9 @@ impl Check<'_> {
             if let Some((class, why)) = self.refuse_deposit(e, d, good)? {
                 return Ok(Some((class, format!(": {why}"))));
             }
+        }
+        if let Some(why) = self.over_quota(e) {
+            return no(Class::Policy, &format!(": {why}"));
         }
         if let Some(why) = self.view.access.as_ref().and_then(|a| a.refuses_write(self.db, &m.doc_id)) {
             return no(Class::Policy, &format!(": {why}"));
@@ -427,6 +649,10 @@ impl Check<'_> {
                 return no(Class::Policy, &format!("denied by userdirectory invariant: {why}"));
             }
         }
+        if is_guests {
+            // The ticket or the admission takes the place of the rules.
+            return Ok(None);
+        }
         let created = origin.as_ref().map(|o| (o.author.as_str(), o.at));
         let may = tenant.may_write(&self.rules, e, self.db, created)?;
         if !may.allowed {
@@ -442,6 +668,18 @@ impl Check<'_> {
         Ok(None)
     }
 
+    /// Counts what a guest writes. For everything else that must be fine already.
+    fn over_quota(&self, e: &Entry) -> Option<String> {
+        let desk = &self.host.guests.desk;
+        let (is_new, bytes) = (e.meta.entry_type == "doc_create", e.data.len() as u64);
+        match self.view.guest.as_ref()? {
+            Guest::Deposit(ticket, limits) => desk.count(ticket, is_new, bytes, limits),
+            Guest::Chat(c) => {
+                let id = format!("admission:{}", c.info.admission.admission_id);
+                desk.count(&id, is_new, bytes, &CHAT_LIMITS).map(|why| why.replace("guest ticket", "guest's admission"))
+            }
+        }
+    }
     /// What someone may drop who reads nothing: new sealed documents of their own.
     fn refuse_deposit(&self, e: &Entry, d: &Deposit, good: &[Entry]) -> Result<Why> {
         let m = &e.meta;

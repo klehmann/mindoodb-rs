@@ -470,6 +470,34 @@ impl Db<'_> {
         Ok((key_id, Some(Sealing { key: key.to_vec(), block: serde_json::to_value(block)?, list: list.into() })))
     }
 }
+/// For one reader who is known only by an RSA key. Needs no tenant.
+pub(crate) fn seal_for_key(pem: &str, label: &str, who: &Identity) -> Result<Sealing> {
+    let print = fingerprint(pem);
+    let to = Target { kind: "device", id: print.clone(), print: print.clone(), public_key: pem.into(), label: Some(label.into()), from: 1 };
+    let key = random::<32>();
+    let list = json!({ print: to.listed(clock::now(), &who.signing_public_pem) });
+    let block = seal(&[&key], 1, &[to], &[])?;
+    Ok(Sealing { key: key.to_vec(), block: serde_json::to_value(block)?, list })
+}
+/// The key versions that a reader's own RSA key opens, collected from several blocks.
+impl Series {
+    pub fn open(&mut self, block: &Block, who: &Identity) -> Result<bool> {
+        let print = fingerprint(&who.encryption_public_pem()?);
+        let Some(opened) = open_block(block, &print, |w| who.open_sealed(w)) else { return Ok(false) };
+        let before = self.keys.len() + self.extra.len();
+        opened.keys.iter().for_each(|(e, k)| self.add(*e, k));
+        opened.extra.iter().for_each(|(e, k)| self.add_extra(*e, k));
+        Ok(self.keys.len() + self.extra.len() > before)
+    }
+    pub fn ring(&self, group: &str) -> KeyRing {
+        let mut ring = KeyRing::default();
+        self.put_in(&mut ring, &key_id(group));
+        ring
+    }
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+}
 pub(crate) struct Sealing {
     pub key: Vec<u8>,
     pub block: Value,

@@ -2,6 +2,7 @@
 //! that says whom to trust (reference: `BaseMindooTenant.ts`).
 use crate::crypto::{unlock_key, verify_ed25519, Identity, KeyRing};
 use crate::db::Db;
+use crate::guests::Guests;
 use crate::keys::{KeyBag, PUBLIC_INFOS_KEY};
 use crate::person::{Half, Held};
 use crate::rights::USER_DIRECTORY_DB;
@@ -326,13 +327,12 @@ impl Tenant {
         match &*cached {
             Some((seen, d)) if *seen == at => Ok(d.clone()),
             _ => {
-                let d = Arc::new(Directory::load_for(
-                    &store,
-                    personal.as_deref(),
-                    &self.ring(),
-                    &self.root_admin_pem,
-                    self.signers.lock().unwrap().clone(),
-                )?);
+                let (keys, own) = (self.ring(), self.signers.lock().unwrap().clone());
+                let mut d = Directory::load_for(&store, personal.as_deref(), &keys, &self.root_admin_pem, own)?;
+                if let Some(p) = &personal {
+                    d.guests = Guests::load(self, &d, p, &keys)?;
+                }
+                let d = Arc::new(d);
                 *cached = Some((at, d.clone()));
                 Ok(d)
             }

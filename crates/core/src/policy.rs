@@ -269,6 +269,16 @@ fn is_origin(url: &str, plain: &[&str], secure: &[&str], local: impl Fn(&str) ->
 fn is_loopback(host: &str) -> bool {
     ["localhost", "127.0.0.1", "[::1]"].contains(&host)
 }
+/// `https://host/path` in the form in which browsers write it, as address of the host and
+/// path without `/` at the end. Unencrypted only on this machine; None with anything else.
+pub(crate) fn web_address(url: &str) -> Option<(String, &str)> {
+    let (scheme, rest) = url.split_once("://").filter(|_| !url.contains(|c: char| "?#\\@".contains(c) || c.is_whitespace()))?;
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let (scheme, host) = (scheme.to_ascii_lowercase(), host.to_ascii_lowercase());
+    let host = host.strip_suffix(if scheme == "https" { ":443" } else { ":80" }).unwrap_or(&host);
+    let origin = format!("{scheme}://{host}");
+    is_media_gateway(&origin).then(|| (origin, path.trim_end_matches('/')))
+}
 pub fn is_media_gateway(url: &str) -> bool {
     is_origin(url, &["http"], &["https"], is_loopback)
 }
