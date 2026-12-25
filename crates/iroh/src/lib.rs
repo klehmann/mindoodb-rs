@@ -4,7 +4,7 @@
 //! By default the public relays and name servers of n0 help to find each other. They see
 //! who talks to whom, but not what.
 use anyhow::{anyhow, ensure, Context, Result};
-use iroh::endpoint::{presets, Connection as Quic, RecvStream, RelayMode, SendStream};
+use iroh::endpoint::{presets, Connection as Quic, PortmapperConfig, RecvStream, RelayMode, SendStream};
 use iroh::SecretKey;
 use iroh_tickets::endpoint::EndpointTicket;
 use mindoodb_core::crypto::{random, unb64};
@@ -76,7 +76,11 @@ impl IrohEndpoint {
     pub fn bind(key: [u8; 32], reach: Reach) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).thread_name("iroh").enable_all().build()?;
         let endpoint = rt.block_on(async {
-            let alone = || iroh::Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled);
+            // Without asking the router for an open port, which only helps those outside of the network.
+            let alone = || {
+                let b = iroh::Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled);
+                b.portmapper_config(PortmapperConfig::Disabled)
+            };
             let b = match reach {
                 Reach::Everywhere => iroh::Endpoint::builder(presets::N0),
                 Reach::Network => alone(),
