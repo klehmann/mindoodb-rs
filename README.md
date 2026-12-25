@@ -113,6 +113,10 @@ four chunks at most. Each document entry names the files of its document, signed
 - Other than TypeScript: a replay leaves out changes that do not count in the source instead of signing them again, a copy
   within one database never shares chunks with its source, and a flat copy keeps formatting and types.
 
+`archive.rs` exports documents with history, files and authors as a set of files for support cases, in the format of the
+TypeScript variant, and imports them into another database. Entries that did not count in the source are marked and stay out of an
+import unless asked for. `interop/archive.cjs` exchanges archives in both directions.
+
 ## Trust
 
 `trust.rs` derives from the `directory` database who may sign: root admin key, delegated admins with

@@ -9,7 +9,7 @@ passes is what `cargo test` says.
 |---|---|---|---|
 | 1 entries, signatures, stores, codec | 23 | 202 | 136 |
 | 2 keys, identity, tenant | 39 | 331 | 196 |
-| 3 documents and attachments | 45 | 412 | 326 |
+| 3 documents and attachments | 45 | 412 | 335 |
 | 4 directory, access control, quarantine | 74 | 557 | 145 |
 | 5 sync and transport | 34 | 280 | 50 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 85 | 12 |
@@ -17,7 +17,7 @@ passes is what `cargo test` says.
 | 8 queries, views, full text | 48 | 444 | 1 |
 | 9 server, join, guests, media | 25 | 267 | 63 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 355 | 2906 | 970 |
+| **Total** | 355 | 2906 | 979 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -29,7 +29,7 @@ BaseMindooTenant 27/28, BaseMindooTenantFactory 17/21, CanonicalSetupName 6/6, C
 
 ## 3 documents and attachments
 
-ApplyChangesInSlices 0/3, AssumeUniqueId 7/7, Attachments 44/45, BulkDocumentOperations 10/10, ChangeAttribution 15/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 39/39, CopyDocumentAttachments 11/11, CopyDocumentProvenance 11/11, Counter 8/9, CreateArrivesLate 1/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 0/9, DocumentConflictAnalysis 14/14, DocumentCreationDates 8/8, DocumentDagAnalysis 9/9, DocumentLifecycle 6/6, DocumentLoadGuard 0/10, DocumentLoadGuardDb 0/1, DocumentLoadGuardQuery 0/1, DocumentPayloads 0/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 0/14, EncryptedFields 0/7, EphemeralDatabase 0/7, IdPrefix 11/11, IdPrefixFiltering 0/7, InaccessibleDocumentCount 0/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 0/2, PersonalShelfPrefix 0/2, RestoreDocumentToEntry 9/9, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 13/15, UndecryptableDocumentQuery 0/3
+ApplyChangesInSlices 0/3, AssumeUniqueId 7/7, Attachments 44/45, BulkDocumentOperations 10/10, ChangeAttribution 15/16, ChangeDocNestedEdits 12/13, ChangeDocOptions 14/14, ConcurrentChangeDelete 1/1, CopyDocument 39/39, CopyDocumentAttachments 11/11, CopyDocumentProvenance 11/11, Counter 8/9, CreateArrivesLate 1/1, CreateDocumentInitialValues 4/4, CreateDocumentOptions 12/12, CustomIdInitialChange 5/5, DatabaseIdValidation 8/8, DocStateTable 0/7, DocumentArchive 9/9, DocumentConflictAnalysis 14/14, DocumentCreationDates 8/8, DocumentDagAnalysis 9/9, DocumentLifecycle 6/6, DocumentLoadGuard 0/10, DocumentLoadGuardDb 0/1, DocumentLoadGuardQuery 0/1, DocumentPayloads 0/2, DocumentUpdate 4/4, DocumentUpdateMixedKinds 27/27, Drafts 0/14, EncryptedFields 0/7, EphemeralDatabase 0/7, IdPrefix 11/11, IdPrefixFiltering 0/7, InaccessibleDocumentCount 0/5, JsonPatch 6/6, LargeNumbers 3/3, PersonalJobPrefix 0/2, PersonalShelfPrefix 0/2, RestoreDocumentToEntry 9/9, RichTextPatch 7/7, StringWrites 5/5, TextPatch 2/2, TypedValues 13/15, UndecryptableDocumentQuery 0/3
 
 ## 4 directory, access control, quarantine
 

@@ -1,7 +1,9 @@
 //! Test and benchmark client of the spike.
 //!   mdb pull|push|verify|create|edit|files <fixture.json> <store.db> [arg] ; MDB_SERVER overrides the URL
 use anyhow::{bail, ensure, Context, Result};
-use mindoodb_core::crypto::{unb64, unlock_key};
+use mindoodb_core::archive::{Archive, ExportOptions, ImportOptions, ManifestSignature};
+use mindoodb_core::copy::OriginStatus;
+use mindoodb_core::crypto::{b64, unb64, unlock_key};
 use mindoodb_core::edit::{DocumentUpdate, Path};
 use mindoodb_core::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::tenant::Kind;
@@ -9,6 +11,7 @@ use mindoodb_core::trust::DIRECTORY_DB;
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{attribution::Attribution, doc::Document, doc::Snapshots, HttpClient, Identity, KeyRing, Store, Tenant};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 fn peak_rss_mb() -> f64 {
@@ -105,7 +108,7 @@ fn main() -> Result<()> {
             }
             json!({ "samplesEqual": fix["samples"].as_array().map(Vec::len), "docs": docs, "entries": store.count()?, "validWitnessReceipts": witnessed })
         }
-        "files" => files(&fix, &server, &a[3])?,
+        "files" => files(&fix, &a[2], &server, &a[3])?,
         x => bail!("unknown command {x}"),
     };
     out["seconds"] = json!((t.elapsed().as_secs_f64() * 100.0).round() / 100.0);
@@ -117,7 +120,7 @@ fn main() -> Result<()> {
 /// Reads all files, as a member of the tenant who trusts nobody but the directory,
 /// continues one and adds one. The content of a file follows from its size. Then the
 /// documents with a history like `interop/history.cjs` writes them.
-fn files(fix: &Value, server: &str, path: &str) -> Result<Value> {
+fn files(fix: &Value, fixture: &str, server: &str, path: &str) -> Result<Value> {
     let s = |k: &str| fix[k].as_str().unwrap_or_default();
     let user: PrivateUserId = serde_json::from_value(fix["identity"].clone())?;
     let who = user.unlock(s("password"))?;
@@ -159,15 +162,39 @@ fn files(fix: &Value, server: &str, path: &str) -> Result<Value> {
     }
     let mut doc = db.create(None, &[("title", json!("Datei aus Rust"))])?;
     db.edit(&mut doc, |d| d.add_attachment("probe.bin", "application/octet-stream", &pattern(0, 600_000)[..]).map(|_| ()))?;
+    let file_doc = doc.id;
     let mut doc = db.attributed(&agent)?.create(None, &[("title", json!("Verlauf aus Rust")), ("n", json!(0))])?;
     db.change(&mut doc, &[("n", json!(1))])?;
     let good = db.history_page(&doc.id, 1, 1, false)?.events.remove(0).entry.id;
     db.change(&mut doc, &[("n", json!(2))])?;
     db.restore(&doc.id, &good)?;
+    // An archive from the other side, and one for it, next to the fixture.
+    let (theirs, ours) = (format!("{fixture}.ts.json"), format!("{fixture}.rust.json"));
+    let mut archived = 0;
+    if std::path::Path::new(&theirs).exists() {
+        let packed: BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(&theirs)?)?;
+        let archive = Archive::read(packed.into_iter().map(|(k, v)| Ok((k, unb64(&v)?))).collect::<Result<_>>()?)?;
+        ensure!(archive.signature == ManifestSignature::Verified, "the archive's signature is wrong");
+        let copy = tenant.open_db("archive")?;
+        let done = copy.import_archive(&archive, &ImportOptions::default())?;
+        ensure!(done.refused == 0 && done.chunks > 0, "{done:?}");
+        for d in &archive.documents {
+            let (id, imported) = (&d.summary.doc_id, copy.get(&d.summary.doc_id)?);
+            for f in imported.attachments()? {
+                ensure!(copy.read_attachment(&imported, &f.attachment_id)? == pattern(0, f.size), "an archived file of {id} differs");
+            }
+            let all = copy.store().doc_metas(id)?;
+            ensure!(all.len() == d.entries.len() && all.iter().all(|m| m.origin().is_some_and(|o| o.status == OriginStatus::Verified)));
+            archived += 1;
+        }
+    }
+    let packed = db.export_archive(&[&file_doc, &doc.id], &ExportOptions { note: Some("probe"), ..Default::default() })?;
+    let packed: BTreeMap<&String, String> = packed.iter().map(|(k, v)| (k, b64(v))).collect();
+    std::fs::write(&ours, serde_json::to_vec(&packed)?)?;
     let sent = login(s("dbId"))?.of(Kind::Attachments).push(&mut chunks.lock().unwrap())?;
     ensure!(sent.rejected == 0 && login(s("dbId"))?.push(&mut docs.lock().unwrap())?.rejected == 0, "the server refused something");
     Ok(
-        json!({ "filesRead": read, "histories": histories, "fromSnapshots": from_snapshots, "continued": continued, "chunksPulled": pulled.transferred, "chunksPushed": sent.transferred }),
+        json!({ "filesRead": read, "histories": histories, "fromSnapshots": from_snapshots, "continued": continued, "archivesRead": archived, "chunksPulled": pulled.transferred, "chunksPushed": sent.transferred }),
     )
 }
 

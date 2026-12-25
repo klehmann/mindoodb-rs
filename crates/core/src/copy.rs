@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const BATCH: usize = 200;
 const BATCH_BYTES: i64 = 4 * 1024 * 1024;
 /// Entries whose key only the recipients have.
-const SEALED: &str = "$sealed:";
+pub(crate) const SEALED: &str = "$sealed:";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Target<'a> {
@@ -463,28 +463,18 @@ impl Db<'_> {
     }
 }
 
-/// How many files were copied, and which ones are not whole.
-type Moved = (usize, Vec<String>);
-fn file_ids<'a>(chunks: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let ids: BTreeSet<&str> = chunks.filter_map(|c| Some(ids::parse_chunk_id(c)?.attachment_id)).collect();
-    ids.into_iter().map(String::from).collect()
-}
-
-impl Job<'_> {
-    /// Asks the rules of the target before anything is written: a server would refuse
+impl Db<'_> {
+    /// Asks the rules of this database before anything is written: a server would refuse
     /// the entries only afterwards. It names authors that the target may not know.
-    fn ask_rules(&self, writes: impl Iterator<Item = (String, String)>, creator: Option<(&str, i64)>) -> Result<()> {
-        if self.o.skip_rules {
-            return Ok(());
-        }
+    pub(crate) fn ask_rules(&self, writes: impl Iterator<Item = (String, String)>, creator: Option<(&str, i64)>) -> Result<()> {
         let mut count: BTreeMap<(String, String), usize> = BTreeMap::new();
         writes.for_each(|w| *count.entry(w).or_default() += 1);
-        let directory = self.to.tenant.directory()?;
+        let directory = self.tenant.directory()?;
         let rules = directory.rules_at(HEAD);
         let mut denied = vec![];
         for ((op, key), n) in count {
             let is_author = creator.is_some_and(|c| directory.is_same_person(c, (&key, HEAD)));
-            let d = rules.decide(&op, &self.to.id, &self.to.tenant.who(&key, HEAD, is_author)?, Content::Unknown);
+            let d = rules.decide(&op, &self.id, &self.tenant.who(&key, HEAD, is_author)?, Content::Unknown);
             if !d.allowed {
                 let short: String = key.lines().filter(|l| !l.starts_with("-----")).collect();
                 denied.push(format!("{op} signed by …{} ({n} entries): {}", &short[short.len().saturating_sub(12)..], d.reason));
@@ -493,10 +483,27 @@ impl Job<'_> {
         ensure!(
             denied.is_empty(),
             "The target database '{}' does not admit every entry this copy would write. {}. Grant the original authors these rights, or copy in your own name.",
-            self.to.id,
+            self.id,
             denied.join("; ")
         );
         Ok(())
+    }
+}
+
+/// How many files were copied, and which ones are not whole.
+type Moved = (usize, Vec<String>);
+fn file_ids<'a>(chunks: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let ids: BTreeSet<&str> = chunks.filter_map(|c| Some(ids::parse_chunk_id(c)?.attachment_id)).collect();
+    ids.into_iter().map(String::from).collect()
+}
+
+impl Job<'_> {
+    fn ask(&self, writes: impl Iterator<Item = (String, String)>, creator: Option<(&str, i64)>) -> Result<()> {
+        if self.o.skip_rules {
+            Ok(())
+        } else {
+            self.to.ask_rules(writes, creator)
+        }
     }
 
     // ---- with history
@@ -515,7 +522,7 @@ impl Job<'_> {
         let creator = metas.iter().find(|m| m.entry_type == "doc_create");
         let creator = creator.map(|m| (m.created_by_public_key.as_str(), m.received_at.unwrap_or(m.created_at)));
         let signer = |m: &EntryMeta| if graft { m.created_by_public_key.clone() } else { self.who.signing_public_pem.clone() };
-        self.ask_rules(metas.iter().map(|m| (m.entry_type.clone(), signer(m))), creator)?;
+        self.ask(metas.iter().map(|m| (m.entry_type.clone(), signer(m))), creator)?;
 
         // Files first: a document must not name what is not there.
         let named: Vec<&str> = metas.iter().flat_map(|m| m.attachment_refs.iter().flatten()).map(|r| r.last_chunk_id.as_str()).collect();
@@ -704,7 +711,7 @@ impl Job<'_> {
         let create = if self.feasible.merges { None } else { Some("doc_create") };
         let change = (self.feasible.merges || shared).then_some("doc_change");
         let me = &self.who.signing_public_pem;
-        self.ask_rules(create.into_iter().chain(change).map(|op| (op.to_string(), me.clone())), Some((me, HEAD)))?;
+        self.ask(create.into_iter().chain(change).map(|op| (op.to_string(), me.clone())), Some((me, HEAD)))?;
 
         let files = if self.o.without_attachments { vec![] } else { source.attachments()? };
         let before = self.written()?;

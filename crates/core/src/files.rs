@@ -187,7 +187,9 @@ impl Files<'_> {
                 attachment_refs: None,
                 provenance: None,
                 recipients: None,
-                extra: [("entryVersion".to_string(), Value::from(2))].into_iter().collect(),
+                extra: [("entryVersion".to_string(), Value::from(2)), ("attachmentId".to_string(), attachment_id.into())]
+                    .into_iter()
+                    .collect(),
             },
             data,
         };
