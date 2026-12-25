@@ -132,6 +132,9 @@ pub struct Limits {
     pub join: Limiter,
     /// Other servers.
     pub peer: Limiter,
+    /// Time stamps, within a short time and within a day.
+    pub stamps: Limiter,
+    pub stamps_of_day: Limiter,
 }
 impl Limits {
     /// `device`: device discovery within a minute, `join`: requests to join within an hour.
@@ -150,6 +153,8 @@ impl Limits {
             device: Limiter::new(Limit { window_ms: MINUTE, max: device }),
             join: Limiter::new(Limit { window_ms: 60 * MINUTE, max: join }),
             peer: Limiter::new(Limit { window_ms: MINUTE, max: 600 }),
+            stamps: Limiter::new(Limit::of(s.timestamps, 10)),
+            stamps_of_day: Limiter::new(Limit { window_ms: 24 * 60 * MINUTE, max: s.timestamps.and_then(|t| t.daily_max).unwrap_or(500) }),
         }
     }
 }

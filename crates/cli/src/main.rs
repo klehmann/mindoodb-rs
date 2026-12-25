@@ -1,4 +1,6 @@
-//! Test and benchmark client of the spike.
+//! Tools for identity files and servers, and a client for tests and measurements.
+//!   mdb identity info|change-password|export-public <file>
+//!   mdb add-to-network --new-server <url> --servers <url,url> --identity <file>
 //!   mdb pull|push|verify|create|edit|files <fixture.json> <store.db> [arg] ; MDB_SERVER overrides the URL
 use anyhow::{bail, ensure, Context, Result};
 use mindoodb_core::archive::{Archive, ExportOptions, ImportOptions, ManifestSignature};
@@ -15,6 +17,30 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
+mod identity;
+mod network;
+
+/// `--name value` for the names in `known`, and everything else.
+fn arguments(args: &[String], known: &[&str]) -> Result<(BTreeMap<String, String>, Vec<String>)> {
+    let (mut named, mut free, mut args) = (BTreeMap::new(), vec![], args.iter());
+    while let Some(a) = args.next() {
+        match a.strip_prefix("--") {
+            Some(name) if known.contains(&name) => {
+                named.insert(name.to_string(), args.next().with_context(|| format!("{a} needs a value"))?.clone());
+            }
+            Some(_) => bail!("unknown option {a}"),
+            None => free.push(a.clone()),
+        }
+    }
+    Ok((named, free))
+}
+/// Gets its arguments and a way to ask for passwords. Returns what to print.
+type Tool = fn(&[String], &mut dyn FnMut(&str) -> Result<String>) -> Result<String>;
+
+fn password(question: &str) -> Result<String> {
+    Ok(rpassword::prompt_password(question)?)
+}
+
 fn peak_rss_mb() -> f64 {
     let mut u: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
@@ -24,6 +50,15 @@ fn peak_rss_mb() -> f64 {
 
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
+    let tool: Option<Tool> = match a.get(1).map(String::as_str) {
+        Some("identity") => Some(identity::run),
+        Some("add-to-network") => Some(network::run),
+        _ => None,
+    };
+    if let Some(run) = tool {
+        println!("{}", run(&a[2..], &mut password)?);
+        return Ok(());
+    }
     if a.len() < 4 {
         bail!("usage: mdb pull|push|verify|create|edit|files <fixture.json> <store.db> [arg]");
     }

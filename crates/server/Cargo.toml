@@ -15,8 +15,10 @@ tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time"] }
 tokio-stream = "0.1"
 http-body-util = "0.1"
 url = "2.5.9"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+brotli = "8"
+flate2 = "1"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
-ureq = { version = "3", default-features = false }

@@ -180,6 +180,14 @@ pub struct Host {
     pub(crate) inbox: Inbox,
 }
 
+/// What is in no file, but must survive that a tenant is closed for a while: sign-ins
+/// and what counts against limits.
+pub(crate) struct Memory {
+    logins: Logins,
+    guests: Reception,
+    mail: Mutex<HashMap<(String, Kind), Counters>>,
+}
+
 /// The first entry of a document, stored or on its way.
 struct Origin {
     author: String,
@@ -192,6 +200,14 @@ impl Host {
         let host = Self { tenant, logins, guests, witness, purges: Mutex::new(purges), mail: Mutex::default(), inbox: Inbox::default() };
         host.purge(&mut host.purges.lock().unwrap())?;
         Ok(host)
+    }
+
+    pub(crate) fn into_memory(self) -> Memory {
+        Memory { logins: self.logins, guests: self.guests, mail: self.mail }
+    }
+    pub(crate) fn go_on_from(&mut self, old: Memory) {
+        self.logins.go_on_from(old.logins);
+        (self.guests, self.mail) = (old.guests, old.mail);
     }
 
     /// Where the use of guest tickets is written down. Without it: only in memory.

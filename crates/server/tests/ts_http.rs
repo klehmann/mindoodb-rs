@@ -140,6 +140,7 @@ fn ids(list: &Value) -> Vec<&str> {
 // ts: CorsOrigins › the built-in defaults: Haven, its develop preview, the guest pages and Haven's dev servers
 // ts: CorsOrigins › not set or empty: the defaults
 // ts: CorsOrigins › a list replaces the defaults; none turns CORS off
+// ts: CorsOrigins › the Worker answers a preflight from a default origin, not from another one
 #[test]
 fn before_a_login() {
     let lab = Lab::new(false);
@@ -154,6 +155,11 @@ fn before_a_login() {
     assert_eq!(page("https://evil.example.com", "OPTIONS").1, None);
     assert_eq!(page("https://haven-ext.mindoodb.com", "OPTIONS").2["access-control-allow-headers"], "Content-Type,Authorization");
     assert_eq!((http::origins(None).len(), http::origins(Some("  ")).len(), http::origins(Some("NONE")).len()), (6, 6, 0));
+    let closed = Hub::open(&lab.dir, PW).unwrap();
+    let closed = http::Server::new(closed, http::Options { origins: http::origins(Some("none")), ..Default::default() }).unwrap();
+    let ask = Request::builder().uri("/x").method("OPTIONS").header("origin", "https://haven.mindoodb.com").body(Body::empty()).unwrap();
+    let answer = rt().block_on(http::router(Arc::new(closed)).oneshot(ask)).unwrap();
+    assert!(answer.headers().keys().all(|k| !k.as_str().starts_with("access-control")));
     assert_eq!(http::origins(Some(" https://a.example.com , ,https://b.example.com ")), ["https://a.example.com", "https://b.example.com"]);
 
     assert_eq!(lab.call("/health", "", None).1["status"], "ok");

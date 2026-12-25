@@ -2,7 +2,7 @@
 //! server, see `TenantManager.ts`).
 use crate::config::write_file;
 use crate::guests::Desk;
-use crate::host::Host;
+use crate::host::{Host, Memory};
 use crate::join_requests::Inbox;
 use crate::purges::Purges;
 use anyhow::{ensure, Context, Result};
@@ -94,7 +94,16 @@ pub struct TenantConfig {
     pub other: Map<String, Value>,
 }
 
-type Slot = Mutex<Option<Arc<Host>>>;
+#[derive(Default)]
+struct Place {
+    host: Option<Arc<Host>>,
+    used: i64,
+    /// Its entries are nowhere else.
+    in_memory: bool,
+    /// From before it was unloaded.
+    memory: Option<Memory>,
+}
+type Slot = Mutex<Place>;
 
 pub struct Hub {
     dir: PathBuf,
@@ -178,16 +187,51 @@ impl Hub {
         ensure!(self.has(id), "Tenant {id} not found");
         let slot = self.open.lock().unwrap().entry(id.into()).or_default().clone();
         let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(h) = &*slot {
+        slot.used = now_ms();
+        if let Some(h) = &slot.host {
             return Ok(h.clone());
         }
         // It may have been removed while this waited.
         ensure!(self.has(id), "Tenant {id} not found");
-        let host = Arc::new(self.load(id).with_context(|| format!("tenant {id}"))?);
-        *slot = Some(host.clone());
+        let (mut host, in_memory) = self.load(id).with_context(|| format!("tenant {id}"))?;
+        if let Some(m) = slot.memory.take() {
+            host.go_on_from(m);
+        }
+        let host = Arc::new(host);
+        (slot.host, slot.in_memory) = (Some(host.clone()), in_memory);
         Ok(host)
     }
-    fn load(&self, id: &str) -> Result<Host> {
+    /// Closes the tenants that nobody used for so long, to have their memory back. The
+    /// next request opens them again.
+    pub fn unload_idle(&self, idle_ms: i64) -> Vec<String> {
+        let all: Vec<(String, Arc<Slot>)> = self.open.lock().unwrap().iter().map(|(id, s)| (id.clone(), s.clone())).collect();
+        let mut closed = vec![];
+        for (id, slot) in all {
+            // Otherwise it is in use right now.
+            let Ok(mut slot) = slot.try_lock() else { continue };
+            if slot.in_memory || now_ms() - slot.used < idle_ms {
+                continue;
+            }
+            match slot.host.take().map(Arc::try_unwrap) {
+                Some(Ok(host)) => {
+                    slot.memory = Some(host.into_memory());
+                    closed.push(id);
+                }
+                // A request or a connection still has it.
+                Some(Err(host)) => slot.host = Some(host),
+                None => {}
+            }
+        }
+        closed.sort();
+        closed
+    }
+    /// How many tenants are in memory.
+    pub fn loaded(&self) -> usize {
+        let all: Vec<Arc<Slot>> = self.open.lock().unwrap().values().cloned().collect();
+        all.iter().filter(|s| s.lock().unwrap_or_else(|e| e.into_inner()).host.is_some()).count()
+    }
+    /// Also returns whether its entries are only in memory.
+    fn load(&self, id: &str) -> Result<(Host, bool)> {
         let dir = self.tenant_dir(id);
         let config: TenantConfig = self.config(id)?.context("config.json is missing")?;
         let admin = Known {
@@ -195,7 +239,8 @@ impl Hub {
             signing_key: config.admin_signing_public_key.clone(),
             encryption_key: config.admin_encryption_public_key,
         };
-        let stores = (config.default_store_type.as_deref() != Some("inmemory")).then(|| dir.join("stores"));
+        let in_memory = config.default_store_type.as_deref() == Some("inmemory");
+        let stores = (!in_memory).then(|| dir.join("stores"));
         let (root, keys) = (&config.admin_signing_public_key, self.keys()?);
         let mut logins = Logins::default();
         logins.token_ms = self.token_ms;
@@ -213,7 +258,7 @@ impl Hub {
         let witness = Witness::of(&self.unlock()?);
         let host = Host::new(tenant, logins, witness, Purges::open(dir.join("purged-docs.json"))?)?;
         let inbox = Inbox::open(dir.join("join-requests.json"), self.join_requests.clone());
-        Ok(host.with_desk(Desk::open(dir.join("guest-tickets.json"))).with_inbox(inbox))
+        Ok((host.with_desk(Desk::open(dir.join("guest-tickets.json"))).with_inbox(inbox), in_memory))
     }
 }
 
@@ -300,7 +345,7 @@ impl Hub {
     fn close(&self, id: &str, then: impl FnOnce() -> Result<()>) -> Result<()> {
         let slot = self.open.lock().unwrap().entry(id.into()).or_default().clone();
         let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-        *slot = None;
+        *slot = Place::default();
         then()
     }
 

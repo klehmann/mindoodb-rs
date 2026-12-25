@@ -29,17 +29,22 @@ pub fn is_internal(host: &str) -> bool {
 
 /// `insecure` is for development: also without TLS and in the own network.
 pub fn check(url: &str, insecure: bool) -> Result<Url> {
+    let parsed = check_host(url, insecure)?;
+    ensure!(insecure || parsed.scheme() == "https", "Sync URL must use https (got \"{}:\")", parsed.scheme());
+    Ok(parsed)
+}
+/// The same, but TLS does not matter.
+pub fn check_host(url: &str, insecure: bool) -> Result<Url> {
     let Ok(parsed) = Url::parse(url) else { bail!("Invalid sync URL: {url}") };
     let scheme = parsed.scheme();
     ensure!(["http", "https"].contains(&scheme), "Unsupported URL scheme \"{scheme}:\" (only http/https allowed)");
-    ensure!(insecure || scheme == "https", "Sync URL must use https (got \"{scheme}:\")");
     let host = parsed.host().map(|h| match h {
         Host::Domain(d) => d.trim_end_matches('.').to_string(),
         Host::Ipv4(ip) => ip.to_string(),
         Host::Ipv6(ip) => ip.to_string(),
     });
     let host = host.unwrap_or_default();
-    ensure!(insecure || !is_internal(&host), "Sync URL host \"{host}\" is a loopback/private/link-local address and is not allowed");
+    ensure!(insecure || !is_internal(&host), "URL host \"{host}\" is a loopback/private/link-local address and is not allowed");
     Ok(parsed)
 }
 

@@ -2,6 +2,7 @@
 //! Missing so far: time stamps.
 use crate::admin::{self, Admins};
 use crate::cluster::{self, Cluster};
+use crate::compress;
 use crate::config::{Config, ConfigFile};
 use crate::devices::{Discovery, Index};
 use crate::guests::Credentials;
@@ -11,6 +12,7 @@ use crate::join_requests::{self, JoinLimits};
 use crate::limits::{challenge_key, ip_key, sync_key, AllowList, Count, Limiter, Limits, TrustProxy};
 use crate::live::{self, Listener, News, Pace, What};
 use crate::peers;
+use crate::timestamps::{self, Provider};
 use anyhow::{Context, Result};
 use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{ConnectInfo, Extension, Path, Query, Request, State};
@@ -80,6 +82,8 @@ pub struct Options {
     pub device_requests: u64,
     /// How long a sign-in lasts, in milliseconds.
     pub token_ms: i64,
+    /// Whom members may ask for time stamps through this server.
+    pub stamps: Vec<Provider>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -92,6 +96,7 @@ impl Default for Options {
             insecure_peers: false,
             device_requests: 10,
             token_ms: 60 * 60_000,
+            stamps: vec![],
         }
     }
 }
@@ -113,6 +118,7 @@ pub struct Server {
     pub(crate) config: Arc<RwLock<Config>>,
     pub(crate) config_file: ConfigFile,
     pub(crate) insecure_peers: bool,
+    pub(crate) stamps: Vec<Provider>,
 }
 pub(crate) type S = State<Arc<Server>>;
 
@@ -121,7 +127,7 @@ impl Fail {
     pub fn invalid(m: impl Into<String>) -> Self {
         Self(StatusCode::BAD_REQUEST, None, m.into())
     }
-    fn token(m: &str) -> Self {
+    pub(crate) fn token(m: &str) -> Self {
         Self(StatusCode::UNAUTHORIZED, Some("INVALID_TOKEN"), m.into())
     }
     pub fn not_found(m: impl Into<String>) -> Self {
@@ -194,6 +200,7 @@ impl Server {
             config,
             config_file,
             insecure_peers: o.insecure_peers,
+            stamps: o.stamps,
             devices: Discovery::new(index, Arc::new(ask), Duration::from_secs(10)),
             hub,
         })
@@ -297,6 +304,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/{tenant}/guest-tickets/status", post(ticket_status))
         .route("/{tenant}/sync/{kind}/{op}", get(sync_get).post(sync_post))
         .merge(join_requests::router())
+        .merge(timestamps::router())
         .merge(admin::router(&server))
         .merge(peers::router(&server))
         .route("/.well-known/mindoodb-cluster", get(cluster::mirrors))
@@ -314,6 +322,7 @@ async fn guard(State(app): S, mut req: Request, next: Next) -> Response {
     let origin = req.headers().get(header::ORIGIN).cloned();
     let allowed = origin.filter(|o| app.origins.iter().any(|a| a == "*" || a.as_bytes() == o.as_bytes()));
     let preflight = req.method() == Method::OPTIONS;
+    let accept = req.headers().get(header::ACCEPT_ENCODING).cloned();
     let size = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
     let mut r = if preflight {
         StatusCode::NO_CONTENT.into_response()
@@ -323,11 +332,11 @@ async fn guard(State(app): S, mut req: Request, next: Next) -> Response {
         too_large().into_response()
     } else {
         req.extensions_mut().insert(meter.clone());
-        next.run(req).await
+        compress::answer(accept, next.run(req).await).await
     };
     let h = r.headers_mut();
     meter.headers(h);
-    h.insert(header::VARY, HeaderValue::from_static("Origin"));
+    h.insert(header::VARY, HeaderValue::from_static("Origin, Accept-Encoding"));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
     if let Some(o) = allowed {
@@ -345,7 +354,7 @@ async fn info(State(app): S) -> R<Json<Value>> {
     v["clusterRole"] = json!(app.cluster.role());
     v["maxJsonRequestBodyLimit"] = json!(app.max_body_text);
     v["maxJsonRequestBodyBytes"] = json!(app.max_body);
-    v["timestamping"] = json!({ "enabled": false, "providers": [] });
+    v["timestamping"] = json!({ "enabled": !app.stamps.is_empty(), "providers": app.stamps });
     Ok(Json(v))
 }
 
@@ -481,7 +490,7 @@ struct Caller {
     kind: Kind,
 }
 
-fn bearer(headers: &HeaderMap) -> R<String> {
+pub(crate) fn bearer(headers: &HeaderMap) -> R<String> {
     let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
     token.map(String::from).ok_or_else(|| Fail::token("Missing or invalid Authorization header"))
 }

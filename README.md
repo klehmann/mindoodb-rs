@@ -13,8 +13,8 @@ which this spike does not change.
 | Path | Content |
 |---|---|
 | `crates/core` | entry layout v1 and signatures, AES-GCM/RSA-OAEP/PBKDF2, Automerge documents, SQLite store (same tables as TS), trust decisions from the directory, sync between stores and with sync-v5 servers, `Session` facade |
-| `crates/server` | `mdb-server`: sync-v5 server for the tenants in a Node server's data directory: login, access rules, receipts, purge, remote wipe, change feed, rate limits, administration (`/system`) |
-| `crates/cli` | `mdb pull\|push\|verify\|create\|edit\|files` for tests and measurements |
+| `crates/server` | `mdb-server`: sync-v5 server for the tenants in a Node server's data directory: login, access rules, receipts, purge, remote wipe, change feed, rate limits, administration (`/system`), sync with other servers, time stamp proxy |
+| `crates/cli` | `mdb identity info\|change-password\|export-public` and `mdb add-to-network`; `mdb pull\|push\|verify\|create\|edit\|files` for tests and measurements |
 | `crates/ffi`, `bindings/swift` | UniFFI probe (Swift runs, Kotlin is only generated) |
 | `crates/dart`, `bindings/dart` | flutter_rust_bridge probe, run as a Dart program, not in a Flutter app |
 | `crates/wasm`, `bindings/web` | browser probe, run in Chromium and WebKit |
@@ -22,7 +22,7 @@ which this spike does not change.
 
 ## Not covered
 
-Server: TLS, Iroh, time stamps, response compression.
+Server: TLS (a proxy in front does that), Iroh.
 Client: queries, views, full text.
 The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant and a static list of devices.
 

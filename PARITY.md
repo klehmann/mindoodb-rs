@@ -7,25 +7,25 @@ passes is what `cargo test` says.
 
 | Area | Suites | Tests | Ported |
 |---|---|---|---|
-| 1 entries, signatures, stores, codec | 23 | 205 | 139 |
-| 2 keys, identity, tenant | 39 | 331 | 317 |
+| 1 entries, signatures, stores, codec | 23 | 205 | 144 |
+| 2 keys, identity, tenant | 39 | 331 | 322 |
 | 3 documents and attachments | 45 | 414 | 383 |
 | 4 directory, access control, quarantine | 74 | 558 | 539 |
-| 5 sync and transport | 35 | 283 | 174 |
+| 5 sync and transport | 35 | 283 | 196 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 86 | 80 |
 | 7 cache, materialization, history | 20 | 227 | 41 |
 | 8 queries, views, full text | 50 | 449 | 1 |
-| 9 server, join, guests, media | 25 | 267 | 259 |
+| 9 server, join, guests, media | 25 | 267 | 267 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 0 |
-| **Total** | 358 | 2921 | 1933 |
+| **Total** | 358 | 2921 | 1973 |
 
 ## 1 entries, signatures, stores, codec
 
-BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddleware 0/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 3/3, ReceiptValidation 18/20, RpcContentAddressedStore 0/5, ServerSqliteStore 2/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 0/1, V2FormatFloor 11/11, V2FormatFloorTenant 0/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 0/23, indexeddb-virtual-view.spec 0/3
+BasicOnDiskContentAddressedStore 8/12, BinaryEntryFraming 8/8, CompressionMiddleware 5/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 0/10, LayeredContentAddressedStore 3/3, ReceiptValidation 18/20, RpcContentAddressedStore 0/5, ServerSqliteStore 2/8, SqliteContentAddressedStore 8/8, SqliteSchema 4/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 0/1, V2FormatFloor 11/11, V2FormatFloorTenant 0/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 0/23, indexeddb-virtual-view.spec 0/3
 
 ## 2 keys, identity, tenant
 
-BaseMindooTenant 27/28, BaseMindooTenantFactory 20/21, CanonicalSetupName 6/6, CreateTenantIdentityUserKey 2/2, DeviceCertificates 6/6, DeviceCertificatesServer 1/1, DeviceDiscovery 5/5, DeviceKeyIndex 9/9, DeviceKeyIndexServer 1/1, IdentityTools 3/8, JoinUserKeyWrap 2/2, KeyBag 56/56, KeyBagReconcileReentry 1/1, KeyDistributionUserKeyTargets 9/9, KeyVisibilityReconciliation 2/4, MultiKeyDeliveryReveal 7/7, PublicInfosKey 7/7, RpcStoreTenantIntegration 0/1, SealedVisibilityAfterUserKey 1/1, SystemAdmin 65/65, TenantCacheKeyGuard 0/3, TenantSettings 13/13, TenantSetupAdministrators 4/4, TenantSetupLabel 3/3, UserKeyDeviceEnrollment 10/10, UserKeyDeviceRemovalRotation 5/6, UserKeyDocumentId 2/2, UserKeyDocumentLifecycle 10/10, UserKeyFallbackKeepsWraps 1/1, UserKeyGenerationSignature 8/8, UserKeyLegacyDistributedDefault 4/4, UserKeyOrderMatrixLegacy 1/1, UserKeyOrderMatrixLegacySigned 1/1, UserKeyOrderMatrixNew 1/1, UserKeyPartialSyncCertifiedDevice 1/1, UserKeyRotation 1/1, UserKeyScanSkipsSealed 1/1, UsernameHashing 2/2, canonicalUsername 19/19
+BaseMindooTenant 27/28, BaseMindooTenantFactory 20/21, CanonicalSetupName 6/6, CreateTenantIdentityUserKey 2/2, DeviceCertificates 6/6, DeviceCertificatesServer 1/1, DeviceDiscovery 5/5, DeviceKeyIndex 9/9, DeviceKeyIndexServer 1/1, IdentityTools 8/8, JoinUserKeyWrap 2/2, KeyBag 56/56, KeyBagReconcileReentry 1/1, KeyDistributionUserKeyTargets 9/9, KeyVisibilityReconciliation 2/4, MultiKeyDeliveryReveal 7/7, PublicInfosKey 7/7, RpcStoreTenantIntegration 0/1, SealedVisibilityAfterUserKey 1/1, SystemAdmin 65/65, TenantCacheKeyGuard 0/3, TenantSettings 13/13, TenantSetupAdministrators 4/4, TenantSetupLabel 3/3, UserKeyDeviceEnrollment 10/10, UserKeyDeviceRemovalRotation 5/6, UserKeyDocumentId 2/2, UserKeyDocumentLifecycle 10/10, UserKeyFallbackKeepsWraps 1/1, UserKeyGenerationSignature 8/8, UserKeyLegacyDistributedDefault 4/4, UserKeyOrderMatrixLegacy 1/1, UserKeyOrderMatrixLegacySigned 1/1, UserKeyOrderMatrixNew 1/1, UserKeyPartialSyncCertifiedDevice 1/1, UserKeyRotation 1/1, UserKeyScanSkipsSealed 1/1, UsernameHashing 2/2, canonicalUsername 19/19
 
 ## 3 documents and attachments
 
@@ -37,7 +37,7 @@ AccessControlAdminApi 12/12, AccessControlSchema 32/32, AdminKeyWindows 7/7, App
 
 ## 5 sync and transport
 
-AuthChallenge 13/13, ChangeFeedEpoch 0/4, ChangefeedIndex 0/7, ChunkedPullIngest 0/6, DemoServerTwoUserSync 0/2, HttpTransport 18/18, IrohChangeFeed 0/7, IrohLiveNetwork 0/5, IrohLivePeerMesh 0/2, IrohMultiStream 0/3, IrohNetworkTransport 0/6, IrohNodeAdapter 0/1, IrohPeerMesh 0/7, IrohRpcArrayArgs 0/3, IrohServerRpc 0/5, LiveChannelHttp 1/1, NetworkSync 49/49, PeerDeviceDocuments 9/9, ReactiveSupport 0/14, RequestScheduler 7/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 22/22, SingleFlight 0/2, SqlRpc 0/11, SqlViewMixedLevelsRpc 0/3, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 10/10, SyncFastPaths 6/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 0/18, TokenExpiryHttp 1/1, UrlSafety 10/10, add-to-network 0/2
+AuthChallenge 13/13, ChangeFeedEpoch 0/4, ChangefeedIndex 0/7, ChunkedPullIngest 0/6, DemoServerTwoUserSync 2/2, HttpTransport 18/18, IrohChangeFeed 0/7, IrohLiveNetwork 0/5, IrohLivePeerMesh 0/2, IrohMultiStream 0/3, IrohNetworkTransport 0/6, IrohNodeAdapter 0/1, IrohPeerMesh 0/7, IrohRpcArrayArgs 0/3, IrohServerRpc 0/5, LiveChannelHttp 1/1, NetworkSync 49/49, PeerDeviceDocuments 9/9, ReactiveSupport 0/14, RequestScheduler 7/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 22/22, SingleFlight 0/2, SqlRpc 0/11, SqlViewMixedLevelsRpc 0/3, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 10/10, SyncFastPaths 6/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 18/18, TokenExpiryHttp 1/1, UrlSafety 10/10, add-to-network 2/2
 
 ## 6 sealed documents, recovery, purge, wipe
 
@@ -53,7 +53,7 @@ Aggregate 0/2, CollationKey 0/5, DocumentFullTextIndex 1/53, DocumentSummaryStor
 
 ## 9 server, join, guests, media
 
-CorsOrigins 3/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 10/10, ExampleServer 38/38, GuestAdmissionsChat 4/4, GuestCallsHttp 5/5, GuestTickets 17/17, GuestTicketsHttp 17/17, InternalMailCounters 3/3, JoinFlow 30/30, JoinNewUserServer 0/1, JoinRequestInboxServer 1/1, JoinRequestInvitations 8/8, JoinRequestUri 14/14, JoinSecondDeviceServer 0/1, MindooDBServer 2/2, MindooURI 25/25, PersonalDelegationHttp 8/8, PersonalDelegationMatrix 10/10, ServerCoreInMemory 0/5, ServerRateLimits 9/9, ShardDatabase 15/15, SystemIpAllowlist 7/7, TeamMailboxHttp 1/1
+CorsOrigins 4/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 10/10, ExampleServer 38/38, GuestAdmissionsChat 4/4, GuestCallsHttp 5/5, GuestTickets 17/17, GuestTicketsHttp 17/17, InternalMailCounters 3/3, JoinFlow 30/30, JoinNewUserServer 1/1, JoinRequestInboxServer 1/1, JoinRequestInvitations 8/8, JoinRequestUri 14/14, JoinSecondDeviceServer 1/1, MindooDBServer 2/2, MindooURI 25/25, PersonalDelegationHttp 8/8, PersonalDelegationMatrix 10/10, ServerCoreInMemory 5/5, ServerRateLimits 9/9, ShardDatabase 15/15, SystemIpAllowlist 7/7, TeamMailboxHttp 1/1
 
 ## 10 benchmarks, logging, platform adapters
 

@@ -266,6 +266,13 @@ impl Default for Logins {
     }
 }
 
+impl Logins {
+    /// What devices got from `old` stays good.
+    pub fn go_on_from(&mut self, old: Logins) {
+        (self.secret, self.challenges) = (old.secret, old.challenges);
+    }
+}
+
 pub fn new_challenge() -> String {
     format!("mindoodb-auth-challenge/v2:{}", ids::uuid_v4())
 }

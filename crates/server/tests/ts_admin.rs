@@ -8,6 +8,7 @@ use mdb_server::limits::AllowList;
 use mdb_server::{http, peer_url};
 use mindoodb_core::crypto::{b64, challenge_bytes, seal_for, unb64};
 use mindoodb_core::keys::{KeyBag, WrappingKey, PUBLIC_INFOS_KEY};
+use mindoodb_core::tenant::Kind;
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::Identity;
 use serde_json::{json, Value};
@@ -25,6 +26,7 @@ use common::*;
 struct Lab {
     dir: PathBuf,
     app: Router,
+    server: Arc<http::Server>,
 }
 impl Drop for Lab {
     fn drop(&mut self) {
@@ -62,8 +64,8 @@ impl Lab {
         }
         let mut hub = Hub::open(&dir, PW).unwrap();
         change(&mut hub);
-        let app = http::router(Arc::new(http::Server::new(hub, options).unwrap()));
-        Self { dir, app }
+        let server = Arc::new(http::Server::new(hub, options).unwrap());
+        Self { dir, app: http::router(server.clone()), server }
     }
     fn send(&self, method: &str, path: &str, token: &str, body: Option<Value>) -> (u16, HeaderMap, Value) {
         let mut r = Request::builder().uri(path).method(method);
@@ -100,6 +102,15 @@ impl Lab {
     }
     fn admin(&self) -> String {
         self.login(&people().admin)
+    }
+    /// Signs in to a tenant.
+    fn member(&self, tenant: &str, p: &PrivateUserId) -> String {
+        let v = self
+            .call("POST", &format!("/{tenant}/auth/challenge"), "", Some(json!({ "signingPublicKey": p.user_signing_key_pair.public_key })))
+            .1;
+        let c = v["challenge"].as_str().unwrap_or_else(|| panic!("{v}"));
+        let answer = json!({ "challenge": c, "signature": b64(&key(p).sign(&challenge_bytes(c).unwrap())) });
+        self.call("POST", &format!("/{tenant}/auth/authenticate"), "", Some(answer)).1["token"].as_str().unwrap().into()
     }
     /// `owner` becomes the tenant's administrator.
     fn create(&self, token: &str, id: &str, owner: &PrivateUserId, seed: u8) -> (u16, Value) {
@@ -764,4 +775,76 @@ fn the_cluster_is_administered() {
 
     assert_eq!(lab.call("POST", "/system/peer/challenge", "", Some(json!({ "publicsignkey": "unknown" }))).0, 401);
     assert_eq!(lab.get("/system/peer/databases?tenantId=x", &token).0, 401);
+}
+
+// ts: ServerCoreInMemory › server info comes from the identity in the data store
+// ts: ServerCoreInMemory › unknown tenants are rejected by the tenant guard
+// ts: ServerCoreInMemory › register a tenant, authenticate its admin and read a store head
+#[test]
+fn a_tenant_from_first_to_last() {
+    let (lab, p) = (Lab::new(rules(json!({}))), people());
+    let info = lab.get("/.well-known/mindoodb-server-info", "").1;
+    assert_eq!((&info["name"], &info["maxJsonRequestBodyBytes"]), (&json!(p.other.username), &json!(5 << 20)));
+    assert_eq!(lab.call("POST", "/nope/auth/challenge", "", Some(json!({ "username": "x" }))).0, 404);
+    let system = lab.admin();
+    assert_eq!(lab.create(&system, "Core-Tenant", &p.admin, 1).0, 201);
+    assert!(lab.file("core-tenant/config.json")["adminSigningPublicKey"].is_string());
+    assert_eq!(lab.get("/system/tenants", &system).1["tenants"], json!(["core-tenant"]));
+
+    let token = lab.member("core-tenant", &p.admin);
+    let head = |token: &str| lab.call("POST", "/core-tenant/sync/docs/getStoreHead", token, Some(json!({ "dbId": "directory" })));
+    let (status, v) = head(&token);
+    assert!(status == 200 && v["head"]["maxReceiptOrder"].is_number(), "{v}");
+    assert_eq!(head("").0, 401);
+    assert_eq!(lab.call("DELETE", "/system/tenants/core-tenant", &system, None).0, 200);
+    assert!(!lab.dir.join("core-tenant").exists());
+    assert_eq!(head(&token).0, 404);
+}
+
+// ts: ServerCoreInMemory › parallel first requests share one tenant load and one server store
+// ts: ServerCoreInMemory › idle tenants are unloaded and come back on the next request
+#[test]
+fn idle_tenants_are_unloaded() {
+    let p = people();
+    let lab = Lab::made(Some(rules(json!({}))), http::Options::default(), |_| ());
+    let system = lab.admin();
+    for id in ["idle", "volatile"] {
+        assert_eq!(lab.create(&system, id, &p.admin, 1).0, 201);
+    }
+    let hub = lab.server.hub.clone();
+    hub.set_store_type("volatile", "inmemory").unwrap();
+    assert_eq!(hub.loaded(), 0);
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..6).map(|_| s.spawn(|| hub.host("idle").unwrap())).collect();
+        let all: Vec<_> = all.into_iter().map(|t| t.join().unwrap()).collect();
+        assert!(all.iter().all(|h| Arc::ptr_eq(h, &all[0])));
+        let (a, b) = (all[0].store("notes", Kind::Docs).unwrap(), all[1].store("notes", Kind::Docs).unwrap());
+        assert!(Arc::ptr_eq(&a, &b));
+    });
+    let (token, volatile) = (lab.member("idle", &p.admin), lab.member("volatile", &p.admin));
+    let open = lab
+        .call("POST", "/idle/auth/challenge", "", Some(json!({ "signingPublicKey": p.admin.user_signing_key_pair.public_key })))
+        .1["challenge"]
+        .clone();
+    let head =
+        |id: &str, token: &str| lab.call("POST", &format!("/{id}/sync/docs/getStoreHead"), token, Some(json!({ "dbId": "directory" }))).0;
+    assert_eq!((head("idle", &token), head("volatile", &volatile), hub.loaded()), (200, 200, 2));
+
+    // Used a moment ago, or right now.
+    assert!(hub.unload_idle(60_000).is_empty());
+    let busy = hub.host("idle").unwrap();
+    assert!(hub.unload_idle(0).is_empty());
+    drop(busy);
+    // What is only in memory would be lost.
+    assert_eq!((hub.unload_idle(0), hub.loaded()), (vec!["idle".to_string()], 1));
+    assert!(hub.unload_idle(0).is_empty());
+
+    // Who was signed in still is, and who was about to can go on.
+    assert_eq!((head("idle", &token), hub.loaded()), (200, 2));
+    hub.unload_idle(0);
+    let answer = json!({ "challenge": open, "signature": b64(&p.admin_key.sign(&challenge_bytes(open.as_str().unwrap()).unwrap())) });
+    assert_eq!(lab.call("POST", "/idle/auth/authenticate", "", Some(answer)).0, 200);
+    // Not after a change of the tenant.
+    hub.set_store_type("idle", "inmemory").unwrap();
+    assert_eq!(head("idle", &token), 401);
 }

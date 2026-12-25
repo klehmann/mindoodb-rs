@@ -2,6 +2,7 @@
 //! Node server's, so either can run on it (not both at a time).
 pub mod admin;
 pub mod cluster;
+pub mod compress;
 pub mod config;
 pub mod devices;
 pub mod guests;
@@ -16,3 +17,4 @@ pub mod peer_url;
 pub mod peers;
 pub mod purges;
 pub mod replicator;
+pub mod timestamps;
