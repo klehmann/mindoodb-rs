@@ -887,6 +887,10 @@ impl Tenant {
         }
         let state = self.reconcile(allow_create)?;
         self.publish_self_grant()?;
+        if state.state == State::Approved {
+            // What fails here is tried again the next time.
+            _ = self.approve_own_rescue_devices();
+        }
         Ok(state)
     }
     fn reconcile(&self, allow_create: bool) -> Result<Enrollment> {

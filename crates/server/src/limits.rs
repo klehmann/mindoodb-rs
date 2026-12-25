@@ -131,7 +131,7 @@ pub struct Limits {
     pub device: Limiter,
 }
 impl Limits {
-    pub fn new(s: &Settings) -> Self {
+    pub fn new(s: &Settings, device: u64) -> Self {
         let (auth, sync) = (Limit::of(s.auth, 120), Limit::of(s.sync, 3000));
         let (global, shadows) = global(s.global, sync, auth);
         if shadows {
@@ -143,7 +143,7 @@ impl Limits {
             authenticate: Limiter::new(auth),
             sync: Limiter::new(sync),
             system: Limiter::new(Limit::of(s.system, 30)),
-            device: Limiter::new(Limit { window_ms: MINUTE, max: 10 }),
+            device: Limiter::new(Limit { window_ms: MINUTE, max: device }),
         }
     }
 }

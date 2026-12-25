@@ -73,6 +73,9 @@ pub struct Options {
     pub config_file: Option<PathBuf>,
     /// For development: other servers without TLS and in the own network.
     pub insecure_peers: bool,
+    /// How often devices of an address may ask for their tenants within a minute. Each time
+    /// takes two requests.
+    pub device_requests: u64,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -83,6 +86,7 @@ impl Default for Options {
             admin_ips: AllowList::new(None),
             config_file: None,
             insecure_peers: false,
+            device_requests: 10,
         }
     }
 }
@@ -171,7 +175,7 @@ impl Server {
             proxies: o.proxies,
             news: broadcast::channel(256).0,
             pace: Pace::default(),
-            limits: Limits::new(&config.limits),
+            limits: Limits::new(&config.limits, o.device_requests),
             admins: Admins::default(),
             admin_ips: o.admin_ips,
             config: RwLock::new(config),

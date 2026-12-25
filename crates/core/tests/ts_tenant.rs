@@ -1,8 +1,9 @@
 //! Ported from BaseMindooTenant, BaseMindooTenantFactory (openTenant),
 //! PublicInfosKey and UsernameHashing.
-use mindoodb_core::crypto::{sha256_hex, unb64};
+use mindoodb_core::crypto::{sha256_hex, unb64, verify_ed25519};
 use mindoodb_core::keys::{KeyBag, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::people::Device;
+use mindoodb_core::statement::*;
 use mindoodb_core::trust::DIRECTORY_DB;
 use mindoodb_core::{now_ms, Tenant};
 use serde_json::{json, Value};
@@ -363,4 +364,46 @@ fn directory_for_typescript() {
     t.change_db_settings(&p.admin_key, "main", &[("maxDocuments", json!(7))]).unwrap();
     let info = json!({ "tenantId": T, "password": PW, "admin": p.admin, "me": p.me, "other": p.other });
     std::fs::write(dir.join("info.json"), info.to_string()).unwrap();
+}
+
+// ---- DomainStatement.test.ts
+
+// ts: DomainStatement › prefixes the domain and a NUL separator
+// ts: DomainStatement › cannot collide with the store-entry signing layout
+// ts: DomainStatement › cannot be steered into another domain by a crafted statement
+// ts: DomainStatement › rejects domain %p
+// ts: DomainStatement › rejects an oversized statement
+// ts: DomainStatement › accepts only the declared domains
+#[test]
+fn bytes_of_a_statement() {
+    let signed = statement_bytes(SEAL, b"{}").unwrap();
+    assert_eq!(signed, b"mindoodb-seal/v1\0{}");
+    let t = tenant();
+    let doc = t.open_db("main").unwrap().create(None, &[]).unwrap();
+    let entry = t.open_db("main").unwrap().store().doc_entries(&doc.id).unwrap()[0].meta.signing_bytes().unwrap();
+    assert!(entry[0] == 1 && signed[0] != 1);
+    // One that names a purpose itself still gets the real one in front.
+    assert_eq!(statement_bytes(SEAL, &signed).unwrap(), [b"mindoodb-seal/v1\0", &signed[..]].concat());
+    for purpose in ["", "mindoodb-seal", "mindoodb-seal/v2", "auth-challenge", "../seal", "whatever"] {
+        assert!(!is_known_purpose(purpose));
+        assert!(statement_bytes(purpose, b"x").unwrap_err().is::<UnknownPurpose>());
+    }
+    assert!(is_known_purpose(SEAL));
+    assert!(statement_bytes(SEAL, &vec![0; MAX_STATEMENT + 1]).unwrap_err().to_string().contains("too large"));
+}
+// ts: DomainStatement › signs a statement that verifies against the author's key
+// ts: DomainStatement › fails verification when the statement is altered by one byte
+// ts: DomainStatement › refuses to sign under an unlisted domain
+// ts: DomainStatement › does not produce a signature valid over the bare statement
+#[test]
+fn signing_a_statement() {
+    let t = tenant();
+    let (me, text) = (&t.user().user_signing_public_key, br#"{"version":1,"kind":"page"}"#);
+    let signature = t.sign_statement(SEAL, text).unwrap();
+    assert!(verify_statement(SEAL, text, &signature, me).unwrap());
+    assert!(!verify_statement(SEAL, br#"{"version":2,"kind":"page"}"#, &signature, me).unwrap());
+    assert!(!verify_statement(SEAL, text, &signature, "no key").unwrap());
+    assert!(t.sign_statement("attacker-chosen", b"{}").unwrap_err().is::<UnknownPurpose>());
+    assert!(!verify_ed25519(me, text, &signature).unwrap());
+    assert!(verify_ed25519(me, &statement_bytes(SEAL, text).unwrap(), &signature).unwrap());
 }

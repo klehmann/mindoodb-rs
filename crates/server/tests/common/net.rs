@@ -5,7 +5,7 @@ use crate::crew::{identity, settle};
 use mdb_server::{http, hub::Hub};
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::files::NewFile;
-use mindoodb_core::join::Approval;
+use mindoodb_core::join::{discover, Approval};
 use mindoodb_core::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::personal::PersonalRights;
 use mindoodb_core::rights::Rule;
@@ -68,10 +68,13 @@ pub fn purge_request(docs: &[&str]) -> NewDoc<'static> {
 
 impl Net {
     pub fn new() -> Self {
+        Self::with(Default::default())
+    }
+    pub fn with(options: http::Options) -> Self {
         let dir = Dir::new("personal");
         std::fs::create_dir_all(&dir.0).unwrap();
         std::fs::write(dir.0.join("server.identity.json"), json!(people().other).to_string()).unwrap();
-        let server = Arc::new(http::Server::new(Hub::open(&dir.0, PW).unwrap(), Default::default()).unwrap());
+        let server = Arc::new(http::Server::new(Hub::open(&dir.0, PW).unwrap(), options).unwrap());
         let root = people().admin.to_public();
         let config = json!({ "adminUsername": root.username, "adminSigningPublicKey": root.user_signing_public_key,
             "adminEncryptionPublicKey": root.user_encryption_public_key });
@@ -118,6 +121,18 @@ impl Net {
         // Others need the key of this person to write for them.
         m.push(UD);
         m
+    }
+    /// Without keys of the person.
+    pub fn fresh_id(&self, name: &str) -> PrivateUserId {
+        PrivateUserId { user_key_pair: None, device_self_grant_key_pair: None, ..self.device_id(name.into()) }
+    }
+    /// A device that finds the tenant on the server.
+    pub fn arrive(&self, id: &PrivateUserId) -> Option<Member> {
+        let key = id.unlock(PW).unwrap();
+        let d = discover(&self.url, &key).unwrap().into_iter().find(|d| d.tenant_id == T)?;
+        let (t, _) = Tenant::enter(&self.url, &d, id, PW, id.new_key_bag(PW).unwrap(), None).unwrap();
+        let grant = t.grants(&id.username).unwrap().remove(0).0;
+        Some(Member { t, key, name: id.username.clone(), grant, url: self.url.clone() })
     }
     pub fn join(&self, who: &str) -> Member {
         self.join_with(who, false, PersonalRights::default())

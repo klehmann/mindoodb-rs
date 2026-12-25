@@ -29,15 +29,31 @@ pub(crate) struct OpenPair {
 }
 impl OpenPair {
     pub fn ed25519() -> Result<Self> {
-        let seed = random::<32>();
-        let public = SigningKey::from_bytes(&seed).verifying_key().to_public_key_der().map_err(|e| anyhow!("{e}"))?;
+        Self::from_seed(&random::<32>())
+    }
+    pub fn from_seed(seed: &[u8; 32]) -> Result<Self> {
+        let public = SigningKey::from_bytes(seed).verifying_key().to_public_key_der().map_err(|e| anyhow!("{e}"))?;
         // PKCS#8 version 1. The crate writes version 2, which WebCrypto does not read.
         let mut private = vec![0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
         private.extend(seed);
         Ok(Self { public_key: pem(public.as_bytes()), private })
     }
     pub fn rsa() -> Result<Self> {
-        let key = rsa::PrivateKey::new(&mut UnwrapErr(SysRng), 3072)?;
+        Self::from_rsa(rsa::PrivateKey::new(&mut UnwrapErr(SysRng), 3072)?)
+    }
+    /// The primes of an RSA key, big-endian without zeros in front.
+    pub fn primes(&self) -> Result<[Vec<u8>; 2]> {
+        use rsa::{pkcs8::DecodePrivateKey as _, traits::PrivateKeyParts as _};
+        let key = rsa::PrivateKey::from_pkcs8_der(&self.private)?;
+        let bytes = |p: &rsa::BoxedUint| p.to_be_bytes().iter().copied().skip_while(|b| *b == 0).collect();
+        let all: Vec<Vec<u8>> = key.primes().iter().map(|p| bytes(p.as_ref())).collect();
+        all.try_into().map_err(|_| anyhow!("not an RSA key with two primes"))
+    }
+    pub fn from_primes(p: &[u8], q: &[u8]) -> Result<Self> {
+        let number = rsa::BoxedUint::from_be_slice_vartime;
+        Self::from_rsa(rsa::PrivateKey::from_p_q(number(p), number(q), rsa::BoxedUint::from(65537u64))?)
+    }
+    fn from_rsa(key: rsa::PrivateKey) -> Result<Self> {
         let public = key.to_public_key().to_public_key_der()?;
         Ok(Self { public_key: pem(public.as_bytes()), private: key.to_pkcs8_der()?.as_bytes().to_vec() })
     }
@@ -86,6 +102,15 @@ pub struct PublicUserId {
 }
 
 impl PrivateUserId {
+    pub(crate) fn from_pairs(username: &str, signing: &OpenPair, encryption: &OpenPair, password: &str) -> Result<Self> {
+        Ok(Self {
+            username: username.into(),
+            user_signing_key_pair: signing.lock(password, SIGNING)?,
+            user_encryption_key_pair: encryption.lock(password, ENCRYPTION)?,
+            user_key_pair: None,
+            device_self_grant_key_pair: None,
+        })
+    }
     pub fn create(username: &str, password: &str) -> Result<Self> {
         Ok(Self {
             username: username.into(),

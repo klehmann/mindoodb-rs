@@ -101,6 +101,15 @@ impl std::fmt::Display for AccessDenied {
     }
 }
 impl std::error::Error for AccessDenied {}
+/// The server does not know the device that signs in, or no longer lets it.
+#[derive(Debug)]
+pub struct SignInRefused(pub String);
+impl std::fmt::Display for SignInRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for SignInRefused {}
 
 /// One side of a sync. Calls may come from several threads.
 pub trait Peer: Sync {

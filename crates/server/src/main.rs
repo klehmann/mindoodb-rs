@@ -39,6 +39,7 @@ fn main() -> Result<()> {
         admin_ips: AllowList::new(env("MINDOODB_ADMIN_ALLOWED_IPS").as_deref()),
         config_file: None,
         insecure_peers: env("MINDOODB_ALLOW_INSECURE_SYNC_URLS").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
+        ..Default::default()
     };
     let server = Arc::new(http::Server::new(hub, options)?);
     server.devices.index.start()?;

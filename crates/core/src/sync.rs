@@ -6,7 +6,7 @@ use crate::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
 use crate::guest::GuestRefused;
 use crate::store::{Cursor, Store};
 use crate::tenant::Kind;
-use crate::transfer::{self, AccessDenied, Ack, Head, Options, Outcome, Peer, Scan};
+use crate::transfer::{self, AccessDenied, Ack, Head, Options, Outcome, Peer, Scan, SignInRefused};
 use crate::transport::Transport;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -150,11 +150,12 @@ fn check(path: &str, status: u16, answer: &[u8]) -> Result<()> {
         return Ok(());
     }
     let why = format!("{path}: HTTP {status}: {}", String::from_utf8_lossy(&answer[..answer.len().min(500)]));
-    let is_denied = serde_json::from_slice::<Value>(answer).is_ok_and(|v| v["type"] == "ACCESS_DENIED");
-    if is_denied {
-        return Err(AccessDenied(why).into());
+    let answer: Value = serde_json::from_slice(answer).unwrap_or_default();
+    match answer["type"].as_str() {
+        Some("ACCESS_DENIED") => Err(AccessDenied(why).into()),
+        Some("USER_REVOKED" | "USER_NOT_FOUND") => Err(SignInRefused(why).into()),
+        _ => bail!(why),
     }
-    bail!(why)
 }
 
 impl Peer for HttpClient {
