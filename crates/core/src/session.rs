@@ -17,8 +17,8 @@ pub struct Session {
 }
 
 struct State {
-    store: Store,
-    directory_store: Store,
+    store: Mutex<Store>,
+    directory_store: Mutex<Store>,
     directory: Directory,
 }
 
@@ -41,7 +41,11 @@ impl Session {
                 &unb64(s("encryptionPrivateKeyPkcs8")?)?,
             )?,
             keys,
-            state: Mutex::new(State { store: Store::open(store_path)?, directory_store, directory }),
+            state: Mutex::new(State {
+                store: Mutex::new(Store::open(store_path)?),
+                directory_store: Mutex::new(directory_store),
+                directory,
+            }),
             root_admin_pem: s("adminSigningPem")?.into(),
             server: s("serverUrl")?.into(),
             tenant: s("tenantId")?.into(),
@@ -54,34 +58,35 @@ impl Session {
     /// Directory first, then pull and push of the database. Returns (received, sent).
     pub fn sync(&self) -> Result<(u32, u32)> {
         let mut st = self.state.lock().unwrap();
-        self.client(DIRECTORY_DB)?.pull(&mut st.directory_store, &self.who)?;
-        st.directory = Directory::load(&st.directory_store, None, &self.keys, &self.root_admin_pem)?;
+        self.client(DIRECTORY_DB)?.pull(&st.directory_store)?;
+        let directory = Directory::load(&st.directory_store.lock().unwrap(), None, &self.keys, &self.root_admin_pem)?;
+        st.directory = directory;
         let c = self.client(&self.db)?;
-        let got = c.pull(&mut st.store, &self.who)?.transferred;
-        Ok((got as u32, c.push(&mut st.store)?.transferred as u32))
+        let got = c.pull(&st.store)?.transferred;
+        Ok((got as u32, c.push(&st.store)?.transferred as u32))
     }
     fn load(&self, st: &State, id: &str) -> Result<Document> {
-        Document::load(&st.store, &self.keys, id, Some(Trust { directory: &st.directory, db_id: &self.db }))
+        Document::load(&st.store.lock().unwrap(), &self.keys, id, Some(Trust { directory: &st.directory, db_id: &self.db }))
     }
     /// Entries of a document that were left out, as JSON `[[id, reason], …]`.
     pub fn refused_json(&self, id: &str) -> Result<String> {
         Ok(serde_json::to_string(&self.load(&self.state.lock().unwrap(), id)?.refused)?)
     }
     pub fn doc_ids(&self, after: &str, limit: u32) -> Result<Vec<String>> {
-        self.state.lock().unwrap().store.doc_ids(after, limit as usize)
+        self.state.lock().unwrap().store.lock().unwrap().doc_ids(after, limit as usize)
     }
     pub fn doc_json(&self, id: &str) -> Result<String> {
         Ok(self.load(&self.state.lock().unwrap(), id)?.to_json()?.to_string())
     }
     pub fn create_doc(&self, title: &str) -> Result<String> {
         let (doc, entry) = Document::create(&self.keys, &self.who, &[("title", json!(title))])?;
-        self.state.lock().unwrap().store.put(&[entry])?;
+        self.state.lock().unwrap().store.lock().unwrap().put(&[entry])?;
         Ok(doc.id)
     }
     pub fn set_title(&self, id: &str, title: &str) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let st = self.state.lock().unwrap();
         let entry = self.load(&st, id)?.change(&self.keys, &self.who, &[("title", json!(title))])?;
-        st.store.put(&[entry])?;
+        st.store.lock().unwrap().put(&[entry])?;
         Ok(())
     }
 }

@@ -461,7 +461,7 @@ async fn sync_get(
     }
     blocking(move || {
         let db = db.unwrap_or_default();
-        let view = c.host.enter(&c.who, &db)?;
+        let view = c.host.enter(&c.who, &db, c.kind)?;
         match op.as_str() {
             "capabilities" => Ok(Json(json!({ "capabilities": {
                 "protocolVersion": "sync-v5", "supportsCursorScan": true, "supportsIdBloomSummary": true,
@@ -499,7 +499,7 @@ async fn sync_post(
         }
         let body: Value = serde_json::from_slice(&body).map_err(|_| Fail::invalid("Invalid JSON body"))?;
         let db = body["dbId"].as_str().unwrap_or_default().to_string();
-        let view = c.host.enter(&c.who, &db)?;
+        let view = c.host.enter(&c.who, &db, c.kind)?;
         if op == "putEntries" {
             return put_json_entries(&c, &db, &body);
         }
@@ -523,7 +523,7 @@ async fn sync_post(
             }
             "getStoreHead" => {
                 let s = lock(&store);
-                json!({ "head": { "epoch": s.epoch, "maxReceiptOrder": s.max_order(), "entryCount": s.count()? } })
+                json!({ "head": { "epoch": view.epoch(&s), "maxReceiptOrder": s.max_order(), "entryCount": s.count()? } })
             }
             "getIdBloomSummary" => json!({ "summary": lock(&store).bloom()? }),
             // Compaction is the file store's; SQLite does not need it.
@@ -533,19 +533,27 @@ async fn sync_post(
                 "lastCompactedBytes": 0, "lastCompactionDurationMs": 0,
             } }),
             "getEntryMetadata" => {
-                let found = lock(&store).get_meta(&text(&body, "id")?)?;
-                json!({ "entry": found.filter(|m| view.shows(m)) })
+                let s = lock(&store);
+                let found = s.get_meta(&text(&body, "id")?)?;
+                let shown = found.as_ref().map_or(Ok(false), |m| view.shows(&s, m))?;
+                json!({ "entry": found.filter(|_| shown) })
             }
             "hasEntries" => {
                 let asked = ids(&body, "ids")?;
-                let present = lock(&store).present(&asked)?;
-                json!({ "ids": visible(&store, &view, asked.into_iter().filter(|i| present.contains(i)).collect())? })
+                let s = lock(&store);
+                let present = s.present(&asked)?;
+                let mut known: Vec<String> = asked.into_iter().filter(|i| present.contains(i)).collect();
+                if !view.knows_all() {
+                    let metas = known.iter().map(|id| s.get_meta(id)).collect::<Result<Vec<_>>>()?;
+                    known = metas.into_iter().flatten().filter(|m| view.admits(m)).map(|m| m.id).collect();
+                }
+                json!({ "ids": known })
             }
             "resolveDependencies" => {
                 let start = text(&body, "startId")?;
                 let o = &body["options"];
                 let s = lock(&store);
-                if !view.is_open() && s.get_meta(&start)?.is_none_or(|m| !view.shows(&m)) {
+                if !view.is_open() && !s.get_meta(&start)?.map_or(Ok(false), |m| view.shows(&s, &m))? {
                     json!({ "ids": [] })
                 } else {
                     let stop = o["stopAtEntryType"].as_str();
@@ -588,11 +596,15 @@ fn visible(store: &Mutex<Store>, view: &View, ids: Vec<String>) -> Result<Vec<St
         return Ok(ids);
     }
     let s = lock(store);
-    let shown = |id: &String| Ok(s.get_meta(id)?.is_some_and(|m| view.shows(&m)));
+    let shown = |id: &String| s.get_meta(id)?.map_or(Ok(false), |m| view.shows(&s, &m));
     ids.into_iter().filter_map(|id| shown(&id).map(|ok| ok.then_some(id)).transpose()).collect()
 }
+fn shown(s: &Store, view: &View, metas: Vec<EntryMeta>) -> Result<Vec<EntryMeta>> {
+    metas.into_iter().filter_map(|m| view.shows(s, &m).map(|ok| ok.then_some(m)).transpose()).collect()
+}
 fn plan(store: &Mutex<Store>, view: &View, doc: &str) -> Result<Value> {
-    let metas: Vec<EntryMeta> = lock(store).doc_metas(doc)?.into_iter().filter(|m| view.shows(m)).collect();
+    let s = lock(store);
+    let metas = shown(&s, view, s.doc_metas(doc)?)?;
     let p = mindoodb_core::plan::plan(doc, &metas);
     Ok(json!({ "docId": doc, "snapshotEntryId": p.snapshot, "entryIdsToApply": p.apply }))
 }
@@ -606,8 +618,11 @@ fn metas(store: &Mutex<Store>, view: &View, filter: &ScanFilter, known: Vec<Stri
     let known: HashSet<String> = known.into_iter().collect();
     let (mut out, mut cursor) = (String::from("{\"entries\":["), None);
     loop {
-        let page = lock(store).scan_filtered(cursor.as_ref(), MAX_SCAN_PAGE, filter)?;
-        for m in page.entries.iter().filter(|m| view.shows(m) && !known.contains(&m.id)) {
+        let s = lock(store);
+        let page = s.scan_filtered(cursor.as_ref(), MAX_SCAN_PAGE, filter)?;
+        let entries = shown(&s, view, page.entries)?;
+        drop(s);
+        for m in entries.iter().filter(|m| !known.contains(&m.id)) {
             if !out.ends_with('[') {
                 out.push(',');
             }
@@ -652,11 +667,17 @@ fn scan(store: &Mutex<Store>, view: &View, body: &Value) -> R<Response> {
             created_until: f.creation_date_until,
         };
         let page = s.scan_filtered(cursor.as_ref(), limit, &filter)?;
-        let shown = page.entries.iter().filter(|m| view.shows(m)).map(serde_json::to_string);
-        (shown.collect::<Result<_, _>>().map_err(anyhow::Error::from)?, page.next, page.more)
+        let entries = shown(&s, view, page.entries)?;
+        // The cursor must not name an entry that is hidden. Each place in the order
+        // belongs to one entry, so anything behind all ids does as well.
+        let mut next = page.next;
+        if let Some(c) = next.as_mut().filter(|c| cursor.as_ref() != Some(*c) && entries.last().is_none_or(|m| m.id != c.id)) {
+            c.id = char::MAX.into();
+        }
+        (entries.iter().map(serde_json::to_string).collect::<Result<_, _>>().map_err(anyhow::Error::from)?, next, page.more)
     };
     let next = json!(next);
-    Ok(raw_json(format!("{{\"entries\":[{}],\"nextCursor\":{next},\"hasMore\":{more},\"epoch\":\"{}\"}}", rows.join(","), s.epoch)))
+    Ok(raw_json(format!("{{\"entries\":[{}],\"nextCursor\":{next},\"hasMore\":{more},\"epoch\":\"{}\"}}", rows.join(","), view.epoch(&s))))
 }
 
 /// Payloads are encrypted once more for the device that asked.
@@ -672,19 +693,18 @@ fn get_entries(c: &Caller, store: Arc<Mutex<Store>>, view: View, body: &Value, b
     }
     let for_all = body["sessionKeyWrap"] == true;
     let mut entries: Vec<Value> = vec![];
+    let asked = visible(&store, &view, asked)?;
     lock(&store).for_each(&asked, |e| {
-        if view.shows(&e.meta) {
-            let iv = random::<12>();
-            let mut m = serde_json::to_value(&e.meta)?;
-            if for_all {
-                m["iv"] = json!(b64(&iv));
-                m["sessionEncryptedPayload"] = json!(b64(&aes_seal(&key, &iv, &e.data)?));
-            } else {
-                // Old clients: a key of its own for each entry.
-                m["rsaEncryptedPayload"] = json!(b64(&seal_for(&device, &e.data)?));
-            }
-            entries.push(m);
+        let iv = random::<12>();
+        let mut m = serde_json::to_value(&e.meta)?;
+        if for_all {
+            m["iv"] = json!(b64(&iv));
+            m["sessionEncryptedPayload"] = json!(b64(&aes_seal(&key, &iv, &e.data)?));
+        } else {
+            // Old clients: a key of its own for each entry.
+            m["rsaEncryptedPayload"] = json!(b64(&seal_for(&device, &e.data)?));
         }
+        entries.push(m);
         Ok(())
     })?;
     let mut out = json!({ "entries": entries });
@@ -711,10 +731,8 @@ fn stream_entries(store: Arc<Mutex<Store>>, view: View, ids: Vec<String>, payloa
             let part = blocking(move || {
                 let (store, view, ids) = &*from;
                 let mut out = vec![];
-                lock(store).for_each(&ids[start..ids.len().min(start + GET_BATCH)], |e| {
-                    if !view.shows(&e.meta) {
-                        return Ok(());
-                    }
+                let ids = visible(store, view, ids[start..ids.len().min(start + GET_BATCH)].to_vec())?;
+                lock(store).for_each(&ids, |e| {
                     let iv = random::<12>();
                     let mut meta = if payload_only { json!({ "id": e.meta.id }) } else { serde_json::to_value(&e.meta)? };
                     meta["iv"] = json!(b64(&iv));
@@ -783,7 +801,7 @@ fn put(c: &Caller, db: &str, entries: Vec<Entry>) -> R<Response> {
 async fn events(c: Caller, db: String) -> R<Response> {
     let mut changes = c.app.changes.subscribe();
     let c = blocking(move || {
-        c.host.enter(&c.who, &db)?;
+        c.host.enter(&c.who, &db, c.kind)?;
         Ok(c)
     })
     .await?;

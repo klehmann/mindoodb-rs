@@ -316,12 +316,12 @@ impl Net {
     }
     fn push(&self, t: &Tenant, db: &str, who: &Identity) {
         let http = HttpClient::login(&self.url, t.id(), db, who).unwrap();
-        let stats = http.push(&mut t.open_db(db).unwrap().store()).unwrap();
-        assert_eq!(stats.rejected, 0);
+        let stats = t.open_db(db).unwrap().push_to(&http, &Default::default()).unwrap();
+        assert_eq!(stats.rejected, []);
     }
     fn pull(&self, t: &Tenant, db: &str, who: &Identity) {
         let http = HttpClient::login(&self.url, t.id(), db, who).unwrap();
-        http.pull(&mut t.open_db(db).unwrap().store(), who).unwrap();
+        t.open_db(db).unwrap().pull_from(&http, &Default::default()).unwrap();
     }
     fn find(&self, who: &Identity) -> Vec<String> {
         let d = &self.server.devices;

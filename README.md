@@ -12,7 +12,7 @@ which this spike does not change.
 
 | Path | Content |
 |---|---|
-| `crates/core` | entry layout v1 and signatures, AES-GCM/RSA-OAEP/PBKDF2, Automerge documents, SQLite store (same tables as TS), trust decisions from the directory, sync-v5 client (scan, pull, push), `Session` facade |
+| `crates/core` | entry layout v1 and signatures, AES-GCM/RSA-OAEP/PBKDF2, Automerge documents, SQLite store (same tables as TS), trust decisions from the directory, sync between stores and with sync-v5 servers, `Session` facade |
 | `crates/server` | `mdb-server`: sync-v5 server for the tenants in a Node server's data directory: login, access rules, receipts, purge, remote wipe, change feed, rate limits, administration (`/system`) |
 | `crates/cli` | `mdb pull\|push\|verify\|create\|edit\|files` for tests and measurements |
 | `crates/ffi`, `bindings/swift` | UniFFI probe (Swift runs, Kotlin is only generated) |
@@ -23,7 +23,7 @@ which this spike does not change.
 ## Not covered
 
 Server: cluster administration, TLS, peers, Iroh, live channels, invitations and
-guests, personal databases and "own documents only" reading (both refused), time stamps, response compression.
+guests, personal databases (refused), time stamps, response compression.
 Client: queries, views, full text.
 The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant and a static list of devices.
 
@@ -159,6 +159,20 @@ A new reader sees the whole history or only what comes after (`without_history`,
 groups, `join.rs` creates tenants, answers join requests, reads and writes `mdb://` links and asks a server which tenants know
 this device. A device that a person certified counts like one the administrator registered.
 
+## Sync
+
+`transfer.rs` moves entries between any two `Peer`s: a store on this device, a server (`HttpClient`) or something of your own.
+`Db::pull_from` and `Db::push_to` use it, with `Options` for page and batch sizes, parallel requests, progress and cancelling.
+
+- The place reached is kept for each pair of stores, so the next run starts there. When a side starts its order anew, the run
+  reads everything again, also in the middle of a sync.
+- An entry the other side refuses does not stop the others. `Class` says whether offering it again can help.
+- `quarantine.rs`: `Tenant::record_refusals` notes in `userdirectory` what a push left behind, `offer_again` tries it once the
+  rules have changed, and `quarantine` lists what is missing in both directions.
+- `purge.rs`: an administrator asks everyone to erase documents (`request_purge`). A pull does not bring them back.
+- Other than TypeScript, an entry with a wrong signature is left out when pulling instead of failing the pull, and a hold on the
+  very first entry ends as well.
+
 ## Trust
 
 `trust.rs` derives from the `directory` database who may sign: root admin key, delegated admins with
@@ -167,7 +181,8 @@ everything built on them. `crates/core/tests/trust` holds cases written by the T
 (`interop/trust.cjs`); both decide the same for every key at every checked time.
 
 Not supported yet and therefore refused: guest tickets.
-The server checks tier 1 rules and the fixed rules of the built-in databases. Clients check these and tier 2 (rules about field
+The server checks tier 1 rules and the fixed rules of the built-in databases, and shows people only their own documents where
+`docReadScope` says so. Clients check these and tier 2 (rules about field
 values), see `guard.rs`: before they write, and again for every entry they read. What a rule forbids is left out together with
 everything built on it and listed in `Db::quarantine_log`.
 

@@ -1,6 +1,6 @@
 //! What a server takes and shows. Ported from ServerWitnessStamping, V2FormatFloor,
 //! RemoteWipe, UserDirectoryInvariant, ServerAccessControlHttp and DocHistoryPurgeServer.
-use mdb_server::host::{Ack, Class, Host, Refused};
+use mdb_server::host::{Host, Refused};
 use mdb_server::purges::Purges;
 use mindoodb_core::crypto::Witness;
 use mindoodb_core::doc::Document;
@@ -8,6 +8,7 @@ use mindoodb_core::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::login::{Known, Logins, Token};
 use mindoodb_core::rights::Rule;
 use mindoodb_core::tenant::Kind;
+use mindoodb_core::transfer::{Ack, Class};
 use mindoodb_core::{now_ms, Entry, EntryMeta, Identity, Tenant};
 use serde_json::{json, Value};
 
@@ -73,8 +74,9 @@ impl Lab {
         all(&self.host.tenant, db, Kind::Docs)
     }
     fn seen_by(&self, who: &Token, db: &str) -> Vec<Entry> {
-        let view = self.host.enter(who, db).unwrap();
-        self.stored(db).into_iter().filter(|e| view.shows(&e.meta)).collect()
+        let view = self.host.enter(who, db, Kind::Docs).unwrap();
+        let store = self.host.store(db, Kind::Docs).unwrap();
+        self.stored(db).into_iter().filter(|e| view.shows(&store.lock().unwrap(), &e.meta).unwrap()).collect()
     }
 }
 fn admin() -> &'static Identity {
@@ -370,8 +372,8 @@ fn allow_rules() {
     assert_eq!(classes(&ack), [Class::Policy; 2]);
 }
 
-fn denied<X: std::fmt::Debug>(r: Result<X, Refused>, why: &str) {
-    assert!(matches!(&r, Err(Refused::Denied(m)) if m.contains(why)), "{r:?}");
+fn denied<X>(r: Result<X, Refused>, why: &str) {
+    assert!(matches!(&r, Err(Refused::Denied(m)) if m.contains(why)), "{:?}", r.err());
 }
 
 // ts: ServerWitnessStamping › rejects a push for a non-allowed database with ACCESS_DENIED
@@ -392,17 +394,17 @@ fn closed_databases() {
     let (alice, bob) = (token(&lab.alice.signing_public_pem), token(&lab.bob.signing_public_pem));
     let put = |t: &Token, who, db| lab.put_at(&t.device_signing_key, db, &[create(who).1], T_A);
     denied(put(&bob, &lab.bob, "scratch"), "allowed database list");
-    denied(lab.host.enter(&bob, "scratch"), "allowed database list");
+    denied(lab.host.enter(&bob, "scratch", Kind::Docs), "allowed database list");
     denied(put(&bob, &lab.bob, "secret"), "read access");
-    denied(lab.host.enter(&bob, "secret"), "read access");
+    denied(lab.host.enter(&bob, "secret", Kind::Docs), "read access");
     assert!(put(&alice, &lab.alice, "secret").unwrap().rejected.is_empty());
     assert!(put(&bob, &lab.bob, "main").unwrap().rejected.is_empty());
-    assert!(lab.host.enter(&bob, "directory").is_ok());
+    assert!(lab.host.enter(&bob, "directory", Kind::Docs).is_ok());
     assert!(put(&token(admin_pem()), admin(), "scratch").unwrap().rejected.is_empty());
-    assert!(matches!(lab.host.enter(&bob, "../x"), Err(Refused::Invalid(_))));
+    assert!(matches!(lab.host.enter(&bob, "../x", Kind::Docs), Err(Refused::Invalid(_))));
     // Not supported yet, so closed for all but administrators.
-    denied(lab.host.enter(&alice, "mmail_abc"), "personal databases");
-    denied(lab.host.enter(&alice, "joinrequests"), "admins only");
+    denied(lab.host.enter(&alice, "mmail_abc", Kind::Docs), "personal databases");
+    denied(lab.host.enter(&alice, "joinrequests", Kind::Docs), "admins only");
 }
 
 // ts: ServerAccessControlHttp › a key pulled from a user: the server withholds its entries and refuses re-uploads
@@ -518,7 +520,7 @@ fn purged_documents() {
     assert!(lab.host.put(&alice, "main", Kind::Attachments, files, T_A).unwrap().rejected.is_empty());
     let ids = |kind| all(&lab.host.tenant, "main", kind).into_iter().map(|e| e.meta.id).collect::<Vec<_>>();
     let purge = |id: &str, doc: &Document| {
-        lab.client.request_purge(admin(), id, "main", &[&doc.id]).unwrap();
+        lab.client.request_purge(admin(), &mindoodb_core::purge::PurgeRequest::new(id, "main", &[&doc.id])).unwrap();
         lab.sync_directory();
     };
     purge("req-1", &gone);
@@ -532,4 +534,43 @@ fn purged_documents() {
     let restarted = Host::new(stamped(&lab.client), Default::default(), witness(1), Purges::open(file).unwrap()).unwrap();
     assert_eq!(classes(&restarted.put(&alice, "main", Kind::Docs, vec![gone_first], T_A).unwrap()), [Class::Purged]);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ts: PurgedDocRegistry › tracks processed requests and purged docs, and persists across reloads
+// ts: PurgedDocRegistry › starts empty when the file is absent or corrupt
+#[test]
+fn the_list_of_erased_documents() {
+    let dir = Dir::new("purged");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let file = dir.0.join("purged-docs.json");
+    let mut p = Purges::open(file.clone()).unwrap();
+    assert!(!p.is_done("req1") && p.all().is_empty());
+    p.add("main", &["doc-1".into(), "doc-2".into()]).unwrap();
+    p.add("other", &["doc-3".into()]).unwrap();
+    p.finish("req1".into()).unwrap();
+    for p in [p, Purges::open(file.clone()).unwrap()] {
+        assert!(p.is_done("req1") && p.has("main", "doc-1") && p.has("other", "doc-3") && !p.has("main", "doc-3"));
+        assert_eq!(p.all().len(), 3);
+    }
+    std::fs::write(&file, "{ not valid json").unwrap();
+    let p = Purges::open(file.clone()).unwrap();
+    assert!(!p.is_done("req1") && p.all().is_empty());
+    // The damaged file stays for whoever wants to look.
+    assert!(dir.0.join("purged-docs.json.damaged").is_file());
+}
+
+/// Not in TypeScript: a server that lost its list makes it again from the directory
+/// before it takes anything.
+#[test]
+fn a_damaged_list_brings_nothing_back() {
+    let dir = Dir::new("purged");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let file = dir.0.join("purged-docs.json");
+    std::fs::write(&file, "{").unwrap();
+    let lab = Lab::new();
+    let (doc, first) = create(&lab.alice);
+    lab.client.request_purge(admin(), &mindoodb_core::purge::PurgeRequest::new("req", "main", &[&doc.id])).unwrap();
+    let host = Host::new(stamped(&lab.client), Default::default(), witness(1), Purges::open(file).unwrap()).unwrap();
+    let alice = token(&lab.alice.signing_public_pem);
+    assert_eq!(classes(&host.put(&alice, "main", Kind::Docs, vec![first], T_A).unwrap()), [Class::Purged]);
 }

@@ -828,10 +828,11 @@ fn erasing_the_source_afterwards() {
     let (db, shard) = dbs(&t);
     let s = shards(&db);
     let r = db.copy_docs(&OLD, &shard, &GRAFT).unwrap();
-    t.request_purge(&people().admin_key, "shard-2025", db.id(), &r.moved().unwrap()).unwrap();
-    let asked = t.purge_requests().unwrap();
-    assert_eq!((asked[0].1.as_str(), &asked[0].2), ("source-db", &s.old));
-    for id in &asked[0].2 {
+    let ask = mindoodb_core::purge::PurgeRequest::new("shard-2025", db.id(), &r.moved().unwrap());
+    t.request_purge(&people().admin_key, &ask).unwrap();
+    let asked = t.purge_requests().unwrap().remove(0).request;
+    assert_eq!((asked.db_id.as_str(), &asked.doc_ids), ("source-db", &s.old));
+    for id in &asked.doc_ids {
         db.store().purge_doc(id).unwrap();
     }
     for id in &s.old {

@@ -9,9 +9,9 @@ use mindoodb_core::keys::{Version, PUBLIC_INFOS_KEY};
 use mindoodb_core::login::{same_key, Logins, Token};
 use mindoodb_core::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use mindoodb_core::tenant::Kind;
-use mindoodb_core::trust::{DIRECTORY_DB, HEAD};
+use mindoodb_core::transfer::{Ack, Class, Rejected};
+use mindoodb_core::trust::{Directory, DIRECTORY_DB, HEAD};
 use mindoodb_core::{Entry, EntryMeta, Store, Tenant};
-use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -30,45 +30,64 @@ impl From<anyhow::Error> for Refused {
     }
 }
 
-/// What becomes of a refused entry: with `signature` it is lost for good, a right
-/// (`policy`) may come back.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Class {
-    Signature,
-    UntrustedKey,
-    RevokedKey,
-    Policy,
-    Purged,
-}
-#[derive(Debug, Serialize)]
-pub struct Rejected {
-    pub id: String,
-    pub reason: String,
-    #[serde(rename = "rejectionClass")]
-    pub class: Class,
-}
-#[derive(Debug, Default, Serialize)]
-pub struct Ack {
-    /// The metadata as stored, for new entries and for known ones.
-    pub receipts: Vec<EntryMeta>,
-    pub rejected: Vec<Rejected>,
-}
-
 /// The entries of a store that a device may see.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct View {
     /// Document keys the user has lost.
     revoked: HashSet<String>,
     /// A device to be erased sees at most the document that says so.
     only: Option<Option<String>>,
+    /// Only documents of the user's own.
+    own: Option<Own>,
 }
 impl View {
     pub fn is_open(&self) -> bool {
+        self.knows_all() && self.own.is_none()
+    }
+    /// Without `own`: for questions about ids the device has already. Would the answer
+    /// be no, it would offer the entries again and again.
+    pub fn knows_all(&self) -> bool {
         self.revoked.is_empty() && self.only.is_none()
     }
-    pub fn shows(&self, m: &EntryMeta) -> bool {
+    pub fn admits(&self, m: &EntryMeta) -> bool {
         self.only.as_ref().is_none_or(|doc| doc.as_deref() == Some(&m.doc_id)) && !self.revoked.contains(&m.decryption_key_id)
+    }
+    /// `store` is the one the entry is in.
+    pub fn shows(&self, store: &Store, m: &EntryMeta) -> Result<bool> {
+        Ok(self.admits(m) && self.own.as_ref().map_or(Ok(true), |o| o.has(store, &m.doc_id))?)
+    }
+    /// Another one for a limited view. When the limit goes, clients start over instead
+    /// of missing what they were not shown.
+    pub fn epoch(&self, store: &Store) -> String {
+        format!("{}{}", store.epoch, if self.own.is_some() { ":scope:own" } else { "" })
+    }
+}
+
+/// Which documents belong to the person behind a device (`docReadScope: "own"`).
+struct Own {
+    key: String,
+    directory: Arc<Directory>,
+    /// Attachments name their document, which is in the other store. That one is
+    /// always locked second.
+    docs: Option<Arc<Mutex<Store>>>,
+    decided: Mutex<HashMap<String, bool>>,
+}
+impl Own {
+    fn is_mine(&self, creator: (&str, i64)) -> bool {
+        self.directory.is_same_person(creator, (&self.key, HEAD))
+    }
+    /// No for a document whose first entry is not here.
+    fn has(&self, store: &Store, doc: &str) -> Result<bool> {
+        if let Some(known) = self.decided.lock().unwrap().get(doc) {
+            return Ok(*known);
+        }
+        let creator = match &self.docs {
+            Some(docs) => docs.lock().unwrap().creator(doc)?,
+            None => store.creator(doc)?,
+        };
+        let mine = creator.is_some_and(|(key, at)| self.is_mine((&key, at)));
+        self.decided.lock().unwrap().insert(doc.into(), mine);
+        Ok(mine)
     }
 }
 
@@ -95,7 +114,7 @@ impl Host {
     }
 
     /// Whether a device may use a database, and what it sees there.
-    pub fn enter(&self, who: &Token, db: &str) -> Result<View, Refused> {
+    pub fn enter(&self, who: &Token, db: &str, kind: Kind) -> Result<View, Refused> {
         mindoodb_core::validate::database_id(db).map_err(|e| Refused::Invalid(e.to_string()))?;
         let key = &who.device_signing_key;
         if who.wipe {
@@ -106,7 +125,11 @@ impl Host {
             return Err(Refused::Denied(why));
         }
         let revoked = if db == DIRECTORY_DB { HashSet::new() } else { self.tenant.revoked_keys(key)? };
-        Ok(View { revoked, only: None })
+        let own = self.tenant.is_limited_to_own(key, db)?.then(|| -> Result<Own> {
+            let docs = if kind == Kind::Attachments { Some(self.store(db, Kind::Docs)?) } else { None };
+            Ok(Own { key: key.clone(), directory: self.tenant.directory()?, docs, decided: Mutex::default() })
+        });
+        Ok(View { revoked, only: None, own: own.transpose()? })
     }
 
     /// What a device on a grant needs to open the tenant.
@@ -141,7 +164,7 @@ impl Host {
 
     /// Checks entries and stores the good ones. One bad entry does not stop the others.
     pub fn put(&self, who: &Token, db: &str, kind: Kind, entries: Vec<Entry>, now: i64) -> Result<Ack, Refused> {
-        let view = self.enter(who, db)?;
+        let view = self.enter(who, db, kind)?;
         if who.wipe {
             return Err(Refused::Denied("Device is targeted for remote wipe and may not push entries".into()));
         }
@@ -199,7 +222,8 @@ impl Host {
     /// Carries out what administrators asked to erase.
     fn purge(&self, purges: &mut Purges) -> Result<()> {
         let mut did = false;
-        for (request, db, docs) in self.tenant.purge_requests()? {
+        for asked in self.tenant.purge_requests()? {
+            let (request, db, docs) = (asked.doc, asked.request.db_id, asked.request.doc_ids);
             if purges.is_done(&request) || mindoodb_core::validate::database_id(&db).is_err() {
                 continue;
             }
@@ -221,7 +245,8 @@ impl Host {
     }
     fn erase(&self, db: &str, doc: &str) -> Result<()> {
         let (docs, files) = (self.store(db, Kind::Docs)?, self.store(db, Kind::Attachments)?);
-        let (mut docs, mut files) = (docs.lock().unwrap(), files.lock().unwrap());
+        let mut files = files.lock().unwrap();
+        let mut docs = docs.lock().unwrap();
         mindoodb_core::store::purge(&mut docs, &mut files, doc).map(|_| ())
     }
 }
@@ -302,6 +327,13 @@ impl Check<'_> {
         let may = tenant.may_write(&self.rules, e, self.db, created)?;
         if !may.allowed {
             return no(Class::Policy, &format!("denied by Tier 1 policy: {}", may.reason));
+        }
+        if let Some(own) = &self.view.own {
+            // A file may arrive before its document: then its own author decides.
+            let creator = if m.entry_type == "doc_create" { None } else { created };
+            if !own.is_mine(creator.unwrap_or((author, judged_at))) {
+                return no(Class::Policy, "writes into a document outside the principal's read scope");
+            }
         }
         Ok(None)
     }

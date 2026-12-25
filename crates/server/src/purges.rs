@@ -24,8 +24,16 @@ pub struct Purges {
 impl Purges {
     pub fn open(file: PathBuf) -> Result<Self> {
         let data = match std::fs::read(&file) {
-            // Starting over instead would let purged documents come back.
-            Ok(b) => serde_json::from_slice(&b).with_context(|| format!("damaged file {}", file.display()))?,
+            Ok(b) => match serde_json::from_slice(&b) {
+                Ok(data) => data,
+                // `Host::new` makes the list again from the directory.
+                Err(e) => {
+                    let aside = file.with_extension("json.damaged");
+                    eprintln!("{} is damaged ({e}); keeping it as {}", file.display(), aside.display());
+                    std::fs::rename(&file, &aside).with_context(|| aside.display().to_string())?;
+                    Data::default()
+                }
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Data::default(),
             Err(e) => return Err(e).with_context(|| file.display().to_string()),
         };

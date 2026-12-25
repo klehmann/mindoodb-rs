@@ -12,6 +12,7 @@ use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{attribution::Attribution, doc::Document, doc::Snapshots, HttpClient, Identity, KeyRing, Store, Tenant};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::time::Instant;
 
 fn peak_rss_mb() -> f64 {
@@ -39,9 +40,9 @@ fn main() -> Result<()> {
     let n = || a.get(4).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
     let t = Instant::now();
     let mut out = match a[1].as_str() {
-        "pull" => json!(HttpClient::login(&server, &s("tenantId"), &s("dbId"), &who)?.pull(&mut store, &who)?),
+        "pull" => json!(HttpClient::login(&server, &s("tenantId"), &s("dbId"), &who)?.pull(&Mutex::new(store))?),
         "push" => {
-            json!(HttpClient::login(&server, &s("tenantId"), &s("dbId"), &who)?.push(&mut store)?)
+            json!(HttpClient::login(&server, &s("tenantId"), &s("dbId"), &who)?.push(&Mutex::new(store))?)
         }
         "create" => {
             let mut ids = vec![];
@@ -129,10 +130,10 @@ fn files(fix: &Value, fixture: &str, server: &str, path: &str) -> Result<Value> 
     keys.set(s("tenantId"), PUBLIC_INFOS_KEY, unb64(s("publicInfosKey"))?, None)?;
     let tenant = Tenant::open(s("tenantId"), s("adminSigningPem"), &user, s("password"), keys, Some(format!("{path}.tenant").into()))?;
     let login = |db: &str| HttpClient::login(server, s("tenantId"), db, &who);
-    login(DIRECTORY_DB)?.pull(&mut tenant.store(DIRECTORY_DB, Kind::Docs)?.lock().unwrap(), &who)?;
+    login(DIRECTORY_DB)?.pull(&*tenant.store(DIRECTORY_DB, Kind::Docs)?)?;
     let (docs, chunks) = (tenant.store(s("dbId"), Kind::Docs)?, tenant.store(s("dbId"), Kind::Attachments)?);
-    login(s("dbId"))?.pull(&mut docs.lock().unwrap(), &who)?;
-    let pulled = login(s("dbId"))?.of(Kind::Attachments).pull(&mut chunks.lock().unwrap(), &who)?;
+    login(s("dbId"))?.pull(&docs)?;
+    let pulled = login(s("dbId"))?.of(Kind::Attachments).pull(&chunks)?;
     let pattern = |from: u64, to: u64| (from..to).map(|i| (i * 7 % 251) as u8).collect::<Vec<_>>();
     let db = tenant.open_db(s("dbId"))?.with_snapshots(Snapshots { min_changes: 2, cooldown_ms: 0 });
     let agent = Attribution { app: Some("probe".into()), ..Attribution::agent("webmcp") };
@@ -191,8 +192,8 @@ fn files(fix: &Value, fixture: &str, server: &str, path: &str) -> Result<Value> 
     let packed = db.export_archive(&[&file_doc, &doc.id], &ExportOptions { note: Some("probe"), ..Default::default() })?;
     let packed: BTreeMap<&String, String> = packed.iter().map(|(k, v)| (k, b64(v))).collect();
     std::fs::write(&ours, serde_json::to_vec(&packed)?)?;
-    let sent = login(s("dbId"))?.of(Kind::Attachments).push(&mut chunks.lock().unwrap())?;
-    ensure!(sent.rejected == 0 && login(s("dbId"))?.push(&mut docs.lock().unwrap())?.rejected == 0, "the server refused something");
+    let sent = login(s("dbId"))?.of(Kind::Attachments).push(&chunks)?;
+    ensure!(sent.rejected.is_empty() && login(s("dbId"))?.push(&docs)?.rejected.is_empty(), "the server refused something");
     Ok(
         json!({ "filesRead": read, "histories": histories, "fromSnapshots": from_snapshots, "continued": continued, "archivesRead": archived, "chunksPulled": pulled.transferred, "chunksPushed": sent.transferred }),
     )

@@ -125,6 +125,7 @@ pub fn rsa_wrap(public_pem: &str, key: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// A device identity with unlocked keys.
+#[derive(Clone)]
 pub struct Identity {
     pub username: String,
     pub signing_public_pem: String,

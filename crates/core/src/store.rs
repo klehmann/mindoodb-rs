@@ -569,6 +569,12 @@ impl Store {
     pub fn doc_metas(&self, doc_id: &str) -> Result<Vec<EntryMeta>> {
         Ok(self.scan_filtered(None, usize::MAX, &ScanFilter { doc_id: Some(doc_id.into()), ..Default::default() })?.entries)
     }
+    /// Who created a document and when, as far as its first entry is here.
+    pub fn creator(&self, doc_id: &str) -> Result<Option<(String, i64)>> {
+        let f = ScanFilter { doc_id: Some(doc_id.into()), entry_types: vec!["doc_create".into()], ..Default::default() };
+        let first = self.scan_filtered(None, 1, &f)?.entries.pop();
+        Ok(first.map(|m| (m.created_by_public_key, m.received_at.unwrap_or(m.created_at))))
+    }
     /// The place of the last entry.
     pub fn max_order(&self) -> i64 {
         self.behind().map_or(self.own_max_order(), |b| self.own_max_order() * DRAFT + b.max_order())

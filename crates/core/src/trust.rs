@@ -51,6 +51,18 @@ pub enum Reason {
     Tier1RecheckDenied,
 }
 impl Reason {
+    pub fn name(self) -> &'static str {
+        match self {
+            Reason::InvalidSignature => "invalid_signature",
+            Reason::UntrustedAuthor => "untrusted_author",
+            Reason::InvalidWitnessReceipt => "invalid_witness_receipt",
+            Reason::CascadeDependent => "cascade_dependent",
+            Reason::OpTypeMismatch => "op_type_mismatch",
+            Reason::Forbidden => "forbidden",
+            Reason::Tier2Denied => "tier2_denied",
+            Reason::Tier1RecheckDenied => "tier1_recheck_denied",
+        }
+    }
     pub fn explain(self) -> &'static str {
         match self {
             Reason::InvalidSignature => "has no valid signature",

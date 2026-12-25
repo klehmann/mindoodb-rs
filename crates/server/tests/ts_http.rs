@@ -13,7 +13,7 @@ use mindoodb_core::{Entry, HttpClient, Identity, Store, Tenant};
 use serde_json::{json, Value};
 use std::future::IntoFuture;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::runtime::Runtime;
 use tower::ServiceExt;
 
@@ -403,22 +403,22 @@ fn client_over_the_network() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     rt().spawn(axum::serve(listener, lab.app.clone()).into_future());
     let client = HttpClient::login(&url, T, "main", me()).unwrap();
-    let mut mine = Store::in_memory().unwrap();
+    let mine = Mutex::new(Store::in_memory().unwrap());
     // More than one page, so that receipts arrive while the scan goes on.
     let entries: Vec<Entry> = (0..60).flat_map(|_| doc().1).collect();
-    mine.put(&entries).unwrap();
-    let sent = client.push(&mut mine).unwrap();
-    assert_eq!((sent.scanned, sent.transferred, sent.rejected), (120, 120, 0));
-    let metas = mine.scan(None, 1000).unwrap().0;
+    mine.lock().unwrap().put(&entries).unwrap();
+    let sent = client.push(&mine).unwrap();
+    assert_eq!((sent.scanned, sent.transferred, sent.rejected), (120, 120, vec![]));
+    let metas = mine.lock().unwrap().scan(None, 1000).unwrap().0;
     assert!(metas.len() == 120 && metas.iter().all(|m| m.verify_witness("main")));
-    assert_eq!(client.push(&mut mine).unwrap().transferred, 0);
+    assert_eq!(client.push(&mine).unwrap().transferred, 0);
 
-    let mut theirs = Store::in_memory().unwrap();
-    assert_eq!(client.pull(&mut theirs, me()).unwrap().transferred, 120);
-    theirs.put(&doc().1).unwrap();
-    assert_eq!(client.push(&mut theirs).unwrap().transferred, 2);
-    let got = client.pull(&mut mine, me()).unwrap();
-    assert_eq!((got.transferred, mine.count().unwrap()), (2, 122));
+    let theirs = Mutex::new(Store::in_memory().unwrap());
+    assert_eq!(client.pull(&theirs).unwrap().transferred, 120);
+    theirs.lock().unwrap().put(&doc().1).unwrap();
+    assert_eq!(client.push(&theirs).unwrap().transferred, 2);
+    let got = client.pull(&mine).unwrap();
+    assert_eq!((got.transferred, mine.lock().unwrap().count().unwrap()), (2, 122));
 }
 
 /// Listeners hear of a change in their tenant and kind of store.
@@ -475,14 +475,188 @@ fn drafts_stay_here() {
     let draft = t.start_draft(None).unwrap();
     let mine = draft.open_db("main").unwrap();
     mine.change(&mut mine.get(&doc.id).unwrap(), &[("stage", json!("won"))]).unwrap();
-    assert_eq!(client.push(&mut live.store()).unwrap().transferred, 1);
-    let mut there = Store::in_memory().unwrap();
-    client.pull(&mut there, me()).unwrap();
-    assert_eq!(there.all_ids().unwrap(), live.store().all_ids().unwrap());
+    assert_eq!(live.push_to(&client, &Default::default()).unwrap().transferred, 1);
+    let there = Mutex::new(Store::in_memory().unwrap());
+    client.pull(&there).unwrap();
+    assert_eq!(there.lock().unwrap().all_ids().unwrap(), live.store().all_ids().unwrap());
     let refused = |e: anyhow::Error| assert!(e.is::<mindoodb_core::draft::DraftNotAllowed>());
-    refused(client.push(&mut mine.store()).map(|_| ()).unwrap_err());
-    refused(client.pull(&mut mine.store(), me()).map(|_| ()).unwrap_err());
+    refused(mine.push_to(&client, &Default::default()).map(|_| ()).unwrap_err());
+    refused(mine.pull_from(&client, &Default::default()).map(|_| ()).unwrap_err());
     // After the commit it goes like any other change.
     draft.commit(mindoodb_core::draft::Part::All).unwrap();
-    assert_eq!(client.push(&mut live.store()).unwrap().transferred, 1);
+    assert_eq!(live.push_to(&client, &Default::default()).unwrap().transferred, 1);
+}
+
+// ---- AuthorScopedReadHttp.test.ts
+
+#[path = "../../core/tests/common/crew.rs"]
+mod crew;
+use mindoodb_core::rights::Rule;
+use mindoodb_core::transfer::{Class, Outcome, Peer};
+use std::collections::BTreeSet;
+
+/// Two members with devices of their own, and the inbox where each sees only their own.
+struct Inbox {
+    lab: Lab,
+    url: String,
+    jane: Tenant,
+    jane_key: Identity,
+}
+const INBOX: &str = "inbox";
+impl Inbox {
+    fn new() -> Self {
+        let lab = Lab::new(false);
+        let listener = rt().block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        rt().spawn(axum::serve(listener, lab.app.clone()).into_future());
+        let jane = mindoodb_core::user::PrivateUserId { username: "CN=jane/O=testtenant".into(), ..crew::identity(0) };
+        let admin = &people().admin_key;
+        lab.client.register_user(admin, &jane.to_public(), Some("Jane")).unwrap();
+        // With access control on, only receipts of a known server count.
+        lab.client.trust_witness(admin, &people().other.user_signing_key_pair.public_key, None).unwrap();
+        let new =
+            Self { url, jane_key: jane.unlock(PW).unwrap(), jane: Tenant::open(T, admin_pem(), &jane, PW, bag(), None).unwrap(), lab };
+        new.push_directory();
+        new
+    }
+    fn scope(&self) {
+        let (t, admin) = (&self.lab.client, &people().admin_key);
+        t.set_policy(admin, None, &[("disableAllAccessChecksAndPolicies", json!(false))]).unwrap();
+        t.set_policy(admin, Some(INBOX), &[("docReadScope", json!("own"))]).unwrap();
+        self.push_directory();
+    }
+    fn at(&self, who: &Identity, db: &str) -> HttpClient {
+        HttpClient::login(&self.url, T, db, who).unwrap()
+    }
+    fn push_directory(&self) {
+        let (t, admin) = (&self.lab.client, &people().admin_key);
+        t.open_db("directory").unwrap().push_to(&self.at(admin, "directory"), &Default::default()).unwrap();
+        self.jane.open_db("directory").unwrap().pull_from(&self.at(&self.jane_key, "directory"), &Default::default()).unwrap();
+    }
+    fn mine(&self) -> (&Tenant, &Identity) {
+        (&self.lab.client, me())
+    }
+    fn janes(&self) -> (&Tenant, &Identity) {
+        (&self.jane, &self.jane_key)
+    }
+    fn create(&self, (t, _): (&Tenant, &Identity), db: &str, title: &str) -> String {
+        t.open_db(db).unwrap().create(None, &[("title", json!(title))]).unwrap().id
+    }
+    fn push(&self, (t, who): (&Tenant, &Identity), db: &str) -> Outcome {
+        t.open_db(db).unwrap().push_to(&self.at(who, db), &Default::default()).unwrap()
+    }
+    /// What the member has afterwards.
+    fn pull(&self, (t, who): (&Tenant, &Identity), db: &str) -> BTreeSet<String> {
+        let db = t.open_db(db).unwrap();
+        db.pull_from(&self.at(who, db.id()), &Default::default()).unwrap();
+        db.doc_ids(&[]).unwrap().into_iter().collect()
+    }
+    /// What the server shows someone who has nothing yet.
+    fn shown(&self, who: &Identity) -> BTreeSet<String> {
+        let found = self.at(who, INBOX).scan(None, 1000).unwrap();
+        found.entries.into_iter().map(|m| m.doc_id).collect()
+    }
+}
+fn set(ids: &[&String]) -> BTreeSet<String> {
+    ids.iter().map(|id| id.to_string()).collect()
+}
+
+// ts: AuthorScopedReadHttp › each member pulls only their own documents
+// ts: AuthorScopedReadHttp › a doc_read_all rule and the admin read everything; the scope change re-scans
+// ts: AuthorScopedReadHttp › the tenant admin reads everything
+// ts: AuthorScopedReadHttp › databases without the scope and the directory are not affected
+#[test]
+fn everyone_reads_their_own() {
+    let x = Inbox::new();
+    x.scope();
+    let (mine, hers) = (x.create(x.mine(), INBOX, "mine"), x.create(x.janes(), INBOX, "jane's"));
+    assert!(x.push(x.mine(), INBOX).rejected.is_empty() && x.push(x.janes(), INBOX).rejected.is_empty());
+    assert_eq!((x.pull(x.janes(), INBOX), x.pull(x.mine(), INBOX)), (set(&[&hers]), set(&[&mine])));
+    assert_eq!((x.shown(&x.jane_key), x.shown(&people().admin_key)), (set(&[&hers]), set(&[&mine, &hers])));
+    let open = x.create(x.mine(), "main", "open db");
+    x.push(x.mine(), "main");
+    assert_eq!(x.pull(x.janes(), "main"), set(&[&open]));
+
+    // As soon as I may read everything, my next pull starts over.
+    let before = x.at(me(), INBOX).head().unwrap();
+    let rule = Rule { id: "reads_all", op: "doc_read_all", db: INBOX, users: &["CN=testuser/O=testtenant"], ..Default::default() };
+    x.lab.client.set_rule(&people().admin_key, &rule).unwrap();
+    x.push_directory();
+    assert_ne!(x.at(me(), INBOX).head().unwrap().epoch, before.epoch);
+    assert_eq!(x.pull(x.mine(), INBOX), set(&[&mine, &hers]));
+
+    // My device with the administrator's key.
+    let y = Inbox::new();
+    y.scope();
+    let (mine, hers) = (y.create(y.mine(), INBOX, "mine"), y.create(y.janes(), INBOX, "jane's"));
+    y.push(y.mine(), INBOX);
+    y.push(y.janes(), INBOX);
+    assert_eq!(y.pull((y.mine().0, &people().admin_key), INBOX), set(&[&mine, &hers]));
+}
+
+// ts: AuthorScopedReadHttp › no read path reveals another person's document
+#[test]
+fn no_way_around_it() {
+    let x = Inbox::new();
+    x.scope();
+    let db = x.lab.client.open_db(INBOX).unwrap();
+    let secret = x.create(x.mine(), INBOX, "secret");
+    let mut doc = db.get(&secret).unwrap();
+    db.edit(&mut doc, |d| d.add_attachment("a.bin", "application/octet-stream", &[1, 2, 3, 4][..]).map(|_| ())).unwrap();
+    x.push(x.mine(), INBOX);
+    let files = x.at(me(), INBOX).of(Kind::Attachments);
+    assert!(db.push_to(&files, &Default::default()).unwrap().transferred > 0);
+    let entries = x.at(me(), INBOX).scan(None, 100).unwrap().entries;
+    let chunks = files.scan(None, 100).unwrap().entries;
+    assert!(!entries.is_empty() && !chunks.is_empty());
+
+    let jane = x.lab.login(&x.jane_key);
+    for (kind, metas) in [("docs", &entries), ("attachments", &chunks)] {
+        let names: Vec<&String> = metas.iter().map(|m| &m.id).collect();
+        let last = names[names.len() - 1];
+        let ask = |op: &str, mut more: Value| {
+            more["dbId"] = json!(INBOX);
+            let (status, v) = x.lab.call(&format!("/{T}/sync/{kind}/{op}"), &jane, Some(more));
+            assert_eq!(status, 200, "{op}: {v}");
+            let all = v.to_string();
+            assert!(names.iter().all(|id| !all.contains(*id)), "{op}: {all}");
+            v
+        };
+        let (status, all) = x.lab.call(&format!("/{T}/sync/{kind}/getAllIds?dbId={INBOX}"), &jane, None);
+        assert_eq!((status, all), (200, json!({ "ids": [] })));
+        ask("scanEntriesSince", json!({ "cursor": null, "limit": 100 }));
+        ask("getEntries", json!({ "ids": names }));
+        ask("findNewEntries", json!({ "haveIds": [] }));
+        ask("findNewEntriesForDoc", json!({ "haveIds": [], "docId": secret }));
+        ask("getEntryMetadata", json!({ "id": last }));
+        ask("resolveDependencies", json!({ "startId": last }));
+        let plan = ask("planDocumentMaterialization", json!({ "docId": secret }));
+        assert_eq!(plan["plan"]["entryIdsToApply"], json!([]));
+    }
+}
+
+// ts: AuthorScopedReadHttp › pushes into another person's document are refused
+#[test]
+fn nobody_writes_what_they_cannot_read() {
+    let x = Inbox::new();
+    // From the time before.
+    let old = x.create(x.mine(), INBOX, "mine");
+    x.push(x.mine(), INBOX);
+    assert_eq!(x.pull(x.janes(), INBOX), set(&[&old]));
+    x.scope();
+    let db = x.jane.open_db(INBOX).unwrap();
+    db.change(&mut db.get(&old).unwrap(), &[("title", json!("changed by jane"))]).unwrap();
+    let own = x.create(x.janes(), INBOX, "her own");
+    let r = x.push(x.janes(), INBOX);
+    assert!(!r.rejected.is_empty());
+    for r in &r.rejected {
+        assert!(r.class == Class::Policy && r.reason.contains("outside the principal's read scope"), "{r:?}");
+    }
+    assert_eq!(x.shown(&x.jane_key), set(&[&own]));
+    x.pull(x.mine(), INBOX);
+    let doc = x.lab.client.open_db(INBOX).unwrap().get(&old).unwrap();
+    assert_eq!(doc.get("title").unwrap(), Some(json!("mine")));
+    // She has a note of it, for when the rule changes.
+    x.jane.record_refusals(INBOX, &r.rejected);
+    assert_eq!(x.jane.refusals(Some(INBOX), None).unwrap()[0].doc, old);
 }

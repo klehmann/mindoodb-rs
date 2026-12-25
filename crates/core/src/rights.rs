@@ -8,7 +8,7 @@ use crate::crypto::sha256_hex;
 use crate::keys::PUBLIC_INFOS_KEY;
 use crate::people::{devices, strings, with_wildcards, WIPE};
 use crate::trust::{escape, norm, DIRECTORY_DB, HEAD, WITNESS};
-use crate::{now_ms, policy, validate, Entry, Identity, Tenant};
+use crate::{now_ms, policy, Entry, Identity, Tenant};
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -188,19 +188,6 @@ impl Tenant {
         Ok(decide(&d.rules_at(HEAD), &self.who(me, HEAD, false)?))
     }
 
-    /// Asks every server and device to erase documents with their whole history.
-    pub fn request_purge(&self, admin: &Identity, request: &str, db: &str, docs: &[&str]) -> Result<()> {
-        ensure!(!request.is_empty() && !docs.is_empty(), "a purge request needs an id and documents");
-        validate::database_id(db)?;
-        let fields = [
-            ("requestId", json!(request)),
-            ("dbId", json!(db)),
-            ("docIds", json!(docs)),
-            ("preparedByPublicKey", json!(self.user().user_signing_public_key)),
-            ("requestedAt", json!(now_ms())),
-        ];
-        self.write_kind(admin, &format!("acl_dochistorypurge_{}", escape(request)), "dochistorypurge", &fields, &[])
-    }
     pub(crate) fn delete_acl(&self, admin: &Identity, id: &str) -> Result<()> {
         let db = self.open_db(DIRECTORY_DB)?;
         db.find(id)?.map_or(Ok(()), |d| db.delete_as(admin, &d.id))
@@ -314,10 +301,16 @@ impl Tenant {
         if let Some(why) = self.denies_db(pem, db)? {
             return Ok(Some(why));
         }
-        if !rules.decide_read_all(db, &self.who(pem, HEAD, false)?).allowed {
-            return no("this server cannot limit reading to a user's own documents yet");
-        }
         Ok(None)
+    }
+
+    /// Whether a device may only read and write the documents that its user created.
+    pub fn is_limited_to_own(&self, pem: &str, db: &str) -> Result<bool> {
+        let d = self.directory()?;
+        if db == DIRECTORY_DB || db == USER_DIRECTORY_DB || d.is_admin_at(pem, HEAD) {
+            return Ok(false);
+        }
+        Ok(!d.rules_at(HEAD).decide_read_all(db, &self.who(pem, HEAD, false)?).allowed)
     }
 
     /// Document keys that were taken away from the user: a server neither sends
@@ -327,13 +320,6 @@ impl Tenant {
         let is_his = |(_, v): &(&String, &Value)| strings(&v["pullfrom_users_hashes"]).iter().any(|h| who.hashes.contains(h));
         let keys = d.acl_docs("keydistribution").filter(is_his).filter_map(|(_, v)| v["keyId"].as_str());
         Ok(keys.filter(|k| *k != PUBLIC_INFOS_KEY).map(String::from).collect())
-    }
-
-    /// What an administrator asked to erase: request, database and documents.
-    pub fn purge_requests(&self) -> Result<Vec<(String, String, Vec<String>)>> {
-        let d = self.directory()?;
-        let read = |(id, v): (&String, &Value)| Some((id.clone(), v["dbId"].as_str()?.to_string(), strings(&v["docIds"])));
-        Ok(d.acl_docs("dochistorypurge").filter_map(read).collect())
     }
 
     /// The directory document that asks a device to erase the tenant.
