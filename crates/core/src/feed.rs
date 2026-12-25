@@ -5,6 +5,7 @@
 //! is about arrival in this store and means nothing to another device.
 use crate::db::Db;
 use crate::history::{states, Fold, Revision};
+use crate::store::{is_after, place_before};
 use crate::{clock, plan, EntryMeta};
 use anyhow::Result;
 use std::collections::HashSet;
@@ -69,7 +70,7 @@ impl<'a> Revisions<'a> {
             return Ok(());
         }
         let metas = plan::by_trusted_time(metas, self.now);
-        let is_new = |m: &EntryMeta| m.receipt_order.is_some_and(|o| o > self.after);
+        let is_new = |m: &EntryMeta| m.receipt_order.is_some_and(|o| is_after(o, self.after));
         let Some(first) = metas.iter().position(|(_, m)| is_new(m)) else { return Ok(()) };
         // Up to there nothing is different.
         let known: HashSet<String> = metas[..first].iter().map(|(_, m)| m.id.clone()).collect();
@@ -131,7 +132,7 @@ impl Db<'_> {
         let mut cursor = self.latest_change().max(after);
         for id in &docs {
             let waiting = self.valid_metas(id)?.into_iter().filter(|m| m.is_replay() && m.is_provisional());
-            cursor = waiting.filter_map(|m| m.receipt_order).filter(|o| *o > after).fold(cursor, |c, o| c.min(o - 1));
+            cursor = waiting.filter_map(|m| m.receipt_order).filter(|o| is_after(*o, after)).fold(cursor, place_before);
         }
         Ok(Revisions { db: self, after, now: clock::now(), docs: docs.into_iter(), current: None, cursor })
     }

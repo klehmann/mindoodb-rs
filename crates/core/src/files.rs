@@ -439,7 +439,10 @@ pub struct Reclaimed {
 
 impl Db<'_> {
     pub(crate) fn files_store(&self) -> Result<SharedStore> {
-        self.tenant.store(&self.id, Kind::Attachments)
+        match &self.draft {
+            Some(draft) => self.tenant.draft_store(draft, &self.id, Kind::Attachments),
+            None => self.tenant.store(&self.id, Kind::Attachments),
+        }
     }
 
     pub fn read_attachment(&self, doc: &Document, id: &str) -> Result<Vec<u8>> {

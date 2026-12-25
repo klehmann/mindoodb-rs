@@ -460,3 +460,29 @@ fn restart() {
     assert!(Hub::open(&lab.dir, "wrong").is_err());
     assert!(Hub::open(lab.dir.join("nothing"), PW).is_err());
 }
+
+// ts: Drafts › sends nothing of the draft with the live database's sync
+#[test]
+fn drafts_stay_here() {
+    let lab = Lab::new(true);
+    let listener = rt().block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    rt().spawn(axum::serve(listener, lab.app.clone()).into_future());
+    let client = HttpClient::login(&url, T, "main", me()).unwrap();
+    let t = tenant();
+    let live = t.open_db("main").unwrap();
+    let doc = live.create(None, &[("stage", json!("lead"))]).unwrap();
+    let draft = t.start_draft(None).unwrap();
+    let mine = draft.open_db("main").unwrap();
+    mine.change(&mut mine.get(&doc.id).unwrap(), &[("stage", json!("won"))]).unwrap();
+    assert_eq!(client.push(&mut live.store()).unwrap().transferred, 1);
+    let mut there = Store::in_memory().unwrap();
+    client.pull(&mut there, me()).unwrap();
+    assert_eq!(there.all_ids().unwrap(), live.store().all_ids().unwrap());
+    let refused = |e: anyhow::Error| assert!(e.is::<mindoodb_core::draft::DraftNotAllowed>());
+    refused(client.push(&mut mine.store()).map(|_| ()).unwrap_err());
+    refused(client.pull(&mut mine.store(), me()).map(|_| ()).unwrap_err());
+    // After the commit it goes like any other change.
+    draft.commit(mindoodb_core::draft::Part::All).unwrap();
+    assert_eq!(client.push(&mut live.store()).unwrap().transferred, 1);
+}

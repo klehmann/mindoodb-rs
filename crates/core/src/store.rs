@@ -6,8 +6,9 @@ use crate::plan::{plan, Plan};
 use crate::schema::{self, Step};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Payloads from this size on are files in a store directory.
 const BLOB_BYTES: usize = 64 * 1024;
@@ -18,6 +19,33 @@ pub struct Store {
     blobs: Option<PathBuf>,
     pub epoch: String,
     next_order: i64,
+    /// For the store of a draft: the live one behind it. Reading combines both, writing
+    /// goes into this one.
+    base: Option<SharedStore>,
+    /// Takes nothing any more, because its draft has ended.
+    pub(crate) closed: bool,
+}
+pub(crate) type SharedStore = Arc<Mutex<Store>>;
+
+/// In a draft an order of arrival has two halves: entries of the live store keep
+/// theirs, those of the draft are multiples of this. A place in the feed holds both.
+const DRAFT: i64 = 1 << 40;
+/// Whether an entry arrived after a place in the feed.
+pub(crate) fn is_after(order: i64, place: i64) -> bool {
+    if order >= DRAFT {
+        order / DRAFT > place / DRAFT
+    } else {
+        order > place % DRAFT
+    }
+}
+/// The place, moved back in front of an entry.
+pub(crate) fn place_before(place: i64, order: i64) -> i64 {
+    let (draft, live) = (place / DRAFT, place % DRAFT);
+    if order >= DRAFT {
+        draft.min(order / DRAFT - 1) * DRAFT + live
+    } else {
+        draft * DRAFT + live.min(order - 1)
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -139,7 +167,7 @@ impl Store {
             // Reading on would return large payloads as empty.
             bail!("this store keeps payloads in files, open its directory instead");
         }
-        let mut s = Self { db, blobs, epoch: String::new(), next_order: 1 };
+        let mut s = Self { db, blobs, epoch: String::new(), next_order: 1, base: None, closed: false };
         s.next_order = s.meta("nextReceiptOrder")?.and_then(|v| v.parse().ok()).unwrap_or(1);
         s.epoch = match s.meta("epoch")? {
             Some(e) => e,
@@ -173,6 +201,9 @@ impl Store {
 
     /// Writes new entries in one transaction and returns how many were new.
     pub fn put(&mut self, entries: &[Entry]) -> Result<usize> {
+        ensure!(!self.closed, "the draft has ended (committed or discarded)");
+        let ids: Vec<String> = if self.base.is_some() { entries.iter().map(|e| e.meta.id.clone()).collect() } else { vec![] };
+        let behind = self.behind().map(|b| b.present(&ids)).transpose()?.unwrap_or_default();
         let blobs = self.blobs.clone();
         let tx = write(&mut self.db)?;
         let mut order = self.next_order;
@@ -187,7 +218,7 @@ impl Store {
                 "INSERT INTO entries(id,doc_id,entry_type,created_at,content_hash,receipt_order,metadata_json) VALUES(?,?,?,?,?,?,?)",
             )?;
             for e in entries {
-                if known.exists([&e.meta.id])? {
+                if behind.contains(&e.meta.id) || known.exists([&e.meta.id])? {
                     continue;
                 }
                 let mut m = e.meta.clone();
@@ -231,7 +262,7 @@ impl Store {
         let present = self.present(ids)?;
         Ok(ids.iter().filter(|i| !present.contains(*i)).cloned().collect())
     }
-    pub fn present(&self, ids: &[String]) -> Result<HashSet<String>> {
+    fn own_present(&self, ids: &[String]) -> Result<HashSet<String>> {
         let mut out = HashSet::new();
         for part in ids.chunks(500) {
             let mut q = self.db.prepare(&format!("SELECT id FROM entries WHERE id IN ({})", marks(part.len())))?;
@@ -242,9 +273,7 @@ impl Store {
         Ok(out)
     }
 
-    /// Calls `f` for each found entry, one at a time, so that a large batch
-    /// never sits in memory as a whole.
-    pub fn for_each(&self, ids: &[String], mut f: impl FnMut(Entry) -> Result<()>) -> Result<()> {
+    fn own_for_each(&self, ids: &[String], mut f: impl FnMut(Entry) -> Result<()>) -> Result<()> {
         let mut q = self.db.prepare_cached(
             "SELECT e.metadata_json, c.bytes FROM entries e JOIN content c ON c.content_hash=e.content_hash WHERE e.id=?",
         )?;
@@ -266,7 +295,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn doc_entries(&self, doc_id: &str) -> Result<Vec<Entry>> {
+    fn own_doc_entries(&self, doc_id: &str) -> Result<Vec<Entry>> {
         let mut q = self.db.prepare_cached(
             "SELECT e.metadata_json, c.bytes FROM entries e JOIN content c ON c.content_hash=e.content_hash
              WHERE e.doc_id=? ORDER BY e.receipt_order, e.id",
@@ -279,30 +308,26 @@ impl Store {
         .collect()
     }
 
-    /// The entries that make up the document.
-    pub fn replay_ids(&self, doc_id: &str) -> Result<Vec<String>> {
+    fn own_replay_ids(&self, doc_id: &str) -> Result<Vec<String>> {
         let mut q = self.db.prepare_cached(
             "SELECT id FROM entries WHERE doc_id=? AND entry_type IN ('doc_create','doc_change','doc_delete','doc_undelete')",
         )?;
         let rows = q.query_map([doc_id], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
-    /// Whether there is a state of the document, be it only a snapshot.
-    pub fn has_doc(&self, doc_id: &str) -> Result<bool> {
+    fn own_has_doc(&self, doc_id: &str) -> Result<bool> {
         let mut q = self.db.prepare_cached(
             "SELECT 1 FROM entries WHERE doc_id=? AND entry_type IN ('doc_create','doc_change','doc_delete','doc_undelete','doc_snapshot')",
         )?;
         Ok(q.exists([doc_id])?)
     }
-    pub fn doc_ids(&self, after: &str, limit: usize) -> Result<Vec<String>> {
+    fn own_doc_ids(&self, after: &str, limit: usize) -> Result<Vec<String>> {
         let mut q = self.db.prepare_cached("SELECT DISTINCT doc_id FROM entries WHERE doc_id>? ORDER BY doc_id LIMIT ?")?;
         let rows = q.query_map(params![after, limit as i64], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The documents with entries behind a place in the order of arrival, each with the
-    /// place of its last change. A snapshot changes nothing, unless it is all there is.
-    pub fn changed_docs(&self, after: i64, until: Option<i64>) -> Result<Vec<(String, i64)>> {
+    fn own_changed_docs(&self, after: i64, until: Option<i64>) -> Result<Vec<(String, i64)>> {
         let mut q = self.db.prepare_cached(
             "SELECT doc_id, coalesce(max(CASE WHEN entry_type<>'doc_snapshot' THEN receipt_order END), max(receipt_order)) AS place
              FROM entries e WHERE receipt_order>? AND created_at<=?
@@ -316,14 +341,24 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
     pub fn count(&self) -> Result<i64> {
+        if self.base.is_some() {
+            return Ok(self.all_ids()?.len() as i64);
+        }
         Ok(self.db.query_row("SELECT count(*) FROM entries", [], |r| r.get(0))?)
     }
-    pub fn max_order(&self) -> i64 {
+    fn own_max_order(&self) -> i64 {
         self.next_order - 1
     }
 
     /// Metadata of a scan page plus the cursor behind it.
     pub fn scan(&self, cursor: Option<&Cursor>, limit: usize) -> Result<(Vec<EntryMeta>, Option<Cursor>)> {
+        if self.base.is_some() {
+            let mut page = self.scan_filtered(cursor, limit, &ScanFilter::default())?;
+            while page.entries.is_empty() && page.more {
+                page = self.scan_filtered(page.next.as_ref(), limit, &ScanFilter::default())?;
+            }
+            return Ok((page.entries, page.next));
+        }
         let metas: Vec<EntryMeta> = self.scan_json(cursor, limit)?.iter().map(|j| serde_json::from_str(j)).collect::<Result<_, _>>()?;
         let next = metas.last().map(|m| Cursor { receipt_order: m.receipt_order.unwrap_or(0), id: m.id.clone() });
         Ok((metas, next))
@@ -337,21 +372,18 @@ impl Store {
         })?;
         Ok(out)
     }
-    pub fn get_meta(&self, id: &str) -> Result<Option<EntryMeta>> {
+    fn own_get_meta(&self, id: &str) -> Result<Option<EntryMeta>> {
         let json: Option<String> =
             self.db.prepare_cached("SELECT metadata_json FROM entries WHERE id=?")?.query_row([id], |r| r.get(0)).optional()?;
         Ok(json.map(|j| serde_json::from_str(&j)).transpose()?)
     }
-    pub fn all_ids(&self) -> Result<Vec<String>> {
+    fn own_all_ids(&self) -> Result<Vec<String>> {
         let mut q = self.db.prepare_cached("SELECT id FROM entries ORDER BY receipt_order, id")?;
         let rows = q.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
-    pub fn doc_metas(&self, doc_id: &str) -> Result<Vec<EntryMeta>> {
-        Ok(self.scan_filtered(None, usize::MAX, &ScanFilter { doc_id: Some(doc_id.into()), ..Default::default() })?.entries)
-    }
 
-    pub fn scan_filtered(&self, cursor: Option<&Cursor>, limit: usize, f: &ScanFilter) -> Result<Page> {
+    fn own_scan_filtered(&self, cursor: Option<&Cursor>, limit: usize, f: &ScanFilter) -> Result<Page> {
         let mut sql = "SELECT metadata_json FROM entries WHERE (receipt_order,id)>(?,?)".to_string();
         let mut args: Vec<rusqlite::types::Value> = match cursor {
             Some(c) => vec![c.receipt_order.into(), c.id.clone().into()],
@@ -446,8 +478,137 @@ impl Store {
         Ok(n)
     }
     pub fn purge_doc(&mut self, doc_id: &str) -> Result<usize> {
-        let ids: Vec<String> = self.doc_metas(doc_id)?.into_iter().map(|m| m.id).collect();
+        let ids: Vec<String> = self.own_metas(Some(doc_id))?.into_iter().map(|m| m.id).collect();
         self.delete(&ids)
+    }
+
+    // ---- a draft's store and the live one behind it
+
+    /// Shows `base` behind its own entries from now on.
+    pub(crate) fn set_base(&mut self, base: SharedStore) {
+        self.base = Some(base);
+    }
+    pub(crate) fn is_draft(&self) -> bool {
+        self.base.is_some()
+    }
+    // A draft's store is locked before the live one, never the other way around.
+    fn behind(&self) -> Option<MutexGuard<'_, Store>> {
+        self.base.as_ref().map(|b| b.lock().unwrap())
+    }
+    /// The entries that are only in the draft.
+    pub(crate) fn own_metas(&self, doc_id: Option<&str>) -> Result<Vec<EntryMeta>> {
+        Ok(self.own_scan_filtered(None, usize::MAX, &ScanFilter { doc_id: doc_id.map(String::from), ..Default::default() })?.entries)
+    }
+    pub(crate) fn own_entries(&self, ids: &[String]) -> Result<Vec<Entry>> {
+        let mut out = vec![];
+        self.own_for_each(ids, |e| {
+            out.push(e);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    // An entry that is in both, because a commit stopped halfway, counts as live.
+    pub fn present(&self, ids: &[String]) -> Result<HashSet<String>> {
+        let mut out = self.own_present(ids)?;
+        if let Some(b) = self.behind() {
+            out.extend(b.present(ids)?);
+        }
+        Ok(out)
+    }
+    /// Calls `f` for each found entry, one at a time, so that a large batch
+    /// never sits in memory as a whole.
+    pub fn for_each(&self, ids: &[String], mut f: impl FnMut(Entry) -> Result<()>) -> Result<()> {
+        let Some(b) = self.behind() else { return self.own_for_each(ids, f) };
+        for id in ids.chunks(1) {
+            let live = b.own_entries(id)?;
+            let found = if live.is_empty() { self.own_entries(id)? } else { live };
+            found.into_iter().try_for_each(&mut f)?;
+        }
+        Ok(())
+    }
+    pub fn get_meta(&self, id: &str) -> Result<Option<EntryMeta>> {
+        match self.behind().map(|b| b.get_meta(id)).transpose()?.flatten() {
+            Some(m) => Ok(Some(m)),
+            None => self.own_get_meta(id),
+        }
+    }
+    pub fn doc_entries(&self, doc_id: &str) -> Result<Vec<Entry>> {
+        let Some(b) = self.behind() else { return self.own_doc_entries(doc_id) };
+        let mut out = b.doc_entries(doc_id)?;
+        let known: HashSet<String> = out.iter().map(|e| e.meta.id.clone()).collect();
+        out.extend(self.own_doc_entries(doc_id)?.into_iter().filter(|e| !known.contains(&e.meta.id)));
+        Ok(out)
+    }
+    /// The entries that make up the document.
+    pub fn replay_ids(&self, doc_id: &str) -> Result<Vec<String>> {
+        self.both(|s| s.own_replay_ids(doc_id))
+    }
+    pub fn all_ids(&self) -> Result<Vec<String>> {
+        self.both(Self::own_all_ids)
+    }
+    fn both(&self, ids: impl Fn(&Store) -> Result<Vec<String>>) -> Result<Vec<String>> {
+        let Some(b) = self.behind() else { return ids(self) };
+        let mut out = ids(&b)?;
+        let known: HashSet<String> = out.iter().cloned().collect();
+        out.extend(ids(self)?.into_iter().filter(|id| !known.contains(id)));
+        Ok(out)
+    }
+    /// Whether there is a state of the document, be it only a snapshot.
+    pub fn has_doc(&self, doc_id: &str) -> Result<bool> {
+        Ok(self.own_has_doc(doc_id)? || self.behind().map(|b| b.has_doc(doc_id)).transpose()?.unwrap_or(false))
+    }
+    pub fn doc_ids(&self, after: &str, limit: usize) -> Result<Vec<String>> {
+        let own = self.own_doc_ids(after, limit)?;
+        let Some(b) = self.behind() else { return Ok(own) };
+        let all: BTreeSet<String> = own.into_iter().chain(b.doc_ids(after, limit)?).collect();
+        Ok(all.into_iter().take(limit).collect())
+    }
+    pub fn doc_metas(&self, doc_id: &str) -> Result<Vec<EntryMeta>> {
+        Ok(self.scan_filtered(None, usize::MAX, &ScanFilter { doc_id: Some(doc_id.into()), ..Default::default() })?.entries)
+    }
+    /// The place of the last entry.
+    pub fn max_order(&self) -> i64 {
+        self.behind().map_or(self.own_max_order(), |b| self.own_max_order() * DRAFT + b.max_order())
+    }
+    /// The documents with entries behind a place in the order of arrival, each with the
+    /// place of its last change. A snapshot changes nothing, unless it is all there is.
+    pub fn changed_docs(&self, after: i64, until: Option<i64>) -> Result<Vec<(String, i64)>> {
+        let Some(b) = self.behind() else { return self.own_changed_docs(after, until) };
+        let (draft, live) = (after / DRAFT, after % DRAFT);
+        let own = self.own_changed_docs(draft, until)?;
+        let changed: HashSet<&String> = own.iter().map(|(id, _)| id).collect();
+        let mut out = b.changed_docs(live, until)?;
+        out.retain(|(id, _)| !changed.contains(id));
+        out.iter_mut().for_each(|(_, place)| *place += draft * DRAFT);
+        let live = b.max_order();
+        out.extend(own.into_iter().map(|(id, place)| (id, place * DRAFT + live)));
+        Ok(out)
+    }
+    /// The live entries, then those of the draft.
+    pub fn scan_filtered(&self, cursor: Option<&Cursor>, limit: usize, f: &ScanFilter) -> Result<Page> {
+        let Some(b) = self.behind() else { return self.own_scan_filtered(cursor, limit, f) };
+        let in_draft = cursor.filter(|c| c.receipt_order >= DRAFT);
+        let mut page = match in_draft {
+            Some(c) => Page { entries: vec![], next: Some(c.clone()), more: false },
+            None => b.scan_filtered(cursor, limit, f)?,
+        };
+        if page.more {
+            return Ok(page);
+        }
+        let from = in_draft.map(|c| Cursor { receipt_order: c.receipt_order / DRAFT, id: c.id.clone() });
+        let own = self.own_scan_filtered(from.as_ref(), limit - page.entries.len(), f)?;
+        page.more = own.more;
+        if let Some(c) = own.next.filter(|_| !own.entries.is_empty()) {
+            page.next = Some(Cursor { receipt_order: c.receipt_order * DRAFT, id: c.id });
+        }
+        let ids: Vec<String> = own.entries.iter().map(|m| m.id.clone()).collect();
+        let known = b.present(&ids)?;
+        for mut m in own.entries.into_iter().filter(|m| !known.contains(&m.id)) {
+            m.receipt_order = m.receipt_order.map(|o| o * DRAFT);
+            page.entries.push(m);
+        }
+        Ok(page)
     }
 
     pub fn stats(&self) -> Result<Stats> {

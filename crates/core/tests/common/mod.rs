@@ -103,3 +103,15 @@ pub fn pull_files(to: &Tenant, from: &Tenant, db: &str) {
     };
     to.store(db, Attachments).unwrap().lock().unwrap().put(&entries).unwrap();
 }
+/// A directory of its own that goes away again.
+pub struct Dir(pub PathBuf);
+impl Dir {
+    pub fn new(name: &str) -> Self {
+        Self(std::env::temp_dir().join(format!("mdbrs-{name}-{}", mindoodb_core::ids::uuid_v4())))
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

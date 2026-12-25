@@ -11,6 +11,7 @@ pub mod copy;
 pub mod crypto;
 pub mod db;
 pub mod doc;
+pub mod draft;
 pub mod edit;
 pub mod entry;
 pub mod feed;

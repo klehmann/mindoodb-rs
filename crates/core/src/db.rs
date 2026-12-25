@@ -3,6 +3,7 @@
 use crate::attribution::Attribution;
 use crate::crypto::Identity;
 use crate::doc::{is_state, sort_out, Author, Document, Gone, Snapshots};
+use crate::draft::DraftNotAllowed;
 use crate::edit::{DocumentUpdate, Draft};
 use crate::files::{Files, NewFile};
 use crate::keys::DEFAULT_KEY;
@@ -26,6 +27,8 @@ pub struct Db<'a> {
     pub(crate) snapshots: Snapshots,
     /// Put on every change; see `attribution.rs`.
     pub(crate) message: Option<String>,
+    /// The draft it belongs to; see `draft.rs`.
+    pub(crate) draft: Option<String>,
 }
 
 /// How to create a document. Everything has a default.
@@ -425,13 +428,28 @@ impl Db<'_> {
     pub fn refresh(&self, doc: &mut Document) -> Result<()> {
         ensure!(self.store().has_doc(&doc.id)?, Gone::NotFound(doc.id.clone()));
         let ids = self.store().replay_ids(&doc.id)?;
-        if !ids.iter().all(|id| doc.knows(id)) {
+        // Entries are missing for a good reason only where they were discarded with a draft.
+        // Anywhere else it is a loss, which the next change reports.
+        let discarded = self.draft.is_some() && doc.check_heads(&self.store()).is_err();
+        if discarded || !ids.iter().all(|id| doc.knows(id)) {
             *doc = self.load(&doc.id, self.until)?;
         }
         Ok(())
     }
 
     // ---- deleting
+
+    /// Removes the document with its history and files from this device, also from every
+    /// draft. Nothing brings it back but a sync with someone who still has it.
+    pub fn purge(&self, doc_id: &str) -> Result<()> {
+        if self.draft.is_some() {
+            return Err(DraftNotAllowed("Purging a document").into());
+        }
+        ensure!(!self.is_read_only(), "database \"{}\" is opened in time travel read-only mode", self.id);
+        let files = self.files_store()?;
+        crate::store::purge(&mut self.store(), &mut files.lock().unwrap(), doc_id)?;
+        self.tenant.purge_drafts(&self.id, doc_id)
+    }
 
     /// Marks the document as deleted. Its content stays and can be brought back.
     pub fn delete(&self, doc_id: &str) -> Result<()> {
@@ -476,6 +494,9 @@ impl Db<'_> {
     }
 
     fn put(&self, entries: &[Entry]) -> Result<()> {
+        if self.draft.is_some() && entries.iter().any(|e| e.meta.doc_id == crate::draft::SETUP_DOC) {
+            return Err(DraftNotAllowed("Changing the setup document (dbsetup)").into());
+        }
         self.store().put(entries)?;
         Ok(())
     }

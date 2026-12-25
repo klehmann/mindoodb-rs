@@ -122,7 +122,7 @@ impl Db<'_> {
         let mut out = Conflicts::default();
         let mut metas = plan::grounded(self.valid_metas(doc_id)?);
         metas.retain(EntryMeta::is_replay);
-        let new = |m: &EntryMeta| search.since.is_none_or(|s| m.receipt_order.is_some_and(|o| o > s));
+        let new = |m: &EntryMeta| search.since.is_none_or(|s| m.receipt_order.is_some_and(|o| crate::store::is_after(o, s)));
         let (mut bases, mut apart) = (HashSet::new(), false);
         metas.iter().flat_map(|m| &m.dependency_ids).for_each(|d| apart |= !bases.insert(d.as_str()));
         if !apart || !(search.open || metas.iter().any(new)) {

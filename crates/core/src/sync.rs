@@ -97,6 +97,9 @@ impl HttpClient {
     /// Pulls everything new. The cursor is saved after each stored page, so an
     /// interrupted pull continues where it stopped.
     pub fn pull(&self, store: &mut Store, who: &Identity) -> Result<SyncStats> {
+        if store.is_draft() {
+            return Err(crate::draft::DraftNotAllowed("Syncing").into());
+        }
         let head = self.head()?;
         let epoch = head["epoch"].as_str().unwrap_or_default().to_string();
         let state = format!("pull:{}:{}", self.base, self.db);
@@ -147,6 +150,9 @@ impl HttpClient {
 
     /// Pushes local entries the server does not have, and keeps its receipts.
     pub fn push(&self, store: &mut Store) -> Result<SyncStats> {
+        if store.is_draft() {
+            return Err(crate::draft::DraftNotAllowed("Syncing").into());
+        }
         let mut stats = SyncStats::default();
         // A receipt puts an entry at the end of the scan again. Without this limit
         // the first push would never end.

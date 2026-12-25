@@ -117,6 +117,16 @@ four chunks at most. Each document entry names the files of its document, signed
 TypeScript variant, and imports them into another database. Entries that did not count in the source are marked and stay out of an
 import unless asked for. `interop/archive.cjs` exchanges archives in both directions.
 
+## Drafts
+
+`draft.rs`. `Tenant::create_draft` starts changes that stay on this device until `commit` or `discard`, for all of it, one
+database or single documents; `changes` and `diff` show them. A draft writes into stores of its own, and its databases show those
+together with the live ones, so changes that arrive by sync are visible at once. Syncing, purging and copying out of a draft are
+refused. Once it has ended, handles that are still around cannot write any more.
+
+- `Store` does the combining (`set_base`), so everything that reads works in a draft. A place in the change feed holds a place in
+  both stores. Documents that leave a draft by `discard` do not come up in its feed.
+
 ## Trust
 
 `trust.rs` derives from the `directory` database who may sign: root admin key, delegated admins with

@@ -9,6 +9,7 @@
 use crate::crypto::{sha256_hex, unb64, verify_ed25519};
 use crate::db::Db;
 use crate::doc::{is_state, Document};
+use crate::draft::DraftNotAllowed;
 use crate::edit::{differences, Draft};
 use crate::entry::provenance_source_bytes;
 use crate::files::{Attachment, Extraction, Files};
@@ -384,6 +385,9 @@ impl Db<'_> {
     }
 
     fn job<'a>(&'a self, source_id: &'a str, to: &'a Db<'a>, o: &'a CopyOptions<'a>) -> Result<Job<'a>> {
+        if self.draft.is_some() && self.draft != to.draft {
+            return Err(DraftNotAllowed("Copying into a database outside the draft").into());
+        }
         let mut metas = self.store().doc_metas(source_id)?;
         metas.retain(is_state);
         let first = metas.iter().min_by_key(|m| m.created_at);
@@ -396,7 +400,7 @@ impl Db<'_> {
         };
         let same_tenant = self.tenant.id() == to.tenant.id() && norm(self.tenant.root_admin()) == norm(to.tenant.root_admin());
         let key_id = o.key_id.unwrap_or(if same_tenant { &source_key } else { DEFAULT_KEY }).to_string();
-        let same_store = same_tenant && self.id == to.id;
+        let same_store = same_tenant && self.id == to.id && self.draft == to.draft;
         let merges = to.store().has_doc(&doc_id)?;
 
         let checks = [

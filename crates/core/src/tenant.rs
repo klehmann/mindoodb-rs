@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub(crate) type SharedStore = Arc<Mutex<Store>>;
+pub(crate) use crate::store::SharedStore;
 
 pub struct Tenant {
     id: String,
@@ -20,8 +20,8 @@ pub struct Tenant {
     pub(crate) who: Identity,
     keys: Mutex<KeyBag>,
     /// None keeps everything in memory.
-    dir: Option<PathBuf>,
-    stores: Mutex<HashMap<(String, Kind), SharedStore>>,
+    pub(crate) dir: Option<PathBuf>,
+    pub(crate) stores: Mutex<HashMap<(String, Kind), SharedStore>>,
     /// With the store position it was read at.
     directory: Mutex<Option<(i64, Arc<Directory>)>>,
 }
@@ -130,6 +130,7 @@ impl Tenant {
             chunk: crate::files::CHUNK_BYTES,
             snapshots: Default::default(),
             message: None,
+            draft: None,
         })
     }
     /// Read-only view of what authors had written until `at`.
