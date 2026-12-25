@@ -340,6 +340,10 @@ fn mark(t: &Tables, c: char) -> Element {
 }
 /// The elements of a character that no language files differently.
 fn root(t: &Tables, c: char, out: &mut Vec<Element>) {
+    if c == '\u{ffff}' {
+        // Above all others: "from A to A\uFFFF" is everything that starts with A.
+        return out.push(Element(P_OTHER + 0x11_0000, S_COMMON, T_LOWER));
+    }
     let upper = is_upper(c);
     if let Some(special) = t.letters.get(&lower(c)) {
         return out.extend(special.iter().map(|e| raised(e, upper)));

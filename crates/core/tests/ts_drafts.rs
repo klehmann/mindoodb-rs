@@ -7,8 +7,11 @@ use common::*;
 use mindoodb_core::copy::{CopyOptions, Target};
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::draft::*;
+use mindoodb_core::expr::v;
+use mindoodb_core::query::{Aggregate, Filter, Query, SortKey, Total, TotalOp};
 use mindoodb_core::store::{Cursor, ScanFilter};
 use mindoodb_core::tenant::Kind;
+use mindoodb_core::view::{Column, View, ViewSource};
 use mindoodb_core::{Entry, Tenant};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -35,6 +38,35 @@ fn snapshot(db: &Db) -> BTreeMap<String, Value> {
         (id, doc)
     };
     db.doc_ids(&[]).unwrap().into_iter().map(read).collect()
+}
+/// What queries tell.
+fn answers(db: &Db) -> Value {
+    let q = |filter: Option<Filter>, sort_by: Vec<SortKey>, limit, offset| Query { filter, sort_by, limit, offset, ..Default::default() };
+    let all = [
+        q(None, vec![], None, 0),
+        q(Some(v::eq(v::field("stage"), "won").into()), vec![], None, 0),
+        q(Some(v::gt(v::field("amount"), 500).into()), vec![SortKey::down("amount")], None, 0),
+        q(None, vec![SortKey::up("stage"), SortKey::up("amount")], Some(7), 0),
+        q(Some(v::eq(v::field("owner"), "ben").into()), vec![SortKey::up("title")], Some(5), 2),
+    ];
+    let mut out = vec![];
+    for q in all {
+        let r = db.query(&q).unwrap();
+        let mut rows: Vec<String> = r.rows.into_iter().map(|r| r.doc_id).collect();
+        if q.sort_by.is_empty() {
+            rows.sort();
+        }
+        out.push(json!([rows, r.total]));
+    }
+    let sum = [("sum".to_string(), Total::of(TotalOp::Sum, "amount"))];
+    let groups = db.aggregate(&Aggregate { group_by: vec!["stage".into()], totals: sum.into(), ..Default::default() }).unwrap();
+    json!([out, groups.groups, groups.total])
+}
+fn with_stage(db: &Db, stage: &str) -> Vec<String> {
+    let q = Query { filter: Some(v::eq(v::field("stage"), stage).into()), ..Default::default() };
+    let mut ids: Vec<String> = db.query(&q).unwrap().rows.into_iter().map(|r| r.doc_id).collect();
+    ids.sort();
+    ids
 }
 fn ids(db: &Db) -> Vec<String> {
     db.store().all_ids().unwrap()
@@ -82,6 +114,7 @@ fn random_edit(db: &Db, all: &mut Vec<String>, rnd: &mut Random) {
     db.change(&mut doc, &fields).unwrap();
 }
 
+// ts: Drafts › keeps draft writes out of the live database and shows live writes in the draft
 #[test]
 fn live_and_draft_side_by_side() {
     let t = tenant();
@@ -102,6 +135,7 @@ fn live_and_draft_side_by_side() {
     assert!(mine.get(&all[1]).is_err());
     assert_eq!((mine.doc_ids(&[]).unwrap().len(), live.doc_ids(&[]).unwrap().len()), (20, 20));
     assert_eq!(mine.deleted_doc_ids(&[]).unwrap(), [all[1].clone()]);
+    assert_eq!((with_stage(&mine, "won"), with_stage(&live, "won")), (vec![all[0].clone()], vec![]));
     // Three documents, and nothing of the others, went into the draft.
     assert_eq!(overlay(&t, draft.id(), Kind::Docs), 3);
 
@@ -110,6 +144,8 @@ fn live_and_draft_side_by_side() {
     set(&live, &all[2], "amount", 4242);
     assert_eq!([field(&mine, &all[0], "stage"), field(&mine, &all[0], "owner")], [json!("won"), json!("cleo")]);
     assert_eq!(field(&mine, &all[2], "amount"), 4242);
+    let q = Query { filter: Some(v::eq(v::field("amount"), 4242).into()), ..Default::default() };
+    assert_eq!(mine.query(&q).unwrap().rows.iter().map(|r| &r.doc_id).collect::<Vec<_>>(), [&all[2]]);
     assert_eq!(field(&live, &all[0], "stage"), "lead");
 
     // The feed holds a place in both.
@@ -235,6 +271,7 @@ fn scanning_on_where_it_stopped() {
     }
 }
 
+// ts: Drafts › reads like the live database after the commit (property test)
 #[test]
 fn a_draft_reads_like_the_live_database_after_the_commit() {
     for seed_value in [11, 12, 13] {
@@ -244,7 +281,10 @@ fn a_draft_reads_like_the_live_database_after_the_commit() {
         let draft = t.start_draft(None).unwrap();
         let mine = draft.open_db("crm").unwrap();
         let mut in_draft = all.clone();
-        for _ in 0..40 {
+        for step in 0..40 {
+            if step % 10 == 9 {
+                with_stage(&mine, "won");
+            }
             if rnd.next() < 0.25 {
                 random_edit(&live, &mut all, &mut rnd);
             } else {
@@ -252,14 +292,17 @@ fn a_draft_reads_like_the_live_database_after_the_commit() {
             }
         }
         let expected = snapshot(&mine);
+        let told = answers(&mine);
         assert_ne!(snapshot(&live), expected);
         assert!(draft.commit(Part::All).unwrap().finished);
         assert!(t.active_draft().unwrap().is_none());
         assert_eq!(snapshot(&live), expected);
+        assert_eq!(answers(&live), told);
         assert!(live.doc_ids(&[]).unwrap().iter().all(|id| in_draft.contains(id) || all.contains(id)));
     }
 }
 
+// ts: Drafts › leaves the live database as it was when discarded (property test)
 #[test]
 fn a_discarded_draft_leaves_nothing() {
     let dir = Dir::new("discard");
@@ -267,27 +310,30 @@ fn a_discarded_draft_leaves_nothing() {
     t.register_user(&people().admin_key, &people().me.to_public(), None).unwrap();
     let live = t.open_db("crm").unwrap();
     let mut all = seed(&live, 10);
-    let (before, stored) = (snapshot(&live), ids(&live));
+    let (before, stored, told) = (snapshot(&live), ids(&live), answers(&live));
     let draft = t.start_draft(None).unwrap();
     let mine = draft.open_db("crm").unwrap();
     for _ in 0..30 {
         random_edit(&mine, &mut all, &mut rnd);
     }
     assert_ne!(snapshot(&mine), before);
+    assert_ne!(answers(&mine), told);
     let folders =
         || std::fs::read_dir(&dir.0).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("draft.")).count();
     assert_eq!(folders(), 1);
     draft.discard(Part::All).unwrap();
     assert!(t.active_draft().unwrap().is_none() && folders() == 0);
-    assert_eq!((snapshot(&live), ids(&live)), (before.clone(), stored));
+    assert_eq!((snapshot(&live), ids(&live), answers(&live)), (before.clone(), stored, told.clone()));
     // Whoever still holds something of it cannot lose changes in it.
     assert!(why(mine.create(None, &[])).contains("has ended"));
     assert!(why(draft.open_db("crm")).contains("has ended"));
     let next = t.start_draft(None).unwrap();
     assert_ne!(next.id(), draft.id());
-    assert_eq!(snapshot(&next.open_db("crm").unwrap()), before);
+    let next = next.open_db("crm").unwrap();
+    assert_eq!((snapshot(&next), answers(&next)), (before, told));
 }
 
+// ts: Drafts › commits and discards single documents
 #[test]
 fn single_documents() {
     let t = tenant();
@@ -326,6 +372,13 @@ fn single_documents() {
     draft.discard(Part::Docs("crm", &[&all[1], &new])).unwrap();
     assert_eq!(field(&mine, &all[1], "stage"), "lead");
     assert!(mine.get(&new).is_err());
+    let one = |i: usize| vec![all[i].clone()];
+    assert_eq!(["proposal-in-draft", "won-in-draft", "lost-in-draft"].map(|s| with_stage(&mine, s)), [one(2), one(0), vec![]]);
+    let mut told: Vec<String> = mine.query(&Query::default()).unwrap().rows.into_iter().map(|r| r.doc_id).collect();
+    let mut there = all.clone();
+    told.sort();
+    there.sort();
+    assert_eq!(told, there);
     // A document read before does not bring back what was discarded.
     mine.change(&mut held, &[("amount", json!(7))]).unwrap();
     assert_eq!([held.get("stage").unwrap(), held.get("amount").unwrap()], [Some(json!("lead")), Some(json!(7))]);
@@ -381,6 +434,7 @@ fn over_a_restart() {
     assert_eq!(t.drafts().unwrap().into_iter().map(|i| i.id).collect::<Vec<_>>(), [drafts[1].clone()]);
 }
 
+// ts: Drafts › keeps parallel drafts apart and commits them one after the other
 #[test]
 fn two_drafts() {
     let t = tenant();
@@ -394,12 +448,15 @@ fn two_drafts() {
     let only_a = in_a.create(None, &[("title", json!("Only A"))]).unwrap().id;
     assert_eq!([field(&in_a, &all[0], "owner"), field(&in_b, &all[0], "stage")], [json!("anna"), json!("lead")]);
     assert!(in_b.get(&only_a).is_err());
+    assert!(with_stage(&in_a, "lost-in-b").is_empty() && with_stage(&in_b, "won-in-a").is_empty());
+    assert_eq!(field(&live, &all[0], "stage"), "lead");
     assert_eq!(t.drafts().unwrap().iter().map(|i| i.label.as_deref().unwrap()).collect::<Vec<_>>(), ["agent A", "agent B"]);
     assert!(a.commit(Part::All).unwrap().finished);
     assert!(t.draft(a.id()).unwrap().is_none());
     let both = [json!("won-in-a"), json!("owner-from-b")];
     assert_eq!([field(&in_b, &all[0], "stage"), field(&in_b, &all[0], "owner")], both);
     assert_eq!(field(&in_b, &only_a, "title"), "Only A");
+    assert_eq!(with_stage(&in_b, "won-in-a"), [all[0].clone()]);
     assert!(b.commit(Part::All).unwrap().finished);
     assert_eq!([field(&live, &all[0], "stage"), field(&live, &all[0], "owner")], both);
     assert_eq!(field(&live, &all[1], "stage"), "lost-in-b");
@@ -446,6 +503,7 @@ fn files_in_a_draft() {
     assert_eq!(read(&live), 300);
 }
 
+// ts: Drafts › refuses what would reach beyond the draft
 #[test]
 fn what_a_draft_cannot_do() {
     let t = tenant();
@@ -458,6 +516,9 @@ fn what_a_draft_cannot_do() {
         refused(draft.open_db(db).map(|_| ()).unwrap_err());
     }
     refused(mine.create_doc(NewDoc { id: Some("dbsetup"), ..Default::default() }).map(|_| ()).unwrap_err());
+    refused(mine.set_summary_setup(Some(&Default::default())).unwrap_err());
+    let mut doc = mine.get(&all[0]).unwrap();
+    refused(mine.add_readers(&mut doc, &[], &Default::default()).map(|_| ()).unwrap_err());
     refused(mine.purge(&all[0]).unwrap_err());
     refused(mine.copy_doc(&all[0], &live, &CopyOptions::default()).map(|_| ()).unwrap_err());
     refused(
@@ -498,4 +559,76 @@ fn chains_that_begin_with_an_empty_id() {
     live.store().put(&[raw("a", "c2", &["c1"], "attachment_chunk")]).unwrap();
     assert_eq!(live.store().resolve("c2", None, None).unwrap(), ["c1", "c2"]);
     assert!(live.store().resolve("", None, None).is_err());
+}
+
+// ts: Drafts › keeps the draft over a restart
+#[test]
+fn one_draft_over_a_restart() {
+    let dir = Dir::new("draft-restart");
+    let open = || open_in(Some(dir.0.clone()));
+    let (id, expected) = {
+        let t = open();
+        t.register_user(&people().admin_key, &people().me.to_public(), None).unwrap();
+        let all = seed(&t.open_db("crm").unwrap(), 8);
+        let draft = t.start_draft(Some("review later")).unwrap();
+        let mine = draft.open_db("crm").unwrap();
+        set(&mine, &all[3], "stage", "won");
+        let expected = (snapshot(&mine), answers(&mine));
+        t.save_caches().unwrap();
+        (draft.id().to_string(), expected)
+    };
+    let t = open();
+    let again = t.active_draft().unwrap().unwrap();
+    let info = again.info().unwrap();
+    assert_eq!((again.id(), info.label.as_deref(), info.databases), (id.as_str(), Some("review later"), vec!["crm".to_string()]));
+    assert_eq!(t.start_draft(None).unwrap().id(), id);
+    let mine = again.open_db("crm").unwrap();
+    assert_eq!((snapshot(&mine), answers(&mine)), expected);
+}
+
+// ts: Drafts › drops a document purged in the live database from the draft too
+#[test]
+fn deleted_for_good() {
+    let t = tenant();
+    let live = t.open_db("crm").unwrap();
+    let mut all = seed(&live, 4);
+    let draft = t.start_draft(None).unwrap();
+    let mine = draft.open_db("crm").unwrap();
+    set(&mine, &all[0], "stage", "won-in-draft");
+    assert_eq!(with_stage(&mine, "won-in-draft").len(), 1);
+    live.purge(&all[0]).unwrap();
+    assert!(mine.get(&all[0]).is_err());
+    assert!(with_stage(&mine, "won-in-draft").is_empty());
+    all.remove(0);
+    all.sort();
+    assert_eq!(with_stage(&mine, "lead"), all);
+    assert_eq!(overlay(&t, draft.id(), Kind::Docs), 0);
+}
+
+// ts: Drafts › keeps a summary view of the draft up to date
+#[test]
+fn a_view_of_a_draft() {
+    let t = tenant();
+    let live = t.open_db("crm").unwrap();
+    let all = seed(&live, 12);
+    all[..3].iter().for_each(|id| set(&live, id, "stage", "won"));
+    let draft = t.start_draft(None).unwrap();
+    let mine = draft.open_db("crm").unwrap();
+    let filter = v::eq(v::field("stage"), "won");
+    let mut view = View::of([Column::display("title")]).from(ViewSource::from(&mine).filter(filter)).summary_only().build().unwrap();
+    let mut shows = |expected: &[&String]| {
+        view.update().unwrap();
+        let mut ids: Vec<String> = view.nav().forward().map(|e| e.unwrap().id.clone()).collect();
+        let mut expected: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
+        ids.sort();
+        expected.sort();
+        assert_eq!(ids, expected);
+    };
+    shows(&[&all[0], &all[1], &all[2]]);
+    set(&mine, &all[7], "stage", "won");
+    shows(&[&all[0], &all[1], &all[2], &all[7]]);
+    mine.delete(&all[0]).unwrap();
+    shows(&[&all[1], &all[2], &all[7]]);
+    draft.discard(Part::Docs("crm", &[&all[7]])).unwrap();
+    shows(&[&all[1], &all[2]]);
 }

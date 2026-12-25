@@ -78,6 +78,9 @@ impl KeyRing {
     pub fn has(&self, id: &str) -> bool {
         self.0.contains_key(id)
     }
+    pub(crate) fn newest(&self, id: &str) -> Option<&[u8]> {
+        self.0.get(id)?.first().map(Vec::as_slice)
+    }
     /// `IV(12) || ciphertext+tag`
     pub fn encrypt(&self, id: &str, plain: &[u8]) -> Result<Vec<u8>> {
         let key = self.0.get(id).and_then(|v| v.first()).ok_or_else(|| anyhow!("no key {id}"))?;

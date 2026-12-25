@@ -23,7 +23,7 @@ which this spike does not change.
 ## Not covered
 
 Server: TLS (a proxy in front does that), Iroh.
-Client: queries, views, full text.
+Client: full text, history, activity feed.
 The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant and a static list of devices.
 
 Fixture files contain the raw keys of throwaway test identities. Never use them

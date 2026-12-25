@@ -68,7 +68,7 @@ impl Condition {
         Self::new(sql, parts.into_iter().flat_map(|p| p.params).collect(), exact)
     }
     /// Rows written behind this number.
-    pub(super) fn since(seq: i64) -> Self {
+    pub(crate) fn since(seq: i64) -> Self {
         Self::new("seq>?", vec![Sql::Integer(seq)], true)
     }
     /// Ids that are one of the prefixes or start with it and `_`.

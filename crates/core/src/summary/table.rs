@@ -217,11 +217,10 @@ impl Table {
             Found::Row { fields, last_modified, created_at, key_id } => {
                 let healed = self.db.prepare_cached("DELETE FROM missing WHERE doc_id=?")?.execute([id])? > 0;
                 let old = self.get(id)?;
-                if let Some(o) = old.filter(|o| o.fields == fields && o.last_modified == last_modified && o.key_id == key_id) {
-                    if o.place != place {
-                        self.unsaved += 1;
-                        self.db.prepare_cached("UPDATE row SET place=? WHERE doc_id=?")?.execute(params![place, id])?;
-                    }
+                // Another place alone tells that something changed which is not in the fields.
+                let same =
+                    |o: &SummaryEntry| o.fields == fields && o.last_modified == last_modified && o.key_id == key_id && o.place == place;
+                if old.as_ref().is_some_and(same) {
                     return Ok(healed);
                 }
                 let seq = self.next_seq();
@@ -350,7 +349,7 @@ impl Table {
     }
 
     /// None if the reader has to start again.
-    pub fn changes_since(&self, at: &Position) -> Result<Option<SummaryChanges>> {
+    pub fn removed_since(&self, at: &Position) -> Result<Option<Vec<String>>> {
         let now = &self.state.position;
         let lost = || self.state.lost.iter().any(|(from, to)| at.seq > *from && at.seq <= *to);
         // Nothing was removed before the beginning.
@@ -358,11 +357,14 @@ impl Table {
         if at.generation != now.generation || at.seq > now.seq || forgotten || lost() {
             return Ok(None);
         }
-        let since = Condition::since(at.seq);
-        let entries = self.all(&since, &Select { order: Some("seq".into()), ..Default::default() })?;
         let mut q = self.db.prepare_cached("SELECT doc_id FROM removed WHERE seq>? ORDER BY seq")?;
-        let removed = q.query_map([at.seq], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        Ok(Some(SummaryChanges { position: now.clone(), entries, removed }))
+        let removed = q.query_map([at.seq], |r| r.get(0))?;
+        Ok(Some(removed.collect::<Result<_, _>>()?))
+    }
+    pub fn changes_since(&self, at: &Position) -> Result<Option<SummaryChanges>> {
+        let Some(removed) = self.removed_since(at)? else { return Ok(None) };
+        let entries = self.all(&Condition::since(at.seq), &Select { order: Some("seq".into()), ..Default::default() })?;
+        Ok(Some(SummaryChanges { position: self.state.position.clone(), entries, removed }))
     }
     pub fn strings(&self, sql: &str) -> Result<Vec<String>> {
         let mut q = self.db.prepare_cached(sql)?;

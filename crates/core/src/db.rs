@@ -33,6 +33,8 @@ pub struct Db<'a> {
     pub(crate) draft: Option<String>,
     /// Kept in memory only; see `Tenant::open_ephemeral_db`.
     pub(crate) ephemeral: bool,
+    /// What is built from this time of the past stays on disk; see `Tenant::open_db_at_kept`.
+    pub(crate) keep_past: bool,
     /// See `without_precheck`.
     pub(crate) unchecked: bool,
 }

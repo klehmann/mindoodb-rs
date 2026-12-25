@@ -16,6 +16,7 @@ pub use live::Live;
 pub use related::{Figures, Related, RelatedEntries, Require};
 
 use crate::db::Db;
+use crate::doc::Document;
 use crate::expr::{parse, Context, Expr, Op};
 use crate::sort_key::value_key;
 use crate::summary::extract::{evaluation_doc, field_value};
@@ -39,7 +40,7 @@ impl std::fmt::Display for QueryError {
     }
 }
 impl std::error::Error for QueryError {}
-fn fail<T>(message: impl Into<String>) -> Result<T> {
+pub(crate) fn fail<T>(message: impl Into<String>) -> Result<T> {
     Err(QueryError { message: message.into(), code: None }.into())
 }
 
@@ -67,7 +68,7 @@ impl Filter {
             v => expr_from_json(v).map(Self::Expr),
         }
     }
-    fn parsed(&self, what: &str) -> Result<Expr> {
+    pub(crate) fn parsed(&self, what: &str) -> Result<Expr> {
         match self {
             Self::Expr(e) => Ok(e.clone()),
             Self::Formula(s) => parse(s).or_else(|e| fail(format!("{what} is not valid formula source: {e}"))),
@@ -217,12 +218,17 @@ impl Plan<'_> {
     }
 }
 
+pub(crate) fn asks_witness(e: &Expr) -> bool {
+    let mut witness = false;
+    e.walk(&mut |e| witness |= matches!(e, Expr::Operation { op: Op::IsWitnessed | Op::IsAwaitingWitness, .. }));
+    witness
+}
 fn check_expressions<'e>(all: impl Iterator<Item = &'e Expr>, full_scan: bool) -> Result<()> {
     for e in all {
         let needs = e.needs();
         if !needs.filing.is_empty() {
             return fail(
-                "Query expressions cannot use folders() / inFolder(); they need a view that joins the filing store. \
+                "Query expressions cannot use folders() / inFolder(); they need a view that joins the filing store (withFilingStore). \
                  Queries cannot evaluate them.",
             );
         }
@@ -245,9 +251,7 @@ fn check_expressions<'e>(all: impl Iterator<Item = &'e Expr>, full_scan: bool) -
                  It only resolves inside the filter of an include lookup.",
             );
         }
-        let mut witness = false;
-        e.walk(&mut |e| witness |= matches!(e, Expr::Operation { op: Op::IsWitnessed | Op::IsAwaitingWitness, .. }));
-        if witness && !full_scan {
+        if asks_witness(e) && !full_scan {
             return fail(
                 "Query expressions ask whether documents are witnessed, which the summary does not store. \
                  Re-run with allowFullScan: true to evaluate them against the documents (expensive).",
@@ -282,8 +286,8 @@ struct Hit {
 }
 
 /// What expressions are evaluated against.
-struct Seen<'a> {
-    doc: Value,
+pub(crate) struct Seen<'a> {
+    pub doc: Value,
     doc_id: &'a str,
     created_at: i64,
     last_modified: i64,
@@ -292,7 +296,7 @@ struct Seen<'a> {
     decrypted: Option<Map<String, Value>>,
 }
 impl Seen<'_> {
-    fn context<'c>(&'c self, origin: &'c str) -> Context<'c> {
+    pub fn context<'c>(&'c self, origin: &'c str) -> Context<'c> {
         Context {
             origin,
             doc_id: Some(self.doc_id),
@@ -421,6 +425,28 @@ impl<'a> Db<'a> {
         check_expressions(plan.expressions(), full_scan)?;
         Ok(plan)
     }
+    /// With the texts of these encrypted fields.
+    pub(crate) fn seen<'d>(&self, doc: &'d Document, secrets: &[(String, Option<Expr>)], origin: &str) -> Result<Seen<'d>> {
+        let mut seen = Seen {
+            doc: doc.to_json()?,
+            doc_id: &doc.id,
+            created_at: doc.created_at,
+            last_modified: doc.last_modified,
+            key_id: doc.key_id(),
+            witnessed: (doc.is_witnessed(), doc.is_awaiting_witness()),
+            decrypted: None,
+        };
+        if !secrets.is_empty() {
+            let mut texts = Map::new();
+            for (field, key) in secrets {
+                let key = key.as_ref().map(|k| crate::expr::to_text(k.eval(&seen.context(origin)).as_deref()).into_owned());
+                let text = self.tenant().decrypt_field(&seen.doc, field, key.as_deref().filter(|k| !k.is_empty()));
+                texts.insert(field.clone(), text.map_or(Value::Null, Value::String));
+            }
+            seen.decrypted = Some(texts);
+        }
+        Ok(seen)
+    }
     /// The answer from the documents themselves.
     fn scan(&self, query: &Query, o: &UpdateOptions) -> Result<QueryResult> {
         for (given, what) in [(!query.include.is_empty(), "include lookups"), (!query.related.is_empty(), "related entries")] {
@@ -445,24 +471,7 @@ impl<'a> Db<'a> {
                 continue;
             }
             let doc = self.get(&change.doc_id)?;
-            let mut seen = Seen {
-                doc: doc.to_json()?,
-                doc_id: &doc.id,
-                created_at: doc.created_at,
-                last_modified: doc.last_modified,
-                key_id: doc.key_id(),
-                witnessed: (doc.is_witnessed(), doc.is_awaiting_witness()),
-                decrypted: None,
-            };
-            if !secrets.is_empty() {
-                let mut texts = Map::new();
-                for (field, key) in &secrets {
-                    let key = key.as_ref().map(|k| crate::expr::to_text(k.eval(&seen.context(&origin)).as_deref()).into_owned());
-                    let text = self.tenant().decrypt_field(&seen.doc, field, key.as_deref().filter(|k| !k.is_empty()));
-                    texts.insert(field.clone(), text.map_or(Value::Null, Value::String));
-                }
-                seen.decrypted = Some(texts);
-            }
+            let seen = self.seen(&doc, &secrets, &origin)?;
             let c = seen.context(&origin);
             if plan.filter.as_ref().is_none_or(|f| f.test(&c)) {
                 hits.push(order.hit(&doc.id, &c, None));
@@ -577,7 +586,7 @@ impl<'a> Summary<'a> {
         Ok(Answer { rows, total: page.total, coverage: coverage.and(below), more: page.more })
     }
 }
-fn seen(e: &SummaryEntry) -> Seen<'_> {
+pub(crate) fn seen(e: &SummaryEntry) -> Seen<'_> {
     Seen {
         doc: evaluation_doc(e.fields.clone(), Some(e.last_modified)).into(),
         doc_id: &e.doc_id,

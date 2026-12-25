@@ -3,7 +3,7 @@
 use super::extract::evaluation_doc;
 use super::sql::{compile, Condition};
 use super::table::{Found, Select, Table};
-use super::SummaryConfig;
+use super::{prefixes, SummaryConfig};
 use crate::collate::Collation;
 use crate::expr::{Context, Expr, Op};
 use serde_json::{json, Map, Value};
@@ -96,4 +96,25 @@ fn conditions_agree_with_the_evaluation() {
     let mut want: Vec<String> = rows.iter().map(|(id, _)| id.clone()).filter(|id| id.starts_with("a_") || id.starts_with("😀_")).collect();
     want.sort();
     assert_eq!(select(&Condition::id_prefixes(&["a".into(), "😀".into()])), want);
+}
+
+// ts: ViewIdPrefix › normalizes single prefixes and lists
+// ts: ViewIdPrefix › matches any prefix on the `_` boundary
+// ts: ViewIdPrefix › decides whether a filter lies inside a summary scope
+// ts: ViewIdPrefix › keeps the config fingerprint of unscoped summaries unchanged
+#[test]
+fn prefixes_of_ids() {
+    let scope = |l: &[&str]| SummaryConfig::from_json(&json!({ "idPrefixes": l })).unwrap();
+    let p = |l: &[&str]| prefixes(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(p(&[]), [] as [&str; 0]);
+    assert_eq!(p(&["a", ""]), [] as [&str; 0]);
+    assert_eq!(p(&["m_r1_"]), ["m_r1"]);
+    assert_eq!(p(&["a", "a_", "b"]), ["a", "b"]);
+    assert!(crate::ids::has_prefix("m_r1_202610_1", "m_r1_202610"));
+    assert!(!crate::ids::has_prefix("m_r1_202610_1", "m_r1_2026") && !crate::ids::has_prefix("m_r10_1", "m_r1"));
+    let all = |c: &[&str], l: &[&str]| scope(c).resolved().has_all(&p(l));
+    assert!(all(&[], &[]) && !all(&["m"], &[]) && all(&["m"], &["m_r1", "m"]) && !all(&["m"], &["chunk"]));
+    let print = |c: &[&str]| scope(c).resolved().fingerprint();
+    assert_eq!(print(&[]), SummaryConfig::default().resolved().fingerprint());
+    assert_ne!(print(&[]), print(&["m"]));
 }

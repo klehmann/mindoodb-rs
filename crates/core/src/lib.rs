@@ -24,6 +24,7 @@ pub mod expr;
 pub mod feed;
 pub mod fields;
 pub mod files;
+pub mod filing;
 pub mod framing;
 pub mod gate;
 pub mod graph;
@@ -76,6 +77,7 @@ pub mod uri;
 pub mod user;
 pub mod validate;
 pub mod value;
+pub mod view;
 pub mod watch;
 pub mod written;
 

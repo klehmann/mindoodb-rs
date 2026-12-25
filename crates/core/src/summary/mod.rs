@@ -31,6 +31,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 /// In the directory of the database.
 pub(crate) const FILE: &str = "summary.cache";
+/// The directory for summaries of the past, each named after its time.
+#[cfg(not(target_family = "wasm"))]
+const PAST: &str = "past";
 /// Where the configuration is in the setup document.
 const SETUP_FIELD: &str = "summarySetup";
 /// So many written documents wait to be put into the summary without reading them again.
@@ -110,6 +113,7 @@ pub(crate) struct Shared {
     rules: Mutex<Option<Arc<Rules>>>,
     written: Mutex<HashMap<String, Written>>,
     figures: Mutex<Kept>,
+    filing: crate::filing::Indexes,
 }
 /// By the id of the database, what kind it is, and its time.
 pub(crate) type Summaries = Mutex<HashMap<(String, Option<i64>), Arc<Shared>>>;
@@ -134,6 +138,7 @@ impl<'a> Db<'a> {
             // No database id has a colon.
             Some(draft) => format!("draft:{draft}:"),
             None if self.ephemeral => "ephemeral:".into(),
+            None if self.until.is_some() && self.keep_past => "past:".into(),
             None => String::new(),
         };
         (format!("{kind}{}", self.id), self.until)
@@ -146,8 +151,9 @@ impl<'a> Db<'a> {
             return Ok(Summary { db: self.clone(), shared: shared.clone() });
         }
         let summary = Summary::new(self, None)?;
-        // One time of the past at a time: each is as large as the summary of today.
-        if self.until.is_some() {
+        // One time of the past at a time, unless it is kept: each is as large as the
+        // summary of today.
+        if self.until.is_some() && !self.keep_past {
             all.retain(|(id, until), _| *id != key.0 || until.is_none());
         }
         all.insert(key, summary.shared.clone());
@@ -186,7 +192,9 @@ impl<'a> Db<'a> {
     }
     pub(crate) fn forget_summary(&self, doc_id: &str) -> Result<()> {
         let shared = self.tenant.summaries.lock().unwrap().get(&self.summary_key()).cloned();
-        shared.map_or(Ok(()), |s| s.remove(doc_id))
+        shared.map_or(Ok(()), |s| s.remove(doc_id))?;
+        // It must not live on in what is kept from before.
+        self.tenant.forget_all_past(&self.id)
     }
 }
 
@@ -227,7 +235,7 @@ fn found(doc: &Document, c: &SummaryConfig) -> Result<Found> {
     Ok(Found::Row { fields: of_doc(doc, c)?, last_modified: doc.last_modified, created_at: doc.created_at, key_id: doc.key_id().into() })
 }
 /// The storage failed, not the document.
-fn is_storage(e: &anyhow::Error) -> bool {
+pub(crate) fn is_storage(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<rusqlite::Error>() || c.is::<std::io::Error>())
 }
 
@@ -243,6 +251,7 @@ impl<'a> Summary<'a> {
             rules: Mutex::default(),
             written: Mutex::default(),
             figures: Mutex::default(),
+            filing: Default::default(),
         };
         let s = Self { db: db.clone(), shared: Arc::new(shared) };
         s.open_file();
@@ -296,6 +305,14 @@ impl<'a> Summary<'a> {
     pub fn config(&self) -> Result<SummaryConfig> {
         Ok(self.rules()?.config.clone())
     }
+    /// As the setup document says now, without waiting for the next update.
+    pub(crate) fn current_config(&self) -> Result<SummaryConfig> {
+        let rules = self.rules()?;
+        if rules.fixed {
+            return Ok(rules.config.clone());
+        }
+        Ok(self.apply_rules(self.db.summary_setup()?.unwrap_or_default(), false)?.config.clone())
+    }
     /// Whether queries can ask for the field.
     pub fn covers(&self, path: &str) -> Result<bool> {
         Ok(self.rules()?.config.covers(path))
@@ -309,6 +326,9 @@ impl<'a> Summary<'a> {
     }
     pub(crate) fn figures_kept(&self) -> MutexGuard<'_, Kept> {
         self.shared.figures.lock().unwrap()
+    }
+    pub(crate) fn filing(&self) -> &crate::filing::Indexes {
+        &self.shared.filing
     }
     pub fn len(&self) -> Result<usize> {
         self.shared.table().len()
@@ -537,19 +557,26 @@ impl<'a> Summary<'a> {
 
     // ---- the file
 
-    /// Only what is not kept elsewhere: drafts, the past and what must not stay here.
+    /// None for drafts, what must not stay here, and the past unless someone wants it.
     #[cfg(not(target_family = "wasm"))]
     fn file(&self) -> Option<std::path::PathBuf> {
         let db = &self.db;
-        let lasting = db.until.is_none() && db.draft.is_none() && !db.ephemeral;
-        db.tenant.dir.as_ref().filter(|_| lasting).map(|d| d.join(&db.id).join(FILE))
+        let dir = db.tenant.dir.as_ref().filter(|_| db.draft.is_none() && !db.ephemeral)?.join(&db.id);
+        match db.until {
+            None => Some(dir.join(FILE)),
+            Some(at) => db.keep_past.then(|| dir.join(PAST).join(format!("{at}.cache"))),
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    fn sealed_for(&self) -> String {
+        self.db.until.map_or_else(|| self.db.id.clone(), |at| format!("{}@{at}", self.db.id))
     }
     /// One that cannot be read is built again.
     #[cfg(not(target_family = "wasm"))]
     fn open_file(&self) {
         let Some(path) = self.file() else { return };
         let open = || -> Result<Table> {
-            let plain = self.db.tenant.open_cache(&std::fs::read(path)?, &self.db.id)?;
+            let plain = self.db.tenant.open_cache(&std::fs::read(path)?, &self.sealed_for())?;
             Table::from_bytes(&plain)
         };
         if let Ok(t) = open() {
@@ -564,7 +591,7 @@ impl<'a> Summary<'a> {
         if t.unsaved == 0 || (!now && (t.unsaved < UNSAVED || t.unsaved < t.len()? / 10)) {
             return Ok(());
         }
-        let sealed = self.db.tenant.seal_cache(&t.image()?, &self.db.id)?;
+        let sealed = self.db.tenant.seal_cache(&t.image()?, &self.sealed_for())?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -599,28 +626,62 @@ impl Tenant {
     /// Writes down what was built from the documents, so that the next start is quick.
     /// Good to call when the app goes to the background.
     pub fn save_caches(&self) -> Result<()> {
-        let open: Vec<_> = self
-            .summaries
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|((_, until), _)| until.is_none())
-            .map(|(k, s)| (k.0.clone(), s.clone()))
-            .collect();
-        for (id, shared) in open.into_iter().filter(|(id, _)| !id.contains(':')) {
-            let db = self.db(&id, shared.store.clone(), false);
-            Summary { db, shared }.save()?;
+        let open: Vec<_> = self.summaries.lock().unwrap().iter().map(|(k, s)| (k.clone(), s.clone())).collect();
+        for ((id, until), shared) in open {
+            let past = id.strip_prefix("past:");
+            let id = past.unwrap_or(&id);
+            // Drafts and what must not stay here have a colon, too.
+            if !id.contains(':') && until.is_some() == past.is_some() {
+                let db = Db { until, keep_past: past.is_some(), ..self.db(id, shared.store.clone(), false) };
+                Summary { db, shared }.save()?;
+            }
+        }
+        // After what they were built from: they may be older, not newer.
+        self.save_views()
+    }
+    /// The times of the past that are kept on disk, see `open_db_at_kept`.
+    pub fn kept_past(&self, db_id: &str) -> Result<Vec<i64>> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(dir) = &self.dir {
+            crate::validate::database_id(db_id)?;
+            let files = match std::fs::read_dir(dir.join(db_id).join(PAST)) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+                files => files?.collect::<std::io::Result<Vec<_>>>()?,
+            };
+            let time = |f: &std::fs::DirEntry| f.file_name().to_str()?.strip_suffix(".cache")?.parse().ok();
+            let mut times: Vec<i64> = files.iter().filter_map(time).collect();
+            times.sort();
+            return Ok(times);
+        }
+        let _ = db_id;
+        Ok(vec![])
+    }
+    /// Deletes what is kept of a time. Whoever has it open can go on reading.
+    pub fn forget_past(&self, db_id: &str, at: i64) -> Result<()> {
+        self.summaries.lock().unwrap().remove(&(format!("past:{db_id}"), Some(at)));
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(dir) = &self.dir {
+            crate::validate::database_id(db_id)?;
+            match std::fs::remove_file(dir.join(db_id).join(PAST).join(format!("{at}.cache"))) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
         }
         Ok(())
     }
+    pub(crate) fn forget_all_past(&self, db_id: &str) -> Result<()> {
+        let key = format!("past:{db_id}");
+        self.summaries.lock().unwrap().retain(|(id, _), _| *id != key);
+        self.kept_past(db_id)?.into_iter().try_for_each(|at| self.forget_past(db_id, at))
+    }
     #[cfg(not(target_family = "wasm"))]
-    fn seal_cache(&self, plain: &[u8], db: &str) -> Result<Vec<u8>> {
+    pub(crate) fn seal_cache(&self, plain: &[u8], db: &str) -> Result<Vec<u8>> {
         let iv = crate::crypto::random();
         let sealed = crate::crypto::aes_seal_with(&self.who.cache_key(), &iv, plain, self.cache_context(db).as_bytes())?;
         Ok([&iv[..], &sealed].concat())
     }
     #[cfg(not(target_family = "wasm"))]
-    fn open_cache(&self, data: &[u8], db: &str) -> Result<Vec<u8>> {
+    pub(crate) fn open_cache(&self, data: &[u8], db: &str) -> Result<Vec<u8>> {
         anyhow::ensure!(data.len() > 12, "no cache");
         crate::crypto::aes_open_with(&self.who.cache_key(), &data[..12], &data[12..], self.cache_context(db).as_bytes())
     }

@@ -43,6 +43,7 @@ pub struct Tenant {
     directory_docs: Mutex<Docs>,
     pub(crate) summaries: crate::summary::Summaries,
     pub(crate) collation: Mutex<crate::collate::Collation>,
+    pub(crate) views: Mutex<Option<crate::view::Views>>,
     /// In place of one that cannot be read.
     listed: Option<Arc<Directory>>,
 }
@@ -148,6 +149,7 @@ impl Tenant {
             directory_docs: Mutex::default(),
             summaries: Mutex::default(),
             collation: Mutex::default(),
+            views: Mutex::default(),
             listed,
         })
     }
@@ -237,6 +239,7 @@ impl Tenant {
             for kind in [Kind::Docs, Kind::Attachments] {
                 self.store(&db, kind)?.lock().unwrap().clear()?;
             }
+            self.forget_all_past(&db)?;
             if let Some(dir) = &self.dir {
                 match std::fs::remove_file(dir.join(&db).join(crate::summary::FILE)) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -245,6 +248,7 @@ impl Tenant {
             }
         }
         self.summaries.lock().unwrap().clear();
+        self.wipe_views()?;
         *self.directory.lock().unwrap() = None;
         *self.sealed.lock().unwrap() = Default::default();
         self.verdicts.lock().unwrap().clear();
@@ -304,6 +308,7 @@ impl Tenant {
             message: None,
             draft: None,
             ephemeral,
+            keep_past: false,
             unchecked: false,
         }
     }
@@ -356,6 +361,11 @@ impl Tenant {
     /// Read-only view of what authors had written until `at`.
     pub fn open_db_at(&self, db_id: &str, at: i64) -> Result<Db<'_>> {
         Ok(Db { until: Some(at), ..self.open_db(db_id)? })
+    }
+    /// The same, and `save_caches` keeps its summary, for a time that is opened again and
+    /// again. `forget_past` deletes it.
+    pub fn open_db_at_kept(&self, db_id: &str, at: i64) -> Result<Db<'_>> {
+        Ok(Db { keep_past: true, ..self.open_db_at(db_id, at)? })
     }
 
     /// Changes whenever this device may have other keys of its person.
