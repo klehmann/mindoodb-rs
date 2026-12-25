@@ -34,6 +34,13 @@ impl Changes<'_> {
         self.docs = self.docs.filter(|(id, _)| wanted(id)).collect::<Vec<_>>().into_iter();
         self
     }
+    /// How many are left.
+    pub fn len(&self) -> usize {
+        self.docs.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.docs.len() == 0
+    }
     fn look(&self, doc_id: String, cursor: i64) -> Result<Option<Change>> {
         let metas = plan::grounded(self.db.valid_metas(&doc_id)?);
         let Some(last_modified) = metas.iter().map(|m| (m.is_replay(), m.created_at)).max().map(|(_, at)| at) else { return Ok(None) };

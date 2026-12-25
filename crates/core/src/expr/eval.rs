@@ -10,6 +10,7 @@ use std::collections::HashSet;
 /// None is JavaScript's `undefined`.
 pub type Val<'a> = Option<Cow<'a, Value>>;
 
+pub type Folders<'a> = &'a dyn Fn(&str) -> Vec<String>;
 /// How many entries a row of a view has below or beside it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -42,7 +43,7 @@ pub struct Context<'a> {
     pub decrypted: Option<&'a Map<String, Value>>,
     pub parent: Option<Parent<'a>>,
     /// In which folders of a filing store the document is.
-    pub folders: Option<&'a dyn Fn(&str) -> Vec<String>>,
+    pub folders: Option<Folders<'a>>,
 }
 impl<'a> Context<'a> {
     pub fn of(doc: &'a Value) -> Self {
@@ -91,7 +92,7 @@ fn is_space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 /// JSON has no NaN and no infinity.
-fn number(n: f64) -> Value {
+pub(crate) fn number(n: f64) -> Value {
     if n.fract() == 0.0 && n.abs() < 9e15 {
         return json!(n as i64);
     }

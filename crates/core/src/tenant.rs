@@ -41,6 +41,8 @@ pub struct Tenant {
     /// With what it was read from.
     directory: Mutex<Option<(Positions, Arc<Directory>)>>,
     directory_docs: Mutex<Docs>,
+    pub(crate) summaries: crate::summary::Summaries,
+    pub(crate) collation: Mutex<crate::collate::Collation>,
     /// In place of one that cannot be read.
     listed: Option<Arc<Directory>>,
 }
@@ -144,6 +146,8 @@ impl Tenant {
             signers: Mutex::new([norm(&user.user_signing_key_pair.public_key)].into()),
             directory: Mutex::default(),
             directory_docs: Mutex::default(),
+            summaries: Mutex::default(),
+            collation: Mutex::default(),
             listed,
         })
     }
@@ -233,7 +237,14 @@ impl Tenant {
             for kind in [Kind::Docs, Kind::Attachments] {
                 self.store(&db, kind)?.lock().unwrap().clear()?;
             }
+            if let Some(dir) = &self.dir {
+                match std::fs::remove_file(dir.join(&db).join(crate::summary::FILE)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
         }
+        self.summaries.lock().unwrap().clear();
         *self.directory.lock().unwrap() = None;
         *self.sealed.lock().unwrap() = Default::default();
         self.verdicts.lock().unwrap().clear();
@@ -282,7 +293,7 @@ impl Tenant {
             anyhow!("User \"{name}\" does not have tenant access yet; the tenant admin must grant access first.")
         }))
     }
-    fn db(&self, db_id: &str, store: SharedStore, ephemeral: bool) -> Db<'_> {
+    pub(crate) fn db(&self, db_id: &str, store: SharedStore, ephemeral: bool) -> Db<'_> {
         Db {
             tenant: self,
             id: db_id.into(),
@@ -335,6 +346,7 @@ impl Tenant {
         let mut open = false;
         for kind in [Kind::Docs, Kind::Attachments] {
             if let Some(s) = stores.remove(&(key.to_string(), kind)) {
+                self.summaries.lock().unwrap().retain(|_, summary| !summary.is_of(&s));
                 s.lock().unwrap().closed = Some("the database was closed");
                 open = true;
             }

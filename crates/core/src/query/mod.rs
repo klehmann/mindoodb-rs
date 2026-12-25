@@ -1,0 +1,602 @@
+//! Queries: the documents of a database that match an expression, sorted and in pages
+//! (reference: `src/core/query`, `docs/adhoc-queries.md`). They are answered from the
+//! summary of the database, which is brought up to date first.
+mod across;
+mod aggregate;
+mod cursor;
+mod include;
+mod json;
+mod live;
+pub(crate) mod related;
+
+pub use across::{query_across, Source};
+pub use aggregate::{Aggregate, AggregateResult, Group, Join, Side, Total, TotalOp, Totals};
+pub use include::{Include, Included, Includes};
+pub use live::Live;
+pub use related::{Figures, Related, RelatedEntries, Require};
+
+use crate::db::Db;
+use crate::expr::{parse, Context, Expr, Op};
+use crate::sort_key::value_key;
+use crate::summary::extract::{evaluation_doc, field_value};
+use crate::summary::sql::{self, Condition, SortColumn};
+use crate::summary::{self, Coverage, Progress, Select, Summary, SummaryConfig, SummaryEntry, UpdateOptions};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+/// The query itself is wrong, or this database cannot answer it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueryError {
+    pub message: String,
+    pub code: Option<&'static str>,
+}
+impl std::fmt::Display for QueryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for QueryError {}
+fn fail<T>(message: impl Into<String>) -> Result<T> {
+    Err(QueryError { message: message.into(), code: None }.into())
+}
+
+/// An expression, or a formula like `v.eq(v.field("type"), "task")`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Filter {
+    Expr(Expr),
+    Formula(String),
+}
+impl From<Expr> for Filter {
+    fn from(e: Expr) -> Self {
+        Self::Expr(e)
+    }
+}
+impl From<&str> for Filter {
+    fn from(s: &str) -> Self {
+        Self::Formula(s.into())
+    }
+}
+impl Filter {
+    /// From another program, as an expression in JSON or a formula.
+    pub fn from_json(v: &Value) -> Result<Self> {
+        match v {
+            Value::String(s) => Ok(Self::Formula(s.clone())),
+            v => expr_from_json(v).map(Self::Expr),
+        }
+    }
+    fn parsed(&self, what: &str) -> Result<Expr> {
+        match self {
+            Self::Expr(e) => Ok(e.clone()),
+            Self::Formula(s) => parse(s).or_else(|e| fail(format!("{what} is not valid formula source: {e}"))),
+        }
+    }
+}
+/// An expression that came as JSON.
+pub fn expr_from_json(v: &Value) -> Result<Expr> {
+    Expr::deserialize(v).or_else(|e| {
+        fail(format!(
+            "Query expression contains something the expression language does not define: {e}. \
+             Build expressions with the functions of `expr::v` or pass a formula."
+        ))
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SortBy {
+    Field(String),
+    Expr(Expr),
+    /// How well the text matches.
+    TextScore,
+    /// How many related documents there are, or one of their totals.
+    Related {
+        name: String,
+        total: Option<String>,
+    },
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct SortKey {
+    pub by: SortBy,
+    pub descending: bool,
+}
+impl SortKey {
+    pub fn up(field: &str) -> Self {
+        Self { by: SortBy::Field(field.into()), descending: false }
+    }
+    pub fn down(field: &str) -> Self {
+        Self { by: SortBy::Field(field.into()), descending: true }
+    }
+    pub fn by(e: Expr) -> Self {
+        Self { by: SortBy::Expr(e), descending: false }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Query<'a> {
+    pub filter: Option<Filter>,
+    /// Only documents whose ids have one of these.
+    pub id_prefixes: Vec<String>,
+    /// Rows that are equal in all of them come in the order of their ids.
+    pub sort_by: Vec<SortKey>,
+    pub limit: Option<usize>,
+    pub offset: usize,
+    /// The `next_cursor` of the page before.
+    pub after: Option<String>,
+    /// Only these fields. None means all the summary has.
+    pub fields: Option<Vec<String>>,
+    /// Related documents next to each row of the page.
+    pub include: Includes<'a>,
+    /// How many related documents there are for each row, and their totals.
+    pub related: RelatedEntries<'a>,
+}
+impl Query<'_> {
+    pub fn of(filter: impl Into<Filter>) -> Self {
+        Self { filter: Some(filter.into()), ..Self::default() }
+    }
+    pub fn sorted(self, sort_by: impl Into<Vec<SortKey>>) -> Self {
+        Self { sort_by: sort_by.into(), ..self }
+    }
+    pub fn limit(self, limit: usize) -> Self {
+        Self { limit: Some(limit), ..self }
+    }
+    pub fn fields(self, fields: &[&str]) -> Self {
+        Self { fields: Some(fields.iter().map(|f| f.to_string()).collect()), ..self }
+    }
+}
+impl<'a> Query<'a> {
+    pub fn with(mut self, slot: &str, include: Include<'a>) -> Self {
+        self.include.insert(slot.into(), include);
+        self
+    }
+    pub fn relating(mut self, name: &str, related: Related<'a>) -> Self {
+        self.related.insert(name.into(), related);
+        self
+    }
+}
+#[derive(Default)]
+pub struct QueryOptions<'a> {
+    /// Reads the documents instead of the summary: slow, but every field is there, and
+    /// encrypted ones can be decrypted.
+    pub full_scan: bool,
+    /// Bringing the summary up to date.
+    pub update: UpdateOptions<'a>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Row {
+    pub doc_id: String,
+    pub fields: Map<String, Value>,
+    pub last_modified: i64,
+    /// By slot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub includes: Option<BTreeMap<String, Included>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub related: Option<BTreeMap<String, Figures>>,
+    /// In a query across databases.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+impl Row {
+    fn new(doc_id: &str, fields: Map<String, Value>, last_modified: i64) -> Self {
+        Self { doc_id: doc_id.into(), fields, last_modified, includes: None, related: None, origin: None }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryResult {
+    pub rows: Vec<Row>,
+    /// How many match, on all pages.
+    pub total: usize,
+    pub coverage: Coverage,
+    /// For the next page. None on the last one and without a limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+impl QueryResult {
+    pub fn doc_ids(&self) -> Vec<&str> {
+        self.rows.iter().map(|r| r.doc_id.as_str()).collect()
+    }
+}
+
+/// Checked, with formulas parsed.
+struct Plan<'q> {
+    filter: Option<Expr>,
+    prefixes: Vec<String>,
+    query: &'q Query<'q>,
+}
+impl Plan<'_> {
+    fn expressions(&self) -> impl Iterator<Item = &Expr> {
+        let sorted = self.query.sort_by.iter().filter_map(|k| match &k.by {
+            SortBy::Expr(e) => Some(e),
+            _ => None,
+        });
+        self.filter.iter().chain(sorted)
+    }
+}
+
+fn check_expressions<'e>(all: impl Iterator<Item = &'e Expr>, full_scan: bool) -> Result<()> {
+    for e in all {
+        let needs = e.needs();
+        if !needs.filing.is_empty() {
+            return fail(
+                "Query expressions cannot use folders() / inFolder(); they need a view that joins the filing store. \
+                 Queries cannot evaluate them.",
+            );
+        }
+        if !needs.counts.is_empty() {
+            let names: Vec<&str> = needs.counts.iter().map(|o| o.helper()).collect();
+            return fail(format!(
+                "Query expressions cannot use view-tree operations ({}); these only evaluate inside a view with categories.",
+                names.join(", ")
+            ));
+        }
+        if !needs.decrypted.is_empty() && !full_scan {
+            return fail(
+                "Query expressions reference encrypted fields (decrypt), which the summary does not store. \
+                 Re-run with allowFullScan: true to evaluate them against the documents (expensive).",
+            );
+        }
+        if needs.parent {
+            return fail(
+                "Query expressions cannot use v.parent(); there is no parent document at the top level of a query. \
+                 It only resolves inside the filter of an include lookup.",
+            );
+        }
+        let mut witness = false;
+        e.walk(&mut |e| witness |= matches!(e, Expr::Operation { op: Op::IsWitnessed | Op::IsAwaitingWitness, .. }));
+        if witness && !full_scan {
+            return fail(
+                "Query expressions ask whether documents are witnessed, which the summary does not store. \
+                 Re-run with allowFullScan: true to evaluate them against the documents (expensive).",
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Orders like the values, and is `greater` further down the list.
+#[derive(Debug, PartialEq, Eq)]
+struct Place {
+    keys: Vec<(String, bool)>,
+    doc_key: String,
+    doc_id: String,
+}
+impl Ord for Place {
+    fn cmp(&self, o: &Self) -> Ordering {
+        let keys = self.keys.iter().zip(&o.keys).map(|((a, down), (b, _))| if *down { b.cmp(a) } else { a.cmp(b) });
+        keys.fold(Ordering::Equal, Ordering::then).then_with(|| (&self.doc_key, &self.doc_id).cmp(&(&o.doc_key, &o.doc_id)))
+    }
+}
+impl PartialOrd for Place {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+/// A document that matches.
+struct Hit {
+    place: Place,
+    values: Vec<Value>,
+}
+
+/// What expressions are evaluated against.
+struct Seen<'a> {
+    doc: Value,
+    doc_id: &'a str,
+    created_at: i64,
+    last_modified: i64,
+    key_id: &'a str,
+    witnessed: (bool, bool),
+    decrypted: Option<Map<String, Value>>,
+}
+impl Seen<'_> {
+    fn context<'c>(&'c self, origin: &'c str) -> Context<'c> {
+        Context {
+            origin,
+            doc_id: Some(self.doc_id),
+            created_at: Some(self.created_at),
+            last_modified_at: Some(self.last_modified),
+            decryption_key_id: Some(self.key_id),
+            witnessed: self.witnessed.0,
+            awaiting_witness: self.witnessed.1,
+            decrypted: self.decrypted.as_ref(),
+            ..Context::of(&self.doc)
+        }
+    }
+}
+fn object(v: &Value) -> &Map<String, Value> {
+    v.as_object().expect("a document")
+}
+/// The fields needed to sort.
+fn sort_fields(keys: &[SortKey]) -> Vec<String> {
+    let one = |k: &SortKey| match &k.by {
+        SortBy::Field(f) => vec![f.clone()],
+        SortBy::Expr(e) => e.needs().fields,
+        SortBy::TextScore | SortBy::Related { .. } => vec![],
+    };
+    keys.iter().flat_map(one).collect()
+}
+fn sort_values(keys: &[SortKey], c: &Context, figures: Option<&related::RowFigures>) -> Vec<Value> {
+    let one = |k: &SortKey| match &k.by {
+        SortBy::Field(f) => field_value(object(c.doc), f).cloned().unwrap_or(Value::Null),
+        SortBy::Expr(e) => e.eval(c).map_or(Value::Null, |v| v.into_owned()),
+        SortBy::Related { name, total } => {
+            let f = figures.and_then(|f| f.get(name));
+            let v = f.map(|f| total.as_ref().map_or_else(|| f.count.into(), |t| f.totals[t].clone()));
+            // Rows without a total come last in both directions.
+            let last = if k.descending { -f64::MAX } else { f64::MAX };
+            v.filter(|v| !v.is_null()).unwrap_or_else(|| last.into())
+        }
+        SortBy::TextScore => Value::Null,
+    };
+    keys.iter().map(one).collect()
+}
+fn project(doc: Value, fields: Option<&[String]>) -> Map<String, Value> {
+    match (fields, doc) {
+        (Some(paths), doc) => paths.iter().filter_map(|p| Some((p.clone(), field_value(object(&doc), p)?.clone()))).collect(),
+        (None, Value::Object(all)) => all,
+        _ => Map::new(),
+    }
+}
+
+/// One page of the matches.
+struct Page {
+    hits: Vec<Hit>,
+    total: usize,
+    more: bool,
+}
+struct Order<'q> {
+    keys: &'q [SortKey],
+    limit: Option<usize>,
+    offset: usize,
+    /// Only rows behind this one. True: also the row itself.
+    after: Option<(cursor::Cursor, bool)>,
+    collation: crate::collate::Collation,
+}
+impl<'q> Order<'q> {
+    fn new(db: &Db, keys: &'q [SortKey], limit: Option<usize>, offset: usize) -> Self {
+        Self { keys, limit, offset, after: None, collation: db.tenant().collation() }
+    }
+    fn of(db: &Db, query: &'q Query) -> Self {
+        Self::new(db, &query.sort_by, query.limit, query.offset)
+    }
+    fn place(&self, values: &[Value], doc_id: &str) -> Place {
+        Place {
+            keys: values.iter().zip(self.keys).map(|(v, k)| (value_key(Some(v), self.collation), k.descending)).collect(),
+            doc_key: sql::doc_key(doc_id, self.collation),
+            doc_id: doc_id.into(),
+        }
+    }
+    fn hit(&self, doc_id: &str, c: &Context, figures: Option<&related::RowFigures>) -> Hit {
+        let values = sort_values(self.keys, c, figures);
+        Hit { place: self.place(&values, doc_id), values }
+    }
+    fn page(&self, mut hits: Vec<Hit>) -> Page {
+        let total = hits.len();
+        if let Some((a, itself)) = &self.after {
+            let anchor = self.place(&a.s, &a.d);
+            hits.retain(|h| h.place > anchor || (*itself && h.place == anchor));
+        }
+        let end = self.limit.map_or(hits.len(), |l| self.offset.saturating_add(l)).min(hits.len());
+        // Only the page itself needs an order.
+        if end < hits.len() && end > 0 {
+            hits.select_nth_unstable_by(end - 1, |a, b| a.place.cmp(&b.place));
+        }
+        let more = end < hits.len();
+        hits.truncate(end);
+        hits.sort_unstable_by(|a, b| a.place.cmp(&b.place));
+        hits.drain(..self.offset.min(end));
+        Page { more: more && !hits.is_empty(), hits, total }
+    }
+}
+fn after(query: &Query) -> Result<Option<(cursor::Cursor, bool)>> {
+    Ok(query.after.as_ref().map(|a| cursor::decode(a, &query.sort_by)).transpose()?.map(|c| (c, false)))
+}
+fn next_cursor(query: &Query, last: Option<&Hit>, more: bool) -> Result<Option<String>> {
+    last.filter(|_| more).map(|h| cursor::encode(&query.sort_by, h.values.clone(), &h.place.doc_id)).transpose()
+}
+/// Rows with where they are in the order.
+struct Answer {
+    rows: Vec<(Hit, Row)>,
+    total: usize,
+    coverage: Coverage,
+    more: bool,
+}
+
+impl<'a> Db<'a> {
+    pub fn query(&self, query: &Query<'a>) -> Result<QueryResult> {
+        self.query_with(query, &QueryOptions::default())
+    }
+    pub fn query_with(&self, query: &Query<'a>, o: &QueryOptions) -> Result<QueryResult> {
+        if o.full_scan {
+            return self.scan(query, &o.update);
+        }
+        self.summary()?.query(query, &o.update)
+    }
+    fn plan<'q>(&self, query: &'q Query<'q>, full_scan: bool) -> Result<Plan<'q>> {
+        let filter = query.filter.as_ref().map(|f| f.parsed("Query filter")).transpose()?;
+        let plan = Plan { filter, prefixes: summary::prefixes(&query.id_prefixes), query };
+        check_expressions(plan.expressions(), full_scan)?;
+        Ok(plan)
+    }
+    /// The answer from the documents themselves.
+    fn scan(&self, query: &Query, o: &UpdateOptions) -> Result<QueryResult> {
+        for (given, what) in [(!query.include.is_empty(), "include lookups"), (!query.related.is_empty(), "related entries")] {
+            if given {
+                return fail(format!("Queries cannot combine allowFullScan with {what}; those are answered from the summary."));
+            }
+        }
+        let plan = self.plan(query, true)?;
+        let order = Order { after: after(query)?, ..Order::of(self, query) };
+        let origin = self.origin();
+        let secrets: Vec<(String, Option<Expr>)> = plan.expressions().flat_map(|e| e.needs().decrypted).collect();
+        let mut hits = vec![];
+        let docs = self.changes_since(0)?.with_prefixes(&plan.prefixes.iter().map(String::as_str).collect::<Vec<_>>());
+        let total = docs.len();
+        for (i, change) in docs.enumerate() {
+            let change = change?;
+            let p = Progress { processed: i + 1, total, origin: &origin, what: "query" };
+            if !o.progress.is_none_or(|go| go(p)) {
+                return fail("Query cancelled by progress callback during full scan.");
+            }
+            if change.deleted || !change.readable {
+                continue;
+            }
+            let doc = self.get(&change.doc_id)?;
+            let mut seen = Seen {
+                doc: doc.to_json()?,
+                doc_id: &doc.id,
+                created_at: doc.created_at,
+                last_modified: doc.last_modified,
+                key_id: doc.key_id(),
+                witnessed: (doc.is_witnessed(), doc.is_awaiting_witness()),
+                decrypted: None,
+            };
+            if !secrets.is_empty() {
+                let mut texts = Map::new();
+                for (field, key) in &secrets {
+                    let key = key.as_ref().map(|k| crate::expr::to_text(k.eval(&seen.context(&origin)).as_deref()).into_owned());
+                    let text = self.tenant().decrypt_field(&seen.doc, field, key.as_deref().filter(|k| !k.is_empty()));
+                    texts.insert(field.clone(), text.map_or(Value::Null, Value::String));
+                }
+                seen.decrypted = Some(texts);
+            }
+            let c = seen.context(&origin);
+            if plan.filter.as_ref().is_none_or(|f| f.test(&c)) {
+                hits.push(order.hit(&doc.id, &c, None));
+            }
+        }
+        let page = order.page(hits);
+        let next_cursor = next_cursor(query, page.hits.last(), page.more)?;
+        let mut rows = vec![];
+        for h in &page.hits {
+            let doc = self.get(&h.place.doc_id)?;
+            rows.push(Row::new(&doc.id, project(doc.to_json()?, query.fields.as_deref()), doc.last_modified));
+        }
+        Ok(QueryResult { rows, total: page.total, coverage: Coverage::FullScan, next_cursor })
+    }
+}
+
+impl<'a> Summary<'a> {
+    /// Fails unless the summary has the fields and all documents that could match.
+    fn check(&self, fields: &[String], prefixes: &[String], c: &SummaryConfig) -> Result<()> {
+        if let Some(f) = fields.iter().find(|f| !c.covers(f)) {
+            return fail(format!(
+                "Field \"{f}\" is not covered by the summary configuration \
+                 (check include/exclude in SummaryConfig, or re-run with allowFullScan: true)."
+            ));
+        }
+        if !c.has_all(prefixes) {
+            let scope: Vec<String> = c.id_prefixes.iter().map(|p| format!("\"{p}\"")).collect();
+            return fail(format!(
+                "The summary of this database only covers documents with id prefix {}: pass an idPrefix inside that scope \
+                 (or re-run with allowFullScan: true).",
+                scope.join(", ")
+            ));
+        }
+        Ok(())
+    }
+    /// The answer from this summary, after it was brought up to date.
+    pub fn query(&self, query: &Query<'a>, o: &UpdateOptions) -> Result<QueryResult> {
+        let a = self.answer(query, after(query)?, o)?;
+        let next_cursor = next_cursor(query, a.rows.last().map(|(h, _)| h), a.more)?;
+        Ok(QueryResult { rows: a.rows.into_iter().map(|(_, r)| r).collect(), total: a.total, coverage: a.coverage, next_cursor })
+    }
+    fn answer(&self, query: &Query<'a>, after: Option<(cursor::Cursor, bool)>, o: &UpdateOptions) -> Result<Answer> {
+        let plan = self.db().plan(query, false)?;
+        let include = include::plan(&query.include, "", 1)?;
+        // Which fields there are is in a document that may be new, too.
+        let complete = self.update_with(o)?;
+        let config = self.config()?;
+        let mut fields = sort_fields(&query.sort_by);
+        fields.extend(plan.filter.iter().flat_map(|f| f.needs().fields));
+        self.check(&fields, &plan.prefixes, &config)?;
+        let (related, mut coverage) = self.related(&query.related, &query.sort_by, o)?;
+        coverage = coverage.and(if complete { self.coverage() } else { Coverage::Rebuilding });
+        let decides = related::decide(&query.related, &query.sort_by);
+        let order = Order { after, ..Order::of(self.db(), query) };
+        let origin = self.db().origin();
+
+        let filter = plan.filter.as_ref().map(|f| sql::compile(f, &config));
+        let exact = filter.as_ref().is_none_or(|f| f.exact);
+        let found = Condition::all([Condition::id_prefixes(&plan.prefixes)].into_iter().chain(filter).collect());
+        let column = |k: &SortKey| match &k.by {
+            SortBy::Field(f) => SortColumn::of(f, k.descending, &config),
+            _ => None,
+        };
+        let columns: Option<Vec<SortColumn>> = order.keys.iter().map(column).collect();
+        // Nothing changes until the rows are read.
+        let table = self.read();
+        let mut hits = vec![];
+        let page = match columns.filter(|_| exact && !decides && !by_evaluation()) {
+            Some(columns) => {
+                let total = table.count(&found)?;
+                let mut parts = vec![found];
+                parts.extend(order.after.as_ref().map(|(a, itself)| sql::after(&columns, &a.s, &a.d, *itself, order.collation)));
+                let one_more = query.limit.map(|l| l.saturating_add(1));
+                let select = Select { order: Some(sql::order_by(&columns)), limit: one_more, offset: query.offset };
+                table.select(&Condition::all(parts), &select, |e| {
+                    hits.push(order.hit(&e.doc_id, &seen(&e).context(&origin), None));
+                    Ok(true)
+                })?;
+                let more = query.limit.is_some_and(|l| hits.len() > l);
+                hits.truncate(query.limit.unwrap_or(usize::MAX));
+                Page { more: more && !hits.is_empty(), hits, total }
+            }
+            None => {
+                let early = if decides { &related[..] } else { &[] };
+                table.select(&found, &Select::default(), |e| {
+                    let seen = seen(&e);
+                    let c = seen.context(&origin);
+                    if plan.filter.as_ref().is_none_or(|f| f.test(&c)) {
+                        let figures = related::row_figures(early, &e)?;
+                        hits.extend(figures.map(|f| order.hit(&e.doc_id, &c, Some(&f))));
+                    }
+                    Ok(true)
+                })?;
+                order.page(hits)
+            }
+        };
+        let entries: Vec<SummaryEntry> = page.hits.iter().filter_map(|h| table.get(&h.place.doc_id).transpose()).collect::<Result<_>>()?;
+        // The related documents may be in the same table.
+        drop(table);
+        let (slots, below) = self.include(&include, &entries.iter().collect::<Vec<_>>(), o)?;
+        let mut rows = vec![];
+        for ((hit, e), slots) in page.hits.into_iter().zip(&entries).zip(slots) {
+            rows.push((
+                hit,
+                Row {
+                    includes: (!include.is_empty()).then_some(slots),
+                    related: related::row_figures(&related, e)?.filter(|_| !related.is_empty()),
+                    ..Row::new(&e.doc_id, project(seen(e).doc, query.fields.as_deref()), e.last_modified)
+                },
+            ));
+        }
+        Ok(Answer { rows, total: page.total, coverage: coverage.and(below), more: page.more })
+    }
+}
+fn seen(e: &SummaryEntry) -> Seen<'_> {
+    Seen {
+        doc: evaluation_doc(e.fields.clone(), Some(e.last_modified)).into(),
+        doc_id: &e.doc_id,
+        created_at: e.created_at,
+        last_modified: e.last_modified,
+        key_id: &e.key_id,
+        witnessed: (false, false),
+        decrypted: None,
+    }
+}
+
+thread_local! {
+    static BY_EVALUATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+fn by_evaluation() -> bool {
+    BY_EVALUATION.get()
+}
+/// Lets this thread sort and page without SQL, to compare the results.
+#[doc(hidden)]
+pub fn without_sql(on: bool) {
+    BY_EVALUATION.set(on);
+}

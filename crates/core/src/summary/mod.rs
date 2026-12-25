@@ -1,0 +1,631 @@
+//! The summary of a database: a few fields of each document in a table, so that queries
+//! and views need not read the documents (reference: `DocumentSummaryStore.ts`,
+//! `docs/adhoc-queries.md`). It follows the feed of the database and is brought up to
+//! date by whoever reads it.
+mod config;
+pub mod extract;
+pub mod sql;
+mod table;
+#[cfg(test)]
+mod tests;
+
+pub use config::{is_indexable, SummaryConfig};
+pub use table::{Position, Select, SummaryChanges, SummaryEntry};
+
+pub(crate) use config::prefixes;
+use extract::of_doc;
+use sql::Condition;
+use table::{Found, State, Table};
+
+use crate::collate::Collation;
+use crate::db::Db;
+use crate::doc::{Document, Gone};
+use crate::draft::SETUP_DOC;
+use crate::query::related::Kept;
+use crate::store::SharedStore;
+use crate::{load, sealed, Tenant};
+use anyhow::Result;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// In the directory of the database.
+pub(crate) const FILE: &str = "summary.cache";
+/// Where the configuration is in the setup document.
+const SETUP_FIELD: &str = "summarySetup";
+/// So many written documents wait to be put into the summary without reading them again.
+const WRITTEN: usize = 10_000;
+/// The file is written on its own after so many changes, and a tenth of the rows.
+#[cfg(not(target_family = "wasm"))]
+const UNSAVED: usize = 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Coverage {
+    /// Every document is in it with the fields of the configuration.
+    Full,
+    /// Some still have those of an earlier configuration.
+    Rebuilding,
+    /// The documents themselves were read.
+    FullScan,
+}
+impl Coverage {
+    pub(crate) fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Rebuilding, _) | (_, Self::Rebuilding) => Self::Rebuilding,
+            (Self::FullScan, _) | (_, Self::FullScan) => Self::FullScan,
+            _ => Self::Full,
+        }
+    }
+}
+
+/// How far an update is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Progress<'a> {
+    /// Documents, of those that are new or changed.
+    pub processed: usize,
+    pub total: usize,
+    /// The tenant and the database.
+    pub origin: &'a str,
+    pub what: &'static str,
+}
+/// Every so many documents it asks whether to go on. What was done until then stays.
+pub struct UpdateOptions<'a> {
+    pub batch: usize,
+    pub progress: Option<&'a dyn Fn(Progress) -> bool>,
+}
+impl Default for UpdateOptions<'_> {
+    fn default() -> Self {
+        Self { batch: 100, progress: None }
+    }
+}
+
+#[derive(Debug)]
+struct Rules {
+    config: SummaryConfig,
+    /// Given in code: the setup document does not matter.
+    fixed: bool,
+    /// Another one after every change.
+    serial: u64,
+}
+impl Rules {
+    fn new(config: SummaryConfig, fixed: bool) -> Arc<Self> {
+        static SERIAL: AtomicU64 = AtomicU64::new(1);
+        Arc::new(Self { config: config.resolved(), fixed, serial: SERIAL.fetch_add(1, Ordering::Relaxed) })
+    }
+}
+/// A document as it was written, with its place in the feed and the rules it was read by.
+struct Written {
+    place: i64,
+    serial: u64,
+    found: Found,
+}
+
+/// Lock the table before a store, never the other way around.
+pub(crate) struct Shared {
+    store: SharedStore,
+    updating: Mutex<()>,
+    table: Mutex<Table>,
+    /// None until the setup document was read.
+    rules: Mutex<Option<Arc<Rules>>>,
+    written: Mutex<HashMap<String, Written>>,
+    figures: Mutex<Kept>,
+}
+/// By the id of the database, what kind it is, and its time.
+pub(crate) type Summaries = Mutex<HashMap<(String, Option<i64>), Arc<Shared>>>;
+
+/// The summary of a database. All of the same database see the same rows.
+#[derive(Clone)]
+pub struct Summary<'a> {
+    db: Db<'a>,
+    shared: Arc<Shared>,
+}
+
+enum Step {
+    Done,
+    Stopped,
+    /// Under other rules: what was read by the old ones is worth nothing.
+    Changed,
+}
+
+impl<'a> Db<'a> {
+    fn summary_key(&self) -> (String, Option<i64>) {
+        let kind = match &self.draft {
+            // No database id has a colon.
+            Some(draft) => format!("draft:{draft}:"),
+            None if self.ephemeral => "ephemeral:".into(),
+            None => String::new(),
+        };
+        (format!("{kind}{}", self.id), self.until)
+    }
+    /// With the configuration of the setup document, unless `summary_with` gave another.
+    pub fn summary(&self) -> Result<Summary<'a>> {
+        let key = self.summary_key();
+        let mut all = self.tenant.summaries.lock().unwrap();
+        if let Some(shared) = all.get(&key).filter(|s| Arc::ptr_eq(&s.store, &self.store)) {
+            return Ok(Summary { db: self.clone(), shared: shared.clone() });
+        }
+        let summary = Summary::new(self, None)?;
+        // One time of the past at a time: each is as large as the summary of today.
+        if self.until.is_some() {
+            all.retain(|(id, until), _| *id != key.0 || until.is_none());
+        }
+        all.insert(key, summary.shared.clone());
+        Ok(summary)
+    }
+    /// With this configuration from now on, whatever the setup document says.
+    pub fn summary_with(&self, config: SummaryConfig) -> Result<Summary<'a>> {
+        let summary = self.summary()?;
+        summary.set_config(config)?;
+        Ok(summary)
+    }
+    /// The configuration everyone uses for this database. None if there is none.
+    pub fn summary_setup(&self) -> Result<Option<SummaryConfig>> {
+        let doc = self.find(SETUP_DOC)?;
+        Ok(doc.map(|d| d.get(SETUP_FIELD)).transpose()?.flatten().as_ref().and_then(SummaryConfig::from_json))
+    }
+    pub fn set_summary_setup(&self, config: Option<&SummaryConfig>) -> Result<()> {
+        let Some(config) = config else {
+            return match self.find(SETUP_DOC)? {
+                Some(mut doc) if doc.get(SETUP_FIELD)?.is_some() => self.edit(&mut doc, |d| d.remove(SETUP_FIELD)),
+                _ => Ok(()),
+            };
+        };
+        // Creating returns the one that exists.
+        let mut doc = self.create_doc(crate::db::NewDoc { id: Some(SETUP_DOC), ..Default::default() })?;
+        self.change(&mut doc, &[(SETUP_FIELD, serde_json::to_value(config)?)])
+    }
+    /// A document was written, so it need not be read for the summary.
+    pub(crate) fn note_written(&self, doc: &Document) {
+        // One that nobody asked for yet reads everything anyway.
+        let shared = self.tenant.summaries.lock().unwrap().get(&self.summary_key()).cloned();
+        if let Some(shared) = shared.filter(|s| Arc::ptr_eq(&s.store, &self.store) && self.draft.is_none()) {
+            // Without it the document is read later.
+            let _ = shared.note(doc);
+        }
+    }
+    pub(crate) fn forget_summary(&self, doc_id: &str) -> Result<()> {
+        let shared = self.tenant.summaries.lock().unwrap().get(&self.summary_key()).cloned();
+        shared.map_or(Ok(()), |s| s.remove(doc_id))
+    }
+}
+
+impl Shared {
+    pub(crate) fn is_of(&self, store: &SharedStore) -> bool {
+        Arc::ptr_eq(&self.store, store)
+    }
+    fn table(&self) -> MutexGuard<'_, Table> {
+        self.table.lock().unwrap()
+    }
+    fn note(&self, doc: &Document) -> Result<()> {
+        let Some(rules) = self.rules.lock().unwrap().clone() else { return Ok(()) };
+        let place = {
+            let store = self.store.lock().unwrap();
+            // Someone else's change may have arrived in between.
+            if !store.replay_ids(&doc.id)?.iter().all(|id| doc.knows(id)) {
+                return Ok(());
+            }
+            store.doc_place(&doc.id)?
+        };
+        let Some(place) = place else { return Ok(()) };
+        let found = found(doc, &rules.config)?;
+        let mut written = self.written.lock().unwrap();
+        if written.len() < WRITTEN || written.contains_key(&doc.id) {
+            written.insert(doc.id.clone(), Written { place, serial: rules.serial, found });
+        }
+        Ok(())
+    }
+    fn remove(&self, doc_id: &str) -> Result<()> {
+        self.written.lock().unwrap().remove(doc_id);
+        self.table().remove(doc_id)
+    }
+}
+fn found(doc: &Document, c: &SummaryConfig) -> Result<Found> {
+    if doc.deleted || doc.id == SETUP_DOC || !c.has_doc(&doc.id) {
+        return Ok(Found::Nothing);
+    }
+    Ok(Found::Row { fields: of_doc(doc, c)?, last_modified: doc.last_modified, created_at: doc.created_at, key_id: doc.key_id().into() })
+}
+/// The storage failed, not the document.
+fn is_storage(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<rusqlite::Error>() || c.is::<std::io::Error>())
+}
+
+impl<'a> Summary<'a> {
+    /// One of its own, which nobody else sees. Without a configuration it uses the one of
+    /// the setup document.
+    pub fn new(db: &Db<'a>, config: Option<SummaryConfig>) -> Result<Self> {
+        let table = Table::new()?;
+        let shared = Shared {
+            store: db.store.clone(),
+            updating: Mutex::default(),
+            table: Mutex::new(table),
+            rules: Mutex::default(),
+            written: Mutex::default(),
+            figures: Mutex::default(),
+        };
+        let s = Self { db: db.clone(), shared: Arc::new(shared) };
+        s.open_file();
+        if let Some(config) = config {
+            s.set_config(config)?;
+        }
+        Ok(s)
+    }
+    pub fn db(&self) -> &Db<'a> {
+        &self.db
+    }
+
+    // ---- configuration
+
+    /// The setup document is read once; later changes to it come with the feed.
+    fn rules(&self) -> Result<Arc<Rules>> {
+        if let Some(r) = self.shared.rules.lock().unwrap().clone() {
+            return Ok(r);
+        }
+        let config = self.db.summary_setup()?.unwrap_or_default();
+        self.apply_rules(config, false)
+    }
+    fn apply_rules(&self, config: SummaryConfig, fixed: bool) -> Result<Arc<Rules>> {
+        let rules = Rules::new(config, fixed);
+        let mut t = self.shared.table();
+        let mut current = self.shared.rules.lock().unwrap();
+        if let Some(c) = current.as_ref().filter(|c| c.config == rules.config && c.fixed == fixed) {
+            return Ok(c.clone());
+        }
+        let print = rules.config.fingerprint();
+        if t.state.fingerprint != print {
+            t.state.fingerprint = print;
+            // An empty one has nothing to read again.
+            t.state.backfill = (t.state.cursor > 0 || t.len()? > 0).then_some(0);
+            t.unsaved += 1;
+            for id in t.strings("SELECT doc_id FROM row UNION SELECT doc_id FROM missing")? {
+                if !rules.config.has_doc(&id) {
+                    t.remove(&id)?;
+                }
+            }
+        }
+        t.index(&rules.config, self.db.tenant.collation())?;
+        *current = Some(rules.clone());
+        Ok(rules)
+    }
+    /// From now on, whatever the setup document says. The rows follow with the next update.
+    pub fn set_config(&self, config: SummaryConfig) -> Result<()> {
+        self.apply_rules(config, true).map(|_| ())
+    }
+    /// With what is always there.
+    pub fn config(&self) -> Result<SummaryConfig> {
+        Ok(self.rules()?.config.clone())
+    }
+    /// Whether queries can ask for the field.
+    pub fn covers(&self, path: &str) -> Result<bool> {
+        Ok(self.rules()?.config.covers(path))
+    }
+
+    // ---- reading
+
+    /// Several reads of the same state. Nobody can update it meanwhile.
+    pub(crate) fn read(&self) -> MutexGuard<'_, Table> {
+        self.shared.table()
+    }
+    pub(crate) fn figures_kept(&self) -> MutexGuard<'_, Kept> {
+        self.shared.figures.lock().unwrap()
+    }
+    pub fn len(&self) -> Result<usize> {
+        self.shared.table().len()
+    }
+    pub fn is_empty(&self) -> Result<bool> {
+        Ok(self.len()? == 0)
+    }
+    pub fn get(&self, doc_id: &str) -> Result<Option<SummaryEntry>> {
+        self.shared.table().get(doc_id)
+    }
+    /// By id. Large: `select` reads one after the other.
+    pub fn entries(&self) -> Result<Vec<SummaryEntry>> {
+        self.shared.table().all(&Condition::all(vec![]), &Select { order: Some("doc_key, doc_id".into()), ..Default::default() })
+    }
+    /// Rows until `f` returns false. It must not use this summary.
+    pub fn select(&self, c: &Condition, s: &Select, f: impl FnMut(SummaryEntry) -> Result<bool>) -> Result<()> {
+        self.shared.table().select(c, s, f)
+    }
+    pub fn count(&self, c: &Condition) -> Result<usize> {
+        self.shared.table().count(c)
+    }
+    /// How SQLite finds these rows, to see whether an index helps.
+    pub fn plan(&self, c: &Condition, s: &Select) -> Result<Vec<String>> {
+        self.shared.table().plan(c, s)
+    }
+    pub fn coverage(&self) -> Coverage {
+        match self.shared.table().state.backfill {
+            None => Coverage::Full,
+            Some(_) => Coverage::Rebuilding,
+        }
+    }
+    /// Documents that are here but could not be read, and why. No row stands for them.
+    pub fn unreadable(&self) -> Result<Vec<(String, String)>> {
+        let t = self.shared.table();
+        let mut q = t.db.prepare_cached("SELECT doc_id, why FROM missing ORDER BY doc_id")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+    pub fn position(&self) -> Position {
+        self.shared.table().state.position.clone()
+    }
+    /// What changed in the summary after a position. None if the reader has to start
+    /// again. Everything is new after the default position with the current generation.
+    pub fn changes_since(&self, at: &Position) -> Result<Option<SummaryChanges>> {
+        self.shared.table().changes_since(at)
+    }
+
+    // ---- updating
+
+    /// Takes a document out before the feed says so.
+    pub fn remove(&self, doc_id: &str) -> Result<()> {
+        self.shared.remove(doc_id)
+    }
+    /// Throws all rows away. The next update reads every document.
+    pub fn reset(&self) -> Result<()> {
+        self.shared.table().reset()
+    }
+    pub fn update(&self) -> Result<()> {
+        self.update_with(&UpdateOptions::default()).map(|_| ())
+    }
+    /// Returns whether it is complete. `progress` must not update the same summary.
+    pub fn update_with(&self, o: &UpdateOptions) -> Result<bool> {
+        let _one = self.shared.updating.lock().unwrap();
+        let mut done = 0;
+        loop {
+            let now = self.db.settle()?;
+            let rules = self.rules()?;
+            // The language of the device may have changed.
+            self.shared.table().index(&rules.config, self.db.tenant.collation())?;
+            self.compare_with_store()?;
+            let (cursor, redo) = {
+                let t = self.shared.table();
+                (t.state.cursor, t.strings("SELECT doc_id FROM redo ORDER BY doc_id")?)
+            };
+            let new = self.db.store().changed_docs(cursor, self.db.until)?;
+            // A draft counts otherwise: its places do not say how far it was read.
+            let ordered = !self.db.store().is_draft();
+            let again = {
+                let store = self.db.store();
+                let place = |id: String| store.doc_place(&id).map(|p| (id, p.unwrap_or(0)));
+                redo.into_iter().map(place).collect::<Result<Vec<_>>>()?
+            };
+            let steps: [(Vec<(String, i64)>, Mark); 2] = [(again, |_, _| {}), (new, |s, at| s.cursor = at)];
+            let mut step = Step::Done;
+            for (work, mark) in steps {
+                step = self.work(&rules, &work, o, &mut done, ordered.then_some(mark))?;
+                if !matches!(step, Step::Done) {
+                    break;
+                }
+            }
+            match step {
+                Step::Stopped => return Ok(false),
+                Step::Changed => continue,
+                Step::Done => {}
+            }
+            let backfill = {
+                let mut t = self.shared.table();
+                if t.state.cursor != now {
+                    t.state.cursor = now;
+                    t.unsaved += 1;
+                }
+                // Documents became readable by what was just read.
+                if !t.strings("SELECT doc_id FROM redo LIMIT 1")?.is_empty() {
+                    continue;
+                }
+                t.state.backfill
+            };
+            let Some(from) = backfill else { break };
+            let work = self.db.store().changed_docs(from, self.db.until)?;
+            match self.work(&rules, &work, o, &mut done, ordered.then_some(|s, at| s.backfill = Some(at)))? {
+                Step::Stopped => return Ok(false),
+                Step::Changed => continue,
+                Step::Done => {}
+            }
+            let mut t = self.shared.table();
+            if self.shared.rules.lock().unwrap().as_ref().is_some_and(|r| r.serial == rules.serial) {
+                t.state.backfill = None;
+                t.unsaved += 1;
+                break;
+            }
+        }
+        self.shared.written.lock().unwrap().clear();
+        if let Some(progress) = o.progress {
+            progress(Progress { processed: done, total: done, origin: &self.db.origin(), what: "summary" });
+        }
+        self.save_file(false)?;
+        Ok(true)
+    }
+    /// Looks at documents in batches and writes down how far it got.
+    fn work(&self, rules: &Rules, work: &[(String, i64)], o: &UpdateOptions, done: &mut usize, mark: Option<Mark>) -> Result<Step> {
+        let (origin, total) = (self.db.origin(), *done + work.len());
+        for batch in work.chunks(o.batch.max(1)) {
+            let mut read = vec![];
+            for (id, place) in batch {
+                read.push((id, *place, self.look(id, *place, rules)?));
+            }
+            {
+                let mut t = self.shared.table();
+                if self.shared.rules.lock().unwrap().as_ref().is_none_or(|r| r.serial != rules.serial) {
+                    return Ok(Step::Changed);
+                }
+                // Nobody sees half of a batch, and the file has none: no transaction.
+                for (id, place, found) in read {
+                    if t.set(id, place, found)? {
+                        // Whoever got the key of a group can read what is sealed for it.
+                        t.db.prepare_cached("INSERT OR IGNORE INTO redo SELECT doc_id FROM missing WHERE key_id=?")?
+                            .execute([sealed::key_id(id)])?;
+                    }
+                    if let Some(mark) = mark {
+                        mark(&mut t.state, place);
+                    }
+                }
+            }
+            *done += batch.len();
+            if !rules.fixed && batch.iter().any(|(id, _)| id == SETUP_DOC) {
+                let config = self.db.summary_setup()?.unwrap_or_default();
+                if self.apply_rules(config, false)?.serial != rules.serial {
+                    return Ok(Step::Changed);
+                }
+            }
+            let go = |f: &dyn Fn(Progress) -> bool| f(Progress { processed: *done, total, origin: &origin, what: "summary" });
+            if !o.progress.is_none_or(go) {
+                return Ok(Step::Stopped);
+            }
+        }
+        Ok(Step::Done)
+    }
+    fn look(&self, id: &str, place: i64, rules: &Rules) -> Result<Found> {
+        if id == SETUP_DOC || !rules.config.has_doc(id) {
+            return Ok(Found::Nothing);
+        }
+        let written = self.shared.written.lock().unwrap().remove(id);
+        if let Some(w) = written.filter(|w| w.place == place && w.serial == rules.serial) {
+            return Ok(w.found);
+        }
+        match self.db.load(id, self.db.until) {
+            Ok(doc) => found(&doc, &rules.config),
+            Err(e) if e.is::<Gone>() => Ok(Found::Nothing),
+            Err(e) if is_storage(&e) => Err(e),
+            Err(e) => {
+                let key_id = self.db.store().doc_metas(id)?.pop().map(|m| m.decryption_key_id).unwrap_or_default();
+                Ok(Found::Unreadable { key_id, why: e.to_string() })
+            }
+        }
+    }
+    /// The feed does not say when entries were removed, or when keys came and went.
+    fn compare_with_store(&self) -> Result<()> {
+        let (epoch, removals, is_draft) = {
+            let s = self.db.store();
+            (s.epoch.clone(), s.removals(), s.is_draft())
+        };
+        let budget = load::budget();
+        let keys = format!("{} {} {budget:?}", self.db.tenant.keys().cursor(), self.db.tenant.key_state()?);
+        let mut t = self.shared.table();
+        if t.state.epoch != epoch {
+            if !t.state.epoch.is_empty() {
+                t.reset()?;
+            }
+            t.state.epoch = epoch;
+        }
+        if t.state.cursor > 0 && t.removals != Some(removals) {
+            let known: HashMap<String, i64> = self.db.store().changed_docs(0, self.db.until)?.into_iter().collect();
+            for id in t.strings("SELECT doc_id FROM row UNION SELECT doc_id FROM missing")? {
+                if !known.contains_key(&id) {
+                    t.remove(&id)?;
+                } else if !is_draft && t.get(&id)?.is_some_and(|e| e.place != known[&id] && known[&id] <= t.state.cursor) {
+                    t.db.prepare_cached("INSERT OR IGNORE INTO redo VALUES (?)")?.execute([&id])?;
+                }
+            }
+            if is_draft {
+                t.state.backfill = Some(0);
+            }
+        }
+        t.removals = Some(removals);
+        if t.keys.as_ref() != Some(&keys) {
+            t.db.execute("INSERT OR IGNORE INTO redo SELECT doc_id FROM missing", [])?;
+            let used = t.strings("SELECT DISTINCT key_id FROM row")?;
+            let ring = self.db.ring(used.iter().map(String::as_str))?;
+            for id in used.iter().filter(|id| !ring.has(id)) {
+                t.db.execute("INSERT OR IGNORE INTO redo SELECT doc_id FROM row WHERE key_id=?", [id])?;
+            }
+            t.keys = Some(keys);
+        }
+        Ok(())
+    }
+
+    // ---- the file
+
+    /// Only what is not kept elsewhere: drafts, the past and what must not stay here.
+    #[cfg(not(target_family = "wasm"))]
+    fn file(&self) -> Option<std::path::PathBuf> {
+        let db = &self.db;
+        let lasting = db.until.is_none() && db.draft.is_none() && !db.ephemeral;
+        db.tenant.dir.as_ref().filter(|_| lasting).map(|d| d.join(&db.id).join(FILE))
+    }
+    /// One that cannot be read is built again.
+    #[cfg(not(target_family = "wasm"))]
+    fn open_file(&self) {
+        let Some(path) = self.file() else { return };
+        let open = || -> Result<Table> {
+            let plain = self.db.tenant.open_cache(&std::fs::read(path)?, &self.db.id)?;
+            Table::from_bytes(&plain)
+        };
+        if let Ok(t) = open() {
+            *self.shared.table() = t;
+        }
+    }
+    /// Encrypted for this user. Without `now` only if many rows changed.
+    #[cfg(not(target_family = "wasm"))]
+    fn save_file(&self, now: bool) -> Result<()> {
+        let Some(path) = self.file() else { return Ok(()) };
+        let mut t = self.shared.table();
+        if t.unsaved == 0 || (!now && (t.unsaved < UNSAVED || t.unsaved < t.len()? / 10)) {
+            return Ok(());
+        }
+        let sealed = self.db.tenant.seal_cache(&t.image()?, &self.db.id)?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let new = path.with_extension("new");
+        std::fs::write(&new, sealed)?;
+        std::fs::rename(new, path)?;
+        t.unsaved = 0;
+        Ok(())
+    }
+    #[cfg(target_family = "wasm")]
+    fn open_file(&self) {}
+    #[cfg(target_family = "wasm")]
+    fn save_file(&self, _now: bool) -> Result<()> {
+        Ok(())
+    }
+    /// Writes the rows to disk, so that the next start need not read the documents.
+    /// Does nothing for a tenant in memory.
+    pub fn save(&self) -> Result<()> {
+        self.save_file(true)
+    }
+}
+type Mark = fn(&mut State, i64);
+
+impl Tenant {
+    /// How texts are ordered in queries and views on this device.
+    pub fn collation(&self) -> Collation {
+        *self.collation.lock().unwrap()
+    }
+    pub fn set_collation(&self, c: Collation) {
+        *self.collation.lock().unwrap() = c;
+    }
+    /// Writes down what was built from the documents, so that the next start is quick.
+    /// Good to call when the app goes to the background.
+    pub fn save_caches(&self) -> Result<()> {
+        let open: Vec<_> = self
+            .summaries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((_, until), _)| until.is_none())
+            .map(|(k, s)| (k.0.clone(), s.clone()))
+            .collect();
+        for (id, shared) in open.into_iter().filter(|(id, _)| !id.contains(':')) {
+            let db = self.db(&id, shared.store.clone(), false);
+            Summary { db, shared }.save()?;
+        }
+        Ok(())
+    }
+    #[cfg(not(target_family = "wasm"))]
+    fn seal_cache(&self, plain: &[u8], db: &str) -> Result<Vec<u8>> {
+        let iv = crate::crypto::random();
+        let sealed = crate::crypto::aes_seal_with(&self.who.cache_key(), &iv, plain, self.cache_context(db).as_bytes())?;
+        Ok([&iv[..], &sealed].concat())
+    }
+    #[cfg(not(target_family = "wasm"))]
+    fn open_cache(&self, data: &[u8], db: &str) -> Result<Vec<u8>> {
+        anyhow::ensure!(data.len() > 12, "no cache");
+        crate::crypto::aes_open_with(&self.who.cache_key(), &data[..12], &data[12..], self.cache_context(db).as_bytes())
+    }
+    #[cfg(not(target_family = "wasm"))]
+    fn cache_context(&self, db: &str) -> String {
+        serde_json::json!(["summary", self.id(), db]).to_string()
+    }
+}

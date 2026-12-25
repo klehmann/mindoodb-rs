@@ -13,7 +13,8 @@ mod formula;
 pub mod helpers;
 pub mod v;
 
-pub use eval::{compare, field, strict_eq, to_bool, to_number, to_text, Context, Counts, Parent, Val};
+pub(crate) use eval::number;
+pub use eval::{compare, field, strict_eq, to_bool, to_number, to_text, Context, Counts, Folders, Parent, Val};
 pub use formula::{format, parse, SyntaxError};
 
 use serde::{Deserialize, Deserializer, Serialize};

@@ -26,6 +26,7 @@ argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+rusqlite = { version = "0.44", features = ["bundled", "serialize"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "brotli"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]

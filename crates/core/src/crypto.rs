@@ -166,6 +166,11 @@ impl Identity {
             encryption: RsaPrivateKey::from_pkcs8_der(encryption).map_err(|e| anyhow!("encryption key: {e}"))?,
         })
     }
+    /// For what this user keeps on the device in readable form otherwise.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn cache_key(&self) -> [u8; 32] {
+        hkdf(&self.signing.to_bytes(), "mindoodb-cache/v1")
+    }
     pub fn encryption_public_pem(&self) -> Result<String> {
         use rsa::pkcs8::EncodePublicKey as _;
         Ok(pem(self.encryption.to_public_key().to_public_key_der()?.as_bytes()))

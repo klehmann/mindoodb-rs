@@ -37,6 +37,12 @@ pub struct Db<'a> {
     pub(crate) unchecked: bool,
 }
 
+impl std::fmt::Debug for Db<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.origin())
+    }
+}
+
 /// How to create a document. Everything has a default.
 #[derive(Clone, Default)]
 pub struct NewDoc<'a> {
@@ -125,6 +131,10 @@ impl Db<'_> {
     pub fn id(&self) -> &str {
         &self.id
     }
+    /// Names the database among those of several tenants.
+    pub fn origin(&self) -> String {
+        format!("{}/{}", self.tenant.id(), self.id)
+    }
     pub fn tenant(&self) -> &Tenant {
         self.tenant
     }
@@ -197,7 +207,7 @@ impl Db<'_> {
         none_if_gone(self.load(doc_id, Some(self.until.map_or(at, |u| u.min(at)))))
     }
     /// Also a deleted one.
-    fn load(&self, doc_id: &str, until: Option<i64>) -> Result<Document> {
+    pub(crate) fn load(&self, doc_id: &str, until: Option<i64>) -> Result<Document> {
         let mut metas = self.store().doc_metas(doc_id)?;
         let keys = self.ring_for(&metas)?;
         metas.retain(|m| until.is_none_or(|t| m.created_at <= t));
@@ -393,6 +403,7 @@ impl Db<'_> {
             }
         }
         self.put(&entries)?;
+        out.iter().for_each(|d| self.note_written(d));
         uploads.into_iter().try_for_each(Files::keep)?;
         Ok(out)
     }
@@ -529,6 +540,7 @@ impl Db<'_> {
             (doc.deleted, doc.last_modified) = was;
             return doc.back_to(&before).and(Err(e));
         }
+        self.note_written(doc);
         files.keep()?;
         if let Some((block, _)) = seal {
             doc.block = Some(block);
@@ -582,6 +594,7 @@ impl Db<'_> {
         let files = self.files_store()?;
         let purged = crate::store::purge(&mut self.store(), &mut files.lock().unwrap(), doc_id)?;
         self.forget_quarantine(doc_id)?;
+        self.forget_summary(doc_id)?;
         if !self.ephemeral {
             self.tenant.purge_drafts(&self.id, doc_id)?;
         }
@@ -641,7 +654,9 @@ impl Db<'_> {
         if self.draft.is_some() && entries.iter().any(|e| e.meta.doc_id == crate::draft::SETUP_DOC) {
             return Err(DraftNotAllowed("Changing the setup document (dbsetup)").into());
         }
-        self.store().put(entries)?;
+        let mut store = self.store();
+        store.put(entries)?;
+        store.wrote(entries);
         Ok(())
     }
     pub(crate) fn check_writable(&self, who: &Identity) -> Result<()> {

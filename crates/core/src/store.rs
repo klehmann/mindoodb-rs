@@ -4,6 +4,7 @@ use crate::bloom::{Bloom, BloomSummary};
 use crate::entry::{Entry, EntryMeta};
 use crate::plan::{plan, Plan};
 use crate::schema::{self, Step};
+use crate::watch::Watcher;
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use std::cell::{Cell, RefCell};
@@ -33,6 +34,8 @@ pub struct Store {
     /// See `late.rs`: the place up to which it looked, and with which directory.
     pub(crate) settled: Option<(i64, u64)>,
     payloads_read: Cell<u64>,
+    /// Told about every change; see `watch.rs`.
+    watchers: Vec<Watcher>,
     /// Entries whose signature was checked, as hashes.
     genuine: RefCell<HashSet<u64>>,
     hasher: RandomState,
@@ -187,6 +190,7 @@ impl Store {
             base: None,
             closed: None,
             removals: 0,
+            watchers: vec![],
             settled: None,
             payloads_read: Cell::default(),
             genuine: Default::default(),
@@ -223,6 +227,23 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// In a draft also of the live store.
+    pub(crate) fn watch(&mut self, w: Watcher) {
+        if let Some(mut b) = self.behind() {
+            b.watchers.push(w.clone());
+        }
+        self.watchers.push(w);
+    }
+    /// After `put`, if it was us.
+    pub(crate) fn wrote(&self, entries: &[Entry]) {
+        let docs: std::collections::BTreeSet<&String> = entries.iter().map(|e| &e.meta.doc_id).collect();
+        for w in &self.watchers {
+            docs.iter().for_each(|d| w.wrote(d));
+        }
+    }
+    fn changed(&mut self) {
+        self.watchers.retain(Watcher::notify);
+    }
     /// Writes new entries in one transaction and returns how many were new.
     pub fn put(&mut self, entries: &[Entry]) -> Result<usize> {
         if let Some(why) = self.closed {
@@ -271,6 +292,9 @@ impl Store {
         }
         tx.commit()?;
         self.next_order = order;
+        if added > 0 {
+            self.changed();
+        }
         Ok(added)
     }
 
@@ -389,6 +413,22 @@ impl Store {
         let rows = q.query_map([after, until.unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+    /// Where in the feed the last change of a document is.
+    pub(crate) fn doc_place(&self, doc_id: &str) -> Result<Option<i64>> {
+        let place = |s: &Store| -> Result<Option<i64>> {
+            let mut q = s.db.prepare_cached(
+                "SELECT coalesce(max(CASE WHEN entry_type<>'doc_snapshot' THEN receipt_order END), max(receipt_order)) FROM entries
+                 WHERE doc_id=? AND entry_type IN ('doc_create','doc_change','doc_delete','doc_undelete','doc_snapshot')",
+            )?;
+            Ok(q.query_row([doc_id], |r| r.get(0))?)
+        };
+        let Some(b) = self.behind() else { return place(self) };
+        let live = b.max_order();
+        Ok(match place(self)? {
+            Some(p) => Some(p * DRAFT + live),
+            None => place(&b)?,
+        })
+    }
     pub fn count(&self) -> Result<i64> {
         if self.base.is_some() {
             return Ok(self.all_ids()?.len() as i64);
@@ -495,6 +535,7 @@ impl Store {
         tx.execute("UPDATE store_meta SET value=? WHERE key='nextReceiptOrder'", [order.to_string()])?;
         tx.commit()?;
         self.next_order = order;
+        self.changed();
         Ok(())
     }
 
@@ -514,12 +555,14 @@ impl Store {
         tx.execute("UPDATE store_meta SET value=? WHERE key='nextReceiptOrder'", [order.to_string()])?;
         tx.commit()?;
         self.next_order = order;
+        self.changed();
         Ok(())
     }
 
     /// Removes entries, and contents that no other entry uses.
     pub fn delete(&mut self, ids: &[String]) -> Result<usize> {
         self.removals += 1;
+        self.changed();
         let tx = write(&mut self.db)?;
         let mut n = 0;
         let mut files = vec![];
@@ -741,6 +784,7 @@ impl Store {
     /// Deletes everything. The new epoch tells peers that their cursors are void.
     pub fn clear(&mut self) -> Result<()> {
         self.removals += 1;
+        self.changed();
         self.settled = None;
         let epoch = crate::ids::uuid_v4();
         let tx = write(&mut self.db)?;
