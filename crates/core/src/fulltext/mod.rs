@@ -121,7 +121,7 @@ impl Shared {
     }
 }
 /// By the same keys as summaries.
-pub(crate) type Indexes = Mutex<HashMap<(String, Option<i64>), Arc<Shared>>>;
+pub(crate) type Indexes = Mutex<HashMap<(String, Option<crate::time::Until>), Arc<Shared>>>;
 
 /// The full-text index of a database. All of the same database see the same.
 #[derive(Clone)]

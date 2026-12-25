@@ -1,5 +1,6 @@
 //! Documents in groups, counted and added up (reference: `executeAggregate.ts`).
 use super::{check_expressions, fail, seen, Filter};
+use crate::collate::Collation;
 use crate::db::Db;
 use crate::expr::{Expr, Op};
 use crate::fulltext::TextSearch;
@@ -7,6 +8,7 @@ use crate::sort_key::value_key;
 use crate::summary::extract::field_value;
 use crate::summary::sql::{self, Condition};
 use crate::summary::{self, Coverage, Select, Summary, SummaryConfig, UpdateOptions};
+use crate::time::AsOf;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,6 +51,8 @@ pub struct Aggregate {
     pub by_count: bool,
     pub descending: bool,
     pub limit: Option<usize>,
+    /// The documents as they were then.
+    pub as_of: Option<AsOf>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Group {
@@ -81,7 +85,7 @@ struct Sum {
     max: Option<f64>,
 }
 #[derive(Clone, Debug, Default)]
-pub(super) struct Sums {
+pub(crate) struct Sums {
     pub count: usize,
     each: Vec<Sum>,
 }
@@ -99,6 +103,16 @@ impl Sums {
                 s.min = Some(s.min.map_or(n, |m| m.min(n)));
                 s.max = Some(s.max.map_or(n, |m| m.max(n)));
             }
+        }
+    }
+    /// Those of other documents.
+    pub fn merge(&mut self, other: &Self) {
+        self.count += other.count;
+        self.each.resize(other.each.len().max(self.each.len()), Sum::default());
+        for (a, b) in self.each.iter_mut().zip(&other.each) {
+            (a.n, a.sum) = (a.n + b.n, a.sum + b.sum);
+            a.min = a.min.into_iter().chain(b.min).reduce(f64::min);
+            a.max = a.max.into_iter().chain(b.max).reduce(f64::max);
         }
     }
     pub fn totals(&self, totals: &Totals) -> BTreeMap<String, Value> {
@@ -127,7 +141,7 @@ pub(super) fn uncovered<'f>(c: &SummaryConfig, mut fields: impl Iterator<Item = 
 }
 
 /// With their key, by a text that is the same for equal keys.
-type Groups = HashMap<String, (Vec<Value>, Sums)>;
+pub(super) type Groups = HashMap<String, (Vec<Value>, Sums)>;
 
 impl Summary<'_> {
     /// Calls `f` with the id and the values of these fields for each document that
@@ -179,18 +193,14 @@ impl Summary<'_> {
         let fields: Vec<&String> = group_by.iter().chain(totals.values().map(|t| &t.field)).collect();
         let mut groups: Groups = HashMap::new();
         let n = self.each(filter, only, &fields, c, |_, values| {
-            let (keys, values) = values.split_at(group_by.len());
-            for (id, key) in all_keys(keys) {
-                groups.entry(id).or_insert_with(|| (key, Sums::default())).1.add(totals, values);
-            }
+            tally(&mut groups, group_by.len(), totals, values);
             Ok(())
         })?;
         Ok((groups, n))
     }
     pub fn aggregate(&self, a: &Aggregate, o: &UpdateOptions) -> Result<AggregateResult> {
-        if a.group_by.is_empty() {
-            return fail("An aggregation needs at least one groupBy field.");
-        }
+        super::no_as_of(a.as_of)?;
+        needs_groups(a)?;
         let filter = a.filter.as_ref().map(|f| f.parsed("Query filter")).transpose()?;
         check_expressions(filter.iter(), false)?;
         let scores = self.db().scores(a.text.as_ref(), o)?;
@@ -204,20 +214,7 @@ impl Summary<'_> {
         let mut only = vec![Condition::id_prefixes(&prefixes)];
         only.extend(scores.iter().map(|(scores, _)| Condition::ids(scores.keys().map(String::as_str))));
         let (groups, total) = self.groups(&a.group_by, &a.totals, filter.as_ref(), only, &c)?;
-        let collation = self.db().tenant().collation();
-        let mut groups: Vec<_> = groups
-            .into_iter()
-            .map(|(id, (key, sums))| (key.iter().map(|v| value_key(Some(v), collation)).collect::<Vec<_>>(), id, key, sums))
-            .collect();
-        groups.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-        match (a.by_count, a.descending) {
-            (true, false) => groups.sort_by_key(|g| g.3.count),
-            (true, true) => groups.sort_by_key(|g| std::cmp::Reverse(g.3.count)),
-            (false, true) => groups.reverse(),
-            (false, false) => {}
-        }
-        groups.truncate(a.limit.unwrap_or(usize::MAX));
-        let groups = groups.into_iter().map(|(_, _, key, s)| Group { key, count: s.count, totals: s.totals(&a.totals) }).collect();
+        let groups = finish(groups, a, self.db().tenant().collation());
         let coverage = if complete { self.coverage() } else { Coverage::Rebuilding };
         let coverage = scores.map_or(coverage, |(_, searched)| coverage.and(searched));
         Ok(AggregateResult { groups, total, coverage })
@@ -225,8 +222,40 @@ impl Summary<'_> {
 }
 impl Db<'_> {
     pub fn aggregate(&self, a: &Aggregate) -> Result<AggregateResult> {
-        self.summary()?.aggregate(a, &UpdateOptions::default())
+        match &a.as_of {
+            Some(at) => self.aggregate_at(a, at),
+            None => self.summary()?.aggregate(a, &UpdateOptions::default()),
+        }
     }
+}
+pub(super) fn needs_groups(a: &Aggregate) -> Result<()> {
+    if a.group_by.is_empty() {
+        return fail("An aggregation needs at least one groupBy field.");
+    }
+    Ok(())
+}
+/// Counts a document. `values` are those of the `n` fields of the group and of the totals.
+pub(super) fn tally(groups: &mut Groups, n: usize, totals: &Totals, values: &[Value]) {
+    let (keys, values) = values.split_at(n);
+    for (id, key) in all_keys(keys) {
+        groups.entry(id).or_insert_with(|| (key, Sums::default())).1.add(totals, values);
+    }
+}
+/// In the order that was asked for.
+pub(super) fn finish(groups: Groups, a: &Aggregate, collation: Collation) -> Vec<Group> {
+    let mut groups: Vec<_> = groups
+        .into_iter()
+        .map(|(id, (key, sums))| (key.iter().map(|v| value_key(Some(v), collation)).collect::<Vec<_>>(), id, key, sums))
+        .collect();
+    groups.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    match (a.by_count, a.descending) {
+        (true, false) => groups.sort_by_key(|g| g.3.count),
+        (true, true) => groups.sort_by_key(|g| std::cmp::Reverse(g.3.count)),
+        (false, true) => groups.reverse(),
+        (false, false) => {}
+    }
+    groups.truncate(a.limit.unwrap_or(usize::MAX));
+    groups.into_iter().map(|(_, _, key, s)| Group { key, count: s.count, totals: s.totals(&a.totals) }).collect()
 }
 /// The groups a document is in: one for each combination of elements.
 fn all_keys(values: &[Value]) -> Vec<(String, Vec<Value>)> {

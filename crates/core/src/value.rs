@@ -198,12 +198,11 @@ pub(crate) fn read(am: &AutoCommit, at: &ObjId, kind: ObjType, how: As) -> Resul
     })
 }
 
-const DAY: i64 = 86_400_000;
+pub(crate) const DAY: i64 = 86_400_000;
 
-/// `2026-10-01T12:00:00.000Z`
-pub fn iso(ms: i64) -> String {
-    let (days, rest) = (ms.div_euclid(DAY), ms.rem_euclid(DAY));
-    // Days to a calendar date, counting years from March (Howard Hinnant).
+/// Year, month and day of a number of days since 1970.
+pub(crate) fn date(days: i64) -> (i64, i64, i64) {
+    // Counting years from March (Howard Hinnant).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -211,7 +210,19 @@ pub fn iso(ms: i64) -> String {
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let y = yoe + era * 400 + i64::from(m <= 2);
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+/// The other way round.
+pub(crate) fn day_of(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let yoe = y.rem_euclid(400);
+    y.div_euclid(400) * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// `2026-10-01T12:00:00.000Z`
+pub fn iso(ms: i64) -> String {
+    let ((y, m, d), rest) = (date(ms.div_euclid(DAY)), ms.rem_euclid(DAY));
     let year = match y {
         0..=9999 => format!("{y:04}"),
         _ => format!("{}{:06}", if y < 0 { '-' } else { '+' }, y.abs()),
@@ -239,11 +250,7 @@ pub fn parse_iso(s: &str) -> Option<i64> {
     if parts.next().is_some() {
         return None;
     }
-    let y = if month <= 2 { year - 1 } else { year };
-    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let yoe = y.rem_euclid(400);
-    let days = y.div_euclid(400) * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
-    let mut ms = days * DAY;
+    let mut ms = day_of(year, month, day) * DAY;
     if let Some(t) = time {
         let zone = t.find(['Z', 'z', '+', '-']).unwrap_or(t.len());
         let (clock, zone) = t.split_at(zone);

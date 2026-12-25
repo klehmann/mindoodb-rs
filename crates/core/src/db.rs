@@ -10,6 +10,7 @@ use crate::guard::Court;
 use crate::sealed::{self, Block, Reader};
 use crate::store::Purged;
 use crate::tenant::{SharedStore, Tenant};
+use crate::time::{TimeBasis, Until};
 use crate::trust::{Directory, Reason, DIRECTORY_DB, HEAD};
 use crate::{ids, plan, value, Entry, EntryMeta, KeyRing, Store};
 use anyhow::{bail, ensure, Result};
@@ -24,7 +25,7 @@ pub struct Db<'a> {
     pub(crate) tenant: &'a Tenant,
     pub(crate) id: String,
     pub(crate) store: SharedStore,
-    pub(crate) until: Option<i64>,
+    pub(crate) until: Option<Until>,
     pub(crate) chunk: usize,
     pub(crate) snapshots: Snapshots,
     /// Put on every change; see `attribution.rs`.
@@ -154,6 +155,15 @@ impl Db<'_> {
     pub fn is_read_only(&self) -> bool {
         self.until.is_some()
     }
+    /// Whose clock counts, if this is a time of the past.
+    pub fn time_basis(&self) -> TimeBasis {
+        self.until.map(|u| u.basis).unwrap_or_default()
+    }
+    /// With what was written in this very millisecond.
+    fn right_after(&self, at: i64) -> Until {
+        let after = at.saturating_add(1);
+        Until { before: self.until.map_or(after, |u| u.before.min(after)), basis: self.time_basis() }
+    }
     /// The store, for syncing. Holds a lock.
     pub fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap()
@@ -206,13 +216,13 @@ impl Db<'_> {
     /// The document as its authors had written it until `at`, also a deleted one
     /// (see `deleted`). None before it was created.
     pub fn get_at(&self, doc_id: &str, at: i64) -> Result<Option<Document>> {
-        none_if_gone(self.load(doc_id, Some(self.until.map_or(at, |u| u.min(at)))))
+        none_if_gone(self.load(doc_id, Some(self.right_after(at))))
     }
     /// Also a deleted one.
-    pub(crate) fn load(&self, doc_id: &str, until: Option<i64>) -> Result<Document> {
+    pub(crate) fn load(&self, doc_id: &str, until: Option<Until>) -> Result<Document> {
         let mut metas = self.store().doc_metas(doc_id)?;
         let keys = self.ring_for(&metas)?;
-        metas.retain(|m| until.is_none_or(|t| m.created_at <= t));
+        metas.retain(|m| until.is_none_or(|t| t.has(m)));
         // Before the store is locked.
         let sifted = self.sift(Some(&keys), metas, until.is_none())?;
         let doc = Document::load_from(&self.store(), &keys, doc_id, sifted);
@@ -236,7 +246,7 @@ impl Db<'_> {
     }
     pub(crate) fn metas(&self, store: &Store, doc_id: &str) -> Result<Vec<EntryMeta>> {
         let mut metas = store.doc_metas(doc_id)?;
-        metas.retain(|m| is_state(m) && self.until.is_none_or(|t| m.created_at <= t));
+        metas.retain(|m| is_state(m) && self.until.is_none_or(|t| t.has(m)));
         Ok(metas)
     }
     pub(crate) fn judge<'d>(&'d self, directory: &'d Directory) -> impl Fn(&EntryMeta) -> Result<Option<Reason>> + 'd {
@@ -255,7 +265,7 @@ impl Db<'_> {
     }
     /// The documents there were at `at`.
     pub fn doc_ids_at(&self, at: i64) -> Result<Vec<String>> {
-        let list = self.list_at(&[], Some(self.until.map_or(at, |u| u.min(at))))?;
+        let list = self.list_at(&[], Some(self.right_after(at)))?;
         Ok(list.into_iter().filter(|d| !d.deleted).map(|d| d.id).collect())
     }
     /// How many documents are here that cannot be read, because their key is not, also
@@ -268,11 +278,11 @@ impl Db<'_> {
     pub fn unreadable(&self, prefixes: &[&str]) -> Result<Vec<Unreadable>> {
         Ok(self.walk(prefixes, self.until)?.1)
     }
-    fn list_at(&self, prefixes: &[&str], until: Option<i64>) -> Result<Vec<Listed>> {
+    fn list_at(&self, prefixes: &[&str], until: Option<Until>) -> Result<Vec<Listed>> {
         Ok(self.walk(prefixes, until)?.0)
     }
     /// The readable ones and the others.
-    fn walk(&self, prefixes: &[&str], until: Option<i64>) -> Result<(Vec<Listed>, Vec<Unreadable>)> {
+    fn walk(&self, prefixes: &[&str], until: Option<Until>) -> Result<(Vec<Listed>, Vec<Unreadable>)> {
         let mut court = Court::new(self)?;
         let wanted = |id: &str| prefixes.is_empty() || prefixes.iter().any(|p| ids::has_prefix(id, p));
         let mut docs: BTreeMap<String, Vec<EntryMeta>> = BTreeMap::new();
@@ -283,7 +293,7 @@ impl Db<'_> {
                 break;
             }
             cursor = next;
-            for m in page.into_iter().filter(|m| is_state(m) && until.is_none_or(|t| m.created_at <= t) && wanted(&m.doc_id)) {
+            for m in page.into_iter().filter(|m| is_state(m) && until.is_none_or(|t| t.has(m)) && wanted(&m.doc_id)) {
                 docs.entry(m.doc_id.clone()).or_default().push(m);
             }
         }
@@ -598,6 +608,7 @@ impl Db<'_> {
         self.forget_quarantine(doc_id)?;
         self.forget_summary(doc_id)?;
         self.forget_text(doc_id)?;
+        self.forget_history(doc_id)?;
         if !self.ephemeral {
             self.tenant.purge_drafts(&self.id, doc_id)?;
         }

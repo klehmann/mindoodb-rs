@@ -71,6 +71,8 @@ pub mod store;
 pub mod summary;
 pub mod sync;
 pub mod tenant;
+pub mod time;
+pub mod timeline;
 pub mod transfer;
 mod transport;
 pub mod trust;

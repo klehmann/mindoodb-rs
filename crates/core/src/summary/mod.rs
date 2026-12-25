@@ -13,21 +13,22 @@ pub use config::{is_indexable, SummaryConfig};
 pub use table::{Position, Select, SummaryChanges, SummaryEntry};
 
 pub(crate) use config::prefixes;
-use extract::of_doc;
+pub(crate) use extract::{evaluation_doc, field_value, of_doc};
 use sql::Condition;
 use table::{Found, State, Table};
 
 use crate::collate::Collation;
 use crate::db::Db;
 use crate::doc::{Document, Gone};
-use crate::draft::SETUP_DOC;
+pub(crate) use crate::draft::SETUP_DOC;
 use crate::query::related::Kept;
 use crate::store::SharedStore;
+use crate::time::{TimeBasis, Until};
 use crate::{load, sealed, Tenant};
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// In the directory of the database.
@@ -35,6 +36,8 @@ pub(crate) const FILE: &str = "summary.cache";
 /// The directory for summaries of the past, each named after its time.
 #[cfg(not(target_family = "wasm"))]
 const PAST: &str = "past";
+/// So many times of the past stay open.
+const PAST_OPEN: usize = 3;
 /// Where the configuration is in the setup document.
 const SETUP_FIELD: &str = "summarySetup";
 /// So many written documents wait to be put into the summary without reading them again.
@@ -117,9 +120,17 @@ pub(crate) struct Shared {
     filing: crate::filing::Indexes,
     /// Everyone's, not one for a single purpose: it may have a file.
     is_main: bool,
+    /// When somebody last asked for it, in no unit.
+    used: AtomicU64,
+}
+impl Shared {
+    fn touch(&self) {
+        static NOW: AtomicU64 = AtomicU64::new(1);
+        self.used.store(NOW.fetch_add(1, Relaxed), Relaxed);
+    }
 }
 /// By the id of the database, what kind it is, and its time.
-pub(crate) type Summaries = Mutex<HashMap<(String, Option<i64>), Arc<Shared>>>;
+pub(crate) type Summaries = Mutex<HashMap<(String, Option<Until>), Arc<Shared>>>;
 
 /// The summary of a database. All of the same database see the same rows.
 #[derive(Clone)]
@@ -136,7 +147,7 @@ enum Step {
 }
 
 impl<'a> Db<'a> {
-    pub(crate) fn summary_key(&self) -> (String, Option<i64>) {
+    pub(crate) fn summary_key(&self) -> (String, Option<Until>) {
         let kind = match &self.draft {
             // No database id has a colon.
             Some(draft) => format!("draft:{draft}:"),
@@ -151,14 +162,21 @@ impl<'a> Db<'a> {
         let key = self.summary_key();
         let mut all = self.tenant.summaries.lock().unwrap();
         if let Some(shared) = all.get(&key).filter(|s| s.is_of(&self.store)) {
+            shared.touch();
             return Ok(Summary { db: self.clone(), shared: shared.clone() });
         }
         let summary = Summary::stored(self, None)?;
-        // One time of the past at a time, unless it is kept: each is as large as the
-        // summary of today.
+        // A few times of the past, unless they are kept: each is as large as the summary
+        // of today.
         if self.until.is_some() && !self.keep_past {
-            all.retain(|(id, until), _| *id != key.0 || until.is_none());
+            let mut open: Vec<(u64, Option<Until>)> =
+                all.iter().filter(|((id, at), _)| *id == key.0 && at.is_some()).map(|((_, at), s)| (s.used.load(Relaxed), *at)).collect();
+            open.sort_by_key(|(used, _)| std::cmp::Reverse(*used));
+            for (_, at) in open.into_iter().skip(PAST_OPEN - 1) {
+                all.remove(&(key.0.clone(), at));
+            }
         }
+        summary.shared.touch();
         all.insert(key, summary.shared.clone());
         Ok(summary)
     }
@@ -308,6 +326,7 @@ impl<'a> Summary<'a> {
             figures: Mutex::default(),
             filing: Default::default(),
             is_main,
+            used: AtomicU64::new(0),
         };
         Ok(Self { db: db.clone(), shared: Arc::new(shared) })
     }
@@ -621,7 +640,7 @@ impl<'a> Summary<'a> {
     }
     #[cfg(not(target_family = "wasm"))]
     fn sealed_for(&self) -> String {
-        self.db.until.map_or_else(|| self.db.id.clone(), |at| format!("{}@{at}", self.db.id))
+        self.db.until.map_or_else(|| self.db.id.clone(), |u| format!("{}<{}", self.db.id, u.before))
     }
     /// One that cannot be read is built again.
     #[cfg(not(target_family = "wasm"))]
@@ -669,7 +688,7 @@ pub(crate) fn file(db: &Db, name: &str) -> Option<std::path::PathBuf> {
     let dir = db.tenant.dir.as_ref().filter(|_| db.draft.is_none() && !db.ephemeral)?.join(&db.id);
     match db.until {
         None => Some(dir.join(name)),
-        Some(at) => db.keep_past.then(|| dir.join(PAST).join(format!("{at}.cache"))),
+        Some(u) => db.keep_past.then(|| dir.join(PAST).join(format!("{}.cache", u.before))),
     }
 }
 #[cfg(not(target_family = "wasm"))]
@@ -712,6 +731,7 @@ impl Tenant {
         }
         // After what they were built from: they may be older, not newer.
         self.save_texts()?;
+        self.save_timelines()?;
         self.save_views()
     }
     /// The times of the past that are kept on disk, see `open_db_at_kept`.
@@ -733,7 +753,7 @@ impl Tenant {
     }
     /// Deletes what is kept of a time. Whoever has it open can go on reading.
     pub fn forget_past(&self, db_id: &str, at: i64) -> Result<()> {
-        self.summaries.lock().unwrap().remove(&(format!("past:{db_id}"), Some(at)));
+        self.summaries.lock().unwrap().remove(&(format!("past:{db_id}"), Some(Until { before: at, basis: TimeBasis::Author })));
         #[cfg(not(target_family = "wasm"))]
         if let Some(dir) = &self.dir {
             crate::validate::database_id(db_id)?;

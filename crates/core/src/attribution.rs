@@ -16,7 +16,7 @@ const MAX_MESSAGE: usize = 1024;
 const MAX_LABEL: usize = 128;
 
 /// Short labels; never prompts, inputs of tools or content of documents.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attribution {
     pub v: u64,

@@ -13,11 +13,11 @@ passes is what `cargo test` says.
 | 4 directory, access control, quarantine | 74 | 558 | 543 |
 | 5 sync and transport | 35 | 283 | 210 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 86 | 81 |
-| 7 cache, materialization, history | 20 | 227 | 54 |
+| 7 cache, materialization, history | 20 | 227 | 72 |
 | 8 queries, views, full text | 50 | 449 | 441 |
 | 9 server, join, guests, media | 25 | 267 | 267 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 1 |
-| **Total** | 358 | 2921 | 2460 |
+| **Total** | 358 | 2921 | 2478 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -45,7 +45,7 @@ DocHistoryPurgeLocal 7/7, DocHistoryPurgeServer 2/2, DocHistoryPurgeStores 4/4, 
 
 ## 7 cache, materialization, history
 
-ActivityIndex 0/14, ActivityIndexMindooDB 0/3, CacheManagerFlush 0/2, DBCache 2/10, DocCacheBackgroundWarmer 0/16, DocCacheL2 0/15, DocCacheL2Delta 0/8, HistoryAgentActivity 0/1, HistoryAgentRuns 0/3, HistoryIndex 0/3, HistoryQueries 0/5, IterateChangesSince 20/21, LargeScaleQuickFixes 0/8, LocalCacheStore 0/39, Materialization 0/34, MaterializationPool 0/7, TimeTravel 19/19, TimeTravelAsOf 0/6, TimeTravelSummaryCache 6/6, VirtualViewCache 7/7
+ActivityIndex 0/14, ActivityIndexMindooDB 0/3, CacheManagerFlush 0/2, DBCache 2/10, DocCacheBackgroundWarmer 0/16, DocCacheL2 0/15, DocCacheL2Delta 0/8, HistoryAgentActivity 1/1, HistoryAgentRuns 3/3, HistoryIndex 3/3, HistoryQueries 5/5, IterateChangesSince 20/21, LargeScaleQuickFixes 0/8, LocalCacheStore 0/39, Materialization 0/34, MaterializationPool 0/7, TimeTravel 19/19, TimeTravelAsOf 6/6, TimeTravelSummaryCache 6/6, VirtualViewCache 7/7
 
 ## 8 queries, views, full text
 

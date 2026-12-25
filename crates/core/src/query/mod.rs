@@ -3,6 +3,7 @@
 //! summary of the database, which is brought up to date first.
 mod across;
 mod aggregate;
+mod at;
 mod cursor;
 mod include;
 mod json;
@@ -10,8 +11,11 @@ mod live;
 pub(crate) mod related;
 
 pub use across::{query_across, Source};
+pub(crate) use aggregate::Sums;
 pub use aggregate::{Aggregate, AggregateResult, Group, Join, Side, Total, TotalOp, Totals};
+pub use at::{BeforeAfter, ChangedRow, CompareAt, Comparison};
 pub use include::{Include, Included, Includes};
+pub(crate) use json::{descending, parsed};
 pub use live::Live;
 pub use related::{Figures, Related, RelatedEntries, Require};
 
@@ -23,6 +27,7 @@ use crate::sort_key::value_key;
 use crate::summary::extract::{evaluation_doc, field_value};
 use crate::summary::sql::{self, Condition, SortColumn};
 use crate::summary::{self, Coverage, Progress, Select, Summary, SummaryConfig, SummaryEntry, UpdateOptions};
+use crate::time::AsOf;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -46,6 +51,19 @@ pub(crate) fn fail<T>(message: impl Into<String>) -> Result<T> {
     Err(QueryError { message: message.into(), code: None }.into())
 }
 
+/// The same text for values that JavaScript has no difference between.
+pub(crate) fn canonical(v: &Value) -> String {
+    match v {
+        Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), |n| crate::expr::number(n).to_string()),
+        Value::Array(l) => format!("[{}]", l.iter().map(canonical).collect::<Vec<_>>().join(",")),
+        Value::Object(o) => {
+            let all: Vec<String> = o.iter().map(|(k, v)| format!("{}:{}", Value::from(k.as_str()), canonical(v))).collect();
+            format!("{{{}}}", all.join(","))
+        }
+        v => v.to_string(),
+    }
+}
+
 /// An expression, or a formula like `v.eq(v.field("type"), "task")`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Filter {
@@ -60,6 +78,11 @@ impl From<Expr> for Filter {
 impl From<&str> for Filter {
     fn from(s: &str) -> Self {
         Self::Formula(s.into())
+    }
+}
+impl<'de> Deserialize<'de> for Filter {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::from_json(&Value::deserialize(d)?).map_err(serde::de::Error::custom)
     }
 }
 impl Filter {
@@ -136,8 +159,13 @@ pub struct Query<'a> {
     pub include: Includes<'a>,
     /// How many related documents there are for each row, and their totals.
     pub related: RelatedEntries<'a>,
+    /// The documents as they were then. Related ones and those to include are of today.
+    pub as_of: Option<AsOf>,
 }
 impl Query<'_> {
+    pub fn as_of(self, at: impl Into<AsOf>) -> Self {
+        Self { as_of: Some(at.into()), ..self }
+    }
     pub fn of(filter: impl Into<Filter>) -> Self {
         Self { filter: Some(filter.into()), ..Self::default() }
     }
@@ -236,12 +264,18 @@ impl Plan<'_> {
     }
 }
 
+fn no_as_of(at: Option<AsOf>) -> Result<()> {
+    match at {
+        None => Ok(()),
+        Some(_) => fail("A summary is about one time. Ask the database itself for asOf."),
+    }
+}
 pub(crate) fn asks_witness(e: &Expr) -> bool {
     let mut witness = false;
     e.walk(&mut |e| witness |= matches!(e, Expr::Operation { op: Op::IsWitnessed | Op::IsAwaitingWitness, .. }));
     witness
 }
-fn check_expressions<'e>(all: impl Iterator<Item = &'e Expr>, full_scan: bool) -> Result<()> {
+pub(crate) fn check_expressions<'e>(all: impl Iterator<Item = &'e Expr>, full_scan: bool) -> Result<()> {
     for e in all {
         let needs = e.needs();
         if !needs.filing.is_empty() {
@@ -435,6 +469,9 @@ impl<'a> Db<'a> {
         self.query_with(query, &QueryOptions::default())
     }
     pub fn query_with(&self, query: &Query<'a>, o: &QueryOptions) -> Result<QueryResult> {
+        if let Some(at) = query.as_of {
+            return self.as_of(at).query_with(&Query { as_of: None, ..query.clone() }, o);
+        }
         if o.full_scan {
             return self.scan(&query.ordered(), &o.update);
         }
@@ -447,6 +484,7 @@ impl<'a> Db<'a> {
         Ok(Some((r.hits.into_iter().map(|h| (h.doc_id, h.score)).collect(), r.coverage)))
     }
     fn plan<'q>(&self, query: &'q Query<'q>, full_scan: bool) -> Result<Plan<'q>> {
+        no_as_of(query.as_of)?;
         let filter = query.filter.as_ref().map(|f| f.parsed("Query filter")).transpose()?;
         let plan = Plan { filter, prefixes: summary::prefixes(&query.id_prefixes), query };
         check_expressions(plan.expressions(), full_scan)?;

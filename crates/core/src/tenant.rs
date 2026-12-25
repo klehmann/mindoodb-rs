@@ -7,6 +7,7 @@ use crate::keys::{KeyBag, PUBLIC_INFOS_KEY};
 use crate::person::{Half, Held};
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::sealed::SealedCache;
+use crate::time::{TimeBasis, Until};
 use crate::trust::{norm, Directory, Docs, DIRECTORY_DB, HEAD};
 use crate::user::{KeyPair, PrivateUserId, PublicUserId, SELF_GRANT, USER_KEY};
 use crate::{validate, Store};
@@ -42,6 +43,7 @@ pub struct Tenant {
     directory: Mutex<Option<(Positions, Arc<Directory>)>>,
     directory_docs: Mutex<Docs>,
     pub(crate) summaries: crate::summary::Summaries,
+    pub(crate) timelines: crate::timeline::Timelines,
     pub(crate) texts: crate::fulltext::Indexes,
     pub(crate) collation: Mutex<crate::collate::Collation>,
     pub(crate) views: Mutex<Option<crate::view::Views>>,
@@ -149,6 +151,7 @@ impl Tenant {
             directory: Mutex::default(),
             directory_docs: Mutex::default(),
             summaries: Mutex::default(),
+            timelines: Mutex::default(),
             texts: Mutex::default(),
             collation: Mutex::default(),
             views: Mutex::default(),
@@ -355,20 +358,25 @@ impl Tenant {
             if let Some(s) = stores.remove(&(key.to_string(), kind)) {
                 self.summaries.lock().unwrap().retain(|_, summary| !summary.is_of(&s));
                 self.texts.lock().unwrap().retain(|_, text| !text.is_of(&s));
+                self.timelines.lock().unwrap().retain(|_, t| !t.is_of(&s));
                 s.lock().unwrap().closed = Some("the database was closed");
                 open = true;
             }
         }
         open
     }
-    /// Read-only view of what authors had written until `at`.
+    /// Read-only view of what authors had written before `at`.
     pub fn open_db_at(&self, db_id: &str, at: i64) -> Result<Db<'_>> {
-        Ok(Db { until: Some(at), ..self.open_db(db_id)? })
+        self.open_db_by(db_id, at, TimeBasis::Author)
+    }
+    /// The same with the clock of your choice.
+    pub fn open_db_by(&self, db_id: &str, before: i64, basis: TimeBasis) -> Result<Db<'_>> {
+        Ok(self.open_db(db_id)?.past(Until { before, basis }))
     }
     /// The same, and `save_caches` keeps its summary, for a time that is opened again and
     /// again. `forget_past` deletes it.
     pub fn open_db_at_kept(&self, db_id: &str, at: i64) -> Result<Db<'_>> {
-        Ok(Db { keep_past: true, ..self.open_db_at(db_id, at)? })
+        self.open_db_at(db_id, at)?.kept()
     }
 
     /// Changes whenever this device may have other keys of its person.

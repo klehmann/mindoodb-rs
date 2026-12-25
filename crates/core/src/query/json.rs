@@ -1,8 +1,9 @@
 //! Queries as other programs write them (reference: `MindooQuery` in `query/types.ts`).
 //! Databases are names in there.
-use super::{fail, Aggregate, Filter, Include, Includes, Query, Related, RelatedEntries, Require, SortBy, SortKey, Total};
+use super::{fail, Aggregate, CompareAt, Filter, Include, Includes, Query, Related, RelatedEntries, Require, SortBy, SortKey, Total};
 use crate::db::Db;
 use crate::fulltext::TextSearch;
+use crate::time::{point, AsOf, Rounding, TimeBasis};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
@@ -79,6 +80,54 @@ struct RawQuery {
     include: BTreeMap<String, RawInclude>,
     #[serde(default)]
     related: BTreeMap<String, RawRelated>,
+    #[serde(flatten)]
+    time: RawTime,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTime {
+    as_of: Option<Value>,
+    time_basis: Option<Value>,
+    round_to: Option<Value>,
+}
+impl RawTime {
+    fn basis(&self) -> Result<Option<TimeBasis>> {
+        self.time_basis.as_ref().map(TimeBasis::from_json).transpose()
+    }
+    fn rounding(&self) -> Result<Option<Rounding>> {
+        self.round_to.as_ref().map(Rounding::from_json).transpose()
+    }
+    fn as_of(&self) -> Result<Option<AsOf>> {
+        let Some(at) = &self.as_of else { return Ok(None) };
+        Ok(Some(AsOf { at: point(at, "asOf")?, basis: self.basis()?, round_to: self.rounding()? }))
+    }
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCompare {
+    from: Option<Value>,
+    to: Option<Value>,
+    filter: Option<Value>,
+    id_prefix: Option<Prefix>,
+    fields: Option<Vec<String>>,
+    #[serde(default)]
+    totals: BTreeMap<String, Total>,
+    #[serde(flatten)]
+    time: RawTime,
+}
+pub(super) fn compare_at(v: &Value) -> Result<CompareAt> {
+    let r: RawCompare = parsed(v)?;
+    let Some(from) = &r.from else { return fail("compareAt needs a from time.") };
+    Ok(CompareAt {
+        from: point(from, "from")?,
+        to: r.to.as_ref().map(|to| point(to, "to")).transpose()?,
+        basis: r.time.basis()?,
+        round_to: r.time.rounding()?,
+        filter: filter(r.filter)?,
+        id_prefixes: prefixes(r.id_prefix),
+        fields: r.fields,
+        totals: r.totals,
+    })
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -117,9 +166,11 @@ struct RawAggregate {
     order_by: Option<String>,
     direction: Option<String>,
     limit: Option<usize>,
+    #[serde(flatten)]
+    time: RawTime,
 }
 
-fn descending(direction: Option<&str>) -> Result<bool> {
+pub(crate) fn descending(direction: Option<&str>) -> Result<bool> {
     match direction {
         None | Some("ascending") => Ok(false),
         Some("descending") => Ok(true),
@@ -142,7 +193,7 @@ fn sort(all: Vec<Sort>) -> Result<Vec<SortKey>> {
 fn filter(v: Option<Value>) -> Result<Option<Filter>> {
     v.filter(|v| !v.is_null()).map(|v| Filter::from_json(&v)).transpose()
 }
-fn parsed<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T> {
+pub(crate) fn parsed<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T> {
     T::deserialize(v).or_else(|e| fail(format!("The query is not valid: {e}.")))
 }
 type Open<'o, 'a> = &'o dyn Fn(&str) -> Result<Db<'a>>;
@@ -197,6 +248,7 @@ impl<'a> Query<'a> {
             fields: r.fields,
             include: includes(r.include, open)?,
             related: related(r.related, open)?,
+            as_of: r.time.as_of()?,
         })
     }
 }
@@ -212,6 +264,7 @@ impl Aggregate {
             by_count: r.order_by.as_deref() == Some("count"),
             descending: descending(r.direction.as_deref())?,
             limit: r.limit,
+            as_of: r.time.as_of()?,
         })
     }
 }

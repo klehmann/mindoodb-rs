@@ -588,7 +588,7 @@ fn refused_changes() {
     assert_eq!(read(&db, &doc.id), json!({ "title": "after" }));
 
     pause();
-    let past = t.open_db_at("main", mindoodb_core::now_ms()).unwrap();
+    let past = t.open_db_at("main", mindoodb_core::now_ms() + 1).unwrap();
     assert!(why(past.edit(&mut past.get(&doc.id).unwrap(), never)).contains("read-only mode"));
 
     // The copy in hand does not know yet that it was deleted.

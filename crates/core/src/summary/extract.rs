@@ -83,7 +83,7 @@ pub fn extract(data: &Map<String, Value>, c: &SummaryConfig) -> Map<String, Valu
 }
 /// The same without reading what cannot be in it: a document may be large, and this
 /// happens after every change.
-pub(super) fn of_doc(doc: &Document, c: &SummaryConfig) -> Result<Map<String, Value>> {
+pub(crate) fn of_doc(doc: &Document, c: &SummaryConfig) -> Result<Map<String, Value>> {
     let mut data = Map::new();
     for item in doc.am.map_range(&ROOT, ..) {
         let name: &str = &item.key;

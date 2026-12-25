@@ -84,19 +84,12 @@ impl Document {
     /// Replays the entries that `trust` accepts. `None` replays everything and is
     /// meant for tools; applications always pass the directory.
     pub fn load(store: &Store, keys: &KeyRing, doc_id: &str, trust: Option<Trust>) -> Result<Self> {
-        Self::load_until(store, keys, doc_id, None, |m| trust.map_or(Ok(None), |t| t.directory.judge(m, t.db_id)))
+        Self::load_judged(store, keys, doc_id, |m| trust.map_or(Ok(None), |t| t.directory.judge(m, t.db_id)))
     }
 
-    /// Replays what `judge` has no objection to, as of the author time `until`.
-    pub fn load_until(
-        store: &Store,
-        keys: &KeyRing,
-        doc_id: &str,
-        until: Option<i64>,
-        judge: impl Fn(&EntryMeta) -> Result<Option<Reason>>,
-    ) -> Result<Self> {
+    /// Replays what `judge` has no objection to.
+    pub fn load_judged(store: &Store, keys: &KeyRing, doc_id: &str, judge: impl Fn(&EntryMeta) -> Result<Option<Reason>>) -> Result<Self> {
         let mut metas = store.doc_metas(doc_id)?;
-        metas.retain(|m| until.is_none_or(|t| m.created_at <= t));
         metas.retain(is_state);
         Self::load_from(store, keys, doc_id, Sifted::new(metas, judge)?)
     }

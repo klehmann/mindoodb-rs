@@ -48,17 +48,23 @@ impl Live<'_> {
         } {
             // What is written from here on is for the next time.
             self.watch.take();
-            let new = self.db.query(&self.query)?;
+            let new = self.ask()?;
             if !self.last.as_ref().is_some_and(|last| is_same(last, &new)) {
                 return Ok(Some(self.last.insert(new)));
             }
         }
         Ok(None)
     }
+    fn ask(&self) -> Result<QueryResult> {
+        if self.query.as_of.is_some() {
+            return super::fail("query_live does not support asOf; use query() for a point in time.");
+        }
+        self.db.query(&self.query)
+    }
     /// The result as it is now, changed or not.
     pub fn refresh(&mut self) -> Result<&QueryResult> {
         self.watch.take();
-        let new = self.db.query(&self.query)?;
+        let new = self.ask()?;
         Ok(self.last.insert(new))
     }
     /// The one that was told last.

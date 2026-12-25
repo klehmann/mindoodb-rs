@@ -23,7 +23,7 @@ which this spike does not change.
 ## Not covered
 
 Server: TLS (a proxy in front does that), Iroh.
-Client: history index and time travel in queries, activity feed.
+Client: activity feed.
 The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant and a static list of devices.
 
 Fixture files contain the raw keys of throwaway test identities. Never use them
@@ -140,6 +140,12 @@ for a change); nothing runs in the background.
 - `fulltext`: one index per database in memory (SQLite's FTS5), kept encrypted in `<db>/fulltext.cache`. It is built when
   somebody searches for the first time, if the setup document or `fulltext_with` turns it on. Queries, aggregations and views
   take a `text`. Drafts have an index of their own. Languages without spaces are found by consecutive characters.
+- `query/at.rs`: `as_of` in a query or an aggregation answers from the state of that time, `compare_at` compares two or more.
+  The summaries of the last three times stay open (`Db::kept` keeps one until `forget_past`). `Tenant::open_db_at` opens a
+  database as it was before a time. The clock is that of the authors or, with `TimeBasis`, that of the servers' receipts.
+- `timeline`: the history index, for the fields that `historySetup` in the setup document or `history_index` names. It answers
+  trends, how long documents were in a state, changes from one state to another, and what agents did, without replaying
+  documents each time. In memory, kept encrypted in `<db>/history.cache`.
 - Purging a document also takes it out of these files.
 
 ## Databases in memory, large documents

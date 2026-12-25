@@ -349,13 +349,13 @@ fn documents_by_creation_as_of_a_time() {
     let c = note(&db, &mut clock, "third");
     db.delete(&b).unwrap();
     assert_eq!(notes(&db), [(a.clone(), false), (b.clone(), true), (c.clone(), false)]);
-    assert_eq!(notes(&t.open_db_at("creation-dates-db", cutoff).unwrap()), [(a.clone(), false), (b.clone(), false)]);
+    assert_eq!(notes(&t.open_db_at("creation-dates-db", cutoff + 1).unwrap()), [(a.clone(), false), (b.clone(), false)]);
 
     let cutoff = clock.0;
     clock.tick();
     db.undelete(&b).unwrap();
     assert_eq!(notes(&db), [(a.clone(), false), (b.clone(), false), (c.clone(), false)]);
-    assert_eq!(notes(&t.open_db_at("creation-dates-db", cutoff).unwrap()), [(a, false), (b, true), (c, false)]);
+    assert_eq!(notes(&t.open_db_at("creation-dates-db", cutoff + 1).unwrap()), [(a, false), (b, true), (c, false)]);
 }
 
 // ts: DocumentCreationDates › reads creation dates from entry metadata alone
@@ -540,7 +540,7 @@ fn going_back_past_a_deletion() {
     let deleted = head(&db, &id);
     assert!(why(db.restore(&id, &deleted)).contains("is deleted at entry"));
     assert!(why(db.restore(&id, "no-such-entry")).contains("no state of"));
-    let past = t.open_db_at("main", mindoodb_core::now_ms()).unwrap();
+    let past = t.open_db_at("main", mindoodb_core::now_ms() + 1).unwrap();
     assert!(why(past.restore(&id, &good)).contains("time travel"));
 
     assert!(db.restore(&id, &good).unwrap().undeleted);

@@ -92,7 +92,7 @@ fn also_gone_from_the_past() {
     let db = t.open_db("main").unwrap();
     let doc = db.create(None, &[("title", json!("visible in the past"))]).unwrap();
     let other = db.create(None, &[]).unwrap();
-    let past = t.open_db_at("main", now_ms()).unwrap();
+    let past = t.open_db_at("main", now_ms() + 1).unwrap();
     assert_eq!(past.get(&doc.id).unwrap().get("title").unwrap(), Some(json!("visible in the past")));
     assert!(why(past.purge(&doc.id)).contains("time travel"));
     db.purge(&doc.id).unwrap();

@@ -508,7 +508,7 @@ impl GuestChat {
     }
     fn load(&self, id: &str, ring: &KeyRing) -> Result<Document> {
         let closed = |m: &EntryMeta| self.unreadable.contains(&m.id).then_some(Reason::UntrustedAuthor);
-        Document::load_until(&self.store, ring, id, None, |m| Ok(closed(m)))
+        Document::load_judged(&self.store, ring, id, |m| Ok(closed(m)))
     }
 
     pub fn attachments(&self, doc_id: &str) -> Result<Vec<Attachment>> {
