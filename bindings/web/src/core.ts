@@ -120,6 +120,7 @@ export const requestToJoin = (dir: string, name: string, password: string, devic
   ask('requestToJoin', [dir, name, password, device]);
 export const waitingRequest = (dir: string): Promise<string | undefined> => ask('waitingRequest', [dir]);
 export const waitingCode = (dir: string): Promise<string | undefined> => ask('waitingCode', [dir]);
+export const secondsToWait = (dir: string): Promise<number | undefined> => ask('secondsToWait', [dir]);
 
 /** What the worker says about an open tenant. */
 interface About {

@@ -63,7 +63,9 @@ decides what counts: the first two steps are done every time.
 **Following**: a store numbers its entries in the order in which they arrive. Whoever keeps something derived from documents
 remembers the last number and asks for what came later (`feed.rs`, `Store::changed_docs`). That is how the summary follows the
 store. Queries read the summary, views and the full-text index follow it in the same way. Nothing of this runs in the background:
-it is brought up to date by the call that needs it. All of it can be deleted and is built again.
+it is brought up to date by the call that needs it. All of it can be deleted and is built again. If an app asks for the same fields a second
+time, and nobody declared an index for them, the summary makes one itself (`Table::is_reading`): with nothing but these fields in it, there is far less to
+read and to decrypt. It keeps twelve of them.
 
 **Syncing** (`transfer.rs`) is one function between two `Peer`s: ask one side what it has since the last time, ask the other what it is
 missing, move that. It sees only encrypted entries. A store, a server over HTTP (`sync.rs`), a server over Iroh and another device
@@ -219,6 +221,8 @@ runs in Node with `@ubjs/node`, which is how the tests run.
 - News of the server come through a `fetch` that stays open. `App::news_address` has the address with a token.
 - `core::disk` replaces small files such as `account.json` as a whole. In a browser each is a tiny SQLite file, because OPFS
   cannot rename.
+- Cryptography is several times slower there than in a native program. So a signature is checked once and then remembered, stores keep a write-ahead log
+  (which needs a connection of its own, `sqlite::open`), and a sync moves more entries at a time.
 - A lock of the browser keeps a second tab out, with an error it can show. It gets in as soon as the first is closed.
 - Files come and go as `Blob`, which a browser may keep on disk. There are no paths and no direct connections.
 

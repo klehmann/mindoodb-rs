@@ -104,6 +104,9 @@ public struct Tenant: @unchecked Sendable {
     public static func waitingRequest(at directory: URL) throws -> String? { try MindooDB.waitingRequest(dir: directory.path) }
     /// The code of a request that is still waiting.
     public static func waitingCode(at directory: URL) throws -> String? { try MindooDB.waitingCode(dir: directory.path) }
+    /// So many seconds the server wants to be left alone, if this device, or others with the same address on the
+    /// internet, asked it too often. Until then `enter` returns nil whether somebody let it in or not.
+    public static func secondsToWait(at directory: URL) -> Int? { MindooDB.secondsToWait(dir: directory.path).map(Int.init) }
     /// Nil as long as nobody let this device in. Asking every 15 seconds is enough, servers limit it. After
     /// `requestToJoin` it needs the address of the `server` once, or what an administrator with another program
     /// answered, `mdb://join-response/…`.

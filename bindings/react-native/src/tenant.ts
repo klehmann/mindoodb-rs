@@ -100,6 +100,13 @@ export class Tenant {
     return core.waitingCode(toPath(directory));
   }
   /**
+   * So many seconds the server wants to be left alone, if this device, or others with the same address on the internet, asked it
+   * too often. Until then {@link enter} returns undefined whether somebody let it in or not.
+   */
+  static async secondsToWait(directory: string): Promise<number | undefined> {
+    return core.secondsToWait(toPath(directory));
+  }
+  /**
    * Undefined as long as nobody let this device in. Asking every 15 seconds is enough, servers limit it. After
    * `requestToJoin` it needs the address of the `server` once, or what an administrator with another program
    * answered, `mdb://join-response/…`.

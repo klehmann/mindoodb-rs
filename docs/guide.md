@@ -263,7 +263,7 @@ for (const request of await team.joinRequests()) {
 }
 ```
 
-**4. Ben gets in.** `enter` returns nothing until Anna has decided, so ask again every 15 seconds while he waits, and when he opens the app.
+**4. Ben gets in.** `enter` returns nothing until Anna has decided, so ask again every 15 seconds while he waits, and when he opens the app. A server answers only a few times in a minute, and devices behind one address on the internet share that. `Tenant.secondsToWait` says how long it wants to be left alone, if it does: until then `enter` returns nothing even if Ben is in.
 More often is of no use: servers answer an address only five times in a minute.
 
 ```swift

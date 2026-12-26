@@ -86,6 +86,12 @@ class Tenant internal constructor(
         suspend fun waitingRequest(directory: File): String? = inBackground { uniffi.mindoodb_ffi.waitingRequest(directory.path) }
         /** The code of a request that is still waiting. */
         suspend fun waitingCode(directory: File): String? = inBackground { uniffi.mindoodb_ffi.waitingCode(directory.path) }
+
+        /**
+         * So many seconds the server wants to be left alone, if this device, or others with the same address on the
+         * internet, asked it too often. Until then [enter] returns null whether somebody let it in or not.
+         */
+        fun secondsToWait(directory: File): Int? = uniffi.mindoodb_ffi.secondsToWait(directory.path)?.toInt()
         /**
          * Null as long as nobody let this device in. Asking every 15 seconds is enough, servers limit it. After
          * `requestToJoin` it needs the address of the `server` once, or what an administrator with another program

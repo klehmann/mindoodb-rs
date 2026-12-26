@@ -26,10 +26,13 @@ fn titles(app: &App) -> Vec<String> {
 
 /// A server that `boss` administers.
 fn serve(srv: &std::path::Path, boss: &PrivateUserId) -> (String, tokio::runtime::Runtime) {
+    serve_with(srv, boss, 1000)
+}
+fn serve_with(srv: &std::path::Path, boss: &PrivateUserId, device_requests: u64) -> (String, tokio::runtime::Runtime) {
     std::fs::create_dir_all(srv).unwrap();
     let id = PrivateUserId::create("cn=server", "server-pass").unwrap();
     std::fs::write(srv.join("server.identity.json"), serde_json::to_vec(&id).unwrap()).unwrap();
-    let options = http::Options { config_file: Some(srv.join("config.json")), device_requests: 1000, ..Default::default() };
+    let options = http::Options { config_file: Some(srv.join("config.json")), device_requests, ..Default::default() };
     let who = json!({ "username": boss.username, "publicsignkey": boss.user_signing_key_pair.public_key });
     std::fs::write(srv.join("config.json"), json!({ "capabilities": { "ALL:/system/*": [who] } }).to_string()).unwrap();
     let server = Arc::new(http::Server::new(Hub::open(srv, "server-pass").unwrap(), options).unwrap());
@@ -38,6 +41,19 @@ fn serve(srv: &std::path::Path, boss: &PrivateUserId) -> (String, tokio::runtime
     let url = format!("http://{}", listener.local_addr().unwrap());
     rt.spawn(async move { axum::serve(listener, http::router(server)).await.unwrap() });
     (url, rt)
+}
+
+#[test]
+fn asking_too_often() {
+    let dir = Dir::new("app-often");
+    let boss = PrivateUserId::create("cn=boss", "boss-pass").unwrap();
+    // Asking takes two requests.
+    let ((url, _running), one) = (serve_with(&dir.0.join("server"), &boss, 2), dir.0.join("one"));
+    App::request_to_join(&one, "cn=ben/o=team", "ben-pass", "Phone").unwrap();
+    assert!(App::enter(&one, "ben-pass", Some(&url)).unwrap().is_none());
+    assert_eq!(App::seconds_to_wait(&one), None);
+    assert!(App::enter(&one, "ben-pass", None).unwrap().is_none());
+    assert!(App::seconds_to_wait(&one).is_some_and(|s| (1..=60).contains(&s)), "{:?}", App::seconds_to_wait(&one));
 }
 
 #[test]

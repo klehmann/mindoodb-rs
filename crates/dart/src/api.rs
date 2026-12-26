@@ -147,6 +147,10 @@ pub fn waiting_request(dir: String) -> Result<Option<String>> {
 pub fn waiting_code(dir: String) -> Result<Option<String>> {
     App::waiting(Path::new(&dir))
 }
+#[frb(sync)]
+pub fn seconds_to_wait(dir: String) -> Option<u32> {
+    App::seconds_to_wait(Path::new(&dir))
+}
 pub fn enter(dir: String, password: String, server: Option<String>) -> Result<Option<Mindoo>> {
     Ok(App::enter(Path::new(&dir), &password, server.as_deref())?.map(Mindoo::of))
 }

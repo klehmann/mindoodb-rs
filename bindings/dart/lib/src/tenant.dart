@@ -101,6 +101,10 @@ class Tenant {
   /// The code of a request that is still waiting.
   static Future<String?> waitingCode(String directory) => rust.waitingCode(dir: directory);
 
+  /// So many seconds the server wants to be left alone, if this device, or others with the same address on the
+  /// internet, asked it too often. Until then [enter] returns null whether somebody let it in or not.
+  static int? secondsToWait(String directory) => rust.secondsToWait(dir: directory);
+
   /// Null as long as nobody let this device in. Asking every 15 seconds is enough, servers limit it. After
   /// `requestToJoin` it needs the address of the `server` once, or what an administrator with another program
   /// answered, `mdb://join-response/…`.

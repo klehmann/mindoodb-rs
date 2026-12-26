@@ -80,6 +80,7 @@ const without: Record<string, (...args: any[]) => unknown> = {
   requestToJoin: (dir: string, name: string, password: string, device: string) => wasm.request_to_join(dir, name, password, device),
   waitingRequest: (dir: string) => wasm.waiting_request(dir),
   waitingCode: (dir: string) => wasm.waiting_code(dir),
+  secondsToWait: (dir: string) => wasm.seconds_to_wait(dir),
   createTenant: (dir: string, label: string, name: string, password: string) => opened(wasm.create_tenant(dir, label, name, password)),
   openTenant: (dir: string, password: string) => opened(wasm.open_tenant(dir, password)),
   openWith: (dir: string, keys: string) => opened(wasm.open_with(dir, keys)),
