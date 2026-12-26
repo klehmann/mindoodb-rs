@@ -2,7 +2,7 @@
 //! after the other, so a sync is done in parts, and other work gets its turn in between.
 use crate::err;
 use js_sys::{Array, Date, Function, Uint8Array, JSON};
-use mindoodb_core::app::{App, FileReader, SyncProgress, SyncRun};
+use mindoodb_core::app::{App, FileReader, SyncProgress, SyncRun, Walk};
 use mindoodb_core::watch::Watch;
 use serde_json::json;
 use std::cell::RefCell;
@@ -105,7 +105,7 @@ trait Out {
 macro_rules! out {
     ($($t:ty),*) => { $(impl Out for $t { fn js(self) -> JsValue { self.into() } })* };
 }
-out!(String, bool, WebWatch, WebFile);
+out!(String, bool, WebWatch, WebFile, WebWalk);
 impl Out for () {
     fn js(self) -> JsValue {
         JsValue::UNDEFINED
@@ -162,6 +162,15 @@ impl WebFile {
 }
 
 #[wasm_bindgen]
+pub struct WebWalk(Walk);
+#[wasm_bindgen]
+impl WebWalk {
+    pub fn ask(&self, request: &str) -> Js<String> {
+        self.0.ask(request).map_err(err)
+    }
+}
+
+#[wasm_bindgen]
 pub struct WebApp {
     app: Arc<App>,
     sync: RefCell<Option<SyncRun>>,
@@ -213,6 +222,7 @@ methods! {
     "changesSince"(db: String, after: Option<String>, limit: u32) = |app| app.changes_since(&db, after.as_deref(), limit as usize);
     "aggregate"(db: String, query: String) = |app| app.aggregate(&db, &query);
     "view"(db: String, design: String, page: String) = |app| app.view(&db, &design, &page);
+    "walk"(db: String, design: String, options: String) = |app| app.walk(&db, &design, &options).map(WebWalk);
     "setFields"(db: String, config: String) = |app| app.set_fields(&db, &config);
     "setSearch"(db: String, config: String) = |app| app.set_search(&db, &config);
     "search"(db: String, words: String, limit: u32) = |app| app.search(&db, &words, limit as usize);
@@ -227,6 +237,7 @@ methods! {
     "fileRange"(db: String, id: String, file: String, start: u64, end: u64) = |app| app.file_range(&db, &id, &file, start, end);
     "openFile"(db: String, id: String, file: String) = |app| app.open_file(&db, &id, &file).map(WebFile);
     "removeFile"(db: String, id: String, file: String) = |app| app.remove_file(&db, &id, &file);
+    "changePassword"(old: String, new: String) = |app| app.change_password(&old, &new);
     "publish"(url: String, user: Option<String>, password: Option<String>) =
         |app| app.publish(&url, user.as_deref().map(|u| (u, password.as_deref().unwrap_or_default())));
     "invite"(label: Option<String>, days: u32) = |app| app.invite(label.as_deref(), days);

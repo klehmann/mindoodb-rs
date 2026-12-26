@@ -81,6 +81,62 @@ class TenantTest {
             assertEquals(listOf("1", "2", "2.1", "2.2"), open.rows.map { it.place })
             assertTrue(open.rows[1].isOpen && open.next == null)
 
+            suspend fun rows(page: ViewPage) = people.view(design, page).rows.map { (it.value ?: it.values["name"])!!.jsonPrimitive.content }
+            assertEquals(listOf("France", "Cleo"), rows(ViewPage(openLevels = 1, count = 2)))
+            assertEquals(listOf("Spain"), rows(ViewPage(key = JsonPrimitive("spain"))))
+            assertEquals(listOf("Ben"), rows(ViewPage(category = "Spain", startsWith = "b")))
+            assertEquals(listOf("Spain"), rows(ViewPage(from = JsonPrimitive("G"), to = JsonPrimitive("T"))))
+            assertEquals(listOf("Spain", "Zoe"), rows(ViewPage(ids = listOf(ada), allOpen = true)))
+
+            // Step by step.
+            fun label(r: ViewRow?) = r?.let { (it.value ?: it.values["name"])!!.jsonPrimitive.content }
+            people.navigate(design).use { nav ->
+                assertEquals(listOf("France", "Spain", null, "Spain"), listOf(nav.next(), nav.next(), nav.next(), nav.current()).map(::label))
+                val steps = listOf(nav.lastChild(), nav.previousSibling(), nav.parent(), nav.previousSibling())
+                assertEquals(listOf("Zoe", "Ben", "Spain", "France"), steps.map(::label))
+                nav.expandAll()
+                assertEquals(listOf("Zoe", "Ben", "Spain", "Cleo", "France"), nav.rows(backwards = true).toList().map(::label))
+                val spain = nav.category("Spain")!!
+                assertEquals(listOf("Ben", "Zoe"), nav.children(spain).map(::label))
+                assertEquals(listOf("Spain"), nav.categories(from = "G").map(::label))
+                val ben = nav.documents(spain, startsWith = "b").single()
+                assertEquals(Triple(listOf(JsonPrimitive("Spain")), 2, false), Triple(ben.path, ben.siblings, ben.isSelected))
+                nav.select(ben.entry, withCategories = true)
+                assertEquals(RowMarks(others = setOf(ben.entry, spain.entry)), nav.selection())
+                assertEquals(listOf("Spain", "Ben"), nav.rows(selectedOnly = true).toList().map(::label))
+                nav.setExpansion(nav.expansion())
+                assertEquals("Ben", label(nav.goTo(ben.place)))
+                val abe = people.create(Person("Abe", "Spain", 5))
+                assertEquals(ViewUpdate(1, 0), nav.update())
+                assertEquals("2.2", nav.current()!!.place)
+                assertEquals(4, nav.documentIds("people").size)
+                assertEquals(listOf(abe, ben.id), nav.sorted(listOf(ben.entry, EntryId("people", abe))).map { it.id })
+                assertEquals(listOf("2.2"), nav.rowsOf(ben.entry).map { it.place })
+                assertEquals(120.0, nav.root().totals["age"]!!, 0.0)
+                people.merge(design, listOf(listOf("Spain"), listOf("France"))).use { list ->
+                    val top = list.page(count = 3)
+                    assertEquals(listOf("Abe", "Ben", "Cleo"), top.rows.map(::label))
+                    assertEquals(listOf("Zoe"), list.page(after = top.next).rows.map(::label))
+                    assertEquals(4, list.count())
+                    assertEquals("Ben", label(list.goToCursor(top.rows[1].cursor!!)))
+                }
+                people.delete(abe)
+            }
+
+            team["guests"].create(Person("Gil", "Spain", 1))
+            val both = JsonObject(design + obj("""{ "sources": [{ "db": "people" }, { "db": "guests" }] }"""))
+            assertEquals(listOf("people", "guests", "people"), people.view(both, ViewPage(category = "Spain")).rows.map { it.origin })
+
+            // Also from another tenant.
+            Tenant.create(File(dir, "south"), "South", "anna/south", "secret").use { south ->
+                south["people"].create(Person("Sam", "Spain", 4))
+                val across = JsonObject(design + obj("""{ "sources": [{ "db": "people" },
+                    { "db": "people", "tenant": "${south.id}", "origin": "south" }] }"""))
+                val sum = people.view(across, ViewPage(key = JsonPrimitive("Spain"), allOpen = true)).rows
+                assertEquals(80.0, sum[0].totals["age"]!!, 0.0)
+                assertEquals(listOf("people", "south", "people"), sum.drop(1).map { it.origin })
+            }
+
             // The same for a view.
             val page = launch { withTimeout(10_000) { people.observeView(design).first { it.rows.size == 3 } } }
             val dora = people.create(Person("Dora", "Peru", 1))
@@ -104,6 +160,21 @@ class TenantTest {
             assertEquals("hello", File(dir, "copy").readText())
             team.pause()
             team.close()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun anotherPassword() = runBlocking {
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        try {
+            val team = Tenant.create(File(dir, "t"), "Our team", "anna/team", "old")
+            val id = team["notes"].create(fieldsOf("title" to "Milk"))
+            fails { team.changePassword("wrong", "new") }
+            team.changePassword("old", "new")
+            team.close()
+            fails { Tenant.open(File(dir, "t"), "old") }
+            Tenant.open(File(dir, "t"), "new").use { assertEquals("Milk", it["notes"].document<JsonObject>(id)?.get("title")?.jsonPrimitive?.content) }
         } finally {
             dir.deleteRecursively()
         }

@@ -93,7 +93,7 @@ impl Entry {
         &self.sort
     }
 }
-fn join(position: &[usize]) -> String {
+pub(crate) fn join(position: &[usize]) -> String {
     position.iter().map(usize::to_string).collect::<Vec<_>>().join(".")
 }
 /// None unless there are only numbers.

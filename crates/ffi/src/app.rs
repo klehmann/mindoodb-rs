@@ -157,6 +157,15 @@ impl FileReader {
         self.0.read(start, length).map_err(err)
     }
 }
+/// A place in a view, which moves. See `core::app::walk` for the requests, which are JSON as the answers.
+#[derive(uniffi::Object)]
+pub struct ViewWalk(app::Walk);
+#[uniffi::export]
+impl ViewWalk {
+    pub fn ask(&self, request: String) -> Result<String, MindooError> {
+        self.0.ask(&request).map_err(err)
+    }
+}
 /// Takes a file piece by piece. Without `finish` nothing of it stays.
 #[derive(uniffi::Object)]
 pub struct FileWriter(app::FileWriter);
@@ -390,6 +399,9 @@ impl Mindoo {
     pub fn file_range(&self, db: String, id: String, file: String, start: u64, end: u64) -> Result<Vec<u8>, MindooError> {
         self.0.file_range(&db, &id, &file, start, end).map_err(err)
     }
+    pub fn walk(&self, db: String, design: String, options: String) -> Result<Arc<ViewWalk>, MindooError> {
+        Ok(Arc::new(ViewWalk(self.0.walk(&db, &design, &options).map_err(err)?)))
+    }
     pub fn open_file(&self, db: String, id: String, file: String) -> Result<Arc<FileReader>, MindooError> {
         Ok(Arc::new(FileReader(self.0.open_file(&db, &id, &file).map_err(err)?)))
     }
@@ -406,6 +418,10 @@ impl Mindoo {
     }
     pub fn is_admin(&self) -> bool {
         self.0.admin().is_some()
+    }
+    /// Of this device. The databases stay as they are.
+    pub fn change_password(&self, old: String, new: String) -> Result<(), MindooError> {
+        self.0.change_password(&old, &new).map_err(err)
     }
     /// Puts the tenant on a server. `user` is the identity file of somebody who may create tenants
     /// there, with its password.

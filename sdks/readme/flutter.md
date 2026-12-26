@@ -46,6 +46,8 @@ cd example && flutter run
 
 ## Good to know
 
+- The data is in the directory you name, as SQLite with SQLCipher. The password protects the private keys, from which the keys of
+  the databases come. [Where it is, the format, another password, backups](GUIDE.md#your-data-on-the-device).
 - The library adds about @SIZE@ MB to an app for a phone.
 - Everything runs on other threads, so scrolling stays smooth. There are no isolates to manage.
 - It works in `flutter test` and in programs in Dart without Flutter as well, on a Mac.

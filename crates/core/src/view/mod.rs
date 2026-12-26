@@ -20,6 +20,7 @@ mod source;
 mod stored;
 
 pub use column::{Column, Content, Order, TotalMode, ValueFn};
+pub(crate) use entry::split;
 pub use entry::{Entry, EntryId, VIEW};
 pub use index::{Added, Change, Stats, Views};
 pub use merged::{Merged, Page};

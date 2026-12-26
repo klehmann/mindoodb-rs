@@ -1,6 +1,6 @@
 //! The interface for native apps, `core::app`, on two devices and a real server.
 use mdb_server::{http, hub::Hub};
-use mindoodb_core::app::App;
+use mindoodb_core::app::{App, Walk};
 use mindoodb_core::invitations::{LinkKind, NewInvitation};
 use mindoodb_core::rpc::loopback::Loopback;
 use mindoodb_core::rpc::{Endpoint, PeerStore};
@@ -202,6 +202,7 @@ fn what_an_app_shows() {
     assert_eq!(shown(&page(&design, json!({ "category": "Spain" }))).len(), 2);
     app.update_doc("people", &ids[0], r#"{ "country": "Italy" }"#).unwrap();
     assert_eq!(shown(&page(&design, json!({}))), ["1 France", "2 Italy", "3 Spain"]);
+    look_up(&app);
     let mut wrong = design.clone();
     wrong["colums"] = json!([]);
     assert!(app.view("people", &wrong.to_string(), "{}").is_err() && app.view("people", &design.to_string(), r#"{"x":1}"#).is_err());
@@ -238,6 +239,349 @@ fn what_an_app_shows() {
     assert_eq!(app.file_range("people", &ids[1], &file, 500_000, 500_010).unwrap(), bytes[500_000..500_010]);
     app.remove_file("people", &ids[1], &file).unwrap();
     assert_eq!(app.files("people", &ids[1]).unwrap(), "[]");
+}
+
+/// Parts of a view: below a category, by key, by a range and by ids, from several databases.
+fn look_up(app: &App) {
+    let read = |s: String| -> Value { serde_json::from_str(&s).unwrap() };
+    let create = |db: &str, doc: Value| app.create_doc(db, &doc.to_string()).unwrap();
+    let mut ids = vec![];
+    for (db, city, customer, total, date) in [
+        ("orders", "Spain\\Madrid", "Ada", 10, "2026-01-05T00:00:00.000Z"),
+        ("orders", "Spain\\Madrid", "Álvaro", 20, "2026-02-05T00:00:00.000Z"),
+        ("orders", "Spain\\Sevilla", "Ben", 30, "2026-03-05T00:00:00.000Z"),
+        ("orders", "France\\Paris", "Cleo", 40, "2026-04-05T00:00:00.000Z"),
+        ("offers", "Spain\\Madrid", "Abel", 50, "2026-05-05T00:00:00.000Z"),
+        ("offers", "Finland\\Oulu", "Eino", 60, "2026-06-05T00:00:00.000Z"),
+    ] {
+        ids.push(create(db, json!({ "city": city, "customer": customer, "total": total, "date": date })));
+    }
+    let design = |city: &str, customer: &str| {
+        json!({ "columns": [{ "name": "city", "isCategory": true, "sorting": city }, { "name": "customer", "sorting": customer },
+            { "name": "total", "totalMode": "sum" }, { "name": "date" }], "sources": [{ "db": "orders" }, { "db": "offers" }] })
+    };
+    let view = |design: &Value, page: Value| read(app.view("orders", &design.to_string(), &page.to_string()).unwrap());
+    let names = |v: &Value| -> Vec<String> {
+        let name = |r: &Value| r["value"].as_str().or(r["values"]["customer"].as_str()).unwrap().to_string();
+        v["rows"].as_array().unwrap().iter().map(name).collect()
+    };
+    let (up, down) = (design("ascending", "ascending"), design("descending", "descending"));
+    let show = |page: Value| names(&view(&up, page));
+    let back = |page: Value| names(&view(&down, page));
+
+    assert_eq!(show(json!({})), ["Finland", "France", "Spain"]);
+    assert_eq!(show(json!({ "openLevels": 1, "count": 3 })), ["Finland", "Oulu", "Eino"]);
+    // The database is the origin unless the design says something else.
+    let madrid = view(&up, json!({ "category": "Spain\\Madrid" }));
+    assert_eq!(names(&madrid), ["Abel", "Ada", "Álvaro"]);
+    let origins: Vec<_> = madrid["rows"].as_array().unwrap().iter().map(|r| r["origin"].as_str().unwrap()).collect();
+    assert_eq!((origins, &madrid["rows"][0]["place"]), (vec!["offers", "orders", "orders"], &json!("3.1.1")));
+    assert_eq!(madrid["rows"][0]["values"]["date"], "2026-05-05T00:00:00.000Z");
+
+    // Pages below a category.
+    let first = view(&up, json!({ "category": "Spain", "allOpen": true, "count": 2 }));
+    assert_eq!((names(&first), &first["next"]), (vec!["Madrid".into(), "Abel".into()], &json!("3.1.1")));
+    assert_eq!(show(json!({ "category": "Spain", "allOpen": true, "after": "3.1.1" })), ["Ada", "Álvaro", "Sevilla", "Ben"]);
+    assert_eq!(show(json!({ "category": "Spain", "allOpen": true, "after": "1.1" })), [""; 0]);
+    assert_eq!(show(json!({ "category": "Atlantis" })), [""; 0]);
+
+    // A category itself, with its totals.
+    let spain = view(&up, json!({ "key": "spain" }));
+    assert_eq!((names(&spain), &spain["rows"][0]["totals"]["total"]), (vec!["Spain".into()], &json!(110.0)));
+    assert_eq!(show(json!({ "category": "Spain", "key": "Sevilla", "allOpen": true })), ["Sevilla", "Ben"]);
+    assert_eq!(show(json!({ "key": "Fin" })), [""; 0]);
+    assert_eq!(show(json!({ "startsWith": "f" })), ["Finland", "France"]);
+    assert_eq!(back(json!({ "startsWith": "f" })), ["France", "Finland"]);
+    for (from, to, found) in [("G", "Z", vec!["Spain"]), ("Finland", "France", vec!["Finland", "France"]), ("Z", "A", vec![])] {
+        assert_eq!(show(json!({ "from": from, "to": to })), found);
+        assert_eq!(back(json!({ "from": from, "to": to })), found.into_iter().rev().collect::<Vec<_>>());
+    }
+    assert_eq!(
+        (show(json!({ "from": "France" })), show(json!({ "to": "Franca" }))),
+        (vec!["France".into(), "Spain".into()], vec!["Finland".into()])
+    );
+
+    // Documents.
+    let of_madrid = |mut page: Value| {
+        page["category"] = "Spain\\Madrid".into();
+        (show(page.clone()), back(page))
+    };
+    assert_eq!(of_madrid(json!({ "key": "Ada" })), (vec!["Ada".into()], vec!["Ada".into()]));
+    assert_eq!(of_madrid(json!({ "startsWith": "A" })).0, ["Abel", "Ada", "Álvaro"]);
+    assert_eq!(of_madrid(json!({ "from": "Abf" })), (vec!["Ada".into(), "Álvaro".into()], vec!["Álvaro".into(), "Ada".into()]));
+    let page = view(&up, json!({ "category": "Spain\\Madrid", "startsWith": "A", "count": 2 }));
+    assert_eq!(page["next"], "3.1.2");
+    assert_eq!(show(json!({ "category": "Spain\\Madrid", "startsWith": "A", "after": "3.1.2" })), ["Álvaro"]);
+    assert!(app.view("orders", &up.to_string(), r#"{ "key": "a", "from": "b" }"#).is_err());
+
+    // Only some documents.
+    let some = json!([ids[5], ids[1], ids[0], "unknown"]);
+    assert_eq!(show(json!({ "ids": some })), ["Finland", "Spain"]);
+    let all = view(&up, json!({ "ids": some, "allOpen": true }));
+    assert_eq!(names(&all), ["Finland", "Oulu", "Eino", "Spain", "Madrid", "Ada", "Álvaro"]);
+    // Each is where it is without the list, whichever way the view is sorted.
+    for (design, some) in [(&up, &some), (&down, &some)] {
+        let whole = view(design, json!({ "allOpen": true }));
+        let shown = view(design, json!({ "ids": some, "allOpen": true }));
+        assert!(shown["rows"].as_array().unwrap().iter().all(|r| whole["rows"].as_array().unwrap().contains(r)));
+    }
+    let part = view(&up, json!({ "ids": some, "allOpen": true, "count": 3 }));
+    assert_eq!((names(&part).len(), &part["next"]), (3, &json!("1.1.1")));
+    assert_eq!(show(json!({ "ids": some, "allOpen": true, "after": "1.1.1" })), ["Spain", "Madrid", "Ada", "Álvaro"]);
+    assert_eq!(show(json!({ "ids": some, "category": "Spain\\Madrid", "from": "Al" })), ["Álvaro"]);
+    assert_eq!(show(json!({ "ids": [] })), [""; 0]);
+
+    // By date.
+    let mut dates = up.clone();
+    dates["columns"][1] = json!({ "name": "date", "sorting": "ascending" });
+    dates["columns"][3] = json!({ "name": "customer" });
+    let page = json!({ "category": "Spain\\Madrid", "from": "2026-02-01T00:00:00.000Z", "to": "2026-12-31T00:00:00.000Z" });
+    assert_eq!(names(&view(&dates, page)), ["Álvaro", "Abel"]);
+
+    // Whatever changed in one of the databases is there the next time.
+    app.update_doc("offers", &ids[4], r#"{ "city": "France\\Paris" }"#).unwrap();
+    assert_eq!(show(json!({ "category": "France\\Paris" })), ["Abel", "Cleo"]);
+}
+
+/// Step by step through a view, up and down, with all that a navigator can do.
+#[test]
+fn a_walk_through_a_view() {
+    let dir = Dir::new("app-walk");
+    let app = App::create(&dir.0.join("one"), "Our team", "anna/team", "anna-pass").unwrap();
+    let create = |name: &str, city: Value, age: u32| {
+        app.create_doc("people", &json!({ "name": name, "city": city, "age": age }).to_string()).unwrap()
+    };
+    let ada = create("Ada", json!(["Spain\\Madrid", "France\\Paris"]), 36);
+    let ben = create("Ben", json!("Spain\\Madrid"), 40);
+    let cleo = create("Cleo", json!("France\\Paris"), 39);
+    create("Dan", json!("Spain\\Sevilla"), 20);
+    let design =
+        json!({ "columns": [{ "name": "city", "isCategory": true, "sorting": "ascending" }, { "name": "name", "sorting": "ascending" },
+        { "name": "age", "totalMode": "sum" }] })
+        .to_string();
+    let ask = |walk: &Walk, op: Value| -> Value { serde_json::from_str(&walk.ask(&op.to_string()).unwrap()).unwrap() };
+    let label = |r: &Value| {
+        if r.is_null() {
+            return "-".into();
+        }
+        r["value"].as_str().or(r["values"]["name"].as_str()).unwrap().to_string()
+    };
+    let labels = |v: &Value| -> Vec<String> { v.as_array().unwrap().iter().map(label).collect() };
+    let entry = |r: &Value| json!({ "origin": r["origin"], "id": r["id"] });
+    let of = |r: &Value| json!({ "origin": r["origin"], "path": r["path"] });
+
+    let walk = app.walk("people", &design, "{}").unwrap();
+    let go = |op: &str| label(&ask(&walk, json!({ "op": op })));
+    assert_eq!(go("current"), "-");
+    assert_eq!((go("next"), go("next"), go("next"), go("current")), ("France".into(), "Spain".into(), "-".into(), "Spain".into()));
+    assert_eq!(
+        (go("firstChild"), go("firstChild"), go("nextSibling"), go("nextSibling")),
+        ("Madrid".into(), "Ada".into(), "Ben".into(), "-".into())
+    );
+    assert_eq!(
+        (go("parent"), go("parent"), go("parent"), go("lastChild")),
+        ("Madrid".into(), "Spain".into(), "-".into(), "Sevilla".into())
+    );
+    assert_eq!((go("prevSibling"), go("first"), go("prev"), go("last")), ("Madrid".into(), "France".into(), "-".into(), "Spain".into()));
+
+    // Open and closed.
+    let spain = ask(&walk, json!({ "op": "current" }));
+    assert_eq!((&spain["path"], &spain["siblings"], &spain["isSelected"]), (&json!(["Spain"]), &json!(2), &json!(false)));
+    ask(&walk, json!({ "op": "expand", "entries": [entry(&spain)], "on": true }));
+    assert_eq!((go("next"), go("next"), go("prev")), ("Madrid".into(), "Sevilla".into(), "Madrid".into()));
+    assert_eq!(ask(&walk, json!({ "op": "expansion" })), json!({ "all": false, "others": [entry(&spain)] }));
+    ask(&walk, json!({ "op": "expandAll", "on": true }));
+    assert_eq!(go("last"), "Dan");
+    let back = ask(&walk, json!({ "op": "read", "count": 3, "backwards": true, "withCurrent": true }));
+    assert_eq!(labels(&back), ["Dan", "Sevilla", "Ben"]);
+    ask(&walk, json!({ "op": "setExpansion", "marks": { "all": false, "others": [] } }));
+    ask(&walk, json!({ "op": "expandToLevel", "level": 1 }));
+    ask(&walk, json!({ "op": "first" }));
+    assert_eq!(labels(&ask(&walk, json!({ "op": "read", "count": 2 }))), ["Paris", "Ada"]);
+    ask(&walk, json!({ "op": "expandToLevel", "level": 0 }));
+
+    // To a place, and rows without going there.
+    assert_eq!(label(&ask(&walk, json!({ "op": "goTo", "place": "2.1.2" }))), "Ben");
+    assert_eq!(label(&ask(&walk, json!({ "op": "at", "place": "1.1.1" }))), "Ada");
+    let madrid = ask(&walk, json!({ "op": "findCategory", "path": ["spain", "Madrid"] }));
+    assert_eq!((madrid["place"].as_str(), madrid["children"].as_u64(), go("current")), (Some("2.1"), Some(2), "Ben".into()));
+    assert_eq!(labels(&ask(&walk, json!({ "op": "children" }))), ["France", "Spain"]);
+    assert_eq!(labels(&ask(&walk, json!({ "op": "children", "of": of(&madrid) }))), ["Ada", "Ben"]);
+    let ben_row = ask(&walk, json!({ "op": "current" }));
+    assert_eq!(ask(&walk, json!({ "op": "children", "of": of(&ben_row) })), json!([]));
+    let part = |of: Value, categories: bool, from: &str, to: &str| {
+        labels(&ask(&walk, json!({ "op": "childrenBetween", "of": of, "categories": categories, "from": from, "to": to })))
+    };
+    assert_eq!(part(of(&madrid), false, "B", "Z"), ["Ben"]);
+    assert_eq!(part(Value::Null, true, "A", "France"), ["France"]);
+    let starting = ask(&walk, json!({ "op": "childrenStarting", "of": of(&madrid), "categories": false, "text": "a" }));
+    assert_eq!(labels(&starting), ["Ada"]);
+    let root = ask(&walk, json!({ "op": "root" }));
+    assert_eq!((root["descendants"].as_u64(), root["totals"]["age"].as_f64()), (Some(10), Some(171.)));
+
+    // Documents and ids.
+    let doc = |id: &str| json!({ "origin": "people", "id": id });
+    let places = ask(&walk, json!({ "op": "places", "document": doc(&ada) }));
+    assert_eq!(places.as_array().unwrap().iter().map(|r| r["place"].as_str().unwrap()).collect::<Vec<_>>(), ["1.1.1", "2.1.1"]);
+    assert_eq!(ask(&walk, json!({ "op": "sorted", "documents": [doc(&ben), doc(&cleo), doc("no")] })), json!([doc(&cleo), doc(&ben)]));
+    assert_eq!(ask(&walk, json!({ "op": "docIds", "origin": "people" })).as_array().unwrap().len(), 4);
+    assert_eq!(ask(&walk, json!({ "op": "origins" })), json!(["people"]));
+
+    // Selected.
+    ask(&walk, json!({ "op": "select", "entries": [doc(&ben)], "on": true, "withCategories": true }));
+    ask(&walk, json!({ "op": "expandAll", "on": true }));
+    ask(&walk, json!({ "op": "first" }));
+    assert_eq!(labels(&ask(&walk, json!({ "op": "read", "count": 9, "selectedOnly": true }))), ["Spain", "Madrid", "Ben"]);
+    assert_eq!((go("prevSelected"), go("nextSelected"), go("nextSelected")), ("Madrid".into(), "Ben".into(), "-".into()));
+    ask(&walk, json!({ "op": "select", "entries": [doc(&ben)], "on": false }));
+    assert_eq!(ask(&walk, json!({ "op": "selection" }))["others"].as_array().unwrap().len(), 2);
+    ask(&walk, json!({ "op": "selectAll", "on": true }));
+    let all = ask(&walk, json!({ "op": "selection" }));
+    assert_eq!(all, json!({ "all": true, "others": [] }));
+
+    // It stays where it is when something comes before it, once it is told to look.
+    ask(&walk, json!({ "op": "goTo", "place": "2.1.2" }));
+    create("Abe", json!("Spain\\Madrid"), 1);
+    assert_eq!(ask(&walk, json!({ "op": "update" })), json!({ "added": 1, "removed": 0 }));
+    let now = ask(&walk, json!({ "op": "current" }));
+    assert_eq!((label(&now), now["place"].as_str()), ("Ben".into(), Some("2.1.3")));
+
+    // The row it is at is gone: the next one is in its place.
+    let gone = app.walk("people", &design, r#"{ "category": "Spain\\Madrid" }"#).unwrap();
+    let bea = create("Bea", json!("Spain\\Madrid"), 1);
+    ask(&gone, json!({ "op": "update" }));
+    assert_eq!(label(&ask(&gone, json!({ "op": "goTo", "place": "2.1.3" }))), "Bea");
+    app.delete_doc("people", &bea).unwrap();
+    assert_eq!(ask(&gone, json!({ "op": "update" })), json!({ "added": 0, "removed": 1 }));
+    assert!(ask(&gone, json!({ "op": "current" })).is_null());
+    assert_eq!(label(&ask(&gone, json!({ "op": "next" }))), "Ben");
+
+    // Below a category, only some kinds, only some documents.
+    let some = |options: Value| {
+        let w = app.walk("people", &design, &options.to_string()).unwrap();
+        ask(&w, json!({ "op": "expandAll", "on": true }));
+        labels(&ask(&w, json!({ "op": "read", "count": 99 })))
+    };
+    assert_eq!(some(json!({ "category": "Spain\\Madrid" })), ["Abe", "Ada", "Ben"]);
+    assert_eq!(some(json!({ "only": "categories" })), ["France", "Paris", "Spain", "Madrid", "Sevilla"]);
+    assert_eq!(some(json!({ "only": "documents", "category": "France" })), ["Ada", "Cleo"]);
+    assert_eq!(some(json!({ "ids": [ben] })), ["Spain", "Madrid", "Ben"]);
+    let part = app.walk("people", &design, r#"{ "category": "Spain" }"#).unwrap();
+    assert_eq!(label(&ask(&part, json!({ "op": "goTo", "place": "2.1.1" }))), "Abe");
+    assert!(ask(&part, json!({ "op": "goTo", "place": "1.1" })).is_null() && ask(&part, json!({ "op": "at", "place": "2" })).is_null());
+    assert_eq!(labels(&ask(&part, json!({ "op": "children", "of": of(&madrid) }))), ["Abe", "Ada", "Ben"]);
+    assert_eq!(labels(&ask(&part, json!({ "op": "children", "of": of(&spain) }))), ["Madrid", "Sevilla"]);
+
+    // A category that comes later.
+    let peru = app.walk("people", &design, r#"{ "category": "Peru" }"#).unwrap();
+    ask(&peru, json!({ "op": "expandAll", "on": true }));
+    assert!(ask(&peru, json!({ "op": "first" })).is_null());
+    for op in [json!({ "op": "children" }), json!({ "op": "read", "count": 5 })] {
+        assert_eq!(ask(&peru, op), json!([]));
+    }
+    create("Eva", json!("Peru\\Lima"), 5);
+    ask(&peru, json!({ "op": "update" }));
+    assert_eq!(labels(&ask(&peru, json!({ "op": "read", "count": 5 }))), ["Lima", "Eva"]);
+
+    // Several categories as one list.
+    let list = app.walk("people", &design, r#"{ "merge": [["Spain"], ["France", "Paris"], ["Atlantis"]] }"#).unwrap();
+    let step = |op: &str| label(&ask(&list, json!({ "op": op })));
+    assert_eq!((step("first"), step("next"), step("next"), step("prev")), ("Abe".into(), "Ada".into(), "Ben".into(), "Ada".into()));
+    assert_eq!(labels(&ask(&list, json!({ "op": "roots" }))), ["Spain", "Paris"]);
+    assert_eq!((ask(&list, json!({ "op": "count" })), ask(&list, json!({ "op": "count", "atMost": true }))), (json!(5), json!(6)));
+    let page = ask(&list, json!({ "op": "page", "count": 2 }));
+    let rest = ask(&list, json!({ "op": "page", "count": 9, "after": page["next"] }));
+    assert_eq!(
+        (labels(&page["rows"]), labels(&rest["rows"])),
+        (vec!["Abe".into(), "Ada".into()], vec!["Ben".into(), "Cleo".into(), "Dan".into()])
+    );
+    assert_eq!(label(&ask(&list, json!({ "op": "goToCursor", "cursor": rest["rows"][1]["cursor"] }))), "Cleo");
+    assert!(list.ask(r#"{ "op": "parent" }"#).is_err() && walk.ask(r#"{ "op": "page", "count": 1 }"#).is_err());
+
+    // It does not keep the tenant open, and forgets nothing if the rows are made again.
+    app.tenant().views().unwrap().remove(&app.tenant().views().unwrap().ids().unwrap()[0]).unwrap();
+    ask(&walk, json!({ "op": "update" }));
+    assert_eq!(go("current"), "Ben");
+    assert_eq!(ask(&walk, json!({ "op": "selection" })), all);
+    drop(app);
+    assert!(walk.ask(r#"{ "op": "next" }"#).unwrap_err().to_string().contains("closed"));
+}
+
+/// One view with databases of two tenants that are open side by side.
+#[test]
+fn a_view_across_tenants() {
+    let dir = Dir::new("app-tenants");
+    let north = App::create(&dir.0.join("north"), "North", "anna/north", "pass-1").unwrap();
+    let south = App::create(&dir.0.join("south"), "South", "cn=anna/o=south", "pass-2").unwrap();
+    let order = |app: &App, customer: &str, total: u32| {
+        app.create_doc("orders", &json!({ "customer": customer, "total": total }).to_string()).unwrap()
+    };
+    order(&north, "Acme", 10);
+    let acme = order(&south, "Acme", 20);
+    order(&south, "Zeta", 5);
+    let design =
+        json!({ "columns": [{ "name": "customer", "isCategory": true, "sorting": "ascending" }, { "name": "total", "totalMode": "sum" }],
+        "sources": [{ "db": "orders" }, { "db": "orders", "tenant": south.tenant().id(), "origin": "south" }] })
+        .to_string();
+    let rows = |app: &App, design: &str| -> Vec<Value> {
+        let all: Value = serde_json::from_str(&app.view("orders", design, r#"{ "allOpen": true }"#).unwrap()).unwrap();
+        all["rows"].as_array().unwrap().clone()
+    };
+    let sums = |rows: &[Value]| -> Vec<(String, f64)> {
+        let all = rows.iter().filter(|r| r["isCategory"] == true);
+        all.map(|r| (r["value"].as_str().unwrap().into(), r["totals"]["total"].as_f64().unwrap())).collect()
+    };
+    let all = rows(&north, &design);
+    assert_eq!(sums(&all), [("Acme".into(), 30.), ("Zeta".into(), 5.)]);
+    let mut origins: Vec<_> = all.iter().filter(|r| r["isCategory"] == false).map(|r| r["origin"].as_str().unwrap()).collect();
+    origins.sort();
+    assert_eq!(origins, ["orders", "south", "south"]);
+
+    // It follows what happens in both.
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    let _watch = north.watch_view("orders", &design, move || _ = count.fetch_add(1, Ordering::SeqCst)).unwrap();
+    south.update_doc("orders", &acme, r#"{ "total": 25 }"#).unwrap();
+    assert!(told.swap(0, Ordering::SeqCst) > 0);
+    assert_eq!(sums(&rows(&north, &design))[0], ("Acme".into(), 35.));
+    order(&north, "Beta", 1);
+    assert!(told.load(Ordering::SeqCst) > 0);
+    assert_eq!(sums(&rows(&north, &design)).len(), 3);
+
+    // Without a name of its own the origin says which tenant. The other way round works as well, also at the same time.
+    let back = json!({ "columns": [{ "name": "customer", "sorting": "ascending" }],
+        "sources": [{ "db": "orders", "tenant": north.tenant().id() }, { "db": "orders", "tenant": south.tenant().id() }] })
+    .to_string();
+    let shown = rows(&south, &back);
+    let mut origins: Vec<_> = shown.iter().map(|r| r["origin"].as_str().unwrap()).collect();
+    origins.sort();
+    origins.dedup();
+    let from_north = format!("{}/orders", north.tenant().id());
+    assert!(shown.len() == 4 && origins.len() == 2 && origins.contains(&from_north.as_str()) && origins.contains(&"orders"), "{origins:?}");
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            (0..20).for_each(|i| {
+                order(&north, "Acme", i);
+                assert!(!rows(&north, &design).is_empty());
+            })
+        });
+        s.spawn(|| {
+            (0..20).for_each(|i| {
+                order(&south, "Acme", i);
+                assert!(!rows(&south, &back).is_empty());
+            })
+        });
+    });
+    assert_eq!(sums(&rows(&north, &design))[0], ("Acme".into(), 35. + 2. * 190.));
+
+    // It has to be open, and then the view goes on where it was.
+    let id = south.tenant().id().to_string();
+    south.pause().unwrap();
+    drop(south);
+    let e = format!("{:#}", north.view("orders", &design, "{}").unwrap_err());
+    assert!(e.contains(&id) && e.contains("not open"), "{e}");
+    let _south = App::open(&dir.0.join("south"), "pass-2").unwrap();
+    assert_eq!(sums(&rows(&north, &design))[0], ("Acme".into(), 415.));
 }
 
 /// A tenant goes to a server and others join, with nothing but what the packages have.
@@ -793,4 +1137,57 @@ fn changes_since() {
     let (docs, ..) = all(next);
     assert!(docs.len() == 1 && docs[0]["docId"] == ids[5].as_str() && docs[0]["at"].as_i64().unwrap() > 0);
     assert!(app.changes_since("films", Some("yesterday"), 5).is_err());
+}
+
+#[test]
+fn another_password() {
+    let dir = Dir::new("app-password");
+    let at = dir.0.join("one");
+    let anna = App::create(&at, "Our team", "Anna/Team", "first").unwrap();
+    anna.create_doc("notes", &json!({ "title": "Milk" }).to_string()).unwrap();
+    let file = |name: &str| at.join(name);
+    let (account, bag) = (std::fs::read(file("account.json")).unwrap(), std::fs::read(file("keys.bag")).unwrap());
+
+    assert!(anna.change_password("wrong", "second").is_err());
+    assert!(anna.change_password("first", "").is_err());
+    assert_eq!(std::fs::read(file("account.json")).unwrap(), account);
+    // Somebody else has it open, too.
+    let twin = App::open(&at, "first").unwrap();
+    anna.change_password("first", "second").unwrap();
+    assert!(twin.change_password("first", "third").is_err());
+    assert!(twin.set_server(Some("http://127.0.0.1:1")).is_err());
+    drop(twin);
+
+    // It goes on, also with what is saved later.
+    let tenant = anna.tenant().id().to_string();
+    anna.create_doc("notes", &json!({ "title": "Bread" }).to_string()).unwrap();
+    anna.set_server(Some("http://127.0.0.1:1")).unwrap();
+    anna.tenant().keys().create(&tenant, "later", None).unwrap();
+    anna.pause().unwrap();
+    drop(anna);
+    assert!(App::open(&at, "first").is_err());
+    let anna = App::open(&at, "second").unwrap();
+    assert_eq!(titles(&anna), ["Bread", "Milk"]);
+    assert_eq!(anna.server().as_deref(), Some("http://127.0.0.1:1"));
+    assert!(anna.admin().is_some());
+    assert!(anna.tenant().keys().get(&tenant, "later").is_some());
+    drop(anna);
+
+    // Interrupted before the account had the new password …
+    let (new_account, new_bag) = (std::fs::read(file("account.json")).unwrap(), std::fs::read(file("keys.bag")).unwrap());
+    let put = |account: &[u8]| {
+        for (name, bytes) in [("account.json", account), ("keys.bag", &bag), ("keys.next", &new_bag)] {
+            std::fs::write(file(name), bytes).unwrap();
+        }
+    };
+    put(&account);
+    assert_eq!(titles(&App::open(&at, "first").unwrap()), ["Bread", "Milk"]);
+    assert!(!file("keys.next").exists());
+    // … and after it.
+    put(&new_account);
+    assert!(App::open(&at, "first").is_err());
+    assert!(file("keys.next").exists());
+    assert_eq!(titles(&App::open(&at, "second").unwrap()), ["Bread", "Milk"]);
+    assert!(!file("keys.next").exists());
+    assert_eq!(std::fs::read(file("keys.bag")).unwrap(), new_bag);
 }

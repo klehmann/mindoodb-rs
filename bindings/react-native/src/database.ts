@@ -1,5 +1,6 @@
 import * as core from '#core';
 import { follow, type Stop } from './follow.ts';
+import { MergedList, rowOf, ViewNavigator } from './navigator.ts';
 import { encodeQuery, type Query } from './query.ts';
 import { Edits, encodeValues, type EditableText, type Fields, type Place } from './values.ts';
 
@@ -59,8 +60,23 @@ export interface ViewPage {
   /** The {@link ViewRow.entry} of the categories somebody opened, or with `allOpen` those they closed. */
   toggled?: EntryId[];
   allOpen?: boolean;
-  /** Only what is below this category. */
+  /** Also open are the categories of so many levels. */
+  openLevels?: number;
+  /** Only what is below this category, such as `Spain\\Madrid`. No rows if there is none. */
   category?: string;
+  /**
+   * Of what is directly below `category`, or at the top, only those with this value: that of a category,
+   * or of a document in the first sorted column. Texts compare without case and accents, dates are texts
+   * such as `2026-01-31T00:00:00.000Z`.
+   */
+  key?: string | number | boolean;
+  /** The same with all values from `from` to `to`. */
+  from?: string | number | boolean;
+  to?: string | number | boolean;
+  /** The same with all that start so. */
+  startsWith?: string;
+  /** Only these documents and the categories they are in, whose totals stay those of all. */
+  ids?: string[];
   /** `next` of the page before. */
   after?: string | null;
   count?: number;
@@ -68,6 +84,8 @@ export interface ViewPage {
 export interface ViewRow {
   /** For {@link ViewPage.toggled}. */
   entry: EntryId;
+  /** The database of a document, unless the design has another name for it. */
+  origin: string;
   /** Of the document, or of the category. */
   id: string;
   isCategory: boolean;
@@ -81,6 +99,14 @@ export interface ViewRow {
   totals: Record<string, number>;
   children: number;
   descendants: number;
+  /** How many rows are on its level, with itself. */
+  siblings: number;
+  /** The values of the categories around it, and its own. */
+  path: unknown[];
+  /** From a {@link ViewNavigator}. */
+  isSelected?: boolean;
+  /** From a {@link MergedList}, for its `goToCursor`. */
+  cursor?: string;
 }
 export interface ViewRows {
   rows: ViewRow[];
@@ -232,8 +258,18 @@ export class Database<T extends object = Fields> {
   async view(design: object, page: ViewPage = {}): Promise<ViewRows> {
     const asked = { toggled: [], allOpen: false, category: null, after: null, count: 50, ...page };
     const { rows, next } = JSON.parse(await this.core.view(this.name, JSON.stringify(design), JSON.stringify(asked)));
-    const row = ({ origin, id, totals, ...r }: any): ViewRow => ({ ...r, id, entry: { origin, id }, totals: totals ?? {} });
-    return { rows: rows.map(row), next };
+    return { rows: rows.map(rowOf), next };
+  }
+  /**
+   * To go through a view step by step. `category`: only what is below it; it may also come later. `ids`: only
+   * these documents and the categories they are in.
+   */
+  async navigate(design: object, options: { category?: string; only?: 'categories' | 'documents'; ids?: string[] } = {}): Promise<ViewNavigator> {
+    return new ViewNavigator(await this.core.walk(this.name, JSON.stringify(design), JSON.stringify(options)));
+  }
+  /** The documents of several categories as one list, sorted as in the view: `[['Spain'], ['France', 'Paris']]`. */
+  async merge(design: object, categories: unknown[][], { ids }: { ids?: string[] } = {}): Promise<MergedList> {
+    return new MergedList(await this.core.walk(this.name, JSON.stringify(design), JSON.stringify({ merge: categories, ids })));
   }
   /** The page now and after every change, until somebody calls what this returns. Easier: `useView`. */
   observeView(design: object, page: ViewPage, show: (page: ViewRows) => void, failed?: (e: unknown) => void): Stop {

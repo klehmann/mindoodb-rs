@@ -186,6 +186,16 @@ impl FileReader {
         aside(move || file.read(start as u64, length as u64)).await
     }
 }
+/// A place in a view, which moves. Requests and answers are JSON.
+#[derive(uniffi::Object)]
+pub struct ViewWalk(Arc<app::Walk>);
+#[uniffi::export]
+impl ViewWalk {
+    pub async fn ask(&self, request: String) -> Result<String> {
+        let walk = self.0.clone();
+        aside(move || walk.ask(&request)).await
+    }
+}
 /// Takes a file piece by piece. Without `finish` nothing of it stays.
 #[derive(uniffi::Object)]
 pub struct FileWriter(Arc<app::FileWriter>);
@@ -318,6 +328,9 @@ aside! {
     /// next page is quick. `{ "rows": [..], "next": place or null }`
     view(db: String, design: String, page: String) -> String =
         |app| app.view(&db, &design, &page);
+    /// `options` is `{}` or has `category`, `only`, `ids` or `merge`.
+    walk(db: String, design: String, options: String) -> Arc<ViewWalk> =
+        |app| app.walk(&db, &design, &options).map(|w| Arc::new(ViewWalk(Arc::new(w))));
     /// Fields inside of others that queries can ask for on this device, and indexes:
     /// `{ "include": ["address.city"], "indexes": [["lat", "lng"]] }`. To be said at each start.
     set_fields(db: String, config: String) -> () = |app| app.set_fields(&db, &config);
@@ -353,6 +366,8 @@ aside! {
     append_file(db: String, id: String, file: String) -> Arc<FileWriter> =
         |app| app.append_file(&db, &id, &file).map(|f| Arc::new(FileWriter(Arc::new(f))));
     remove_file(db: String, id: String, file: String) -> () = |app| app.remove_file(&db, &id, &file);
+    /// Of this device. The databases stay as they are.
+    change_password(old: String, next: String) -> () = |app| app.change_password(&old, &next);
     /// Puts the tenant on a server. `user` is the identity file of somebody who may create tenants
     /// there, with its password.
     publish(url: String, user: Option<String>, password: Option<String>) -> () =

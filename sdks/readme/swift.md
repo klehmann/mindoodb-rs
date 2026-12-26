@@ -40,6 +40,8 @@ devices of the same person. The password is in the keychain. Open the project an
 
 ## Good to know
 
+- The data is in the directory you name, as SQLite with SQLCipher. The password protects the private keys, from which the keys of
+  the databases come. [Where it is, the format, another password, backups](GUIDE.md#your-data-on-the-device).
 - The library adds about 22 MB to an app on the device, about 10 MB to its download.
 - It is a dynamic framework, which Xcode puts into the app by itself. A project that was not made from a template of Xcode needs
   `@executable_path/Frameworks` in *Runpath Search Paths*.

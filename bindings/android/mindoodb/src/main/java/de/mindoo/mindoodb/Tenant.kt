@@ -90,6 +90,11 @@ class Tenant internal constructor(
 
     val server: String? get() = core.server()
     val isAdmin: Boolean get() = core.isAdmin()
+    /**
+     * Only on this device, and nobody else learns of it. The data stays as it is: the password protects the keys to it.
+     * If the app is ended meanwhile, either the old or the new one is right.
+     */
+    suspend fun changePassword(old: String, new: String) = inBackground { core.changePassword(old, new) }
     /** Puts the tenant on a server. [user] is the identity file of somebody who may create tenants there. */
     suspend fun publish(url: String, user: String? = null, password: String? = null) = inBackground { core.publish(url, user, password) }
     /**

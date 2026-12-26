@@ -3,6 +3,7 @@
 use super::App;
 use crate::db::Db;
 use crate::draft::{Difference, Part, TenantDraft};
+use crate::tenant::Tenant;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
@@ -11,6 +12,15 @@ const DRAFT: &str = "draft:";
 /// The draft and the name in it. None for a live database.
 fn split(db: &str) -> Option<(&str, &str)> {
     db.strip_prefix(DRAFT)?.split_once('/')
+}
+pub(super) fn database<'t>(tenant: &'t Tenant, db: &str) -> Result<Db<'t>> {
+    match split(db) {
+        Some((id, name)) => draft(tenant, id)?.open_db(name),
+        None => tenant.open_db(db),
+    }
+}
+fn draft<'t>(tenant: &'t Tenant, id: &str) -> Result<TenantDraft<'t>> {
+    tenant.draft(id)?.with_context(|| format!("Draft {id} has ended (committed or discarded)"))
 }
 /// `other` where `db` is: databases that a query in a draft names are those of the draft.
 pub(super) fn beside(db: &str, other: &str) -> String {
@@ -37,13 +47,10 @@ fn part<'p>(db: Option<&'p str>, docs: Option<&'p [&'p str]>) -> Result<Part<'p>
 
 impl App {
     pub(super) fn db(&self, db: &str) -> Result<Db<'_>> {
-        match split(db) {
-            Some((draft, name)) => self.draft(draft)?.open_db(name),
-            None => self.tenant.open_db(db),
-        }
+        database(&self.tenant, db)
     }
     fn draft(&self, id: &str) -> Result<TenantDraft<'_>> {
-        self.tenant.draft(id)?.with_context(|| format!("Draft {id} has ended (committed or discarded)"))
+        draft(&self.tenant, id)
     }
     /// Changes that stay on this device until someone has looked at them. Returns the id.
     pub fn create_draft(&self, label: Option<&str>) -> Result<String> {

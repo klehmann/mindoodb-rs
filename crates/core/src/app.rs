@@ -6,14 +6,17 @@ mod direct;
 mod draft;
 mod edit;
 mod files;
+mod others;
 mod show;
 mod team;
+mod walk;
 #[cfg(not(target_family = "wasm"))]
 pub use direct::Device;
 pub use files::FileReader;
 #[cfg(not(target_family = "wasm"))]
 pub use files::FileWriter;
 pub use team::JoinRequest;
+pub use walk::Walk;
 
 use crate::crypto::Identity;
 use crate::db::NewDoc;
@@ -45,11 +48,13 @@ use std::sync::Mutex;
 
 const ACCOUNT: &str = "account.json";
 const KEYS: &str = "keys.bag";
+/// The keys for a new password, until the account has it too.
+const NEXT_KEYS: &str = "keys.next";
 const REQUEST: &str = "request.json";
 const STORAGE: &str = "storage.json";
 
 /// The private keys in it are encrypted with the password.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Account {
     tenant: String,
     admin_key: String,
@@ -131,7 +136,7 @@ pub struct OwnDevice {
     pub code: String,
 }
 pub struct App {
-    tenant: Tenant,
+    tenant: Arc<Tenant>,
     dir: PathBuf,
     account: Mutex<Account>,
     admin: Option<Identity>,
@@ -193,12 +198,12 @@ impl App {
         let account: Account = read(&dir.join(ACCOUNT))?.with_context(|| format!("there is no tenant in {}", dir.display()))?;
         let user = &account.user;
         let wrapping = WrappingKey::derive(&user.user_encryption_key_pair.private_key, password)?;
-        let keys = KeyBag::load(wrapping, &crate::disk::read(&dir.join(KEYS))?.context("the keys are gone")?)?;
+        let keys = Self::load_keys(dir, &wrapping)?;
         let tenant = Tenant::open(&account.tenant, &account.admin_key, user, password, keys, Self::location(dir)?)?;
         let admin = account.admin.as_ref().map(|a| a.unlock(password)).transpose()?;
         let saved = Mutex::new(tenant.keys().cursor());
         Ok(Self {
-            tenant,
+            tenant: others::opened(tenant),
             dir: dir.into(),
             account: Mutex::new(account),
             admin,
@@ -249,7 +254,7 @@ impl App {
         let admin = account.admin.as_ref().map(|a| a.unlock(password)).transpose()?;
         let json = serde_json::to_vec(&account)?;
         let app = Self {
-            tenant,
+            tenant: others::opened(tenant),
             dir: dir.into(),
             account: Mutex::new(account),
             admin,
@@ -263,17 +268,72 @@ impl App {
             known: Mutex::default(),
         };
         app.save_keys()?;
-        crate::disk::replace(&dir.join(ACCOUNT), &json)?;
+        crate::disk::replace_durably(&dir.join(ACCOUNT), &json)?;
         Ok(app)
     }
+    /// `change_password` may have been interrupted: the keys belong to the password of the account.
+    fn load_keys(dir: &Path, wrapping: &WrappingKey) -> Result<KeyBag> {
+        let (at, next) = (dir.join(KEYS), dir.join(NEXT_KEYS));
+        let load = |bytes: &[u8]| KeyBag::load(wrapping.clone(), bytes);
+        let found = load(&crate::disk::read(&at)?.context("the keys are gone")?);
+        let Some(bytes) = crate::disk::read(&next)? else { return found };
+        let keys = match found {
+            Ok(keys) => keys,
+            // Of both, or it is the wrong password: then both stay.
+            Err(e) => {
+                let keys = load(&bytes).map_err(|_| e)?;
+                crate::disk::replace_durably(&at, &bytes)?;
+                keys
+            }
+        };
+        crate::disk::delete(&next)?;
+        Ok(keys)
+    }
+    /// The private keys and the bag of keys are encrypted with the new password. Nothing else
+    /// depends on it: databases have keys that come from the private ones. Only for this device.
+    /// If it is interrupted, either the old or the new password is right.
+    pub fn change_password(&self, old: &str, new: &str) -> Result<()> {
+        ensure!(!new.is_empty(), "the new password is empty");
+        let (mut account, mut saved) = (self.account.lock().unwrap(), self.saved.lock().unwrap());
+        self.check_password_is_ours(&account)?;
+        let change = |user: &PrivateUserId| user.change_password(old, new).context("the old password is wrong");
+        let next = Account { user: change(&account.user)?, admin: account.admin.as_ref().map(change).transpose()?, ..account.clone() };
+        let wrapping = WrappingKey::derive(&next.user.user_encryption_key_pair.private_key, new)?;
+        let mut keys = self.tenant.keys();
+        let mut other = keys.clone();
+        other.set_wrapping(wrapping.clone());
+        let bytes = other.save()?;
+        crate::disk::replace_durably(&self.dir.join(NEXT_KEYS), &bytes)?;
+        crate::disk::replace_durably(&self.dir.join(ACCOUNT), &serde_json::to_vec(&next)?)?;
+        // Now the new one is right.
+        *account = next;
+        keys.set_wrapping(wrapping);
+        *saved = u64::MAX;
+        // If this fails, `open` or the next `save_keys` does it.
+        if crate::disk::replace_durably(&self.dir.join(KEYS), &bytes).is_ok() {
+            *saved = keys.cursor();
+            let _ = crate::disk::delete(&self.dir.join(NEXT_KEYS));
+        }
+        Ok(())
+    }
+    /// The tenant may be open twice. Files with the old password among those with the new one could
+    /// not be opened any more.
+    fn check_password_is_ours(&self, account: &Account) -> Result<()> {
+        let there: Option<Account> = read(&self.dir.join(ACCOUNT))?;
+        let salt = |a: &Account| a.user.user_encryption_key_pair.private_key.salt.clone();
+        ensure!(there.is_none_or(|t| salt(&t) == salt(account)), "the password was changed elsewhere: open the tenant again");
+        Ok(())
+    }
     fn save_keys(&self) -> Result<()> {
+        let account = self.account.lock().unwrap();
         let mut saved = self.saved.lock().unwrap();
         let (now, bytes) = {
             let keys = self.tenant.keys();
             (keys.cursor(), keys.save()?)
         };
         if now != *saved {
-            crate::disk::replace(&self.dir.join(KEYS), &bytes)?;
+            self.check_password_is_ours(&account)?;
+            crate::disk::replace_durably(&self.dir.join(KEYS), &bytes)?;
             *saved = now;
         }
         Ok(())
@@ -299,8 +359,9 @@ impl App {
     /// The server that `sync` works with.
     pub fn set_server(&self, url: Option<&str>) -> Result<()> {
         let mut account = self.account.lock().unwrap();
+        self.check_password_is_ours(&account)?;
         account.server = url.map(Into::into);
-        crate::disk::replace(&self.dir.join(ACCOUNT), &serde_json::to_vec(&*account)?)
+        crate::disk::replace_durably(&self.dir.join(ACCOUNT), &serde_json::to_vec(&*account)?)
     }
 
     // ---- documents
@@ -375,7 +436,14 @@ impl App {
     }
     /// The same for a view with this design.
     pub fn watch_view(&self, db: &str, design: &str, f: impl Fn() + Send + Sync + 'static) -> Result<Watch> {
-        self.watch_all(show::databases(db, design), f)
+        let (others, here) = show::databases(self.tenant.id(), db, design).into_iter().partition::<Vec<_>, _>(|(t, _)| t.is_some());
+        let watch = self.watch_all(here.into_iter().map(|(_, db)| db).collect(), f)?;
+        for (tenant, db) in others {
+            if let Some(db) = others::find(&tenant.unwrap_or_default()).ok().as_ref().and_then(|t| t.open_db(&db).ok()) {
+                watch.add(&db);
+            }
+        }
+        Ok(watch)
     }
     fn watch_all(&self, dbs: BTreeSet<String>, f: impl Fn() + Send + Sync + 'static) -> Result<Watch> {
         let watch = Watch::with_waker(f);

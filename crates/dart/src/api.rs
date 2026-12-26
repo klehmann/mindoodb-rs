@@ -147,6 +147,13 @@ impl FileReader {
     }
 }
 #[frb(opaque)]
+pub struct ViewWalk(app::Walk);
+impl ViewWalk {
+    pub fn ask(&self, request: String) -> Result<String> {
+        self.0.ask(&request)
+    }
+}
+#[frb(opaque)]
 pub struct FileWriter(app::FileWriter);
 impl FileWriter {
     pub fn write(&self, bytes: Vec<u8>) -> Result<()> {
@@ -345,6 +352,9 @@ impl Mindoo {
     pub fn save_file(&self, db: String, id: String, file: String, path: String) -> Result<()> {
         self.0.save_file(&db, &id, &file, Path::new(&path))
     }
+    pub fn walk(&self, db: String, design: String, options: String) -> Result<ViewWalk> {
+        self.0.walk(&db, &design, &options).map(ViewWalk)
+    }
     pub fn open_file(&self, db: String, id: String, file: String) -> Result<FileReader> {
         self.0.open_file(&db, &id, &file).map(FileReader)
     }
@@ -386,6 +396,9 @@ impl Mindoo {
     #[frb(sync)]
     pub fn cancel_sync(&self) {
         self.0.cancel_sync();
+    }
+    pub fn change_password(&self, old: String, new: String) -> Result<()> {
+        self.0.change_password(&old, &new)
     }
     pub fn publish(&self, url: String, user: Option<String>, password: Option<String>) -> Result<()> {
         self.0.publish(&url, user.as_deref().map(|u| (u, password.as_deref().unwrap_or_default())))

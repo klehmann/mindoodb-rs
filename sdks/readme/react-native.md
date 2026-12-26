@@ -46,6 +46,8 @@ cd example && npm install && npm run android     # or: (cd ios && pod install) &
 
 ## Good to know
 
+- The data is in the directory you name, as SQLite with SQLCipher. The password protects the private keys, from which the keys of
+  the databases come. [Where it is, the format, another password, backups](GUIDE.md#your-data-on-the-device).
 - The library adds about @SIZE@ MB to an app for a phone.
 - Everything runs on other threads; calls return promises and do not block JavaScript.
 - The types are in the package. `Tenant.database<Item>('…')` gives results the type of your documents.

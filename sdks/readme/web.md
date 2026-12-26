@@ -45,6 +45,8 @@ cd example && npm install && npm run dev
 
 ## Good to know
 
+- The data is in the browser's private files, as SQLite with SQLCipher. The password protects the private keys, from which the keys
+  of the databases come. [Where it is, the format, another password](GUIDE.md#your-data-on-the-device).
 - @SIZE@ MB to download once, compressed. The server has to compress the `.wasm` file, or the page loads three times as much.
 - The page must come from `https` or from `localhost`.
 - One tab at a time has the data open. A second one gets an error that it can show.

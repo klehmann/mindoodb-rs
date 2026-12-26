@@ -163,6 +163,8 @@ export class Mindoo {
   changesSince = (db: string, after: string | undefined, limit: number): Promise<string> => this.ask('changesSince', db, after, limit);
   aggregate = (db: string, query: string): Promise<string> => this.ask('aggregate', db, query);
   view = (db: string, design: string, page: string): Promise<string> => this.ask('view', db, design, page);
+  walk = async (db: string, design: string, options: string): Promise<ViewWalk> =>
+    new ViewWalk(await this.ask('walk', db, design, options));
   setFields = (db: string, config: string): Promise<void> => this.ask('setFields', db, config);
   setSearch = (db: string, config: string): Promise<void> => this.ask('setSearch', db, config);
   search = (db: string, words: string, limit: number): Promise<string> => this.ask('search', db, words, limit);
@@ -186,6 +188,7 @@ export class Mindoo {
   removeFile = (db: string, id: string, file: string): Promise<void> => this.ask('removeFile', db, id, file);
 
   server = (): Promise<string | undefined> => this.ask('server');
+  changePassword = (old: string, next: string): Promise<void> => this.ask('changePassword', old, next);
   publish = (url: string, user?: string, password?: string): Promise<void> => this.ask('publish', url, user, password);
   invite = (label: string | undefined, days: number): Promise<string> => this.ask('invite', label, days);
   joinRequests = (): Promise<JoinRequest[]> => this.ask('joinRequests');
@@ -310,6 +313,17 @@ export class FileReader {
   }
 }
 
+export class ViewWalk {
+  constructor(handle: number) {
+    this.handle = handle;
+  }
+  private handle: number;
+  ask = (request: string): Promise<string> => ask('askWalk', [request], this.handle);
+  uniffiDestroy(): void {
+    void ask('close', [], this.handle);
+  }
+}
+
 /** Collects the pieces first: the browser keeps large blobs on the disk. */
 const PART = 16 * 2 ** 20;
 export class FileWriter {
@@ -344,3 +358,4 @@ export type MindooLike = Mindoo;
 export type ChangesLike = Changes;
 export type FileReaderLike = FileReader;
 export type FileWriterLike = FileWriter;
+export type ViewWalkLike = ViewWalk;

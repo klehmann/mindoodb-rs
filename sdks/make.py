@@ -12,7 +12,7 @@ from guide import guide
 
 ROOT = Path(__file__).resolve().parent.parent
 B = ROOT / 'bindings'
-VERSION = '0.0.1'
+VERSION = '0.0.2'
 OWNER = 'klehmann'
 PLATFORM = {
     'swift': 'iOS and macOS', 'android': 'Android', 'flutter': 'Flutter and Dart', 'react-native': 'React Native', 'web': 'browsers',

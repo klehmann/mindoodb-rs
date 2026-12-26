@@ -50,13 +50,29 @@ import uniffi.mindoodb_ffi.Mindoo
     /** The categories somebody opened, or with [allOpen] those they closed. */
     val toggled: Set<EntryId> = emptySet(),
     val allOpen: Boolean = false,
-    /** Only what is below this category. */
+    /** Also open are the categories of so many levels. */
+    val openLevels: Int = 0,
+    /** Only what is below this category, such as `Spain\\Madrid`. No rows if there is none. */
     val category: String? = null,
+    /**
+     * Of what is directly below [category], or at the top, only those with this value: that of a category,
+     * or of a document in the first sorted column. Texts compare without case and accents, dates are
+     * texts such as `2026-01-31T00:00:00.000Z`.
+     */
+    val key: JsonElement? = null,
+    /** The same with all values from [from] to [to]. */
+    val from: JsonElement? = null,
+    val to: JsonElement? = null,
+    /** The same with all that start so. */
+    val startsWith: String? = null,
+    /** Only these documents and the categories they are in, whose totals stay those of all. */
+    val ids: List<String>? = null,
     /** [ViewRows.next] of the page before. */
     val after: String? = null,
     val count: Int = 50,
 )
 @Serializable data class ViewRow(
+    /** The database of a document, unless the design has another name for it. */
     val origin: String,
     /** Of the document, or of the category. */
     val id: String,
@@ -71,6 +87,14 @@ import uniffi.mindoodb_ffi.Mindoo
     val totals: Map<String, Double> = emptyMap(),
     val children: Int,
     val descendants: Int,
+    /** How many rows are on its level, with itself. */
+    val siblings: Int,
+    /** The values of the categories around it, and its own. */
+    val path: List<JsonElement>,
+    /** From a [ViewNavigator]. */
+    val isSelected: Boolean? = null,
+    /** From a [MergedList], for [MergedList.goToCursor]. */
+    val cursor: String? = null,
 ) {
     val entry get() = EntryId(origin, id)
 }
@@ -177,6 +201,19 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
     /** The page now and after every change, for a list on the screen. */
     fun observeView(design: JsonObject, page: ViewPage = ViewPage()): Flow<ViewRows> =
         changes(andNow = true) { core.watchView(name, design.toString(), it) }.map { view(design, page) }
+    /**
+     * To go through a view step by step. [category]: only what is below it; it may also come later. [ids]: only these
+     * documents and the categories they are in.
+     */
+    suspend fun navigate(design: JsonObject, category: String? = null, only: ViewNavigator.Only? = null, ids: List<String>? = null): ViewNavigator {
+        val options = fieldsOf("category" to category, "only" to only?.word, "ids" to ids)
+        return inBackground { ViewNavigator(core.walk(name, design.toString(), options.toString())) }
+    }
+    /** The documents of several categories as one list, sorted as in the view: `listOf(listOf("Spain"), listOf("France", "Paris"))`. */
+    suspend fun merge(design: JsonObject, categories: List<List<Any?>>, ids: List<String>? = null): MergedList {
+        val options = fieldsOf("merge" to categories, "ids" to ids)
+        return inBackground { MergedList(core.walk(name, design.toString(), options.toString())) }
+    }
     /** Fields inside of others that queries can ask for on this device, such as `address.city`; the others are
      *  always there. [indexes] make queries fast in databases with very many documents, each for an order or
      *  for places: `listOf(listOf("state", "date"), listOf("lat", "lng"))`. To be said at each start. */

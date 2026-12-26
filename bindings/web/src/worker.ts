@@ -7,7 +7,7 @@ export interface Call {
   id: number;
   call: string;
   args: unknown[];
-  /** Of the tenant or the file. */
+  /** Of the tenant, the file or the walk. */
   on?: number;
 }
 export interface Answer {
@@ -37,6 +37,7 @@ const post = (message: Answer | News, transfer: Transferable[] = []) =>
 
 const apps = new Map<number, wasm.WebApp>();
 const files = new Map<number, wasm.WebFile>();
+const walks = new Map<number, wasm.WebWalk>();
 /** What ends each watch. */
 const watches = new Map<number, () => void>();
 let handles = 0;
@@ -94,6 +95,11 @@ function run({ call, args, on }: Call): unknown {
     if (call === 'close') return files.delete(on), file.free();
     return file.read(args[0] as number, args[1] as number).buffer;
   }
+  const walk = walks.get(on);
+  if (walk) {
+    if (call === 'close') return walks.delete(on), walk.free();
+    return walk.ask(args[0] as string);
+  }
   const app = apps.get(on);
   if (!app) {
     if (call === 'close') return;
@@ -106,6 +112,9 @@ function run({ call, args, on }: Call): unknown {
     case 'serverChanges':
       watches.set(args[0] as number, listen(on, args[0] as number));
       return;
+    case 'walk':
+      walks.set(++handles, app.call(call, args));
+      return handles;
     case 'openFile': {
       const opened: wasm.WebFile = app.call(call, args);
       files.set(++handles, opened);

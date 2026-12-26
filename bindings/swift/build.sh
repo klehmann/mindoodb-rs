@@ -29,7 +29,7 @@ for set in "${sets[@]}"; do
   cp $O/$N.h $at/Headers/
   printf 'framework module %s {\n    header "%s.h"\n    export *\n}\n' $N $N > $at/Modules/module.modulemap
   for line in "CFBundleIdentifier string de.mindoo.mindoodb.core" "CFBundleName string $N" "CFBundleExecutable string $N" \
-    "CFBundlePackageType string FMWK" "CFBundleInfoDictionaryVersion string 6.0" "CFBundleShortVersionString string 0.0.1" \
+    "CFBundlePackageType string FMWK" "CFBundleInfoDictionaryVersion string 6.0" "CFBundleShortVersionString string 0.0.2" \
     "CFBundleVersion string 1" "$minimum"; do /usr/libexec/PlistBuddy -c "Add :$line" $info > /dev/null; done
   python3 sdks/no_paths.py $at/$N; codesign --force --sign - $F
   frameworks+=(-framework $F)

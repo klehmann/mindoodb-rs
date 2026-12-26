@@ -427,6 +427,10 @@ impl Index {
         })?;
         Ok(Self { views: views.clone(), n, layout, generation: views.generation(n, id), reads: AtomicUsize::new(0) })
     }
+    /// Whether both read the same rows, now and later.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.n == other.n && Arc::ptr_eq(&self.generation, &other.generation)
+    }
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Relaxed)
     }
@@ -693,6 +697,10 @@ impl Index {
     }
     pub fn docs_before(&self, of: &str, sort: &str) -> Result<usize> {
         self.count("SELECT count(*) FROM row WHERE view=? AND cat=? AND sort<?", params![self.n, of, sort])
+    }
+    /// How many there are from `from` on and before `to`.
+    pub fn docs_from(&self, of: &str, from: &str, to: &str) -> Result<usize> {
+        self.count("SELECT count(*) FROM row WHERE view=? AND cat=? AND sort>=? AND sort<?", params![self.n, of, from, to])
     }
     fn count(&self, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<usize> {
         self.read(|db| Ok(db.prepare_cached(sql)?.query_row(params, |r| r.get::<_, i64>(0))? as usize))

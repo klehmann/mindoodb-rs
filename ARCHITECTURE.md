@@ -181,7 +181,10 @@ the SDKs only write such steps and filters in the way of their language.
 what has arrived stays.
 
 `watch_query` and `watch_view` find out which databases a query or view shows, and tell of changes in any of them. The SDKs then ask
-again; a stored view only reads what changed.
+again; a stored view only reads what changed. A source of a view can be in another tenant: `app/others.rs` knows those that are open in
+this process. The rows are kept in the `views.cache` of the tenant that was asked. `app/walk.rs` is `view::Navigator` for the SDKs: one object
+with one method, `ask`, which takes and returns JSON (`Op` lists all requests). So a new function needs no new binding, only a line in
+the wrapper of each language. It reads rows as they are and only looks for changes when `update` is asked for.
 
 **Drafts** (`app/draft.rs`) need no calls of their own for documents: a database in one has the name `draft:ID/NAME`, and `App::db`
 opens it. So everything that takes a name works there. Names in a query or a design are those of the draft, too, and whoever watches also
@@ -223,7 +226,9 @@ The four notes apps in `bindings` are built the same way:
 
 - One object holds the notes on screen. `observe` fills it, now and after every change, whether the user or a sync made it.
 - Calls go to background threads by themselves, also while a sync is running.
-- The password is random and only in the keychain or the Android keystore. SQLCipher and all keys depend on it.
+- The password is random and only in the keychain or the Android keystore. It protects the private keys in `account.json` and `keys.bag`;
+  SQLCipher's keys come from the signing key. `App::change_password` therefore writes only these two files: first the new bag as
+  `keys.next`, then the account, which decides which password is right, then `keys.bag`. `open` finishes what was interrupted.
 - A second device of a person has no keys at first: an administrator can let it in, but only the first device can give it the keys.
   `waiting_devices` lists it there with a code to compare, `decide_device` answers. Until then `is_approved` is false on the new one.
 - When the app goes to the background it calls `pause`, so the next start is quick.

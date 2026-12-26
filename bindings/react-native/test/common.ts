@@ -1,7 +1,7 @@
 // Tests for every platform of these sources: with Node.js, see tenant.test.ts, and in browsers, see
 // ../../web/test.
 import {
-  Tenant, and, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query,
+  Tenant, and, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query, type ViewRow,
 } from '../src/index.ts';
 
 export interface Assert {
@@ -20,6 +20,19 @@ const until = async (assert: Assert, done: () => boolean) => {
   for (let i = 0; !done() && i < 1000; i++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(done());
 };
+
+test('another password', async (dir, assert: Assert) => {
+  const at = `${dir}/t`;
+  const team = await Tenant.create(at, { label: 'Our team', name: 'anna/team', password: 'old' });
+  const id = await team.database<{ title: string }>('notes').create({ title: 'Milk' });
+  await assert.rejects(team.changePassword({ from: 'wrong', to: 'new' }));
+  await team.changePassword({ from: 'old', to: 'new' });
+  team.close();
+  await assert.rejects(Tenant.open(at, { password: 'old' }));
+  const again = await Tenant.open(at, { password: 'new' });
+  assert.equal((await again.database<{ title: string }>('notes').document(id))?.title, 'Milk');
+  again.close();
+});
 
 test('everything on one device', async (dir, assert: Assert) => {
   const at = `${dir}/t`;
@@ -56,6 +69,66 @@ test('everything on one device', async (dir, assert: Assert) => {
   const open = await people.view(design, { toggled: [closed.rows[1]!.entry] });
   assert.deepEqual(open.rows.map((r) => r.place), ['1', '2', '2.1', '2.2']);
   assert.deepEqual([open.rows[1]?.isOpen, open.next], [true, null]);
+
+  const shown = async (page: object) => (await people.view(design, page)).rows.map((r) => r.value ?? r.values.name);
+  assert.deepEqual(await shown({ openLevels: 1, count: 2 }), ['France', 'Cleo']);
+  assert.deepEqual(await shown({ key: 'spain' }), ['Spain']);
+  assert.deepEqual(await shown({ category: 'Spain', startsWith: 'b' }), ['Ben']);
+  assert.deepEqual(await shown({ from: 'G', to: 'T' }), ['Spain']);
+  assert.deepEqual(await shown({ ids: [ada], allOpen: true }), ['Spain', 'Ada']);
+
+  // Step by step.
+  const label = (r?: ViewRow) => r && (r.value ?? r.values.name);
+  const nav = await people.navigate(design);
+  const steps = [await nav.next(), await nav.next(), await nav.next(), await nav.current()];
+  assert.deepEqual(steps.map(label), ['France', 'Spain', undefined, 'Spain']);
+  assert.deepEqual([await nav.lastChild(), await nav.previousSibling(), await nav.parent()].map(label), ['Ben', 'Ada', 'Spain']);
+  await nav.expandAll();
+  const all = async (options: object) => {
+    const found = [];
+    for await (const row of nav.rows(options)) found.push(label(row));
+    return found;
+  };
+  assert.deepEqual(await all({ backwards: true }), ['Ben', 'Ada', 'Spain', 'Cleo', 'France']);
+  const inSpain = await nav.category(['Spain']);
+  assert.deepEqual((await nav.children(inSpain)).map(label), ['Ada', 'Ben']);
+  assert.deepEqual((await nav.categories({ from: 'G' })).map(label), ['Spain']);
+  const [ben] = await nav.documents({ startsWith: 'b' }, inSpain);
+  assert.deepEqual([ben?.path, ben?.siblings, ben?.isSelected], [['Spain'], 2, false]);
+  await nav.select([ben!.entry], { withCategories: true });
+  assert.equal((await nav.selection()).others.length, 2);
+  assert.deepEqual(await all({ selectedOnly: true }), ['Spain', 'Ben']);
+  await nav.setExpansion(await nav.expansion());
+  assert.equal(label(await nav.goTo(ben!.place)), 'Ben');
+  const abe = await people.create({ name: 'Abe', country: 'Spain', age: 5 });
+  assert.deepEqual(await nav.update(), { added: 1, removed: 0 });
+  assert.equal((await nav.current())?.place, '2.3');
+  assert.equal((await nav.documentIds('people')).length, 4);
+  assert.deepEqual((await nav.sorted([ben!.entry, { origin: 'people', id: abe }])).map((e) => e.id), [abe, ben!.id]);
+  assert.deepEqual((await nav.rowsOf(ben!.entry)).map((r) => r.place), ['2.3']);
+  assert.equal((await nav.root()).totals.age, 120);
+  nav.close();
+  const list = await people.merge(design, [['Spain'], ['France']]);
+  const top = await list.page({ count: 3 });
+  assert.deepEqual(top.rows.map(label), ['Abe', 'Ada', 'Ben']);
+  assert.deepEqual((await list.page({ after: top.next })).rows.map(label), ['Cleo']);
+  assert.equal(await list.count(), 4);
+  assert.equal(label(await list.goToCursor(top.rows[1]!.cursor!)), 'Ada');
+  list.close();
+  await people.delete(abe);
+
+  const both = { ...design, sources: [{ db: 'people' }, { db: 'guests' }] };
+  await team.database('guests').create({ name: 'Gil', country: 'Spain', age: 1 });
+  assert.deepEqual((await people.view(both, { category: 'Spain' })).rows.map((r) => r.origin), ['people', 'people', 'guests']);
+
+  // Also from another tenant.
+  const south = await Tenant.create(`${dir}/south`, { label: 'South', name: 'anna/south', password: 'secret' });
+  await south.database('people').create({ name: 'Sam', country: 'Spain', age: 4 });
+  const across = { ...design, sources: [{ db: 'people' }, { db: 'people', tenant: south.id, origin: 'south' }] };
+  const [sum, ...rows] = (await people.view(across, { key: 'Spain', allOpen: true })).rows;
+  assert.deepEqual([sum?.totals.age, rows.map((r) => r.origin)], [80, ['people', 'people', 'south']]);
+  south.close();
+  await assert.rejects(people.view(across), /not open/);
 
   // The page follows what changes.
   let stop = () => {};

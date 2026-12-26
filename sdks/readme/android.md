@@ -50,6 +50,8 @@ cd example && ./gradlew installDebug
 
 ## Good to know
 
+- The data is in the directory you name, as SQLite with SQLCipher. The password protects the private keys, from which the keys of
+  the databases come. [Where it is, the format, another password, backups](GUIDE.md#your-data-on-the-device).
 - The library has about @SIZE@ MB for each kind of processor. In the Play Store an app bundle brings each phone only its own.
   To leave one out, set `ndk { abiFilters += "arm64-v8a" }`.
 - Everything is a suspending function or a `Flow` and does its work on other threads. Nothing blocks the screen.

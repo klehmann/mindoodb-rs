@@ -3,14 +3,13 @@
 use super::column::TotalMode;
 use super::entry::{split, Entry, EntryId, VIEW};
 use super::index::{Cat, Doc, Index, Slice};
-use super::rows::first;
 use crate::expr::{number, to_number, to_text, Counts};
 use crate::sort_key;
 use crate::value::parse_iso;
 use anyhow::{bail, Result};
 use serde_json::{Map, Value};
-use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 pub type Check = Arc<dyn Fn(&Entry) -> bool + Send + Sync>;
@@ -655,39 +654,118 @@ impl Navigator {
 
     /// What is directly below an entry, or at the top. Closed ones have children, too.
     pub fn children(&mut self, of: Option<&Entry>) -> Result<Vec<Arc<Entry>>> {
-        let parent = match of {
-            None => self.top()?,
-            Some(e) => {
-                self.sync()?;
-                Arc::new(Node::of(&Arc::new(e.clone())))
-            }
-        };
+        let parent = self.node(of)?;
         let mut all = self.all_children(&parent)?;
         all.retain(|e| self.is_allowed(e));
         Ok(all)
     }
+    fn node(&mut self, of: Option<&Entry>) -> Result<Arc<Node>> {
+        let Some(e) = of else { return self.top() };
+        self.sync()?;
+        Ok(Arc::new(Node::of(&Arc::new(e.clone()))))
+    }
     /// Documents by the first sorted column, categories by their values.
     pub fn children_between(&mut self, of: Option<&Entry>, categories: bool, from: &Value, to: &Value) -> Result<Vec<Arc<Entry>>> {
-        let column = self.index.layout.sorted.first().map(|(name, _)| name.clone());
-        let mut all = self.children(of)?;
-        all.retain(|e| {
-            let v = match (e.is_category, &column) {
-                (true, _) => e.value.clone(),
-                (false, Some(c)) => first(e.values.get(c)),
-                (false, None) => Value::Null,
-            };
-            let within = self.order(&v, from) != Ordering::Less && self.order(&v, to) != Ordering::Greater;
-            e.is_category == categories && within
-        });
-        Ok(all)
+        self.children_within(of, categories, Some(from), Some(to))
     }
-    fn order(&self, a: &Value, b: &Value) -> Ordering {
-        let key = |v: &Value| sort_key::value_key(Some(v), self.index.layout.collation);
-        key(a).cmp(&key(b))
+    pub(crate) fn children_within(
+        &mut self,
+        of: Option<&Entry>,
+        categories: bool,
+        from: Option<&Value>,
+        to: Option<&Value>,
+    ) -> Result<Vec<Arc<Entry>>> {
+        let parent = self.node(of)?;
+        let ranges = self.between_in(&parent, from, to)?;
+        let place = usize::from(self.kinds()[0] != categories);
+        let Some(first) = self.child_at(&parent, ranges[place].start)?.filter(|_| !ranges[place].is_empty()) else { return Ok(vec![]) };
+        let key = sibling(&first).1;
+        let more = ranges[place].len() - 1;
+        let mut all = vec![first];
+        if more > 0 {
+            all.extend(self.fetch_kind(&parent, categories, Some((&key, ranges[place].start)), true, more as i64)?);
+        }
+        all.retain(|e| self.is_allowed(e));
+        Ok(all)
     }
     /// With this text at the beginning.
     pub fn children_starting(&mut self, of: Option<&Entry>, categories: bool, text: &str) -> Result<Vec<Arc<Entry>>> {
         self.children_between(of, categories, &text.into(), &format!("{text}\u{ffff}").into())
+    }
+    /// Where the entries directly below the top are whose value, or first sorted column, is from
+    /// `from` to `to`: numbers as at the end of a position, for categories and documents in the
+    /// order they are shown.
+    pub(crate) fn between(&mut self, from: Option<&Value>, to: Option<&Value>) -> Result<Vec<Range<usize>>> {
+        let top = self.top()?;
+        self.between_in(&top, from, to)
+    }
+    fn between_in(&self, top: &Node, from: Option<&Value>, to: Option<&Value>) -> Result<Vec<Range<usize>>> {
+        let mut out = vec![];
+        for categories in self.kinds() {
+            let count = if categories { top.categories } else { top.documents };
+            let first = self.offset(top, categories) + 1;
+            let layout = &self.index.layout;
+            let column = match categories {
+                true => self.index.cat_at(&top.key, 0)?.and_then(|c| layout.categories.iter().find(|(name, _)| *name == c.column)),
+                false => layout.sorted.first(),
+            };
+            let all = from.is_none() && to.is_none();
+            let Some((_, down)) = column.filter(|_| !all) else {
+                out.push(first..first + if all { count } else { 0 });
+                continue;
+            };
+            let key = |v: &Value| match categories {
+                true => format!("{}{}", top.key, sort_key::category(std::slice::from_ref(v), &[*down], layout.collation)),
+                false => sort_key::column(Some(v), *down, layout.collation),
+            };
+            let before = |key: &str| match categories {
+                true => self.index.cats_before(&top.key, key),
+                false => self.index.docs_before(&top.key, key),
+            };
+            let (low, high) = if *down { (to, from) } else { (from, to) };
+            let start = low.map_or(Ok(0), |v| before(&key(v)))?;
+            let end = high.map_or(Ok(count), |v| before(&sort_key::after(&key(v))))?;
+            out.push(first + start..first + end.max(start));
+        }
+        Ok(out)
+    }
+    /// These documents, wherever they are in the view, with the categories around them, in the
+    /// order of the view. It reads nothing else.
+    pub(crate) fn only(&self, docs: &[EntryId]) -> Result<Vec<Arc<Entry>>> {
+        let mut places = BTreeSet::new();
+        for id in docs {
+            places.extend(self.index.places(&id.origin, &id.id)?);
+        }
+        let mut around: HashMap<String, Arc<Entry>> = HashMap::new();
+        let root = self.root()?;
+        let mut out = vec![];
+        let mut last = (String::new(), String::new(), 0);
+        for (cat, sort) in places {
+            let mut missing = vec![];
+            let mut key = cat.clone();
+            while !key.is_empty() && !around.contains_key(&key) {
+                let Some(c) = self.index.cat(&key)? else { bail!("the view has no category for a document") };
+                key = c.parent.clone().unwrap_or_default();
+                missing.push(c);
+            }
+            for c in missing.into_iter().rev() {
+                let parent = c.parent.as_ref().and_then(|p| around.get(p)).map_or_else(|| root.clone(), Node::of);
+                let at = self.offset(&parent, true) + self.index.cats_before(&parent.key, &c.key)? + 1;
+                let e = self.category(c, &parent, at);
+                around.insert(e.key.clone(), e.clone());
+                out.push(e);
+            }
+            let parent = around.get(&cat).map_or_else(|| root.clone(), Node::of);
+            // Counts on from the one before in this category.
+            let (from, before) = if last.0 == cat { (last.1.as_str(), last.2) } else { ("", 0) };
+            let before = before + self.index.docs_from(&cat, from, &sort)?;
+            if let Some(d) = self.index.doc(&cat, &sort)? {
+                out.push(self.document(d, &parent, self.offset(&parent, false) + before + 1));
+            }
+            last = (cat, sort, before);
+        }
+        out.sort_by(|a, b| a.position.cmp(&b.position));
+        Ok(out)
     }
     pub fn find_category(&mut self, path: &str) -> Result<Option<Arc<Entry>>> {
         self.find_category_at(&path.split('\\').map(Value::from).collect::<Vec<_>>())
@@ -805,6 +883,48 @@ impl Navigator {
     }
     pub fn set_expansion(&mut self, m: Marks) {
         self.expanded = m;
+    }
+
+    // ---- for those that keep one while the view is built again
+
+    /// Whether it reads the rows of this view.
+    pub(crate) fn is_of(&self, view: &super::View) -> bool {
+        self.index.is_same(&view.index)
+    }
+    /// What is selected and open is so here, too.
+    pub(crate) fn take_marks(&mut self, from: &mut Self) {
+        self.around.append(&mut from.around);
+        self.selected = std::mem::take(&mut from.selected);
+        self.expanded = std::mem::take(&mut from.expanded);
+        self.expand_level = from.expand_level;
+    }
+    /// Does `f`, and is where it was before if that says no.
+    pub(crate) fn or_stay(&mut self, f: impl FnOnce(&mut Self) -> Result<bool>) -> Result<bool> {
+        self.ready()?;
+        let before = self.stack.clone();
+        let moved = f(self)?;
+        if !moved {
+            self.stack = before;
+        }
+        Ok(moved)
+    }
+    fn depth(&self) -> usize {
+        self.top.as_ref().and_then(|t| t.entry.as_ref()).map_or(0, |e| e.position.len())
+    }
+    /// Where it was the last time, for `go_to`.
+    pub(crate) fn place_below_top(&self) -> Option<String> {
+        self.raw().map(|e| super::entry::join(&e.position[self.depth()..]))
+    }
+    /// For `go_to` a position of the whole view. None if it is somewhere else.
+    pub(crate) fn below_top(&mut self, place: &str) -> Result<Option<String>> {
+        let top = self.top()?;
+        let base = top.entry.as_ref().map(|e| e.position.as_slice()).unwrap_or_default();
+        let Some(at) = split(place) else { return Ok(None) };
+        Ok(at.strip_prefix(base).filter(|at| !at.is_empty()).map(super::entry::join))
+    }
+    /// The documents of an origin, by id.
+    pub(crate) fn doc_ids(&self, origin: &str) -> Result<Vec<String>> {
+        Ok(self.index.doc_keys(origin)?.into_iter().map(|(id, _)| id).collect())
     }
 
     // ---- for merged lists

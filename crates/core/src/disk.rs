@@ -53,6 +53,16 @@ mod here {
         std::fs::write(&new, data)?;
         Ok(std::fs::rename(new, path)?)
     }
+    /// The same, and it is on the disk before anything after it, also if the power fails.
+    pub fn replace_durably(path: &Path, data: &[u8]) -> Result<()> {
+        use std::io::Write;
+        path.parent().map_or(Ok(()), make_dir)?;
+        let new = path.with_extension("new");
+        let mut file = std::fs::File::create(&new)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        Ok(std::fs::rename(new, path)?)
+    }
     /// As long as it is there, nobody else gets it, also no other program.
     pub struct Lock(#[allow(dead_code)] std::fs::File);
     pub fn lock(path: &Path) -> Result<Option<Lock>> {
@@ -143,6 +153,9 @@ mod here {
         small(path)?.execute("INSERT OR REPLACE INTO file VALUES(1, ?)", [data])?;
         Ok(())
     }
+    pub fn replace_durably(path: &Path, data: &[u8]) -> Result<()> {
+        replace(path, data)
+    }
     /// The pool does not keep two connections apart.
     pub struct Lock(String);
     impl Drop for Lock {
@@ -155,6 +168,6 @@ mod here {
         Ok(LOCKED.with(|l| l.borrow_mut().insert(name.clone())).then(|| Lock(name)))
     }
 }
-pub(crate) use here::{delete, delete_dir, exists, has_dir, has_room, lock, make_dir, names, read, replace, Lock};
+pub(crate) use here::{delete, delete_dir, exists, has_dir, has_room, lock, make_dir, names, read, replace, replace_durably, Lock};
 #[cfg(target_family = "wasm")]
 pub use here::{use_pool, Pool};

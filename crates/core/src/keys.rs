@@ -213,6 +213,10 @@ impl KeyBag {
         self.set(tenant, id, plain, key.created_at)
     }
 
+    /// From now on it is saved for another password.
+    pub fn set_wrapping(&mut self, wrapping: WrappingKey) {
+        self.wrapping = wrapping;
+    }
     /// `IV(12) || tag(16) || ciphertext` of the JSON.
     pub fn save(&self) -> Result<Vec<u8>> {
         let saved = |v: &Version| Saved { key: b64(&v.key), created_at: v.created_at, added_at: v.added_at };
