@@ -351,6 +351,23 @@ pub struct Options<'a> {
     pub progress: Option<&'a (dyn Fn(&Progress) + Sync)>,
     /// Runs after each page that brought something, while the next one is transferred.
     pub after_page: Option<&'a (dyn Fn() -> Result<()> + Sync)>,
+    /// For a sync in several parts: what it knows of the target stays here for the next one,
+    /// which then need not ask again.
+    pub known: Option<&'a Mutex<Option<Known>>>,
+}
+/// Which entries the target has, as far as one sync found out.
+pub struct Known {
+    epoch: String,
+    /// It had nothing.
+    empty: bool,
+    bloom: Option<Bloom>,
+    /// What it took since then.
+    sent: HashSet<String>,
+}
+impl Known {
+    fn can_have(&self, id: &str) -> bool {
+        !self.empty && self.bloom.as_ref().is_none_or(|b| b.might_contain(id))
+    }
 }
 impl Default for Options<'_> {
     fn default() -> Self {
@@ -365,6 +382,7 @@ impl Default for Options<'_> {
             cancel: None,
             progress: None,
             after_page: None,
+            known: None,
         }
     }
 }
@@ -420,7 +438,9 @@ pub fn sync(source: &dyn Peer, target: &dyn Peer, places: &dyn Places, o: &Optio
         return crate::dense::sync(source, target, o);
     }
     let key = place_key(source, target)?;
-    let run = |everything| Run { source, target, places, o, key: &key, out: Mutex::default(), total: None }.run(everything);
+    let run = |everything| {
+        Run { source, target, places, o, key: &key, out: Mutex::default(), total: None, sent: Mutex::default() }.run(everything)
+    };
     let (mut out, moved) = run(o.everything)?;
     if moved {
         // The source counts anew since the last page, so a place in it says nothing.
@@ -447,6 +467,8 @@ struct Run<'a> {
     key: &'a str,
     out: Mutex<Outcome>,
     total: Option<i64>,
+    /// What the target took, for `Options::known`.
+    sent: Mutex<HashSet<String>>,
 }
 impl Run<'_> {
     fn cancelled(&self) -> bool {
@@ -504,11 +526,18 @@ impl Run<'_> {
         let limit = self.o.page.max(1);
         let look = |at: Option<Cursor>| Job::start(s, move || self.source.scan(at.as_ref(), limit));
         let mut next = Some(look(cursor.clone()));
-        // An empty target misses everything.
-        let empty = to.max_receipt_order == 0;
-        let offered = from.max_receipt_order - cursor.as_ref().map_or(0, |c| c.receipt_order);
-        let pays = to.epoch != DROP_ONLY && to.entry_count.is_none_or(|n| offered * HAS_BYTES > n * BLOOM_BYTES);
-        let bloom = if empty || !pays { None } else { Some(Bloom::from_summary(self.target.bloom()?)?) };
+        let known = self.o.known.and_then(|k| k.lock().unwrap().take()).filter(|k| k.epoch == to.epoch);
+        let mut known = match known {
+            Some(known) => known,
+            None => {
+                // An empty target misses everything.
+                let empty = to.max_receipt_order == 0;
+                let offered = from.max_receipt_order - cursor.as_ref().map_or(0, |c| c.receipt_order);
+                let pays = to.epoch != DROP_ONLY && to.entry_count.is_none_or(|n| offered * HAS_BYTES > n * BLOOM_BYTES);
+                let bloom = if empty || !pays { None } else { Some(Bloom::from_summary(self.target.bloom()?)?) };
+                Known { epoch: to.epoch.clone(), empty, bloom, sent: HashSet::new() }
+            }
+        };
         // Set as soon as the place stays in front of a refused entry.
         let mut hold: Option<(Option<Cursor>, (String, u32))> = None;
         let mut after: Option<Job<Result<()>>> = None;
@@ -547,7 +576,7 @@ impl Run<'_> {
             } else {
                 vec![]
             };
-            let missing = if self.cancelled() || empty { entries } else { self.missing(entries, bloom.as_ref())? };
+            let missing = if self.cancelled() { entries } else { self.missing(entries, &known)? };
             let any = !missing.is_empty();
             let mut rejected = vec![];
             for phase in phases(missing) {
@@ -578,6 +607,10 @@ impl Run<'_> {
                 // This page may be incomplete.
                 self.out.lock().unwrap().cancelled = true;
                 save(cursor, &hold)?;
+                if let Some(k) = self.o.known {
+                    known.sent.extend(self.sent.lock().unwrap().drain());
+                    *k.lock().unwrap() = Some(known);
+                }
                 return after.map_or(Ok(()), Job::wait).map(|()| false);
             }
             cursor = end;
@@ -592,8 +625,9 @@ impl Run<'_> {
         after.map_or(Ok(()), Job::wait).map(|()| false)
     }
 
-    fn missing(&self, mut metas: Vec<EntryMeta>, bloom: Option<&Bloom>) -> Result<Vec<EntryMeta>> {
-        let ids: Vec<String> = metas.iter().filter(|m| bloom.is_none_or(|b| b.might_contain(&m.id))).map(|m| m.id.clone()).collect();
+    fn missing(&self, mut metas: Vec<EntryMeta>, known: &Known) -> Result<Vec<EntryMeta>> {
+        metas.retain(|m| !known.sent.contains(&m.id));
+        let ids: Vec<String> = metas.iter().filter(|m| known.can_have(&m.id)).map(|m| m.id.clone()).collect();
         if !ids.is_empty() {
             let have = self.target.has(&ids)?;
             metas.retain(|m| !have.contains(&m.id));
@@ -647,9 +681,12 @@ impl Run<'_> {
         }
         let refused: HashSet<&str> = ack.rejected.iter().map(|r| r.id.as_str()).collect();
         let mut out = self.out.lock().unwrap();
-        for (_, size) in sizes.iter().filter(|(id, _)| !refused.contains(id.as_str())) {
+        for (id, size) in sizes.iter().filter(|(id, _)| !refused.contains(id.as_str())) {
             out.transferred += 1;
             out.payload_bytes += size;
+            if self.o.known.is_some() {
+                self.sent.lock().unwrap().insert(id.clone());
+            }
         }
         Ok(ack.rejected)
     }

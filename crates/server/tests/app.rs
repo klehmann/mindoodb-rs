@@ -932,6 +932,37 @@ fn progress() {
     assert_eq!(app.sync(&[]).unwrap(), Default::default());
 }
 
+/// In a browser a sync lets others go first every now and then. Each part has to get further, however
+/// long it takes only to find out what is missing.
+#[test]
+fn a_sync_in_parts_comes_to_its_end() {
+    let dir = Dir::new("app-parts");
+    let boss = PrivateUserId::create("cn=boss", "boss-pass").unwrap();
+    let (url, _running) = serve(&dir.0.join("server"), &boss);
+    let app = App::create(&dir.0.join("a"), "Films", "Anna Smith/Team", "pw").unwrap();
+    app.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    let in_parts = || {
+        let mut run = app.start_sync(&["films"]).unwrap();
+        for part in 1..60 {
+            // There is never any time left.
+            match app.sync_part(run, &|_| (), &|| true).unwrap() {
+                Ok(done) => return (done, part),
+                Err(more) => run = more,
+            }
+        }
+        panic!("it goes on forever");
+    };
+    in_parts();
+    for (round, new) in [(0, 1300), (1, 700)] {
+        for i in 0..new {
+            app.create_doc("films", &json!({ "round": round, "n": i }).to_string()).unwrap();
+        }
+        let (done, parts) = in_parts();
+        assert!(done.sent == new && !done.cancelled && done.refused == 0 && parts > 2, "{done:?} in {parts} parts");
+    }
+    assert_eq!(in_parts(), (Default::default(), 1));
+}
+
 /// All kinds of values, and changes inside of a document.
 #[test]
 fn kinds_of_values() {

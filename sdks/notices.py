@@ -45,7 +45,7 @@ def texts(package):
     home = Path(package['manifest_path']).parent
     files = [p for depth in ['*', '*/*'] for p in home.glob(depth) if p.is_file() and p.name.lower().startswith(NAMES)]
     # Of several licences to choose from it is the one that MindooDB has too.
-    choice = package['license'].replace('/', ' OR ')
+    choice = (package['license'] or '').replace('/', ' OR ')
     if 'Apache-2.0' in choice and 'AND' not in choice:
         files = [p for p in files if any(n in p.name.lower() for n in ('apache', 'notice', 'copyright'))] or files
     files = [p for p in files if p.suffix not in ('.rs', '.c', '.h', '.py', '.json', '.toml')]
@@ -55,13 +55,13 @@ def texts(package):
     who = ', '.join(package['authors']) or f"the authors of {package['name']}"
     if 'Apache-2.0' in choice and 'AND' not in choice:
         return ['Apache License 2.0, http://www.apache.org/licenses/LICENSE-2.0']
-    if 'MIT' in package['license']:
+    if 'MIT' in choice:
         return [f'Copyright (c) {who}\n\n{MIT}']
-    if 'MPL-2.0' in package['license']:
+    if 'MPL-2.0' in choice:
         return [f'Mozilla Public License 2.0, {MPL}. Used without changes; the source is at the address above.']
     if package['license'] == 'Unlicense':
         return ['Public domain, https://unlicense.org']
-    if 'BSD-3-Clause' in package['license']:
+    if 'BSD-3-Clause' in choice:
         return [f'Copyright (c) {who}\n\nBSD 3-Clause License, https://opensource.org/license/bsd-3-clause']
     raise AssertionError(f"{package['name']}: no text for {package['license']}")
 

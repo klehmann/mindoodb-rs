@@ -33,7 +33,7 @@ use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::store::{Location, Storage};
 use crate::sync::HttpClient;
 use crate::tenant::Kind;
-use crate::transfer::{AccessDenied, Options, Outcome, Peer, Phase, Progress, RateLimited};
+use crate::transfer::{AccessDenied, Known, Options, Outcome, Peer, Phase, Progress, RateLimited};
 use crate::trust::DIRECTORY_DB;
 use crate::user::PrivateUserId;
 use crate::watch::Watch;
@@ -116,6 +116,8 @@ pub struct SyncRun {
     step: usize,
     part: f64,
     closed: Option<anyhow::Error>,
+    /// Of this step, if it stopped in between.
+    known: Option<Known>,
 }
 impl SyncRun {
     fn is_over(&self) -> bool {
@@ -552,7 +554,7 @@ impl App {
         rest.extend(asked.iter().cloned());
         rest.retain(|db| !first.contains(&db.as_str()) && db != JOIN_REQUESTS_DB);
         let dbs = first.map(String::from).into_iter().chain(rest).collect();
-        Ok(SyncRun { to, dbs, asked, done: Synced::default(), bytes: 0, step: 0, part: 0., closed: None })
+        Ok(SyncRun { to, dbs, asked, done: Synced::default(), bytes: 0, step: 0, part: 0., closed: None, known: None })
     }
     fn go_on(&self, run: &mut SyncRun, tell: &(dyn Fn(SyncProgress) + Sync), pause: &(dyn Fn() -> bool + Sync)) -> Result<()> {
         let _one = self.syncing.lock().unwrap();
@@ -639,7 +641,7 @@ impl App {
             if is_needed {
                 let (step, steps) = (run.step as f64, (run.dbs.len() * STEPS) as f64);
                 let (entries, bytes) = (run.done.received + run.done.sent, run.bytes);
-                let (furthest, paused) = (Mutex::new(run.part), AtomicBool::default());
+                let (furthest, paused, known) = (Mutex::new(run.part), AtomicBool::default(), Mutex::new(run.known.take()));
                 let progress = |p: &Progress| {
                     let part = p.total.filter(|t| *t > 0).map_or(0., |t| (p.scanned as f64 / t as f64).min(1.));
                     let part = if p.phase == Phase::Complete { 1. } else { part };
@@ -653,12 +655,15 @@ impl App {
                         entries: entries + p.transferred,
                         bytes: bytes + p.bytes,
                     });
-                    if p.phase != Phase::Complete && !self.stop.load(Ordering::Relaxed) && pause() {
+                    // Not before something is done that the next part need not do again: finding out what
+                    // the other side has may already take longer than one part should.
+                    let is_further = p.transferred > 0 || p.page > 1;
+                    if is_further && p.phase != Phase::Complete && !self.stop.load(Ordering::Relaxed) && pause() {
                         paused.store(true, Ordering::Relaxed);
                         self.stop.store(true, Ordering::Relaxed);
                     }
                 };
-                let o = Options { progress: Some(&progress), cancel: Some(&self.stop), ..Default::default() };
+                let o = Options { progress: Some(&progress), cancel: Some(&self.stop), known: Some(&known), ..Default::default() };
                 let peer = &**if is_file { &files } else { &docs };
                 let done: Outcome = if sending { db.push_to(peer, &o)? } else { db.pull(peer, &o, is_device)? };
                 let count = if sending { &mut run.done.sent } else { &mut run.done.received };
@@ -668,6 +673,7 @@ impl App {
                 if done.cancelled || self.stop.load(Ordering::Relaxed) {
                     let is_done = !done.cancelled;
                     (run.step, run.part) = if is_done { (run.step + 1, 0.) } else { (run.step, *furthest.lock().unwrap()) };
+                    run.known = known.into_inner().unwrap().filter(|_| !is_done);
                     run.done.cancelled = !paused.load(Ordering::Relaxed) && !(is_done && run.is_over());
                     return Ok(());
                 }
