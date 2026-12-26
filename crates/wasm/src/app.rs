@@ -300,6 +300,11 @@ methods! {
     "changedDocs"(db: String, after: u64, limit: u32) = |app| app.changed_docs(&db, after, limit as usize);
     "docIds"(db: String, deleted: bool) = |app| app.doc_ids(&db, deleted);
     "docState"(db: String, id: String) = |app| app.doc_state(&db, &id);
+    "docStateAt"(db: String, id: String, at: u64) = |app| app.doc_state_at(&db, &id, at as i64);
+    "revisions"(db: String, id: String, from: u32, limit: u32) = |app| app.revisions(&db, &id, from as usize, limit as usize);
+    "created"(db: String) = |app| app.created(&db);
+    "unreadable"(db: String) = |app| app.unreadable(&db);
+    "may"(db: String, what: String, id: Option<String>, fields: Option<String>) = |app| app.may(&db, &what, id.as_deref(), fields.as_deref());
     "createDocWith"(db: String, options: String) = |app| app.create_doc_with(&db, &options);
     // The last argument is the number to report under.
     "changes"(db: String, number: u32) = |app| app.watch(&db, teller(number)).map(WebWatch);

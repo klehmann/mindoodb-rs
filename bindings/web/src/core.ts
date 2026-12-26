@@ -246,6 +246,12 @@ export class Mindoo {
   changedDocs = (db: string, after: number, limit: number): Promise<any> => this.ask('changedDocs', db, after, limit);
   docIds = (db: string, deleted: boolean): Promise<string[]> => this.ask('docIds', db, deleted);
   docState = (db: string, id: string): Promise<any> => this.ask('docState', db, id);
+  docStateAt = (db: string, id: string, at: number): Promise<any> => this.ask('docStateAt', db, id, at);
+  revisions = (db: string, id: string, from: number, limit: number): Promise<any[]> => this.ask('revisions', db, id, from, limit);
+  created = (db: string): Promise<any[]> => this.ask('created', db);
+  unreadable = (db: string): Promise<any[]> => this.ask('unreadable', db);
+  may = (db: string, what: 'create' | 'change' | 'delete' | 'undelete', id?: string, fields?: string): Promise<any> =>
+    this.ask('may', db, what, id, fields);
   createDocWith = (db: string, options: string): Promise<string> => this.ask('createDocWith', db, options);
   cancelSync(): void {
     void this.ask('cancelSync');

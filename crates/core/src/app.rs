@@ -15,9 +15,9 @@ mod walk;
 #[cfg(not(target_family = "wasm"))]
 pub use direct::Device;
 pub use files::FileReader;
-pub use host::Part;
 #[cfg(not(target_family = "wasm"))]
 pub use files::FileWriter;
+pub use host::Part;
 pub use local::{LocalDatabase, OnlyHere, Wiped};
 pub use team::JoinRequest;
 pub use walk::Walk;

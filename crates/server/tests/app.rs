@@ -1504,6 +1504,17 @@ fn keys_from_outside() {
     app.delete_doc("notes", &more).unwrap();
     assert_eq!(app.doc_ids("notes", false).unwrap(), all.into_iter().filter(|i| *i != more).collect::<Vec<_>>());
     assert!(app.doc_state("notes", "nothing").unwrap().is_none());
+    let past = app.revisions("notes", &note, 0, 9).unwrap();
+    let past = past.as_array().unwrap();
+    assert!(past.len() > 1 && past[0]["state"]["deleted"] == false && past.last().unwrap()["state"]["deleted"] == true, "{past:?}");
+    assert_eq!(app.revisions("notes", &note, 1, 1).unwrap(), json!([past[1]]));
+    let first = past[0]["createdAt"].as_i64().unwrap();
+    assert_eq!(app.doc_state_at("notes", &note, first).unwrap().unwrap()["data"], past[0]["state"]["data"]);
+    assert!(app.doc_state_at("notes", &note, first - 1).unwrap().is_none());
+    let created = app.created("notes").unwrap();
+    assert!(created.as_array().unwrap().iter().any(|d| d["docId"] == note.as_str() && d["createdAt"] == first && d["isDeleted"] == true));
+    assert_eq!(app.unreadable("notes").unwrap(), json!([]));
+    assert_eq!(app.may("notes", "create", None, Some(r#"{"title":"Rice"}"#)).unwrap()["allowed"], true);
 
     // Keys go both ways, and nothing of the account is on the disk.
     anna.tenant().keys().create(anna.tenant().id(), "secret", None).unwrap();

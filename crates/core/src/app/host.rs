@@ -8,6 +8,7 @@ use crate::db::{none_if_gone, NewDoc};
 use crate::entry::Entry;
 use crate::framing::{put_chunk, put_json, Reader as Chunks};
 use crate::keys::{KeyBag, Version, WrappingKey};
+use crate::lock::Mutex;
 use crate::person::{Half, Held};
 use crate::sealed::Reader;
 use crate::tenant::Kind;
@@ -17,7 +18,6 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::Path;
-use std::sync::Mutex;
 
 /// PEM, and PKCS#8 as base64
 #[derive(Deserialize)]
@@ -88,6 +88,12 @@ pub struct Part {
     pub sending: bool,
 }
 
+fn state(mut d: crate::doc::Document) -> Result<Value> {
+    Ok(json!({
+        "id": d.id, "deleted": d.deleted, "createdAt": d.created_at, "lastModified": d.last_modified, "keyId": d.key_id(),
+        "isAwaitingWitness": d.is_awaiting_witness(), "isWitnessed": d.is_witnessed(), "heads": d.heads(), "data": d.to_json()?,
+    }))
+}
 fn kind(files: bool) -> Kind {
     if files {
         Kind::Attachments
@@ -188,15 +194,23 @@ impl App {
         let step = |p: Part| usize::from(p.files) * 2 + usize::from(p.sending);
         let (asked, to) = (vec![db.to_string()], Other::Server(url.trim_end_matches('/').into()));
         debug_assert!(step(last) < STEPS);
-        SyncRun { to, dbs: asked.clone(), asked, done: Synced::default(), bytes: 0, step: step(first), part: 0., until: step(last) + 1, closed: None, known: None }
+        SyncRun {
+            to,
+            dbs: asked.clone(),
+            asked,
+            done: Synced::default(),
+            bytes: 0,
+            step: step(first),
+            part: 0.,
+            until: step(last) + 1,
+            closed: None, known: None,
+        }
     }
 
     /// The documents that changed after a place, without their fields. See `changes_since`.
     pub fn changed_docs(&self, db: &str, after: u64, limit: usize) -> Result<Value> {
         let (docs, next, more) = self.db(db)?.changes_part(after as i64, limit)?;
-        let one = |c: crate::feed::Change| {
-            json!({ "docId": c.doc_id, "lastModified": c.last_modified, "isDeleted": c.deleted, "isReadable": c.readable, "at": c.cursor })
-        };
+        let one = |c: crate::feed::Change| json!({ "docId": c.doc_id, "lastModified": c.last_modified, "isDeleted": c.deleted, "isReadable": c.readable, "at": c.cursor });
         Ok(json!({ "docs": docs.into_iter().map(one).collect::<Vec<_>>(), "next": next, "more": more }))
     }
 
@@ -216,11 +230,52 @@ impl App {
     }
     /// None if there is none. A deleted one is there, and says so.
     pub fn doc_state(&self, db: &str, id: &str) -> Result<Option<Value>> {
-        let Some(mut d) = none_if_gone(self.db(db)?.load(id, None))? else { return Ok(None) };
-        Ok(Some(json!({
-            "id": d.id, "deleted": d.deleted, "createdAt": d.created_at, "lastModified": d.last_modified, "keyId": d.key_id(),
-            "isAwaitingWitness": d.is_awaiting_witness(), "isWitnessed": d.is_witnessed(), "heads": d.heads(), "data": d.to_json()?,
-        })))
+        none_if_gone(self.db(db)?.load(id, None))?.map(state).transpose()
+    }
+    /// The same for a time of the past.
+    pub fn doc_state_at(&self, db: &str, id: &str, at: i64) -> Result<Option<Value>> {
+        self.db(db)?.get_at(id, at)?.map(state).transpose()
+    }
+    /// Changes one after the other from the one numbered `from` on, with the document as it was right
+    /// after them.
+    pub fn revisions(&self, db: &str, id: &str, from: usize, limit: usize) -> Result<Value> {
+        let db = self.db(db)?;
+        let one = |r: Result<crate::history::Revision>| {
+            let r = r?;
+            Ok(json!({
+                "entryId": r.entry.id, "createdAt": r.entry.created_at, "author": r.entry.created_by_public_key,
+                "dependencyIds": r.entry.dependency_ids, "attribution": r.attribution, "state": state(r.doc)?,
+            }))
+        };
+        db.history(id)?.skip(from).take(limit).map(one).collect()
+    }
+    /// All documents with the time they were created, the oldest first.
+    pub fn created(&self, db: &str) -> Result<Value> {
+        let all = self.db(db)?.list(&[])?;
+        Ok(all.into_iter().map(|d| json!({ "docId": d.id, "createdAt": d.created_at, "isDeleted": d.deleted })).collect())
+    }
+    /// Those whose key is not here.
+    pub fn unreadable(&self, db: &str) -> Result<Value> {
+        let all = self.db(db)?.unreadable(&[])?;
+        let one = |d: crate::db::Unreadable| json!({ "docId": d.id, "createdAt": d.created_at, "decryptionKeyId": d.key_id, "createdByPublicKey": d.author });
+        Ok(all.into_iter().map(one).collect())
+    }
+    /// Whether the rules allow it, without doing it: `create` with the fields, `change` with the whole
+    /// document as it would be, `delete` or `undelete`.
+    pub fn may(&self, db: &str, what: &str, id: Option<&str>, fields: Option<&str>) -> Result<Value> {
+        let db = self.db(db)?;
+        let fields: Map<String, Value> = fields.map(serde_json::from_str).transpose()?.unwrap_or_default();
+        let doc = || db.load(id.context("which document?")?, None);
+        let d = match what {
+            "create" => db.can_create(&NewDoc { values: fields, ..Default::default() })?,
+            "change" => db.can_change(&doc()?, &fields.into(), None)?,
+            "delete" => db.can_delete(&doc()?, None)?,
+            "undelete" => db.can_undelete(&doc()?, None)?,
+            _ => anyhow::bail!("unknown: {what}"),
+        };
+        Ok(
+            json!({ "allowed": d.allowed, "reason": d.reason, "matchedRuleId": d.rule, "tier": if d.by_fields { "tier2" } else { "tier1" } }),
+        )
     }
     /// With the options of the TypeScript variant's `createDocument`. Returns the id.
     pub fn create_doc_with(&self, db: &str, options: &str) -> Result<String> {

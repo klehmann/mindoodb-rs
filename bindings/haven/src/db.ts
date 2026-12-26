@@ -79,6 +79,32 @@ export class RustDB {
     const p = prefixes(o);
     return (await (await this.app()).docIds(this.dbId, true)).filter((id: string) => fits(id, p));
   }
+  async getDocumentAtTimestamp(id: string, at: number): Promise<RustDoc | null> {
+    const state = await (await this.app()).docStateAt(this.dbId, id, at);
+    return state ? new RustDoc(this, state) : null;
+  }
+  async *iterateDocumentHistory(id: string) {
+    const [app, limit] = [await this.app(), 50];
+    for (let from = 0; ; from += limit) {
+      const all = await app.revisions(this.dbId, id, from, limit);
+      for (const r of all) {
+        const by = r.attribution ? { attribution: r.attribution } : {};
+        const change = { changeEntryId: r.entryId, changeCreatedAt: r.createdAt, changeCreatedByPublicKey: r.author };
+        yield { doc: new RustDoc(this, r.state), ...change, changeDependencyIds: r.dependencyIds, ...by };
+      }
+      if (all.length < limit) return;
+    }
+  }
+  async listDocumentCreationDates(o?: Fields): Promise<{ docId: string; createdAt: number }[]> {
+    const [all, p, include] = [await (await this.app()).created(this.dbId), prefixes(o), o?.include ?? 'existing'];
+    const isWanted = (d: any) => fits(d.docId, p) && (include === 'all' || d.isDeleted === (include === 'deleted'));
+    return all.filter(isWanted).map(({ docId, createdAt }) => ({ docId, createdAt }));
+  }
+  listInaccessibleDocuments = async (): Promise<any[]> => (await this.app()).unreadable(this.dbId);
+  canCreate = async (o: Fields = {}) => (await this.app()).may(this.dbId, 'create', undefined, JSON.stringify(typed(o.initialValues ?? {})));
+  canChange = async (doc: RustDoc, after: Fields) => (await this.app()).may(this.dbId, 'change', doc.getId(), JSON.stringify(after));
+  canDelete = async (doc: RustDoc) => (await this.app()).may(this.dbId, 'delete', doc.getId());
+  canUndelete = async (doc: RustDoc) => (await this.app()).may(this.dbId, 'undelete', doc.getId());
   async query(query: Fields, _?: unknown): Promise<any> {
     return JSON.parse(await (await this.app()).query(this.dbId, JSON.stringify(query)));
   }
