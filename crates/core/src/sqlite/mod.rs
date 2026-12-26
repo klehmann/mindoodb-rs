@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 mod cipher;
 mod kept;
 
+/// Of caches. In a browser a log needs a file that only one connection has open, and those of caches are
+/// copied while they are open.
+const JOURNAL: &str = if cfg!(target_family = "wasm") { "DELETE" } else { "WAL" };
 /// So much of a cache is in memory at most.
 const CACHE_KB: usize = 8 * 1024;
 /// Pages in the write-ahead log before they move into the file. Fewer are slower when a file
@@ -61,6 +64,11 @@ pub fn open(path: &Path, key: Option<&Key>) -> Result<Connection> {
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     if let Some(key) = key {
         unlock(&db, key)?;
+    }
+    // There is no memory to share with others in a browser. Without this SQLite neither writes a log
+    // there, so that all pages are encrypted and written twice, nor opens a file that had one.
+    if cfg!(target_family = "wasm") {
+        db.execute_batch("PRAGMA locking_mode=EXCLUSIVE")?;
     }
     match db.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)) {
         Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::NotADatabase => Err(NotReadable(path.into()).into()),
@@ -148,7 +156,7 @@ impl CacheFile {
         let Some(lock) = Self::lock(path)? else { return Ok(None) };
         let db = open(path, Some(key))?;
         db.execute_batch(&format!(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
+            "PRAGMA journal_mode={JOURNAL}; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
              PRAGMA cache_size=-{CACHE_KB}; PRAGMA journal_size_limit=4194304; PRAGMA wal_autocheckpoint={CHECKPOINT};"
         ))?;
         Ok(Some((Self { path: path.into(), _lock: lock }, db)))

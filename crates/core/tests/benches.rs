@@ -615,3 +615,41 @@ fn large_documents() {
         }
     }
 }
+
+/// As an app asks that declared no index: a filter and an order, both by any field.
+#[test]
+#[ignore = "a measurement"]
+fn queries_without_an_index() {
+    let docs = number("BENCH_DOCS", 20_000);
+    let dir = Place::of("plain", docs);
+    dir.fill(|t| {
+        let (db, text) = (t.open_db("main").unwrap(), "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(8));
+        for from in (0..docs).step_by(500) {
+            let one = |i: usize| {
+                new(json!({
+                    "form": atomic(["Task", "Note", "Contact", "Order"][i % 4]), "title": atomic(format!("Document {i}")),
+                    "status": atomic(if i.is_multiple_of(3) { "done" } else { "open" }), "n": i, "body": atomic(format!("{i} {text}")), "tags": ["a", format!("t{}", i % 20)],
+                }))
+            };
+            db.create_docs(&(from..docs.min(from + 500)).map(one).collect::<Vec<_>>()).unwrap();
+        }
+    });
+    let t = open_in(Some(dir.0.clone()));
+    let db = t.open_db("main").unwrap();
+    timed("build the summary", || db.summary().unwrap().update().unwrap());
+    let ask = |sorted: SortKey| {
+        let mut q = Query { limit: Some(100), ..Default::default() }.sorted([sorted]).fields(&["title", "n"]);
+        q.filter = Some(v::eq(v::field("status"), "open").into());
+        db.query(&q).unwrap()
+    };
+    let r = median("filter by one field, sort by another", || ask(SortKey::down("n")));
+    assert_eq!((r.total, r.rows.len()), (docs - docs.div_ceil(3), 100));
+    median("filter by one field, sort by a text", || ask(SortKey::up("title")));
+    median("all ids", || db.list(&[]).unwrap().len());
+    if let Ok(ms) = std::env::var("BENCH_LOOP") {
+        let from = Instant::now();
+        while from.elapsed().as_millis() < ms.parse::<u128>().unwrap() {
+            ask(SortKey::down("n"));
+        }
+    }
+}

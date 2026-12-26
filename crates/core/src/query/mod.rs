@@ -738,8 +738,13 @@ impl<'a> Summary<'a> {
             _ => None,
         };
         let columns: Option<Vec<SortColumn>> = order.keys.iter().map(column).collect();
+        let plain = |k: &SortKey| match &k.by {
+            SortBy::Field(f) => sql::value_of(f, &config),
+            _ => None,
+        };
+        let plain: Option<Vec<[String; 2]>> = order.keys.iter().map(plain).collect();
         // Nothing changes until the rows are read.
-        let table = self.read();
+        let mut table = self.read();
         if let Some((index, near, _)) = vectors {
             let is_any = plan.filter.is_none() && plan.prefixes.is_empty() && query.text.is_none() && query.geo.is_none() && !decides;
             let among = || {
@@ -758,7 +763,7 @@ impl<'a> Summary<'a> {
             found = Condition::all(vec![found, Condition::hits(&nearest)]);
             order.near = Some(nearest);
         }
-        let page = match columns.filter(|_| exact && !decides && !by_evaluation()) {
+        let page = match columns.filter(|c| exact && !c.is_empty() && !decides && !by_evaluation()) {
             Some(columns) => {
                 let total = table.count(&found)?;
                 let mut hits = vec![];
@@ -777,6 +782,17 @@ impl<'a> Summary<'a> {
                 let more = query.limit.is_some_and(|l| hits.len() > l);
                 hits.truncate(query.limit.unwrap_or(usize::MAX));
                 Page { more: more && !hits.is_empty(), hits, total }
+            }
+            // Without an index for the order: first only what decides about the page.
+            None if exact && !decides && !by_evaluation() && plain.is_some() => {
+                let fields = plain.unwrap_or_default();
+                table.is_reading(sql::values_of(plan.filter.as_ref(), &config).into_iter().chain(fields.clone()).collect())?;
+                let mut hits = Finder::new(&order);
+                table.values(&found, &fields, |id, values| {
+                    hits.push(Hit { place: order.place(values, id), values: values.to_vec() });
+                    Ok(())
+                })?;
+                hits.page()
             }
             None => {
                 let early = if decides { &related[..] } else { &[] };

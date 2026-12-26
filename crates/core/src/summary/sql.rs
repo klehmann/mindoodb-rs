@@ -149,13 +149,18 @@ fn column(field: &str, c: &SummaryConfig) -> Option<Column> {
     let plain = !c.include.iter().any(|i| i.starts_with(&inner));
     path(field).ok().filter(|_| plain).map(Column::Field)
 }
-/// The value of a field as JSON. None if it takes more than SQL.
-pub(crate) fn json_of(field: &str, c: &SummaryConfig) -> Option<String> {
+/// The type and the value of a field, as conditions ask for them, so that an index has both.
+/// None if it takes more than SQL.
+pub(crate) fn value_of(field: &str, c: &SummaryConfig) -> Option<[String; 2]> {
     match column(field, c)? {
-        Column::LastModified => Some("last_modified".into()),
-        Column::Field(p) => Some(format!("fields->{p}")),
+        Column::LastModified => Some(["'integer'".into(), "last_modified".into()]),
+        Column::Field(p) => Some([format!("json_type(fields,{p})"), format!("json_extract(fields,{p})")]),
         Column::DocId => None,
     }
+}
+/// Of all fields in an expression, where there is a column.
+pub(crate) fn values_of(e: Option<&Expr>, c: &SummaryConfig) -> Vec<[String; 2]> {
+    e.iter().flat_map(|e| e.needs().fields).filter_map(|f| value_of(&f, c)).collect()
 }
 fn operand(e: &Expr, c: &SummaryConfig) -> Option<Column> {
     match e {

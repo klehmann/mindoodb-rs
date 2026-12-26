@@ -212,7 +212,10 @@ impl Peer for Mutex<Store> {
                 false
             }
         });
-        open(self)?.put(&entries)?;
+        let mut store = open(self)?;
+        store.put(&entries)?;
+        // Whoever reads them next need not check them again.
+        entries.iter().for_each(|e| store.note_genuine(&e.meta));
         Ok(Ack { receipts: vec![], rejected })
     }
     fn needed(&self) -> Result<Vec<String>> {
@@ -373,7 +376,8 @@ impl Default for Options<'_> {
     fn default() -> Self {
         Self {
             page: 1000,
-            batch: 250,
+            // In a browser one request waits for the other, and every commit for the disk.
+            batch: if cfg!(target_family = "wasm") { 500 } else { 250 },
             batch_bytes: 4 * 1024 * 1024,
             parallel: 3,
             latest_only: false,

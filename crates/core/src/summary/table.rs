@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use std::cell::{Cell, RefCell};
 
 /// Raise it when the tables change: older files are thrown away.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const SCHEMA: &str = "
 CREATE TABLE row (
   doc_id TEXT NOT NULL UNIQUE, doc_key TEXT NOT NULL, place INTEGER NOT NULL, seq INTEGER NOT NULL,
@@ -22,6 +22,7 @@ CREATE TABLE row (
   fields TEXT NOT NULL, sort_keys TEXT NOT NULL);
 CREATE INDEX row_seq ON row(seq);
 CREATE INDEX row_key ON row(key_id);
+CREATE INDEX row_created ON row(created_at, doc_id);
 CREATE TABLE removed (seq INTEGER PRIMARY KEY, doc_id TEXT NOT NULL);
 CREATE TABLE missing (doc_id TEXT PRIMARY KEY NOT NULL, key_id TEXT NOT NULL, why TEXT NOT NULL) WITHOUT ROWID;
 CREATE INDEX missing_key ON missing(key_id);
@@ -120,7 +121,14 @@ pub(crate) struct Table {
     collation: Collation,
     /// How many rows meet these conditions, as of this position.
     counts: RefCell<(Position, Vec<(Condition, usize)>)>,
+    /// See `is_reading`.
+    asked: Vec<String>,
 }
+
+/// So many indexes that nobody declared, with so many fields at most, and only from so many rows on.
+const OWN: usize = 12;
+const OWN_FIELDS: usize = 6;
+const OWN_FROM: usize = 1000;
 
 /// Which rows, and in which order. Without an order they come as they lie.
 #[derive(Clone, Debug, Default)]
@@ -188,6 +196,7 @@ impl Table {
             damaged: Cell::new(false),
             collation,
             counts: RefCell::default(),
+            asked: vec![],
         })
     }
     fn create(&self) -> Result<()> {
@@ -445,24 +454,57 @@ impl Table {
         }
         Ok(())
     }
-    /// Only these columns, which are JSON or numbers. Null stands for none.
-    pub fn values(&self, c: &Condition, columns: &[String], mut f: impl FnMut(&str, &[Value]) -> Result<()>) -> Result<()> {
-        let list: String = columns.iter().map(|c| format!(", {c}")).collect();
+    /// Only these fields, see `value_of`. Null stands for none.
+    pub fn values(&self, c: &Condition, fields: &[[String; 2]], mut f: impl FnMut(&str, &[Value]) -> Result<()>) -> Result<()> {
+        let list: String = fields.iter().flatten().map(|c| format!(", {c}")).collect();
         let mut q = self.db.prepare_cached(&format!("SELECT doc_id{list} FROM row WHERE {}", c.sql))?;
         let mut rows = q.query(params_from_iter(&c.params))?;
         let mut values = vec![];
         while let Some(r) = self.noting(rows.next().map_err(Into::into))? {
             values.clear();
-            for i in 1..=columns.len() {
-                values.push(match r.get_ref(i)? {
+            for i in 0..fields.len() {
+                let is = |t: &str| matches!(r.get_ref(2 * i + 1), Ok(ValueRef::Text(x)) if x == t.as_bytes());
+                values.push(match r.get_ref(2 * i + 2)? {
+                    ValueRef::Text(t) if is("text") => std::str::from_utf8(t)?.into(),
                     ValueRef::Text(t) => serde_json::from_slice(t)?,
+                    ValueRef::Integer(n) if is("true") || is("false") => (n != 0).into(),
                     ValueRef::Integer(n) => n.into(),
+                    ValueRef::Real(n) => n.into(),
                     _ => Value::Null,
                 });
             }
             f(r.get_ref(0)?.as_str()?, &values)?;
         }
         Ok(())
+    }
+    /// Somebody reads all rows for these fields, see `value_of`. The second time they get an index with
+    /// nothing else in it: that is far less to read and to decrypt than the rows.
+    pub fn is_reading(&mut self, fields: Vec<[String; 2]>) -> Result<()> {
+        let mut own: Vec<[String; 2]> = fields.into_iter().filter(|[_, v]| v != "last_modified").collect();
+        let mut seen = std::collections::HashSet::new();
+        own.retain(|f| seen.insert(f.clone()));
+        if own.is_empty() || own.len() > OWN_FIELDS {
+            return Ok(());
+        }
+        let columns: String = own.iter().map(|[t, v]| format!("{v}, {t}, ")).collect();
+        let sql = format!("ON row({columns}last_modified, doc_id)");
+        if !self.asked.contains(&sql) {
+            self.asked.push(sql);
+            return Ok(());
+        }
+        let own = "FROM sqlite_master WHERE type='index' AND name LIKE 'own\\_%' ESCAPE '\\'";
+        let is_there = self.db.prepare_cached(&format!("SELECT 1 {own} AND substr(sql, -length(?1))=?1"))?.exists([&sql])?;
+        if is_there || self.count(&Condition::all(vec![]))? < OWN_FROM {
+            return Ok(());
+        }
+        self.write(|t| {
+            let names: Vec<String> =
+                t.db.prepare(&format!("SELECT name {own} ORDER BY rowid"))?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            for old in names.iter().rev().skip(OWN - 1) {
+                t.db.execute_batch(&format!("DROP INDEX {old}"))?;
+            }
+            Ok(t.db.execute_batch(&format!("CREATE INDEX own_{} {sql}", ids::uuid_v4().replace('-', "")))?)
+        })
     }
     pub fn all(&self, c: &Condition, s: &Select) -> Result<Vec<SummaryEntry>> {
         let mut out = vec![];

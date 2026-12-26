@@ -9,8 +9,9 @@ thread_local! { static POOL: RefCell<Option<OpfsSAHPoolUtil>> = const { RefCell:
 
 /// Opening a file cannot wait, so there have to be free places for new ones beforehand. A
 /// database takes up to seven: documents, attachments, summary, words, history, activity and
-/// what documents are read from quickly. Each that is written to needs one more meanwhile.
-const FREE: usize = 128;
+/// what documents are read from quickly. The first two keep a log beside them, and any
+/// other needs one more while it is written to.
+const FREE: usize = 160;
 
 struct Files(OpfsSAHPoolUtil);
 impl Pool for Files {

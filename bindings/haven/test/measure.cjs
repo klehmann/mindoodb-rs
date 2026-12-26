@@ -16,7 +16,7 @@ async function quiet() {
 
 async function visit(which, profile, part, more = {}) {
   const load = part === "seed" ? 0 : await quiet();
-  const ctx = await pw[kind].launchPersistentContext(path.join(dir, profile), { headless: true });
+  const ctx = await pw[kind].launchPersistentContext(path.join(dir, profile), { headless: true, args: part === "seed" || !env.BROWSER_ARGS ? [] : env.BROWSER_ARGS.split(" ") });
   const page = ctx.pages()[0] ?? (await ctx.newPage()), problems = [];
   page.on("pageerror", (e) => problems.push(String(e)));
   page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
@@ -46,11 +46,12 @@ async function visit(which, profile, part, more = {}) {
   try {
     const seeded = env.SEED && fs.existsSync(env.SEED) ? JSON.parse(fs.readFileSync(env.SEED, "utf8")) : (await visit("core", "seed", "seed")).state;
     if (env.SEED) fs.writeFileSync(env.SEED, JSON.stringify(seeded)); console.log("seeded", DOCS);
+    if (env.PART) return void ((code = 0), console.log(env.PART, JSON.stringify({ ...(await visit("core", "core", env.PART, { state: seeded })), state: undefined })));
     for (const which of (env.ONLY ?? "core,usual").split(",")) {
       const first = await visit(which, which, "first", { state: seeded }); console.log(which, "first", JSON.stringify({ ...first, state: undefined }));
       for (const n of [1, 2]) console.log(which, "again", n, JSON.stringify(await visit(which, which, "again", { state: seeded })));
     }
     code = 0;
   } catch (e) { console.error(e.message); }
-  if (!env.KEEP) fs.rmSync(dir, { recursive: true, force: true }); process.exit(code);
+  finally { if (!env.KEEP) fs.rmSync(dir, { recursive: true, force: true }); process.exit(code); }
 })();

@@ -113,6 +113,37 @@ impl KeyRing {
     }
 }
 
+/// The same for the same parts only. Not a `RandomState`: that one is known to everybody in a browser.
+pub(crate) fn print(parts: &[&[u8]]) -> u128 {
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update((p.len() as u64).to_be_bytes());
+        h.update(p);
+    }
+    u128::from_be_bytes(h.finalize()[..16].try_into().expect("32 bytes"))
+}
+/// Signatures that were checked before.
+pub(crate) struct Checked(u128);
+static CHECKED: Mutex<Option<HashSet<u128>>> = Mutex::new(None);
+impl Checked {
+    /// So many are remembered: about 5 MB.
+    const MANY: usize = 1 << 17;
+    pub fn of(parts: &[&[u8]]) -> Self {
+        Self(print(parts))
+    }
+    pub fn is_there(&self) -> bool {
+        CHECKED.lock().unwrap().as_ref().is_some_and(|c| c.contains(&self.0))
+    }
+    pub fn keep(&self) {
+        let mut known = CHECKED.lock().unwrap();
+        let known = known.get_or_insert_default();
+        if known.len() >= Self::MANY {
+            known.clear();
+        }
+        known.insert(self.0);
+    }
+}
+
 /// Verifies against a PEM key. Parsed keys are cached: a pull usually has few
 /// authors. The cache is bounded so it cannot grow with the data.
 pub fn verify_ed25519(pem: &str, msg: &[u8], sig: &[u8]) -> Result<bool> {

@@ -205,7 +205,17 @@ impl EntryMeta {
         let (Some(at), Some(by), Some(sig)) = (self.received_at, &self.received_by_public_key, &self.received_date_signature) else {
             return false;
         };
-        unb64(sig).and_then(|sig| verify_ed25519(by, &self.witness_bytes(db_id, at, by), &sig)).unwrap_or(false)
+        // The same receipts are asked about whenever a document is read or listed.
+        let message = self.witness_bytes(db_id, at, by);
+        let known = crate::crypto::Checked::of(&[by.as_bytes(), &message, sig.as_bytes()]);
+        if known.is_there() {
+            return true;
+        }
+        let is_ok = unb64(sig).and_then(|sig| verify_ed25519(by, &message, &sig)).unwrap_or(false);
+        if is_ok {
+            known.keep();
+        }
+        is_ok
     }
 
     pub fn receipt_scheme(&self) -> Option<&str> {

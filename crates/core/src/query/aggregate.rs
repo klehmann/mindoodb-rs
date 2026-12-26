@@ -157,11 +157,12 @@ impl Summary<'_> {
         let mut parts = more;
         parts.extend(filter.map(|f| sql::compile(f, c)));
         let condition = Condition::all(parts);
-        let table = self.read();
-        let columns: Option<Vec<String>> = fields.iter().map(|f| sql::json_of(f, c)).collect();
+        let mut table = self.read();
+        let columns: Option<Vec<[String; 2]>> = fields.iter().map(|f| sql::value_of(f, c)).collect();
         let mut n = 0;
         // Only these fields leave SQLite, unless the filter has to be evaluated.
         if let Some(columns) = columns.filter(|_| condition.exact && !super::by_evaluation()) {
+            table.is_reading(sql::values_of(filter, c).into_iter().chain(columns.clone()).collect())?;
             table.values(&condition, &columns, |id, values| {
                 n += 1;
                 f(id, values)

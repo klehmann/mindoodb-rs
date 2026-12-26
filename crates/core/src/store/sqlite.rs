@@ -147,11 +147,12 @@ impl SqliteBackend {
     }
 
     fn init(db: Connection, blobs: Option<Blobs>, encrypted: bool) -> Result<Self> {
-        // Fixed upper bounds: 2 MB page cache, no mmap.
-        db.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=-2000; PRAGMA mmap_size=0;
-             PRAGMA journal_size_limit=4194304;",
-        )?;
+        // Fixed upper bounds, no mmap. In a browser nothing else keeps pages, and decrypting takes long there.
+        let cache = if cfg!(target_family = "wasm") { 8000 } else { 2000 };
+        db.execute_batch(&format!(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=-{cache}; PRAGMA mmap_size=0;
+             PRAGMA journal_size_limit=4194304;"
+        ))?;
         if !encrypted {
             db.execute_batch("PRAGMA temp_store=FILE")?;
         }

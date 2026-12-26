@@ -9,7 +9,6 @@ use crate::watch::Watcher;
 use anyhow::{bail, ensure, Result};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -33,7 +32,7 @@ pub use remote::{Host, Link, RemoteStores};
 pub use sqlite::SqliteBackend;
 
 /// So many checked entries are remembered.
-const GENUINE: usize = 1 << 20;
+const GENUINE: usize = 1 << 19;
 
 pub struct Store {
     own: Box<dyn Backend>,
@@ -51,8 +50,7 @@ pub struct Store {
     /// Told about every change; see `watch.rs`.
     watchers: Vec<Watcher>,
     /// Entries whose signature was checked, as hashes.
-    genuine: RefCell<HashSet<u64>>,
-    hasher: RandomState,
+    genuine: RefCell<HashSet<u128>>,
 }
 pub(crate) type SharedStore = Arc<Mutex<Store>>;
 
@@ -157,7 +155,6 @@ impl Store {
             settled: None,
             payloads_read: Cell::default(),
             genuine: Default::default(),
-            hasher: Default::default(),
         })
     }
     /// Everything in one SQLite file, which is not encrypted.
@@ -232,19 +229,20 @@ impl Store {
         }
         is_genuine
     }
-    fn print(&self, m: &EntryMeta) -> u64 {
-        self.hasher.hash_one((&m.id, &m.content_hash, &m.signature, &m.metadata_signature, &m.created_by_public_key))
+    fn print(m: &EntryMeta) -> u128 {
+        let signature = m.metadata_signature.as_deref().unwrap_or_default();
+        crate::crypto::print(&[&m.id, &m.content_hash, &m.signature, signature, &m.created_by_public_key].map(str::as_bytes))
     }
     /// Whether it was checked before.
     pub(crate) fn knows_genuine(&self, e: &Entry) -> bool {
-        self.genuine.borrow().contains(&self.print(&e.meta))
+        self.genuine.borrow().contains(&Self::print(&e.meta))
     }
     pub(crate) fn note_genuine(&self, m: &EntryMeta) {
         let mut known = self.genuine.borrow_mut();
         if known.len() >= GENUINE {
             known.clear();
         }
-        known.insert(self.print(m));
+        known.insert(Self::print(m));
     }
     /// How many contents were read since it was opened. The metadata does not count.
     pub fn payloads_read(&self) -> u64 {
