@@ -1,5 +1,5 @@
 // The database class of the TypeScript variant, as far as Haven uses it, over the core.
-import { DocumentDeletedError, DocumentNotFoundError } from 'mindoodb/browser';
+import { BaseMindooDB, DocumentDeletedError, DocumentNotFoundError } from 'mindoodb/browser';
 import type { Mindoo } from '../../web/dist/web/src/core.js';
 import { ChangeDocDraft, type DraftOp } from '#draft';
 import { RustDoc, type State } from './doc.ts';
@@ -341,25 +341,25 @@ export class RustDB {
     }
   }
   /** Any other store, for example of a device or in memory. */
+  /** Another device, a server that is reached another way, or a database here. How two stores are compared stays with the original. */
   private async withStore(app: Mindoo, remote: any, files: boolean, sending: boolean, o: Fields): Promise<Fields> {
-    const here = await app.entryIds(this.dbId, files);
     const mine = new RustStore(app, this.dbId, files, () => {});
-    let wanted: string[];
-    if (sending) {
-      const there = new Set<string>(await remote.hasEntries(here));
-      wanted = here.filter((id: string) => !there.has(id));
-    } else wanted = (await remote.findNewEntries(here)).map((m: Meta) => m.id);
-    const [from, batch] = [sending ? mine : remote, o.transferBatchSize ?? 100];
-    let [n, bytes, isCancelled] = [0, 0, false];
-    for (let i = 0; i < wanted.length && !(isCancelled = !!o.signal?.aborted); i += batch) {
-      const entries: Meta[] = await from.getEntries(wanted.slice(i, i + batch));
-      if (sending) await remote.putEntries(entries);
-      else await app.takeEntries(this.dbId, files, pack(entries));
-      n += entries.length;
-      bytes += entries.reduce((sum, e) => sum + e.encryptedData.length, 0);
-      o.onProgress?.({ phase: 'transferring', message: '', transferredEntries: n, transferredBytes: bytes, scannedEntries: i + batch, totalSourceEntries: wanted.length });
-    }
-    return { transferredEntries: n, transferredBytes: bytes, scannedEntries: wanted.length, cancelled: isCancelled, rejectedEntries: [] };
+    const original = BaseMindooDB.prototype as any;
+    const { cursors } = this.tenant;
+    const host = {
+      logger: this.tenant.ts.logger,
+      syncCursorStore: () => ({ get: (k: string) => cursors.get(k) ?? null, save: (k: string, v: unknown) => cursors.set(k, v), delete: (k: string) => cursors.delete(k) }),
+      syncEntriesFromStoreDense: original.syncEntriesFromStoreDense,
+    };
+    const [from, to] = sending ? [mine, remote] : [remote, mine];
+    const r = await original.syncEntriesFromStore.call(host, from, to, o, sending || files ? undefined : () => this.tell());
+    const out = { transferredEntries: r.transferred, transferredBytes: r.transferredBytes ?? 0, scannedEntries: r.scanned, cancelled: r.cancelled };
+    if (!r.cancelled) o.onProgress?.({ ...out, phase: 'complete', message: '' });
+    return { ...out, rejectedEntries: r.rejected ?? [] };
+  }
+  async violatesBuiltinWriteInvariant(entry: Fields, batch: readonly Fields[] = []): Promise<boolean> {
+    const given = [entry, ...batch.filter((e) => e.id !== entry.id)].map((e) => ({ ...e, encryptedData: e.encryptedData ?? new Uint8Array() }));
+    return !!(await (await this.app()).refusesFromDevice(this.dbId, pack(given)));
   }
 }
 

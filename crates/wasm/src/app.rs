@@ -351,6 +351,9 @@ methods! {
     "waitingIds"(db: String, files: bool) = |app| app.waiting_ids(&db, files);
     "takeReceipts"(db: String, files: bool, metas: String) = |app| app.take_receipts(&db, files, &metas);
     "takeEntries"(db: String, files: bool, entries: Vec<u8>) = |app| app.take_entries(&db, files, &entries);
+    "askStore"(db: String, files: bool, method: String, args: String) = |app| app.ask_store(&db, files, &method, &args);
+    "isGenuine"(db: Option<String>, entry: Vec<u8>) = |app| app.is_genuine(db.as_deref(), &entry);
+    "refusesFromDevice"(db: String, entries: Vec<u8>) = |app| app.refuses_from_device(&db, &entries);
     "changedDocs"(db: String, after: u64, limit: u32) = |app| app.changed_docs(&db, after, limit as usize);
     "docIds"(db: String, deleted: bool) = |app| app.doc_ids(&db, deleted);
     "docState"(db: String, id: String) = |app| app.doc_state(&db, &id);

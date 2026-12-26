@@ -222,6 +222,10 @@ module with the same names, over the core in a browser. What the core does not d
 - `person.ts` does the same for everything a tenant knows about its user, over `App::person` (`app/person.rs`): the keys and devices of the
   person, certificates, joining, recovery contacts and paper, shares, sealed values and signatures. After a change, `handOver` in `tenant.ts`
   gives the app's key bag and identity what is new, because the app keeps those.
+- Direct connections stay with Haven, which has them already in the browser and in its native apps. `store.ts` answers for a store
+  everything that another device may ask (`App::ask_store` over `asked.rs`, the same code as `rpc` has), and `is_genuine` and
+  `refuses_from_device` are what Haven checks before it takes an entry. To compare two stores, the original's own code is used, for
+  devices and for servers that the core cannot reach itself.
 - `views.ts` has views and navigators over `app/walk.rs`. Marks are kept in JavaScript, because there they are set without waiting, and
   sent before the next step. Views with functions or filing stay with the original.
 - The tests in `bindings/haven/test` ask both variants the same and compare the answers.

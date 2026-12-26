@@ -6,7 +6,7 @@ import { noticing, RustDB } from './db.ts';
 import { directoryOver } from './directory.ts';
 import { bytesOf } from './keys.ts';
 import { personKeys, personOver } from './person.ts';
-import { fromBase64, metaOut, pack, toBase64, unpack } from './wire.ts';
+import { fromBase64, metaOut, pack, toBase64, unpack, type Meta } from './wire.ts';
 
 const DIRECTORIES = ['directory', 'userdirectory'];
 const servers = new WeakMap<object, string>();
@@ -31,6 +31,8 @@ export class RustTenant {
   private keysChanged = false;
   /** The document keys of the app's key bag, as the core knows them. */
   private known = new Set<string>();
+  /** How far syncs with other devices got. */
+  readonly cursors = new Map<string, unknown>();
   /** Gives the app the keys that the core has got or made, for `ts` as it was opened there. */
   async handOver(ts: any, removed: string[] = []): Promise<void> {
     const [tenant, { keys }] = [ts.getId(), await this.open.keysSince(0)];
@@ -172,6 +174,11 @@ export class BaseMindooTenantFactory extends Original {
       const t = await rust!;
       await t.ready();
       return t.db(db);
+    };
+    ts.verifyEntrySignature = async (meta: Meta, encryptedData: Uint8Array, o?: { dbId?: string }) => {
+      const t = await rust!;
+      await t.ready();
+      return t.open.isGenuine(o?.dbId, pack([{ ...meta, encryptedData }]));
     };
     const openDirectory = ts.openDirectory.bind(ts);
     ts.openDirectory = async () => directoryOver(await openDirectory(), await rust!);

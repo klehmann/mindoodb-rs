@@ -269,6 +269,9 @@ export class Mindoo {
   entries = (db: string, files: boolean, ids: string[]): Promise<ArrayBuffer> => this.ask('entries', db, files, ids);
   waitingIds = (db: string, files: boolean): Promise<string[]> => this.ask('waitingIds', db, files);
   takeReceipts = (db: string, files: boolean, metas: string): Promise<void> => this.ask('takeReceipts', db, files, metas);
+  askStore = (db: string, files: boolean, method: string, args: string): Promise<string> => this.ask('askStore', db, files, method, args);
+  isGenuine = (db: string | undefined, entry: Uint8Array): Promise<boolean> => this.ask('isGenuine', db, entry);
+  refusesFromDevice = (db: string, entries: Uint8Array): Promise<string | undefined> => this.ask('refusesFromDevice', db, entries);
   takeEntries = (db: string, files: boolean, entries: Uint8Array): Promise<number> => this.ask('takeEntries', db, files, entries);
   changedDocs = (db: string, after: number, limit: number): Promise<any> => this.ask('changedDocs', db, after, limit);
   docIds = (db: string, deleted: boolean): Promise<string[]> => this.ask('docIds', db, deleted);

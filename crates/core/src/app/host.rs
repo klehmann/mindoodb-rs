@@ -2,6 +2,7 @@
 //! with another client of the database before. The core gets the open keys and keeps only the data.
 //! Such an app moves entries itself, too.
 use super::{others, App, Other, SyncRun, Synced, STEPS};
+use crate::asked::{answer, plain, STORE_METHODS};
 use crate::attribution::Attribution;
 use crate::crypto::{b64, random, unb64, EncryptedPrivateKey, Identity};
 use crate::db::{none_if_gone, NewDoc};
@@ -14,7 +15,7 @@ use crate::sealed::Reader;
 use crate::tenant::Kind;
 use crate::user::{KeyPair, PrivateUserId};
 use crate::Tenant;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -185,11 +186,41 @@ impl App {
     }
     /// The same the other way. They count like those from a server. How many were refused comes back.
     pub fn take_entries(&self, db: &str, files: bool, entries: &[u8]) -> Result<u32> {
-        let (mut from, mut all) = (Chunks(entries), vec![]);
-        while let Some(meta) = from.next_chunk()? {
-            all.push(Entry { meta: serde_json::from_slice(meta)?, data: from.require()?.to_vec() });
+        Ok(self.db(db)?.take_entries(kind(files), unpack(entries)?)?.rejected.len() as u32)
+    }
+    /// What another device may ask of a store, with the names and arguments of `STORE_METHODS`, for a
+    /// client that has the connection itself. Bytes are base64 here. Entries go through `entries` and
+    /// `take_entries`, receipts through `take_receipts`.
+    pub fn ask_store(&self, db: &str, files: bool, method: &str, args: &str) -> Result<String> {
+        const ELSEWHERE: [&str; 3] = ["getEntries", "putEntries", "applyWitnessReceipts"];
+        let allowed: Vec<&str> = STORE_METHODS.into_iter().filter(|m| !ELSEWHERE.contains(m)).collect();
+        let args: Vec<Value> = serde_json::from_str(args).context("the arguments are not valid")?;
+        let store = self.tenant.store(db, kind(files))?;
+        let mut out = answer(method, &args, db, &store, &*store, &allowed)?;
+        plain(&mut out);
+        Ok(out.to_string())
+    }
+    /// Whether content and signature of an entry are right, and somebody signed it who may: now, or if
+    /// `db` is given, when a server got it. `entry` is one as in `entries`.
+    pub fn is_genuine(&self, db: Option<&str>, entry: &[u8]) -> Result<bool> {
+        let (all, d) = (unpack(entry)?, self.tenant.directory()?);
+        let [e] = &all[..] else { bail!("this needs one entry") };
+        let (m, by) = (&e.meta, &e.meta.created_by_public_key);
+        let proven = db.map(|db| d.proven_time(m, db)).transpose()?.flatten();
+        let then = proven.is_some_and(|at| d.is_admin_at(by, at) || d.is_granted_at(by, at));
+        let is_guest = || db.map_or(Ok(false), |db| self.tenant.is_guest_entry(m, db));
+        if !(then || self.tenant.is_trusted(by)? || is_guest()?) {
+            return Ok(false);
         }
-        Ok(self.db(db)?.take_entries(kind(files), all)?.rejected.len() as u32)
+        let too_old = m.metadata_signature.is_none() && d.needs_metadata_signature(m.received_at.unwrap_or(m.created_at));
+        Ok(!too_old && e.verify().is_ok())
+    }
+    /// Why the first of the entries, from another device, must not be stored whatever the rules say,
+    /// see `Db::refuses_from_peer`. The others came with it.
+    pub fn refuses_from_device(&self, db: &str, entries: &[u8]) -> Result<Option<String>> {
+        let all = unpack(entries)?;
+        let first = all.first().context("this needs an entry")?;
+        Ok(self.db(db)?.refuses_from_peer(first, &all[1..])?.map(String::from))
     }
     /// The entries that no server has accepted yet, as far as is known here.
     pub fn waiting_ids(&self, db: &str, files: bool) -> Result<Vec<String>> {
@@ -308,4 +339,12 @@ impl App {
         };
         Ok(db.create_doc(new)?.id)
     }
+}
+
+fn unpack(entries: &[u8]) -> Result<Vec<Entry>> {
+    let (mut from, mut all) = (Chunks(entries), vec![]);
+    while let Some(meta) = from.next_chunk()? {
+        all.push(Entry { meta: serde_json::from_slice(meta)?, data: from.require()?.to_vec() });
+    }
+    Ok(all)
 }

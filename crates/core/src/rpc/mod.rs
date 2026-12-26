@@ -21,10 +21,12 @@ mod http;
 mod locator;
 pub mod loopback;
 mod store;
+pub use crate::asked::STORE_METHODS;
+pub(crate) use crate::asked::{mark_bytes, plain};
 pub(crate) use http::{ask, open_feed};
 pub use http::{feed_event, Request};
 pub use locator::Locator;
-pub use store::{answer_for_store, PeerStore, STORE_METHODS};
+pub use store::{answer_for_store, PeerStore};
 
 pub const PROTOCOL: &str = "mindoodb/sync-v5";
 pub const MAX_FRAME: usize = 32 << 20;
@@ -116,36 +118,7 @@ const KINDS: [&str; 12] = [
 pub(crate) fn bytes(b: &[u8]) -> Value {
     json!({ "$bytes": b64(b) })
 }
-/// Bytes as base64 text, as they are over HTTP.
-pub(crate) fn plain(v: &mut Value) {
-    match v {
-        Value::Array(all) => all.iter_mut().for_each(plain),
-        Value::Object(o) => match o.get_mut("$bytes") {
-            Some(b) => *v = b.take(),
-            None => o.values_mut().for_each(plain),
-        },
-        _ => {}
-    }
-}
-/// The other way for the fields of entries that are bytes.
-pub(crate) fn mark_bytes(entry: &mut Value) {
-    const FIELDS: [&str; 8] = [
-        "signature",
-        "metadataSignature",
-        "receivedDateSignature",
-        "encryptedData",
-        "iv",
-        "sessionEncryptedPayload",
-        "rsaEncryptedPayload",
-        "wrappedSessionKey",
-    ];
-    let Some(o) = entry.as_object_mut() else { return };
-    for name in FIELDS {
-        if let Some(v) = o.get_mut(name).filter(|v| v.is_string()) {
-            *v = json!({ "$bytes": v.take() });
-        }
-    }
-}
+
 /// Base64 text or marked bytes.
 pub(crate) fn read_bytes(v: &Value) -> Result<Vec<u8>> {
     unb64(v["$bytes"].as_str().or(v.as_str()).context("bytes are missing")?)

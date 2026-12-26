@@ -1,6 +1,6 @@
 // What is stored of a database, for code that works with entries.
 import type { Mindoo } from '../../web/dist/web/src/core.js';
-import { metaIn, pack, unpack, type Meta } from './wire.ts';
+import { metaIn, metaOut, pack, unpack, type Meta } from './wire.ts';
 
 export class RustStore {
   constructor(
@@ -19,29 +19,29 @@ export class RustStore {
     if (entries.length) await this.app.takeEntries(this.dbId, this.files, pack(entries));
     this.changed();
   }
-  async hasEntries(ids: string[]): Promise<string[]> {
-    const here = new Set(await this.getAllIds());
-    return ids.filter((id) => here.has(id));
+  async applyWitnessReceipts(receipts: Meta[]): Promise<void> {
+    if (receipts.length) await this.app.takeReceipts(this.dbId, this.files, JSON.stringify(receipts.map(metaOut)));
   }
-  private async metas(doc?: string): Promise<Meta[]> {
-    return (await this.app.entryMetas(this.dbId, this.files, doc)).map(metaIn);
+  // The rest is what one device may ask another, answered by the core.
+  private async ask(method: string, ...args: unknown[]): Promise<any> {
+    return JSON.parse(await this.app.askStore(this.dbId, this.files, method, JSON.stringify(args.map((a) => a ?? null))));
   }
-  async findNewEntries(known: string[]): Promise<Meta[]> {
-    const seen = new Set(known);
-    return (await this.metas()).filter((m) => !seen.has(m.id));
-  }
-  async findNewEntriesForDoc(known: string[], doc: string): Promise<Meta[]> {
-    const seen = new Set(known);
-    return (await this.metas(doc)).filter((m) => !seen.has(m.id));
-  }
+  private metas = async (method: string, ...args: unknown[]): Promise<Meta[]> => (await this.ask(method, ...args)).map(metaIn);
+  getStoreHead = () => this.ask('getStoreHead');
+  getIdBloomSummary = () => this.ask('getIdBloomSummary');
+  hasEntries = (ids: string[]): Promise<string[]> => this.ask('hasEntries', ids);
+  findNewEntries = (known: string[]) => this.metas('findNewEntries', known);
+  findNewEntriesForDoc = (known: string[], doc: string) => this.metas('findNewEntriesForDoc', known, doc);
+  findEntries = (type: string, from: number | null, until: number | null) => this.metas('findEntries', type, from, until);
   async getEntryMetadata(id: string): Promise<Meta | null> {
-    const [entry] = await this.getEntries([id]);
-    if (!entry) return null;
-    const { encryptedData: _, ...meta } = entry;
-    return meta;
+    const meta = await this.ask('getEntryMetadata', id);
+    return meta && metaIn(meta);
   }
-  async findEntries(type: string, from: number | null, until: number | null): Promise<Meta[]> {
-    const fits = (m: Meta) => m.entryType === type && (from === null || m.createdAt >= from) && (until === null || m.createdAt < until);
-    return (await this.metas()).filter(fits);
+  async scanEntriesSince(cursor: unknown, limit?: number, filters?: unknown): Promise<Meta> {
+    const page = await this.ask('scanEntriesSince', cursor, limit, filters);
+    return { ...page, entries: page.entries.map(metaIn) };
   }
+  resolveDependencies = (id: string, o?: unknown): Promise<string[]> => this.ask('resolveDependencies', id, o);
+  planDocumentMaterialization = (doc: string, o?: unknown) => this.ask('planDocumentMaterialization', doc, o);
+  planDocumentMaterializationBatch = (docs: string[], o?: unknown) => this.ask('planDocumentMaterializationBatch', docs, o);
 }

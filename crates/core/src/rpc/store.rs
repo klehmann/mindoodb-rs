@@ -1,144 +1,24 @@
 //! Two devices that sync with each other: one answers for its stores, the other uses them as
 //! a `Peer`. What a server checks nobody checks here, so say in `Listening::authorize` who
 //! may connect. Entries are encrypted, and whoever gets some judges them like all others.
-use super::{line_to, mark_bytes, plain, Call, Endpoint, Line, Locator, Refused, Scope};
+use super::{line_to, Call, Endpoint, Line, Locator, Refused, Scope};
+use crate::asked::{self, entry_json, metas_json, read, read_entry};
 use crate::bloom::BloomSummary;
-use crate::crypto::{b64, unb64};
 use crate::dense;
 use crate::entry::{Entry, EntryMeta};
 use crate::lock::Mutex;
-use crate::store::{Cursor, ScanFilter, Store};
+use crate::store::{Cursor, Store};
 use crate::tenant::Kind;
 use crate::transfer::{Ack, Head, Peer, Scan};
-use anyhow::{bail, ensure, Context, Result};
-use serde::de::DeserializeOwned;
+use anyhow::{bail, ensure, Result};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
-/// What may be asked of a store. Nothing that deletes.
-pub const STORE_METHODS: [&str; 15] = [
-    "getIdBloomSummary",
-    "getStoreHead",
-    "scanEntriesSince",
-    "hasEntries",
-    "findNewEntries",
-    "findNewEntriesForDoc",
-    "findEntries",
-    "getEntries",
-    "getEntryMetadata",
-    "getAllIds",
-    "putEntries",
-    "applyWitnessReceipts",
-    "resolveDependencies",
-    "planDocumentMaterialization",
-    "planDocumentMaterializationBatch",
-];
-const PAGE: usize = 1000;
-
-fn entry_json(e: &Entry) -> Result<Value> {
-    let mut v = serde_json::to_value(&e.meta)?;
-    v["encryptedData"] = json!(b64(&e.data));
-    mark_bytes(&mut v);
-    Ok(v)
-}
-fn read_entry(mut v: Value) -> Result<Entry> {
-    plain(&mut v);
-    let data = v.as_object_mut().and_then(|o| o.remove("encryptedData")).context("an entry without content")?;
-    Ok(Entry { data: unb64(data.as_str().unwrap_or_default())?, meta: serde_json::from_value(v)? })
-}
-fn metas_json(metas: &[EntryMeta]) -> Result<Value> {
-    let mut v = serde_json::to_value(metas)?;
-    v.as_array_mut().into_iter().flatten().for_each(mark_bytes);
-    Ok(v)
-}
-fn read<T: DeserializeOwned>(mut v: Value) -> Result<T> {
-    plain(&mut v);
-    Ok(serde_json::from_value(v)?)
-}
-
 /// Answers a call for a store of the database `db`. `to` is where entries go that the other
 /// side sends, for example `WithoutPurged`; `methods` what it may ask, from `STORE_METHODS`.
 pub fn answer_for_store(call: &Call, db: &str, store: &Mutex<Store>, to: &dyn Peer, methods: &[&str]) -> Result<Value> {
-    let name = call.method.strip_prefix("store.").unwrap_or(call.method);
-    ensure!(STORE_METHODS.contains(&name) && methods.contains(&name), "Iroh store method {} is not allowed", call.method);
-    let arg = |i: usize| call.args.get(i).cloned().unwrap_or_default();
-    let ids = |i: usize| read::<Option<Vec<String>>>(arg(i)).map(Option::unwrap_or_default);
-    let text = |i: usize| call.args.get(i).and_then(Value::as_str).unwrap_or_default();
-    // A draft is nobody else's business; `head` refuses it.
-    store.head()?;
-    let new = |f: ScanFilter, known: Vec<String>| {
-        let known: HashSet<String> = known.into_iter().collect();
-        let (mut out, mut cursor) = (vec![], None);
-        loop {
-            let page = store.lock().unwrap().scan_filtered(cursor.as_ref(), PAGE, &f)?;
-            out.extend(page.entries.into_iter().filter(|m| !known.contains(&m.id)));
-            cursor = page.next;
-            if !page.more {
-                return metas_json(&out);
-            }
-        }
-    };
-    let plan = |id: &str| {
-        let p = store.lock().unwrap().plan(id)?;
-        Ok::<_, anyhow::Error>(json!({ "docId": id, "snapshotEntryId": p.snapshot, "entryIdsToApply": p.apply }))
-    };
-    Ok(match name {
-        "getIdBloomSummary" => serde_json::to_value(store.bloom()?)?,
-        "getStoreHead" => serde_json::to_value(store.head()?)?,
-        "scanEntriesSince" => {
-            let (cursor, f) = (read::<Option<Cursor>>(arg(0))?, arg(2));
-            let filter = ScanFilter {
-                doc_id: f["docId"].as_str().map(String::from),
-                entry_types: read::<Option<_>>(f["entryTypes"].clone())?.unwrap_or_default(),
-                created_from: f["creationDateFrom"].as_i64(),
-                created_until: f["creationDateUntil"].as_i64(),
-            };
-            let limit = arg(1).as_u64().map_or(PAGE, |n| (n as usize).clamp(1, PAGE));
-            let s = store.lock().unwrap();
-            let p = s.scan_filtered(cursor.as_ref(), limit, &filter)?;
-            json!({ "entries": metas_json(&p.entries)?, "nextCursor": p.next, "hasMore": p.more, "epoch": s.epoch })
-        }
-        "hasEntries" => {
-            let asked = ids(0)?;
-            let here = store.has(&asked)?;
-            json!(asked.into_iter().filter(|id| here.contains(id)).collect::<Vec<_>>())
-        }
-        "findNewEntries" => new(ScanFilter::default(), ids(0)?)?,
-        "findNewEntriesForDoc" => new(ScanFilter { doc_id: Some(text(1).into()), ..Default::default() }, ids(0)?)?,
-        "findEntries" => {
-            let (from, until) = (arg(1).as_i64(), arg(2).as_i64());
-            new(ScanFilter { entry_types: vec![text(0).into()], created_from: from, created_until: until, ..Default::default() }, vec![])?
-        }
-        "getEntries" => {
-            let found = store.by_id(&ids(0)?)?;
-            Value::Array(found.iter().map(entry_json).collect::<Result<_>>()?)
-        }
-        "getEntryMetadata" => match store.lock().unwrap().get_meta(text(0))? {
-            Some(m) => metas_json(&[m])?[0].take(),
-            None => Value::Null,
-        },
-        "getAllIds" => json!(store.lock().unwrap().all_ids()?),
-        "putEntries" => {
-            let Value::Array(all) = arg(0) else { bail!("putEntries needs entries") };
-            let ack = to.put(all.into_iter().map(read_entry).collect::<Result<_>>()?)?;
-            json!({ "receipts": metas_json(&ack.receipts)?, "rejected": ack.rejected })
-        }
-        "applyWitnessReceipts" => {
-            let mut all: Vec<EntryMeta> = read(arg(0))?;
-            // Whether the witness counts is judged when a document is read.
-            all.retain(|m| m.verify_witness(db));
-            to.receipts(&all)?;
-            Value::Null
-        }
-        "resolveDependencies" => {
-            let o = arg(1);
-            let depth = o["maxDepth"].as_u64().map(|d| d as usize);
-            json!(store.lock().unwrap().resolve(text(0), o["stopAtEntryType"].as_str(), depth)?)
-        }
-        "planDocumentMaterialization" => plan(text(0))?,
-        _ => json!({ "plans": ids(0)?.iter().map(|id| plan(id)).collect::<Result<Vec<_>>>()? }),
-    })
+    asked::answer(call.method, call.args, db, store, to, methods)
 }
 
 /// A store of a database on another device.
