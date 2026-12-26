@@ -51,6 +51,10 @@ pub fn waiting_code(dir: &str) -> Js<Option<String>> {
     App::waiting(Path::new(dir)).map_err(err)
 }
 #[wasm_bindgen]
+pub fn seconds_to_wait(dir: &str) -> Option<u32> {
+    App::seconds_to_wait(Path::new(dir))
+}
+#[wasm_bindgen]
 pub fn create_tenant(dir: &str, label: &str, name: &str, password: &str) -> Js<WebApp> {
     App::create(Path::new(dir), label, name, password).map(WebApp::of).map_err(err)
 }
@@ -333,6 +337,7 @@ methods! {
     "ownDevices"() = |app| app.own_devices().map(own_devices);
     "removeOwnDevice"(id: String) = |app| app.remove_own_device(&id);
     "decideDevice"(id: String, approve: bool) = |app| app.decide_device(&id, approve);
+    "manage"(request: String) = |app| app.manage(&request);
     "pause"() = |app| app.pause();
     "server"() = |app| anyhow::Ok(app.server());
     // For `open_with`.

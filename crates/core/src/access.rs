@@ -74,14 +74,14 @@ pub enum Content<'a> {
 
 impl Rules {
     /// The database's own setting, else the tenant's.
-    fn setting<'a, T>(&'a self, db: &str, key: &str, read: impl Fn(&'a Value) -> Option<T>) -> Option<T> {
+    pub(crate) fn setting<'a, T>(&'a self, db: &str, key: &str, read: impl Fn(&'a Value) -> Option<T>) -> Option<T> {
         self.databases.get(db).and_then(|v| read(&v[key])).or_else(|| read(&self.default.as_ref()?[key]))
     }
-    fn is(&self, db: &str, key: &str, otherwise: bool) -> bool {
+    pub(crate) fn is(&self, db: &str, key: &str, otherwise: bool) -> bool {
         self.setting(db, key, Value::as_bool).unwrap_or(otherwise)
     }
     /// Some: everything is allowed, and why.
-    fn open(&self, db: &str) -> Option<Decision> {
+    pub(crate) fn open(&self, db: &str) -> Option<Decision> {
         if self.default.is_none() {
             return Some(decision(true, "access control not enabled (no default policy)".into()));
         }

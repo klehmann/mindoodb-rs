@@ -167,6 +167,13 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
     suspend fun change(id: String, update: JsonObject) = inBackground { core.changeDoc(name, id, update.toString()) }
     suspend fun delete(id: String) = inBackground { core.deleteDoc(name, id) }
     suspend fun undelete(id: String) = inBackground { core.undeleteDoc(name, id) }
+    /**
+     * Whether the person at this device may do it, without doing it: for a button that is missing otherwise.
+     * [AccessOperation.CREATE] with the fields, others with the id of the document, [AccessOperation.CHANGE] also with the
+     * fields that change. Without them it is about any document, and rules with conditions are left out.
+     */
+    suspend fun can(what: AccessOperation, id: String? = null, fields: JsonObject? = null): Boolean =
+        core.ask(ManageRequest("can", database = name, operation = what, id = id, fields = fields))
 
     // ---- queries
 

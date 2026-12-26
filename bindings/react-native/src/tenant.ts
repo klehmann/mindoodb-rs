@@ -1,4 +1,5 @@
 import * as core from '#core';
+import { Administration } from './administration.ts';
 import { Database, toPath } from './database.ts';
 import { Draft } from './draft.ts';
 import { follow, type Stop } from './follow.ts';
@@ -49,6 +50,7 @@ export class Tenant {
     this.id = core.tenantId();
     this.isAdmin = core.isAdmin();
     this.deviceCode = core.deviceCode();
+    this.administration = new Administration(core);
   }
   private core: core.MindooLike;
   private readonly opened = new Map<string, Database<any>>();
@@ -56,6 +58,8 @@ export class Tenant {
   readonly isAdmin: boolean;
   /** For comparing before another device approves this one. */
   readonly deviceCode: string;
+  /** Members, groups and rights. */
+  readonly administration: Administration;
 
   static exists(directory: string): Promise<boolean> {
     return core.hasTenant(toPath(directory));
@@ -98,6 +102,13 @@ export class Tenant {
   /** The code of a request that is still waiting. */
   static waitingCode(directory: string): Promise<string | undefined> {
     return core.waitingCode(toPath(directory));
+  }
+  /**
+   * So many seconds the server wants to be left alone, if this device, or others with the same address on the internet, asked it
+   * too often. Until then {@link enter} returns undefined whether somebody let it in or not.
+   */
+  static async secondsToWait(directory: string): Promise<number | undefined> {
+    return core.secondsToWait(toPath(directory));
   }
   /**
    * Undefined as long as nobody let this device in. Asking every 15 seconds is enough, servers limit it. After

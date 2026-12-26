@@ -175,6 +175,11 @@ pub fn waiting_request(dir: String) -> Result<Option<String>, MindooError> {
 pub fn waiting_code(dir: String) -> Result<Option<String>, MindooError> {
     App::waiting(Path::new(&dir)).map_err(err)
 }
+/// So many seconds the server wants to be left alone, see `App::seconds_to_wait`.
+#[uniffi::export]
+pub fn seconds_to_wait(dir: String) -> Option<u32> {
+    App::seconds_to_wait(Path::new(&dir))
+}
 /// None as long as nobody let this device in. After `request_to_join` it needs the server.
 #[uniffi::export]
 pub fn enter(dir: String, password: String, server: Option<String>) -> Result<Option<Arc<Mindoo>>, MindooError> {
@@ -367,6 +372,10 @@ impl Mindoo {
     /// The other device learns of it after `sync` on both.
     pub fn decide_device(&self, id: String, approve: bool) -> Result<(), MindooError> {
         self.0.decide_device(&id, approve).map_err(err)
+    }
+    /// People, groups and rights: `{ "do": "members" }` and others, see `App::manage` in the core.
+    pub fn manage(&self, request: String) -> Result<String, MindooError> {
+        self.0.manage(&request).map_err(err)
     }
     /// More than `update_doc` can: inside of fields, parts of texts and lists. As
     /// `applyDocumentUpdate` in TypeScript has it.

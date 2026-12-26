@@ -1,4 +1,5 @@
 import * as core from '#core';
+import { manage, type AccessOperation } from './administration.ts';
 import { follow, type Stop } from './follow.ts';
 import { MergedList, rowOf, ViewNavigator } from './navigator.ts';
 import { encodeQuery, type Query } from './query.ts';
@@ -199,6 +200,14 @@ export class Database<T extends object = Fields> {
   }
   undelete(id: string): Promise<void> {
     return this.core.undeleteDoc(this.name, id);
+  }
+  /**
+   * Whether the person at this device may do it, without doing it: for a button that is missing otherwise. `create`
+   * with the fields, others with the id of the document, `change` also with the fields that change. Without them it is
+   * about any document, and rules with conditions are left out.
+   */
+  can(what: AccessOperation, { id, fields }: { id?: string; fields?: { [F in keyof T]?: unknown } } = {}): Promise<boolean> {
+    return manage(this.core, { do: 'can', operation: what, database: this.name, id, fields: fields && JSON.parse(encodeValues(fields)) });
   }
 
   // ---- queries

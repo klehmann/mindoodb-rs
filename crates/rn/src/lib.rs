@@ -313,6 +313,11 @@ pub async fn create_tenant(dir: String, label: String, name: String, password: S
 pub async fn open_tenant(dir: String, password: String) -> Result<Arc<Mindoo>> {
     Ok(Mindoo::of(aside(move || App::open(Path::new(&dir), &password)).await?))
 }
+/// So many seconds the server wants to be left alone, see `App::seconds_to_wait`.
+#[uniffi::export]
+pub fn seconds_to_wait(dir: String) -> Option<u32> {
+    App::seconds_to_wait(Path::new(&dir))
+}
 /// None as long as nobody let this device in. After `requestToJoin` it needs the server.
 #[uniffi::export]
 pub async fn enter(dir: String, password: String, server: Option<String>) -> Result<Option<Arc<Mindoo>>> {
@@ -455,6 +460,8 @@ aside! {
     remove_own_device(id: String) -> () = |app| app.remove_own_device(&id);
     /// The other device learns of it after a sync on both.
     decide_device(id: String, approve: bool) -> () = |app| app.decide_device(&id, approve);
+    /// People, groups and rights: `{ "do": "members" }` and others, see `App::manage` in the core.
+    manage(request: String) -> String = |app| app.manage(&request);
     /// When the app goes to the background.
     pause() -> () = |app| app.pause();
     /// Of this database.

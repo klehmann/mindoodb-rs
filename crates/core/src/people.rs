@@ -9,7 +9,7 @@ use crate::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use crate::person::SelfGrant;
 use crate::trust::{norm, DIRECTORY_DB, HEAD};
 use crate::user::PublicUserId;
-use crate::{clock, now_ms, Tenant};
+use crate::{clock, names, now_ms, Tenant};
 use anyhow::{ensure, Result};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -226,6 +226,16 @@ impl Tenant {
         hashes.push(username.into());
         let is_his = |v: &Value| v["type"] == "grantaccess" && v["username_hash"].as_str().is_some_and(|h| hashes.iter().any(|x| x == h));
         Ok(self.directory()?.records.iter().filter(|(_, v)| v["form"] == "useroperation" && is_his(v)).cloned().collect())
+    }
+    /// Of everybody with a grant. The hash of a name that this user cannot read.
+    pub fn usernames(&self) -> Result<Vec<String>> {
+        let mut out: BTreeMap<String, String> = BTreeMap::new();
+        for (_, v) in self.directory()?.records.iter().filter(|(_, v)| v["form"] == "useroperation" && v["type"] == "grantaccess") {
+            let Some(hash) = v["username_hash"].as_str() else { continue };
+            let name = self.details(v).and_then(|mut d| d.remove("username")).unwrap_or(hash.into());
+            out.insert(names::comparison_key(&name), name);
+        }
+        Ok(out.into_values().collect())
     }
     /// Devices that may work in the tenant.
     pub fn user_devices(&self, username: &str) -> Result<Vec<Device>> {

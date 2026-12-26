@@ -1,6 +1,7 @@
 //! What a native app needs, in one place: a tenant whose keys and data are in one directory
 //! of this device, with documents and queries as JSON. Everything waits until it is done, so
 //! an app calls it from a thread of its own.
+mod admin;
 #[cfg(not(target_family = "wasm"))]
 mod direct;
 mod draft;
@@ -12,6 +13,7 @@ mod others;
 mod show;
 mod team;
 mod walk;
+pub use admin::{Access, AccessRule, Group, Member, MemberDevice, Operation};
 #[cfg(not(target_family = "wasm"))]
 pub use direct::Device;
 pub use files::FileReader;
@@ -44,7 +46,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -53,6 +55,8 @@ const ACCOUNT: &str = "account.json";
 const KEYS: &str = "keys.bag";
 /// The keys for a new password, until the account has it too.
 const NEXT_KEYS: &str = "keys.next";
+/// Until when servers want to be left alone by those that wait here to be let in.
+static SLOWED: Mutex<BTreeMap<PathBuf, i64>> = Mutex::new(BTreeMap::new());
 const REQUEST: &str = "request.json";
 const STORAGE: &str = "storage.json";
 
@@ -274,6 +278,12 @@ impl App {
     pub fn waiting_request(dir: &Path) -> Result<Option<String>> {
         Ok(read::<Waiting>(&dir.join(REQUEST))?.and_then(|w| w.request))
     }
+    /// So many seconds the server wants to be left alone, because this device, or others with the same address
+    /// on the internet, asked it too often. Until then `enter` returns None whether somebody let it in or not.
+    pub fn seconds_to_wait(dir: &Path) -> Option<u32> {
+        let left = SLOWED.lock().unwrap().get(dir)? - crate::now_ms();
+        u32::try_from((left + 999) / 1000).ok().filter(|s| *s > 0)
+    }
     /// None as long as nobody let this device in. Every 15 seconds is enough: servers limit it. `at` is needed once after `request_to_join`: the
     /// address of the server, or the answer of an administrator, `mdb://join-response/…`.
     pub fn enter(dir: &Path, password: &str, at: Option<&str>) -> Result<Option<Self>> {
@@ -292,8 +302,15 @@ impl App {
         let server = w.server.clone().context("the address of the server is missing")?;
         // Servers answer an address only a few times in a minute.
         let mut found = match discover(&server, &w.user.unlock(password)?) {
-            Err(e) if e.is::<RateLimited>() => vec![],
-            found => found?,
+            Err(e) if e.is::<RateLimited>() => {
+                let wait = e.downcast_ref::<RateLimited>().and_then(|r| r.wait).map_or(60, |w| w.as_secs().max(1));
+                SLOWED.lock().unwrap().insert(dir.into(), crate::now_ms() + i64::try_from(wait)?.saturating_mul(1000));
+                vec![]
+            }
+            found => {
+                SLOWED.lock().unwrap().remove(dir);
+                found?
+            }
         };
         found.retain(|d| w.tenant.as_ref().is_none_or(|t| d.tenant_id.eq_ignore_ascii_case(t)));
         // Its keys are new, so more than one tenant means that somebody let it in more than once.
