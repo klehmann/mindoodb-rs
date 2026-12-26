@@ -580,6 +580,8 @@ impl App {
         tell: &(dyn Fn(SyncProgress) + Sync),
         pause: &(dyn Fn() -> bool + Sync),
     ) -> Result<std::result::Result<Synced, SyncRun>> {
+        #[cfg(target_family = "wasm")]
+        let _parts = crate::transport::InParts::new();
         self.go_on(&mut run, tell, pause)?;
         if run.is_over() || run.done.cancelled {
             return self.result(run).map(Ok);
@@ -699,7 +701,7 @@ impl App {
                     // the other side has may already take longer than one part should.
                     let is_further = p.transferred > 0 || p.page > 1;
                     #[cfg(target_family = "wasm")]
-                    let waits = crate::transport::is_waiting();
+                    let waits = crate::transport::ends_part();
                     #[cfg(not(target_family = "wasm"))]
                     let waits = false;
                     if p.phase != Phase::Complete && !self.stop.load(Ordering::Relaxed) && (waits || is_further && pause()) {
