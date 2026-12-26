@@ -737,6 +737,29 @@ fn near_vectors() {
 }
 
 #[test]
+fn places_and_fields() {
+    let dir = Dir::new("app-places");
+    let app = App::create(&dir.0, "Team", "cn=Anna/o=Team", "pw").unwrap();
+    let mine = json!({ "title": "Gate", "lat": 52.5163, "lng": 13.3777, "address": { "city": "Berlin" } });
+    app.create_doc("sites", &mine.to_string()).unwrap();
+    app.create_doc("sites", &json!({ "title": "Tower", "lat": 52.5208, "lng": 13.4094 }).to_string()).unwrap();
+    let ask = |q: Value| app.query("sites", &q.to_string()).map(|s| serde_json::from_str::<Value>(&s).unwrap()["rows"].clone());
+    let near = json!({ "geo": { "around": { "lat": 52.52, "lng": 13.405 } }, "fields": ["title"] });
+    let rows = ask(near.clone()).unwrap();
+    assert!(rows[0]["fields"]["title"] == "Tower" && (rows[0]["distance"].as_f64().unwrap() - 311.0).abs() < 5.0, "{rows}");
+    let in_berlin = || ask(json!({ "filter": r#"v.eq(v.field("address.city"), "Berlin")"# }));
+    assert!(in_berlin().unwrap_err().to_string().contains("address.city"));
+    // What the database says for everyone stays.
+    let setup = json!({ "include": ["address.street"] });
+    let everyone = mindoodb_core::summary::SummaryConfig::from_json(&setup).unwrap();
+    app.tenant().open_db("sites").unwrap().set_summary_setup(Some(&everyone)).unwrap();
+    app.set_fields("sites", r#"{ "include": ["address.city"], "indexes": [["lat", "lng"]] }"#).unwrap();
+    assert_eq!(in_berlin().unwrap().as_array().unwrap().len(), 1);
+    assert!(ask(json!({ "sortBy": [{ "field": "address.street" }] })).is_ok() && ask(near).unwrap() == rows);
+    assert!(app.set_fields("sites", "[").is_err());
+}
+
+#[test]
 fn changes_since() {
     let dir = Dir::new("app-since");
     let app = App::create(&dir.0, "Team", "cn=Anna/o=Team", "pw").unwrap();

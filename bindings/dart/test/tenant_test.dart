@@ -258,4 +258,27 @@ void main() {
     expect([for (final d in await films.query(near: near, where: field('year') > 1995)) d['title']], ['Dog', 'Car']);
     expect([for (final d in await films.query(near: near, sortBy: const [Sort.nearness])) d['title']], ['Cat', 'Dog']);
   });
+
+  test('places', () async {
+    final dir = await Directory.systemTemp.createTemp('mindoodb');
+    addTearDown(() => dir.delete(recursive: true));
+    final sites = (await Tenant.create('${dir.path}/t', label: 'Our team', name: 'anna/team', password: 'secret'))['sites'];
+    await sites.create({'title': 'Tower', 'lat': 52.5208, 'lng': 13.4094});
+    await sites.create({'title': 'Gate', 'lat': 52.5163, 'lng': 13.3777, 'year': 1791});
+    await sites.create({
+      'title': 'Lagoon',
+      'at': {'y': -17.8, 'x': 179.9},
+    });
+    List<Object?> titles(List<Doc> docs) => [for (final d in docs) d['title']];
+    final near = await sites.query(geo: Geo.around(52.52, 13.405, radius: 1000));
+    expect(titles(near), ['Tower']);
+    expect(near.first.distance, closeTo(311, 5));
+    final here = Geo.around(52.52, 13.405);
+    expect(titles(await sites.query(geo: here)), ['Tower', 'Gate']);
+    expect(titles(await sites.query(geo: here, where: field('year').exists, sortBy: const [Sort.distance])), ['Gate']);
+    await sites.enableQueries(['at.y', 'at.x'], [['lat', 'lng']]);
+    expect(titles(await sites.query(geo: Geo.around(52.52, 13.405, radius: 1000))), ['Tower']);
+    final map = Geo.within(south: -20, west: 170, north: 0, east: -170).fields('at.y', 'at.x');
+    expect(titles(await sites.query(geo: map)), ['Lagoon']);
+  });
 }

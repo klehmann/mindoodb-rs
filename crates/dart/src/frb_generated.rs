@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1735348060;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 237520183;
 
 // Section: executor
 
@@ -1928,6 +1928,45 @@ fn wire__crate__api__Mindoo_server_impl(
         },
     )
 }
+fn wire__crate__api__Mindoo_set_fields_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "Mindoo_set_fields",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Mindoo>>>::sse_decode(&mut deserializer);
+            let api_db = <String>::sse_decode(&mut deserializer);
+            let api_config = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false),
+                    ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::Mindoo::set_fields(&*api_that_guard, api_db, api_config)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__Mindoo_set_search_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -3074,23 +3113,24 @@ fn pde_ffi_dispatcher_primary_impl(
         46 => wire__crate__api__Mindoo_restore_doc_impl(port, ptr, rust_vec_len, data_len),
         47 => wire__crate__api__Mindoo_save_file_impl(port, ptr, rust_vec_len, data_len),
         48 => wire__crate__api__Mindoo_search_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__Mindoo_set_search_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__Mindoo_start_direct_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__Mindoo_stop_direct_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__Mindoo_sync_now_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__Mindoo_text_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__Mindoo_undelete_doc_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__Mindoo_update_doc_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__Mindoo_view_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__Mindoo_waiting_devices_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__Mindoo_watch_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__Mindoo_watch_query_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__api__Mindoo_watch_view_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__api__Mindoo_write_file_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__ask_to_join_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__api__enter_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__api__set_storage_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__waiting_code_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__Mindoo_set_fields_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__Mindoo_set_search_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__Mindoo_start_direct_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__Mindoo_stop_direct_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__Mindoo_sync_now_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__Mindoo_text_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__Mindoo_undelete_doc_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__Mindoo_update_doc_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__Mindoo_view_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__Mindoo_waiting_devices_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__Mindoo_watch_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__Mindoo_watch_query_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__Mindoo_watch_view_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__api__Mindoo_write_file_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__api__ask_to_join_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__enter_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__api__set_storage_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__waiting_code_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3109,9 +3149,9 @@ fn pde_ffi_dispatcher_sync_impl(
         35 => wire__crate__api__Mindoo_is_admin_impl(ptr, rust_vec_len, data_len),
         37 => wire__crate__api__Mindoo_is_direct_impl(ptr, rust_vec_len, data_len),
         49 => wire__crate__api__Mindoo_server_impl(ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__Mindoo_tenant_id_impl(ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__Mindoo_unfollow_impl(ptr, rust_vec_len, data_len),
-        67 => wire__crate__api__has_tenant_impl(ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__Mindoo_tenant_id_impl(ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__Mindoo_unfollow_impl(ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__has_tenant_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

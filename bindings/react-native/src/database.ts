@@ -9,6 +9,8 @@ export interface Doc<T = Fields> {
   fields: T;
   /** For a query with `near`: 1 has the same direction, 0 has nothing to do with it. */
   nearness?: number;
+  /** For a query with `geo.around`: meters to the point. */
+  distance?: number;
 }
 export interface Hit {
   id: string;
@@ -178,7 +180,12 @@ export class Database<T extends object = Fields> {
    */
   async query(query: Query = {}): Promise<Doc<T>[]> {
     const { rows } = JSON.parse(await this.core.query(this.name, encodeQuery(query)));
-    return rows.map(({ docId, fields, nearness }: any) => ({ id: docId, fields, ...(nearness === undefined ? {} : { nearness }) }));
+    return rows.map(({ docId, fields, nearness, distance }: any) => ({
+      id: docId,
+      fields,
+      ...(nearness === undefined ? {} : { nearness }),
+      ...(distance === undefined ? {} : { distance }),
+    }));
   }
   /**
    * The result now and after every change, until somebody calls what this returns. In a component
@@ -232,6 +239,14 @@ export class Database<T extends object = Fields> {
       },
       { now: true, failed },
     );
+  }
+  /**
+   * `fields` inside of others that queries can ask for on this device, such as `address.city`; the others are
+   * always there. `indexes` make queries fast in databases with very many documents, each for an order or for
+   * places: `[['state', 'date'], ['lat', 'lng']]`. To be said at each start.
+   */
+  enableQueriesIn({ fields = [], indexes = [] }: { fields?: string[]; indexes?: string[][] }): Promise<void> {
+    return this.core.setFields(this.name, JSON.stringify({ include: fields, indexes }));
   }
   /** Which fields can be searched on this device; none stands for all. To be said at each start. */
   enableSearch(...fields: string[]): Promise<void> {

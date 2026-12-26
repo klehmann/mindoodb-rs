@@ -10,12 +10,19 @@ typedef Json = Map<String, dynamic>;
 
 /// A document in the result of a query.
 class Doc {
-  Doc._(Json r) : id = r['docId'] as String, fields = r['fields'] as Json, nearness = (r['nearness'] as num?)?.toDouble();
+  Doc._(Json r)
+    : id = r['docId'] as String,
+      fields = r['fields'] as Json,
+      nearness = (r['nearness'] as num?)?.toDouble(),
+      distance = (r['distance'] as num?)?.toDouble();
   final String id;
   final Json fields;
 
   /// For [Near]: 1 has the same direction, 0 has nothing to do with it.
   final double? nearness;
+
+  /// For [Geo.around]: meters to the point.
+  final double? distance;
   dynamic operator [](String field) => fields[field];
 }
 
@@ -204,22 +211,24 @@ class Database {
   /// ```dart
   /// final films = await db.query(where: field('likes') > 10, sortBy: [Sort.descending('likes')], limit: 20);
   /// ```
-  /// [text] searches for words, [near] for vectors; see [enableSearch]. [more] is for what else
+  /// [text] searches for words, [near] for vectors; see [enableSearch]. [geo] finds places. [more] is for what else
   /// `queryDocuments` of the TypeScript variant takes, such as `include` and `related`.
   Future<List<Doc>> query({
     Filter? where,
     List<Sort> sortBy = const [],
     String? text,
     Near? near,
+    Geo? geo,
     int? limit,
     int offset = 0,
     Json more = const {},
-  }) => _query(_json(where, sortBy, text, near, limit, offset, more));
-  static String _json(Filter? where, List<Sort> sortBy, String? text, Near? near, int? limit, int offset, Json more) => jsonEncode({
+  }) => _query(_json(where, sortBy, text, near, geo, limit, offset, more));
+  static String _json(Filter? where, List<Sort> sortBy, String? text, Near? near, Geo? geo, int? limit, int offset, Json more) => jsonEncode({
     if (where != null) 'filter': where.json,
     if (sortBy.isNotEmpty) 'sortBy': sortBy,
     if (text != null) 'text': {'query': text},
     'near': ?near,
+    'geo': ?geo,
     'limit': ?limit,
     'offset': offset,
     ...more,
@@ -233,11 +242,12 @@ class Database {
     List<Sort> sortBy = const [],
     String? text,
     Near? near,
+    Geo? geo,
     int? limit,
     int offset = 0,
     Json more = const {},
   }) async* {
-    final query = _json(where, sortBy, text, near, limit, offset, more);
+    final query = _json(where, sortBy, text, near, geo, limit, offset, more);
     await for (final _ in follow(_core, (id) => _core.watchQuery(name: id, db: name, query: query), andNow: true)) {
       yield await _query(query);
     }
@@ -272,6 +282,12 @@ class Database {
       yield await view(design, page: page);
     }
   }
+
+  /// Fields inside of others that queries can ask for on this device, such as `address.city`; the others are
+  /// always there. [indexes] make queries fast in databases with very many documents, each for an order or
+  /// for places: `[['state', 'date'], ['lat', 'lng']]`. To be said at each start.
+  Future<void> enableQueries([List<String> fields = const [], List<List<String>> indexes = const []]) =>
+      _core.setFields(db: name, config: jsonEncode({'include': fields, 'indexes': indexes}));
 
   /// Which fields can be searched on this device; none stands for all. To be said at each start.
   /// [vectors] are fields for [Near]. Without others only these are searched.

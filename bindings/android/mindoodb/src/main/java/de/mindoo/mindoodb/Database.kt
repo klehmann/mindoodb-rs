@@ -21,8 +21,11 @@ import uniffi.mindoodb_ffi.Mindoo
 
 @PublishedApi internal val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-/** A document in the result of a query. [nearness], for [Near]: 1 has the same direction, 0 has nothing to do with it. */
-@Serializable data class Doc<T>(val docId: String, val fields: T, val nearness: Double? = null)
+/**
+ * A document in the result of a query. [nearness], for [Near]: 1 has the same direction, 0 has nothing to
+ * do with it. [distance], for [Geo.around]: meters to the point.
+ */
+@Serializable data class Doc<T>(val docId: String, val fields: T, val nearness: Double? = null, val distance: Double? = null)
 @Serializable @PublishedApi internal data class Rows<T>(val rows: List<Doc<T>>)
 @Serializable data class Hit(val docId: String, val score: Double)
 /** [fields] are null if it was deleted, or if its key is not here. [at] is in milliseconds. */
@@ -170,6 +173,11 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
     /** The page now and after every change, for a list on the screen. */
     fun observeView(design: JsonObject, page: ViewPage = ViewPage()): Flow<ViewRows> =
         changes(andNow = true) { core.watchView(name, design.toString(), it) }.map { view(design, page) }
+    /** Fields inside of others that queries can ask for on this device, such as `address.city`; the others are
+     *  always there. [indexes] make queries fast in databases with very many documents, each for an order or
+     *  for places: `listOf(listOf("state", "date"), listOf("lat", "lng"))`. To be said at each start. */
+    suspend fun enableQueries(vararg fields: String, indexes: List<List<String>> = emptyList()) =
+        inBackground { core.setFields(name, fieldsOf("include" to fields.toList(), "indexes" to indexes).toString()) }
     /** Which fields can be searched on this device; none stands for all. To be said at each start.
      *  [vectors] are fields for [Near]. Without others only these are searched. */
     suspend fun enableSearch(vararg fields: String, vectors: List<String> = emptyList()) =

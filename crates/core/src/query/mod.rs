@@ -5,6 +5,7 @@ mod across;
 mod aggregate;
 mod at;
 mod cursor;
+mod geo;
 mod include;
 mod json;
 mod live;
@@ -14,6 +15,7 @@ pub use across::{query_across, Source};
 pub(crate) use aggregate::Sums;
 pub use aggregate::{Aggregate, AggregateResult, Group, Join, Side, Total, TotalOp, Totals};
 pub use at::{BeforeAfter, ChangedRow, CompareAt, Comparison};
+pub use geo::{Geo, GeoBox, Point};
 pub use include::{Include, Included, Includes};
 pub(crate) use json::{descending, parsed};
 pub use live::Live;
@@ -119,6 +121,8 @@ pub enum SortBy {
     TextScore,
     /// How near the vector is.
     Nearness,
+    /// Meters to the point of `geo`.
+    Distance,
     /// How many related documents there are, or one of their totals.
     Related {
         name: String,
@@ -151,6 +155,9 @@ pub struct Query<'a> {
     /// Of the documents that everything else allows, only those with the nearest vectors. They
     /// come first, unless `sort_by` says otherwise.
     pub near: Option<Near>,
+    /// Only documents at these places. With a point the nearest come first, unless `sort_by`
+    /// says otherwise.
+    pub geo: Option<Geo>,
     /// Only documents whose ids have one of these.
     pub id_prefixes: Vec<String>,
     /// Rows that are equal in all of them come in the order of their ids.
@@ -181,6 +188,9 @@ impl Query<'_> {
     pub fn near(self, near: Near) -> Self {
         Self { near: Some(near), ..self }
     }
+    pub fn geo(self, geo: Geo) -> Self {
+        Self { geo: Some(geo), ..self }
+    }
     pub fn sorted(self, sort_by: impl Into<Vec<SortKey>>) -> Self {
         Self { sort_by: sort_by.into(), ..self }
     }
@@ -194,13 +204,19 @@ impl Query<'_> {
 impl<'a> Query<'a> {
     /// With the order it has if none is given.
     fn ordered(&self) -> Cow<'_, Self> {
-        let by = match (&self.near, &self.text) {
-            _ if !self.sort_by.is_empty() => return Cow::Borrowed(self),
-            (Some(_), _) => SortBy::Nearness,
-            (None, Some(_)) => SortBy::TextScore,
-            (None, None) => return Cow::Borrowed(self),
+        let by = if !self.sort_by.is_empty() {
+            return Cow::Borrowed(self);
+        } else if self.near.is_some() {
+            SortBy::Nearness
+        } else if self.geo.as_ref().is_some_and(|g| g.around.is_some()) {
+            SortBy::Distance
+        } else if self.text.is_some() {
+            SortBy::TextScore
+        } else {
+            return Cow::Borrowed(self);
         };
-        Cow::Owned(self.clone().sorted([SortKey { by, descending: true }]))
+        let descending = by != SortBy::Distance;
+        Cow::Owned(self.clone().sorted([SortKey { by, descending }]))
     }
     pub fn with(mut self, slot: &str, include: Include<'a>) -> Self {
         self.include.insert(slot.into(), include);
@@ -232,6 +248,9 @@ pub struct Row {
     /// How near the vector is: 1 has the same direction, 0 has nothing to do with it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nearness: Option<f64>,
+    /// Meters to the point of `geo`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance: Option<f64>,
     /// By slot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub includes: Option<BTreeMap<String, Included>>,
@@ -243,7 +262,20 @@ pub struct Row {
 }
 impl Row {
     fn new(doc_id: &str, fields: Map<String, Value>, last_modified: i64) -> Self {
-        Self { doc_id: doc_id.into(), fields, last_modified, text_score: None, nearness: None, includes: None, related: None, origin: None }
+        Self {
+            doc_id: doc_id.into(),
+            fields,
+            last_modified,
+            text_score: None,
+            nearness: None,
+            distance: None,
+            includes: None,
+            related: None,
+            origin: None,
+        }
+    }
+    fn marked(self, m: Marks) -> Self {
+        Self { text_score: m.score, nearness: m.nearness, distance: m.distance, ..self }
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -270,6 +302,10 @@ struct Plan<'q> {
     query: &'q Query<'q>,
 }
 impl Plan<'_> {
+    /// The filter and the place, not the ids and words.
+    fn allows(&self, c: &Context) -> bool {
+        self.filter.as_ref().is_none_or(|f| f.test(c)) && self.query.geo.as_ref().is_none_or(|g| g.test(object(c.doc)).is_some())
+    }
     fn expressions(&self) -> impl Iterator<Item = &Expr> {
         let sorted = self.query.sort_by.iter().filter_map(|k| match &k.by {
             SortBy::Expr(e) => Some(e),
@@ -385,11 +421,18 @@ fn sort_fields(keys: &[SortKey]) -> Vec<String> {
     let one = |k: &SortKey| match &k.by {
         SortBy::Field(f) => vec![f.clone()],
         SortBy::Expr(e) => e.needs().fields,
-        SortBy::TextScore | SortBy::Nearness | SortBy::Related { .. } => vec![],
+        SortBy::TextScore | SortBy::Nearness | SortBy::Distance | SortBy::Related { .. } => vec![],
     };
     keys.iter().flat_map(one).collect()
 }
-fn sort_values(keys: &[SortKey], c: &Context, (score, nearness): (f64, f64), figures: Option<&related::RowFigures>) -> Vec<Value> {
+/// What a row has beside its fields.
+#[derive(Default)]
+struct Marks {
+    score: Option<f64>,
+    nearness: Option<f64>,
+    distance: Option<f64>,
+}
+fn sort_values(keys: &[SortKey], c: &Context, marks: &Marks, figures: Option<&related::RowFigures>) -> Vec<Value> {
     let one = |k: &SortKey| match &k.by {
         SortBy::Field(f) => field_value(object(c.doc), f).cloned().unwrap_or(Value::Null),
         SortBy::Expr(e) => e.eval(c).map_or(Value::Null, |v| v.into_owned()),
@@ -400,8 +443,9 @@ fn sort_values(keys: &[SortKey], c: &Context, (score, nearness): (f64, f64), fig
             let last = if k.descending { -f64::MAX } else { f64::MAX };
             v.filter(|v| !v.is_null()).unwrap_or_else(|| last.into())
         }
-        SortBy::TextScore => score.into(),
-        SortBy::Nearness => nearness.into(),
+        SortBy::TextScore => marks.score.unwrap_or(0.0).into(),
+        SortBy::Nearness => marks.nearness.unwrap_or(0.0).into(),
+        SortBy::Distance => marks.distance.unwrap_or(0.0).into(),
     };
     keys.iter().map(one).collect()
 }
@@ -429,14 +473,15 @@ struct Order<'q> {
     scores: Option<Arc<Scores>>,
     /// Of those with the nearest vectors.
     near: Option<Arc<Scores>>,
+    geo: Option<&'q Geo>,
     collation: crate::collate::Collation,
 }
 impl<'q> Order<'q> {
     fn new(db: &Db, keys: &'q [SortKey], limit: Option<usize>, offset: usize) -> Self {
-        Self { keys, limit, offset, after: None, scores: None, near: None, collation: db.tenant().collation() }
+        Self { keys, limit, offset, after: None, scores: None, near: None, geo: None, collation: db.tenant().collation() }
     }
     fn of(db: &Db, query: &'q Query) -> Self {
-        Self::new(db, &query.sort_by, query.limit, query.offset)
+        Self { geo: query.geo.as_ref(), ..Self::new(db, &query.sort_by, query.limit, query.offset) }
     }
     fn place(&self, values: &[Value], doc_id: &str) -> Place {
         Place {
@@ -446,15 +491,18 @@ impl<'q> Order<'q> {
         }
     }
     fn hit(&self, doc_id: &str, c: &Context, figures: Option<&related::RowFigures>) -> Hit {
-        let scores = (self.score(doc_id).unwrap_or(0.0), self.nearness(doc_id).unwrap_or(0.0));
-        let values = sort_values(self.keys, c, scores, figures);
+        let values = sort_values(self.keys, c, &self.marks(doc_id, c.doc), figures);
         Hit { place: self.place(&values, doc_id), values }
     }
     fn score(&self, doc_id: &str) -> Option<f64> {
         self.scores.as_ref()?.get(doc_id)
     }
-    fn nearness(&self, doc_id: &str) -> Option<f64> {
-        self.near.as_ref()?.get(doc_id)
+    fn marks(&self, doc_id: &str, doc: &Value) -> Marks {
+        Marks {
+            score: self.score(doc_id),
+            nearness: self.near.as_ref().and_then(|n| n.get(doc_id)),
+            distance: self.geo.filter(|g| g.around.is_some()).and_then(|g| g.test(object(doc))),
+        }
     }
     fn end(&self) -> usize {
         self.limit.map_or(usize::MAX, |l| self.offset.saturating_add(l))
@@ -541,6 +589,15 @@ impl<'a> Db<'a> {
         no_as_of(query.as_of)?;
         let filter = query.filter.as_ref().map(|f| f.parsed("Query filter")).transpose()?;
         let plan = Plan { filter, prefixes: summary::prefixes(&query.id_prefixes), query };
+        query.geo.as_ref().map(Geo::check).transpose()?;
+        for k in &query.sort_by {
+            if k.by == SortBy::Nearness && query.near.is_none() {
+                return fail("Query sorts by nearness, but has no near clause.");
+            }
+            if k.by == SortBy::Distance && query.geo.as_ref().is_none_or(|g| g.around.is_none()) {
+                return fail("Query sorts by distance, but has no geo clause with a point (around).");
+            }
+        }
         check_expressions(plan.expressions(), full_scan)?;
         Ok(plan)
     }
@@ -598,7 +655,7 @@ impl<'a> Db<'a> {
             let doc = self.get(&change.doc_id)?;
             let seen = self.seen(&doc, &secrets, &origin)?;
             let c = seen.context(&origin);
-            if plan.filter.as_ref().is_none_or(|f| f.test(&c)) {
+            if plan.allows(&c) {
                 hits.push(order.hit(&doc.id, &c, None));
             }
         }
@@ -607,8 +664,9 @@ impl<'a> Db<'a> {
         let mut rows = vec![];
         for h in &page.hits {
             let doc = self.get(&h.place.doc_id)?;
-            let row = Row::new(&doc.id, project(doc.to_json()?, query.fields.as_deref()), doc.last_modified);
-            rows.push(Row { text_score: order.score(&doc.id), ..row });
+            let data = doc.to_json()?;
+            let marks = order.marks(&doc.id, &data);
+            rows.push(Row::new(&doc.id, project(data, query.fields.as_deref()), doc.last_modified).marked(marks));
         }
         Ok(QueryResult { rows, total: page.total, coverage: Coverage::FullScan, next_cursor })
     }
@@ -656,6 +714,7 @@ impl<'a> Summary<'a> {
         let config = self.config()?;
         let mut fields = sort_fields(&query.sort_by);
         fields.extend(plan.filter.iter().flat_map(|f| f.needs().fields));
+        fields.extend(query.geo.iter().flat_map(|g| [g.fields.0.clone(), g.fields.1.clone()]));
         self.check(&fields, &plan.prefixes, &config)?;
         let (related, mut coverage) = self.related(&query.related, &query.sort_by, o)?;
         coverage = coverage.and(if complete { self.coverage() } else { Coverage::Rebuilding });
@@ -670,8 +729,10 @@ impl<'a> Summary<'a> {
         let origin = self.db().origin();
 
         let filter = plan.filter.as_ref().map(|f| sql::compile(f, &config));
-        let exact = filter.as_ref().is_none_or(|f| f.exact);
-        let mut found = Condition::all([Condition::id_prefixes(&plan.prefixes)].into_iter().chain(filter).chain(text).collect());
+        let places = query.geo.as_ref().map(|g| g.condition(&config, order.collation));
+        let exact = filter.as_ref().is_none_or(|f| f.exact) && places.is_none();
+        let parts = [Condition::id_prefixes(&plan.prefixes)].into_iter().chain(filter).chain(text).chain(places);
+        let mut found = Condition::all(parts.collect());
         let column = |k: &SortKey| match &k.by {
             SortBy::Field(f) => SortColumn::of(f, k.descending, &config),
             _ => None,
@@ -680,14 +741,11 @@ impl<'a> Summary<'a> {
         // Nothing changes until the rows are read.
         let table = self.read();
         if let Some((index, near, _)) = vectors {
-            let is_any = plan.filter.is_none() && plan.prefixes.is_empty() && query.text.is_none() && !decides;
+            let is_any = plan.filter.is_none() && plan.prefixes.is_empty() && query.text.is_none() && query.geo.is_none() && !decides;
             let among = || {
                 Scores::collect(|add| {
                     table.select(&found, &Select::default(), |e| {
-                        let allowed = match &plan.filter {
-                            Some(f) if !exact => f.test(&seen(&e).context(&origin)),
-                            _ => true,
-                        };
+                        let allowed = exact || plan.allows(&seen(&e).context(&origin));
                         if allowed && (!decides || related::row_figures(&related, &e)?.is_some()) {
                             add(&e.doc_id, 0.0);
                         }
@@ -726,7 +784,7 @@ impl<'a> Summary<'a> {
                 table.select(&found, &Select::default(), |e| {
                     let seen = seen(&e);
                     let c = seen.context(&origin);
-                    if plan.filter.as_ref().is_none_or(|f| f.test(&c)) {
+                    if plan.allows(&c) {
                         let figures = related::row_figures(early, &e)?;
                         figures.into_iter().for_each(|f| hits.push(order.hit(&e.doc_id, &c, Some(&f))));
                     }
@@ -741,14 +799,14 @@ impl<'a> Summary<'a> {
         let (slots, below) = self.include(&include, &entries.iter().collect::<Vec<_>>(), o)?;
         let mut rows = vec![];
         for ((hit, e), slots) in page.hits.into_iter().zip(&entries).zip(slots) {
+            let doc = seen(e).doc;
+            let marks = order.marks(&e.doc_id, &doc);
             rows.push((
                 hit,
                 Row {
-                    text_score: order.score(&e.doc_id),
-                    nearness: order.nearness(&e.doc_id),
                     includes: (!include.is_empty()).then_some(slots),
                     related: related::row_figures(&related, e)?.filter(|_| !related.is_empty()),
-                    ..Row::new(&e.doc_id, project(seen(e).doc, query.fields.as_deref()), e.last_modified)
+                    ..Row::new(&e.doc_id, project(doc, query.fields.as_deref()), e.last_modified).marked(marks)
                 },
             ));
         }

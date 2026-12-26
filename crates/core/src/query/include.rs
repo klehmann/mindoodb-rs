@@ -101,6 +101,7 @@ pub(super) fn plan<'q, 'a>(all: &'q Includes<'a>, path: &str, depth: usize) -> R
                 match &k.by {
                     SortBy::TextScore => return fail(format!("{what} sorts by textScore, but includes have no text clause.")),
                     SortBy::Nearness => return fail(format!("{what} sorts by nearness, but includes have no near clause.")),
+                    SortBy::Distance => return fail(format!("{what} sorts by distance, but includes have no geo clause.")),
                     SortBy::Related { .. } => return fail(format!("{what} sorts by a related entry, but includes have none.")),
                     SortBy::Expr(e) if e.needs().parent => {
                         return fail(format!("{what} sorts by a field of the parent. Sorting applies to the related documents only."));

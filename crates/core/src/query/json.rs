@@ -1,5 +1,6 @@
 //! Queries as other programs write them (reference: `MindooQuery` in `query/types.ts`).
 //! Databases are names in there.
+use super::geo::{Geo, RawGeo};
 use super::{fail, Aggregate, CompareAt, Filter, Include, Includes, Query, Related, RelatedEntries, Require, SortBy, SortKey, Total};
 use crate::db::Db;
 use crate::fulltext::{Near, TextSearch, MAX_VECTOR};
@@ -83,6 +84,7 @@ struct RawQuery {
     filter: Option<Value>,
     text: Option<RawText>,
     near: Option<RawNear>,
+    geo: Option<RawGeo>,
     id_prefix: Option<Prefix>,
     #[serde(default)]
     sort_by: Vec<Sort>,
@@ -200,7 +202,12 @@ fn sort(all: Vec<Sort>) -> Result<Vec<SortKey>> {
             Sort { related: Some(name), total, .. } => SortBy::Related { name, total },
             Sort { special: Some(s), .. } if s == "textScore" => SortBy::TextScore,
             Sort { special: Some(s), .. } if s == "nearness" => SortBy::Nearness,
-            _ => return fail("A sort key needs a field, an expression, special: \"textScore\" or a related entry."),
+            Sort { special: Some(s), .. } if s == "distance" => SortBy::Distance,
+            _ => {
+                return fail(
+                    "A sort key needs a field, an expression, a related entry or special: \"textScore\", \"nearness\" or \"distance\".",
+                )
+            }
         };
         Ok(SortKey { by, descending: descending(s.direction.as_deref())? })
     };
@@ -257,6 +264,7 @@ impl<'a> Query<'a> {
             filter: filter(r.filter)?,
             text: r.text.map(TextSearch::from),
             near: r.near.map(near).transpose()?,
+            geo: r.geo.map(Geo::from),
             id_prefixes: prefixes(r.id_prefix),
             sort_by: sort(r.sort_by)?,
             limit: r.limit,

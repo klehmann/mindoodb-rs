@@ -250,6 +250,8 @@ abstract class Mindoo implements RustOpaqueInterface {
 
   String? server();
 
+  Future<void> setFields({required String db, required String config});
+
   Future<void> setSearch({required String db, required String config});
 
   /// From now on other devices of the tenant can sync with this one. They learn about it by the

@@ -318,6 +318,9 @@ aside! {
     /// next page is quick. `{ "rows": [..], "next": place or null }`
     view(db: String, design: String, page: String) -> String =
         |app| app.view(&db, &design, &page);
+    /// Fields inside of others that queries can ask for on this device, and indexes:
+    /// `{ "include": ["address.city"], "indexes": [["lat", "lng"]] }`. To be said at each start.
+    set_fields(db: String, config: String) -> () = |app| app.set_fields(&db, &config);
     /// Which fields can be searched on this device, `{}` for all. To be said at each start.
     set_search(db: String, config: String) -> () = |app| app.set_search(&db, &config);
     /// The best documents first.

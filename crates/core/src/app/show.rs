@@ -4,6 +4,7 @@ use crate::edit::DocumentUpdate;
 use crate::fulltext::{TextConfig, TextSearch};
 use crate::history::Event;
 use crate::query::{Aggregate, Filter};
+use crate::summary::SummaryConfig;
 use crate::view::{Column, Entry, EntryId, Marks, Read, View, ViewSource};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -155,6 +156,19 @@ impl App {
     pub fn aggregate(&self, db: &str, query: &str) -> Result<String> {
         let query = Aggregate::from_json(&serde_json::from_str(query).context("the query is no JSON")?)?;
         Ok(serde_json::to_string(&self.db(db)?.aggregate(&query)?)?)
+    }
+
+    /// Fields inside of others that queries can ask for on this device, and indexes for fast
+    /// ones: `{ "include": ["address.city"], "indexes": [["lat", "lng"]] }`. They come on top
+    /// of what the database says for everyone. The app says so at each start.
+    pub fn set_fields(&self, db: &str, config: &str) -> Result<()> {
+        let config: Value = serde_json::from_str(config).context("the configuration is not valid")?;
+        let more = SummaryConfig::from_json(&config).context("the configuration is not valid")?;
+        let db = self.db(db)?;
+        let mut all = db.summary_setup()?.unwrap_or_default();
+        all.include.extend(more.include);
+        all.indexes.extend(more.indexes);
+        db.summary_with(all).map(|_| ())
     }
 
     // ---- words

@@ -295,4 +295,27 @@ class TenantTest {
         }
         Unit
     }
+
+    @Test fun places() = runBlocking {
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        try {
+            val sites = Tenant.create(File(dir, "t"), "Our team", "anna/team", "secret")["sites"]
+            sites.create(fieldsOf("title" to "Tower", "lat" to 52.5208, "lng" to 13.4094))
+            sites.create(fieldsOf("title" to "Gate", "lat" to 52.5163, "lng" to 13.3777, "year" to 1791))
+            sites.create(fieldsOf("title" to "Lagoon", "at" to fieldsOf("y" to -17.8, "x" to 179.9)))
+            suspend fun titles(geo: Geo, where: Filter? = null, sortBy: List<Sort> = emptyList()) =
+                sites.query<JsonObject>(where, sortBy, geo = geo).map { it.fields["title"]!!.jsonPrimitive.content }
+            val near = sites.query<JsonObject>(geo = Geo.around(52.52, 13.405, radius = 1000.0))
+            assertEquals(1, near.size)
+            assertEquals(311.0, near[0].distance!!, 5.0)
+            assertEquals(listOf("Tower", "Gate"), titles(Geo.around(52.52, 13.405)))
+            assertEquals(listOf("Gate"), titles(Geo.around(52.52, 13.405), field("year").exists(), listOf(Sort.distance)))
+            sites.enableQueries("at.y", "at.x", indexes = listOf(listOf("lat", "lng")))
+            assertEquals(listOf("Tower"), titles(Geo.around(52.52, 13.405, radius = 1000.0)))
+            assertEquals(listOf("Lagoon"), titles(Geo.within(south = -20.0, west = 170.0, north = 0.0, east = -170.0).fields("at.y", "at.x")))
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
+    }
 }

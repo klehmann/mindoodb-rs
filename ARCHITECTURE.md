@@ -141,6 +141,10 @@ with 8 bits. There is no graph to keep up to date, so it is as quick to change a
 512 numbers it takes 14 ms and finds 985 of the 1000 that are really nearest, and others that are as near within 0.002 for the rest. What else the query asks for is answered first, and
 the nearest are looked for among those documents only.
 
+**Places** (`query/geo.rs`) need no index of their own. A document has latitude and longitude as two numbers, which are in the summary like
+all others. `geo` in a query computes the distance for each row that the rest lets through. For a circle or a box on the map, an index on
+the two fields first leaves out what is outside of the box around it.
+
 ## Server
 
 `hub.rs` has the data directory and opens tenants when they are needed. `host.rs` is one tenant as the server sees it: what to accept,

@@ -266,3 +266,22 @@ private let invitation = ProcessInfo.processInfo.environment["MINDOODB_LINK"]
     #expect(try await films.query(where: .field("year") > 1995, near: near).map { $0.fields["title"]?.string } == ["Dog", "Car"])
     #expect(try await films.query(sortBy: ["title"], near: near).map { $0.fields["title"]?.string } == ["Cat", "Dog"])
 }
+
+@Test func places() async throws {
+    let dir = directory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let sites = try await Tenant.create(at: dir, label: "Our team", name: "anna/team", password: "secret")["sites"]
+    try await sites.create(["title": "Tower", "lat": 52.5208, "lng": 13.4094])
+    try await sites.create(["title": "Gate", "lat": 52.5163, "lng": 13.3777, "year": 1791])
+    try await sites.create(["title": "Lagoon", "at": ["y": -17.8, "x": 179.9]])
+    func titles(_ docs: [Doc<JSON>]) -> [String?] { docs.map { $0.fields["title"]?.string } }
+    let near = try await sites.query(geo: .around(52.52, 13.405, radius: 1000))
+    #expect(titles(near) == ["Tower"] && abs((near[0].distance ?? 0) - 311) < 5)
+    #expect(titles(try await sites.query(geo: .around(52.52, 13.405))) == ["Tower", "Gate"])
+    #expect(titles(try await sites.query(where: .field("year").exists, sortBy: [.distance], geo: .around(52.52, 13.405))) == ["Gate"])
+    try await sites.enableQueries(in: ["at.y", "at.x"], indexes: [["lat", "lng"]])
+    #expect(titles(try await sites.query(where: .field("at.y").exists)) == ["Lagoon"])
+    #expect(titles(try await sites.query(geo: .around(52.52, 13.405, radius: 1000))) == ["Tower"])
+    let map = Geo.within(south: -20, west: 170, north: 0, east: -170).fields(lat: "at.y", lng: "at.x")
+    #expect(titles(try await sites.query(geo: map)) == ["Lagoon"])
+}

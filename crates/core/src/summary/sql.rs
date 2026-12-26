@@ -30,7 +30,7 @@ impl Condition {
         Self::new("0", vec![], true)
     }
     /// Only the evaluation can tell.
-    fn unknown() -> Self {
+    pub(crate) fn unknown() -> Self {
         Self::new("1", vec![], false)
     }
     fn strict(&self) -> String {
@@ -87,6 +87,12 @@ impl Condition {
     pub fn ids<'s>(ids: impl Iterator<Item = &'s str>) -> Self {
         let list = Value::from(ids.collect::<Vec<_>>()).to_string();
         Self::new("doc_id IN (SELECT value FROM json_each(?))", vec![Sql::Text(list)], true)
+    }
+    /// Numbers in this range, for an index. None if rows have no key for the field.
+    pub(crate) fn between(field: &str, from: f64, to: f64, c: &SummaryConfig, collation: Collation) -> Option<Self> {
+        let column = SortColumn::of(field, false, c).filter(|c| !c.raw)?;
+        let key = |n: f64| Sql::Text(value_key(Some(&n.into()), collation));
+        Some(Self::new(format!("{} BETWEEN ? AND ?", column.sql), vec![key(from), key(to)], false))
     }
     /// The documents with a text.
     pub(crate) fn hits(scores: &Scores) -> Self {

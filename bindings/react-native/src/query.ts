@@ -11,7 +11,7 @@ const operand = (value: Operand): Expression => {
 };
 const operation = (op: string, args: Operand[]): Expression => ({ kind: 'operation', op, args: args.map(operand) }) as Expression;
 
-/** Of the document, also inside of others: `address.city`. */
+/** Of the document, also inside of others: `address.city`; see {@link Database.enableQueriesIn}. */
 export const field = (path: string): Expression => ({ kind: 'field', path }) as Expression;
 
 export const eq = (left: Operand, right: Operand): Expression => operation('eq', [left, right]);
@@ -32,10 +32,10 @@ export const exists = (value: Operand): Expression => operation('exists', [value
 export const notExists = (value: Operand): Expression => operation('notExists', [value]);
 export const lower = (value: Operand): Expression => operation('lower', [value]);
 
-/** `special: 'textScore'` has the best first, for a query with `text`, and `nearness` the nearest for one with `near`. */
+/** `special: 'textScore'` has the best first, for a query with `text`, `nearness` the nearest for one with `near`, and `distance` the closest for one with `geo.around`. */
 export type Sort =
   | { field: string; direction?: 'ascending' | 'descending' }
-  | { special: 'textScore' | 'nearness'; direction?: 'ascending' | 'descending' };
+  | { special: 'textScore' | 'nearness' | 'distance'; direction?: 'ascending' | 'descending' };
 
 /**
  * The documents with the most similar vectors, of those that everything else in a query allows, the
@@ -50,6 +50,22 @@ export interface Near {
   limit?: number;
 }
 
+/**
+ * Documents by their place: in a circle, on a part of the map, or both. They have it as two numbers in
+ * degrees.
+ */
+export interface Geo {
+  /**
+   * `radius` in meters. Without one all documents with a place are found. Documents get their `distance`,
+   * and the closest come first if there is no other order.
+   */
+  around?: { lat: number; lng: number; radius?: number };
+  /** May go across the 180th meridian. */
+  within?: { south: number; west: number; north: number; east: number };
+  /** `lat` and `lng` if not given. For fields inside of others see `enableQueriesIn`. */
+  fields?: { lat: string; lng: string };
+}
+
 export interface Query {
   /** See {@link and} and its neighbours. */
   filter?: Expression;
@@ -57,6 +73,7 @@ export interface Query {
   /** Searches for words; see {@link Database.enableSearch}. */
   text?: string;
   near?: Near;
+  geo?: Geo;
   limit?: number;
   offset?: number;
   /** What else `queryDocuments` of mindoodb takes, such as `include` and `related`. */
@@ -67,5 +84,5 @@ export const encodeQuery = ({ text, near, ...query }: Query): string =>
     ...query,
     ...(text === undefined ? {} : { text: { query: text } }),
     ...(near === undefined ? {} : { near: { ...near, vector: Array.from(near.vector) } }),
-    sortBy: query.sortBy?.map((s) => ({ direction: 'special' in s ? 'descending' : 'ascending', ...s })),
+    sortBy: query.sortBy?.map((s) => ({ direction: 'special' in s && s.special !== 'distance' ? 'descending' : 'ascending', ...s })),
   });

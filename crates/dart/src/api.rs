@@ -309,6 +309,9 @@ impl Mindoo {
     pub fn view(&self, db: String, design: String, page: String) -> Result<String> {
         self.0.view(&db, &design, &page)
     }
+    pub fn set_fields(&self, db: String, config: String) -> Result<()> {
+        self.0.set_fields(&db, &config)
+    }
     pub fn set_search(&self, db: String, config: String) -> Result<()> {
         self.0.set_search(&db, &config)
     }

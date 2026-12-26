@@ -351,6 +351,11 @@ impl Mindoo {
     pub fn view(&self, db: String, design: String, page: String) -> Result<String, MindooError> {
         self.0.view(&db, &design, &page).map_err(err)
     }
+    /// Fields inside of others that queries can ask for on this device, and indexes:
+    /// `{ "include": ["address.city"], "indexes": [["lat", "lng"]] }`. To be said at each start.
+    pub fn set_fields(&self, db: String, config: String) -> Result<(), MindooError> {
+        self.0.set_fields(&db, &config).map_err(err)
+    }
     /// Which fields can be searched on this device, `{}` for all. To be said at each start.
     pub fn set_search(&self, db: String, config: String) -> Result<(), MindooError> {
         self.0.set_search(&db, &config).map_err(err)

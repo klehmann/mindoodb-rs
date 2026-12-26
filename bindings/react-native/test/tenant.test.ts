@@ -292,3 +292,23 @@ test('vectors', async (t) => {
   assert.ok(Math.abs(found[0]!.nearness! - 0.995) < 0.01);
   assert.deepEqual((await films.query({ near, filter: gt(field('year'), 1995) })).map((d) => d.fields.title), ['Dog', 'Car']);
 });
+
+test('places', async (t) => {
+  const at = mkdtempSync(join(tmpdir(), 'mindoodb-'));
+  t.after(() => rmSync(at, { recursive: true }));
+  const sites = (await Tenant.create(join(at, 't'), { label: 'Our team', name: 'anna/team', password: 'secret' })).database('sites');
+  await sites.create({ title: 'Tower', lat: 52.5208, lng: 13.4094 });
+  await sites.create({ title: 'Gate', lat: 52.5163, lng: 13.3777, year: 1791 });
+  await sites.create({ title: 'Lagoon', at: { y: -17.8, x: 179.9 } });
+  const around = { lat: 52.52, lng: 13.405 };
+  const near = await sites.query({ geo: { around: { ...around, radius: 1000 } } });
+  assert.deepEqual(near.map((d) => d.fields.title), ['Tower']);
+  assert.ok(Math.abs(near[0]!.distance! - 311) < 5);
+  const titles = async (query: Parameters<typeof sites.query>[0]) => (await sites.query(query)).map((d) => d.fields.title);
+  assert.deepEqual(await titles({ geo: { around }, sortBy: [{ special: 'distance' }] }), ['Tower', 'Gate']);
+  assert.deepEqual(await titles({ geo: { around }, filter: gt(field('year'), 1700) }), ['Gate']);
+  await sites.enableQueriesIn({ fields: ['at.y', 'at.x'], indexes: [['lat', 'lng']] });
+  assert.deepEqual(await titles({ geo: { around: { ...around, radius: 1000 } } }), ['Tower']);
+  const map = { within: { south: -20, west: 170, north: 0, east: -170 }, fields: { lat: 'at.y', lng: 'at.x' } };
+  assert.deepEqual(await titles({ geo: map }), ['Lagoon']);
+});

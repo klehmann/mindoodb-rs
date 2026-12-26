@@ -345,6 +345,9 @@ const films = await db.query({
 });
 ```
 
+Fields inside of others, such as `address.city`, are named once at each start, and so are indexes, which make queries fast in databases with
+very many documents: `enableQueries(in: ["address.city"], indexes: [["state", "date"]])`.
+
 `observe` takes the same and goes on after every change. For everything else, `query` also takes the JSON of the TypeScript SDK, so its
 reference counts here too.
 
@@ -402,6 +405,34 @@ const found = await db.query({ filter: gt(field('year'), 2020), near: { field: '
 
 `nearness` of a result is 1 for the same direction and 0 for nothing in common. On a Mac, 60,000 sentences with 512 numbers each take
 14 ms. All documents need vectors of the same model; after a change of the model, write them again.
+
+### Near on the map
+
+A place is two numbers in degrees, in the fields `lat` and `lng`. A query finds what is around a point or on a part of the map, tells the
+`distance` in meters, and has the closest first. Filters, words and vectors count at the same time, and it works offline.
+
+```swift
+try await db.create(["title": "Tower", "lat": 52.5208, "lng": 13.4094])
+let near = try await db.query(where: .field("open") == true, geo: .around(52.52, 13.405, radius: 5000), limit: 20)
+let onMap = try await db.query(geo: .within(south: 52.4, west: 13.2, north: 52.6, east: 13.6))
+```
+
+```kotlin
+val near = db.query<Site>(field("open") eq true, geo = Geo.around(52.52, 13.405, radius = 5000.0), limit = 20)
+val onMap = db.query<Site>(geo = Geo.within(south = 52.4, west = 13.2, north = 52.6, east = 13.6))
+```
+
+```dart
+final near = await db.query(where: field('open').equals(true), geo: Geo.around(52.52, 13.405, radius: 5000), limit: 20);
+final onMap = await db.query(geo: Geo.within(south: 52.4, west: 13.2, north: 52.6, east: 13.6));
+```
+
+```ts
+const near = await db.query({ filter: eq(field('open'), true), geo: { around: { lat: 52.52, lng: 13.405, radius: 5000 } }, limit: 20 });
+const onMap = await db.query({ geo: { within: { south: 52.4, west: 13.2, north: 52.6, east: 13.6 } } });
+```
+
+For tens of thousands of places, `enableQueries(indexes: [["lat", "lng"]])` at each start keeps this fast.
 
 ### What changed since
 

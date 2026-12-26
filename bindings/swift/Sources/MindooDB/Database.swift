@@ -6,6 +6,8 @@ public struct Doc<Fields: Decodable>: Decodable, Identifiable {
     public let fields: Fields
     /// In a query for `near`: 1 has the same direction, 0 has nothing to do with it.
     public let nearness: Double?
+    /// In a query for `Geo.around`: meters to the point.
+    public let distance: Double?
     public var id: String { docId }
 }
 extension Doc: Sendable where Fields: Sendable {}
@@ -217,6 +219,13 @@ public struct Database: @unchecked Sendable {
         following({ try core.watchView(db: name, design: write(design.definition), listener: $0) }) {
             try await view(design, page: page)
         }
+    }
+    /// Fields inside of others that queries can ask for on this device, such as `address.city`; the others
+    /// are always there. `indexes` make queries fast in databases with very many documents, each for an order
+    /// or for places: `[["state", "date"], ["lat", "lng"]]`. To be said at each start.
+    public func enableQueries(in fields: [String] = [], indexes: [[String]] = []) async throws {
+        let config: JSON = ["include": .array(fields.map(JSON.string)), "indexes": .array(indexes.map { .array($0.map(JSON.string)) })]
+        try await inBackground { try core.setFields(db: name, config: write(config)) }
     }
     /// Which fields can be searched on this device; none stands for all. To be said at each start.
     /// `vectors` are fields for `Near`. Without others only these are searched.
