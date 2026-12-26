@@ -213,6 +213,7 @@ mod ahead {
     thread_local! {
         static ALL: RefCell<HashMap<Key, Asked>> = RefCell::default();
         static WAITED: Cell<u32> = const { Cell::new(0) };
+        static IN_PARTS: Cell<bool> = const { Cell::new(false) };
         /// The one that was asked for last, also if that was not for the first time.
         static NEXT: RefCell<Option<Key>> = const { RefCell::new(None) };
     }
@@ -224,7 +225,23 @@ mod ahead {
         let body = Uint8Array::new(&JsFuture::from(r.array_buffer()?).await?).to_vec();
         Ok(Answer { status: r.status(), body, retry_after })
     }
+    /// As long as it is there, a sync runs in parts. Any other could not wait: it has to go on to its end at once.
+    pub struct InParts;
+    impl InParts {
+        pub fn new() -> Self {
+            IN_PARTS.set(true);
+            Self
+        }
+    }
+    impl Drop for InParts {
+        fn drop(&mut self) {
+            IN_PARTS.set(false);
+        }
+    }
     pub fn ahead(url: String, auth: &str, body: String) {
+        if !IN_PARTS.get() {
+            return;
+        }
         let key = (url, body.into_bytes());
         NEXT.set(Some(key.clone()));
         if ALL.with_borrow(|all| all.len() >= MOST || all.contains_key(&key)) {
@@ -267,6 +284,10 @@ mod ahead {
         let next = NEXT.with_borrow(Clone::clone)?;
         ALL.with_borrow(|all| if let Some(Asked::Waits(p)) = all.get(&next) { Some(p.clone()) } else { None })
     }
+    /// Whether this part should end here.
+    pub fn ends_part() -> bool {
+        IN_PARTS.get() && is_waiting()
+    }
     /// Whether it makes sense to wait for `answer` before going on.
     pub fn is_waiting() -> bool {
         WAITED.get() < PATIENCE && next().is_some()
@@ -283,7 +304,7 @@ mod ahead {
     }
 }
 #[cfg(target_family = "wasm")]
-pub use ahead::{ahead, answer, forget as forget_answers, is_waiting};
+pub use ahead::{ahead, answer, ends_part, forget as forget_answers, is_waiting, InParts};
 
 #[cfg(test)]
 mod tests {
