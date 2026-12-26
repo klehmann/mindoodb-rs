@@ -3,6 +3,14 @@ async ({ server, admin, password, docs, part, state }) => {
   let at = performance.now();
   const step = (what) => { times[what] = Math.round(performance.now() - at); at = performance.now(); };
   try {
+    // As Haven does when it starts and when somebody unlocks it: SQLite in OPFS, and a cache that is kept.
+    const [cache, sqlite] = [await import("/src/lib/mindoodb/localCacheEncryption.ts"), await import("/src/lib/mindoodb/opfs/opfsSqliteHost.ts")];
+    const { HAVEN_LOCAL_STORAGE_KEYS } = await import("/src/shared/storage/havenStorage.ts"), scope = "0b016362-2352-4c34-a492-1a2cd729fec8";
+    localStorage.setItem(HAVEN_LOCAL_STORAGE_KEYS.activeIdentity, scope);
+    const { key, sqlKey } = await cache.deriveLocalCacheKey("5".repeat(64), "ada");
+    cache.rememberLocalCacheKey(scope, key, { sqlKey, stable: true });
+    times.sqlite = !!(await sqlite.startOpfsSqliteHost());
+    at = performance.now();
     const open = async (user, pass, bag) => {
       const { wrappingKey, ...keys } = await s.decryptIdentityCryptoKeys(user, pass);
       return { sessionToken: "s", ...keys, keyBag: await s.loadIdentityKeyBag(user, wrappingKey, bag) };
@@ -47,7 +55,7 @@ async ({ server, admin, password, docs, part, state }) => {
     if (!next.rows.some((x) => String(x.fields.title).startsWith("Edited"))) throw new Error("the change is not in the query");
     if (times.ids !== docs) throw new Error(`${times.ids} documents`);
     // Whoever saves indexes later gets the time for it.
-    await new Promise((ok) => setTimeout(ok, 4000)); await tenant.closeDB?.("main");
+    await new Promise((ok) => setTimeout(ok, 4000)); await s.flushOpenTenantCaches(); await tenant.closeDB?.("main");
     return { times };
   } catch (e) { return { times, error: String(e?.stack ?? e) }; }
 }
