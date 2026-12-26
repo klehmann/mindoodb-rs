@@ -8,7 +8,14 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "haven-m-")), kind = env.BROWS
 const given = { server: env.MINDOODB_SERVER_URL, admin: JSON.parse(fs.readFileSync(env.MINDOODB_SERVER_USER, "utf8")), password: env.MINDOODB_SERVER_PASSWORD, docs: DOCS };
 const parts = fs.readFileSync(`${__dirname}/measure.page.js`, "utf8");
 
+// Others may keep the computer busy. At most an hour.
+async function quiet() {
+  for (let i = 0; i < 360 && os.loadavg()[0] > os.cpus().length / 2; i++) await new Promise((ok) => setTimeout(ok, 10000));
+  return Math.round(os.loadavg()[0] * 10) / 10;
+}
+
 async function visit(which, profile, part, more = {}) {
+  const load = part === "seed" ? 0 : await quiet();
   const ctx = await pw[kind].launchPersistentContext(path.join(dir, profile), { headless: true });
   const page = ctx.pages()[0] ?? (await ctx.newPage()), problems = [];
   page.on("pageerror", (e) => problems.push(String(e)));
@@ -31,14 +38,14 @@ async function visit(which, profile, part, more = {}) {
     const out = await page.evaluate(`(${parts})(${JSON.stringify({ ...given, ...more, part })})`);
     if (out.error) throw new Error(`${out.error}\n${JSON.stringify(out.times)}\n${problems.slice(0, 5).join("\n")}`);
     await new Promise((ok) => setTimeout(ok, 3000)); look();
-    return { ...out, mb: { before, peak, after: now } };
+    return { ...out, load, mb: { before, peak, after: now } };
   } finally { clearInterval(timer); await ctx.close(); }
 }
 (async () => {
   let code = 1;
   try {
     const seeded = env.SEED && fs.existsSync(env.SEED) ? JSON.parse(fs.readFileSync(env.SEED, "utf8")) : (await visit("core", "seed", "seed")).state;
-    console.log("seeded", DOCS);
+    if (env.SEED) fs.writeFileSync(env.SEED, JSON.stringify(seeded)); console.log("seeded", DOCS);
     for (const which of (env.ONLY ?? "core,usual").split(",")) {
       const first = await visit(which, which, "first", { state: seeded }); console.log(which, "first", JSON.stringify({ ...first, state: undefined }));
       for (const n of [1, 2]) console.log(which, "again", n, JSON.stringify(await visit(which, which, "again", { state: seeded })));
