@@ -92,7 +92,7 @@ pub(super) fn databases(db: &str, design: &str) -> BTreeSet<String> {
     if sources.is_empty() {
         [db.into()].into()
     } else {
-        sources.into_iter().map(|s| s.db).collect()
+        sources.iter().map(|s| super::draft::beside(db, &s.db)).collect()
     }
 }
 impl App {
@@ -114,7 +114,7 @@ impl App {
             sources.push(Source { db: db.into(), ..Default::default() });
         }
         for s in sources {
-            let mut source = ViewSource::from(&self.db(&s.db)?);
+            let mut source = ViewSource::from(&self.db(&super::draft::beside(db, &s.db))?);
             source.origin = s.origin;
             if let Some(f) = s.filter.or(design.filter.clone()) {
                 source = source.filter(Filter::from_json(&f)?);
@@ -163,7 +163,9 @@ impl App {
     /// app says so at each start.
     pub fn set_search(&self, db: &str, config: &str) -> Result<()> {
         let config: TextConfig = serde_json::from_str(config).context("the configuration is not valid")?;
-        self.db(db)?.fulltext_with(TextConfig { enabled: true, ..config }).map(|_| ())
+        // Someone who only names vectors does not want all words.
+        let words = config.enabled || !config.include.is_empty() || config.vectors.is_empty();
+        self.db(db)?.fulltext_with(TextConfig { enabled: words, ..config }).map(|_| ())
     }
     /// The best documents first, as `[{ "docId", "score", .. }]`. `query` and `view` can search,
     /// too, with `text`.

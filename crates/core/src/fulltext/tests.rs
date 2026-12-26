@@ -3,7 +3,7 @@ use super::extract::{plain_text, text_fields};
 use super::html::{html_to_text, looks_like_html};
 use super::index::Index;
 use super::words::{distance, phrases};
-use super::TextSearch;
+use super::{Near, Scores, TextSearch};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -362,4 +362,69 @@ fn html_fields() {
     let small = TextConfig { max_field_bytes: 5, ..TextConfig::on().html(&["body"]) };
     let long = format!("<div class=\"{}\">Hallo Welt</div>", "x".repeat(100));
     assert_eq!(fields(json!({ "body": long }), &small), json!({ "body": "Hallo" }));
+}
+
+/// Compared with looking at every single one, also after many were removed and replaced.
+#[test]
+fn nearest_vectors() {
+    let mut n = 88172645463325252u64;
+    let mut number = move || {
+        n ^= n << 13;
+        n ^= n >> 7;
+        n ^= n << 17;
+        (n >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+    };
+    // Some topics, and vectors around them. The size is no multiple of anything.
+    let topics: Vec<Vec<f32>> = (0..40).map(|_| (0..75).map(|_| number()).collect()).collect();
+    let mut made = 0;
+    let mut one = || -> Vec<f32> {
+        made += 1;
+        let v: Vec<f32> = topics[made % topics.len()].iter().map(|x| x + number()).collect();
+        let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.into_iter().map(|x| x / length).collect()
+    };
+    let mut index = Index::new(None).unwrap();
+    let mut all: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    for i in 0..6000 {
+        // The later ones are again those of before.
+        let (id, v) = (format!("d{}", i % 4000), one());
+        index
+            .write(|index| {
+                index.put(&id, &BTreeMap::new())?;
+                index.put_vectors(&id, &[("a".into(), v.clone()), ("b".into(), vec![1.0, 0.0])])
+            })
+            .unwrap();
+        all.insert(id, v);
+    }
+    for i in (0..4000).step_by(3) {
+        assert!(index.write(|index| index.remove(&format!("d{i}"))).unwrap());
+        all.remove(&format!("d{i}"));
+    }
+    let count = |index: &Index, sql: &str| index.db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count(&index, "SELECT count(*) FROM vector"), 2 * all.len() as i64);
+    assert_eq!(count(&index, "SELECT sum(256 - free) FROM page"), 2 * all.len() as i64);
+    let evens = |id: &str| id.ends_with(['0', '2', '4', '6', '8']);
+    let some = Scores::collect(|add| {
+        all.keys().filter(|id| evens(id)).for_each(|id| add(id, 0.0));
+        Ok(())
+    });
+    let some = some.unwrap();
+    let mut right = 0;
+    for turn in 0..40 {
+        let v = one();
+        let among = (turn % 2 == 1).then_some(&*some);
+        let found = index.nearest(&Near::to("a", &v).limit(10), among).unwrap();
+        let dot = |o: &Vec<f32>| -> f32 { v.iter().zip(o).map(|(a, b)| a * b).sum() };
+        let mut best: Vec<(f32, &String)> = all.iter().filter(|(id, _)| among.is_none() || evens(id)).map(|(id, o)| (dot(o), id)).collect();
+        best.sort_by(|a, b| b.0.total_cmp(&a.0));
+        right += best[..10].iter().filter(|(_, id)| found.get(id).is_some()).count();
+        let ids = found.ids().unwrap();
+        assert!(ids.len() == 10 && (among.is_none() || ids.iter().all(|id| evens(id))));
+        assert!((found.get(&ids[0]).unwrap() - f64::from(best[0].0)).abs() < 0.02);
+    }
+    assert!(right >= 390, "{right} of 400");
+    let nothing = |field: &str, v: &[f32]| index.nearest(&Near::to(field, v), None).unwrap().ids().unwrap().is_empty();
+    assert!(nothing("a", &[1.0; 74]) && nothing("a", &[0.0; 75]) && nothing("a", &[f32::NAN; 75]) && nothing("c", &[1.0; 75]));
+    index.write(|index| index.reset(String::new())).unwrap();
+    assert_eq!(count(&index, "SELECT (SELECT count(*) FROM bits) + (SELECT count(*) FROM page) + (SELECT count(*) FROM vector)"), 0);
 }

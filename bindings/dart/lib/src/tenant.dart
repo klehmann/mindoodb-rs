@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show ExternalLibrary;
 
 import 'database.dart';
+import 'draft.dart';
 import 'rust/api.dart' as rust;
 import 'rust/frb_generated.dart';
 
@@ -125,6 +126,17 @@ class Tenant {
 
   /// Something is new on the server, or the connection is back: time for [sync].
   Stream<void> get serverChanges => follow(_core, (name) => _core.followServer(name: name));
+
+  // ---- drafts
+
+  /// See [Draft].
+  Future<Draft> createDraft([String? label]) async {
+    final id = await _core.createDraft(label: label);
+    return (await drafts()).firstWhere((d) => d.id == id);
+  }
+
+  /// The oldest first. They are still there after the app was closed.
+  Future<List<Draft>> drafts() => draftsOf(_core);
 
   // ---- directly between devices
 

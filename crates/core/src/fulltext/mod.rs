@@ -9,12 +9,14 @@ mod index;
 mod scores;
 #[cfg(test)]
 mod tests;
+mod vectors;
 mod words;
 
 pub use config::{ExtractionConfig, TextConfig, MAX_FIELD_BYTES};
 pub use extract::{plain_text, text_fields};
 pub use html::{html_to_text, looks_like_html};
 pub use index::TextHit;
+pub use vectors::{Near, MAX_VECTOR};
 pub use words::phrases;
 
 use index::Index;
@@ -99,6 +101,7 @@ pub trait TextExtractor: Send + Sync {
     fn extract(&self, bytes: &[u8], mime_type: &str, file_name: &str) -> Result<Option<String>>;
 }
 
+type Read = (BTreeMap<String, String>, Vec<(String, Vec<f32>)>);
 #[derive(Default)]
 struct Rules {
     config: TextConfig,
@@ -281,8 +284,21 @@ impl<'a> FullText<'a> {
         let scores = self.index().scores(s)?;
         Ok((scores, if complete { self.coverage() } else { Coverage::Rebuilding }))
     }
+    /// The documents with the nearest vectors, only of `among` if given. After an update.
+    pub(crate) fn near(&self, near: &Near, among: Option<&Scores>) -> Result<Arc<Scores>> {
+        self.index().nearest(near, among)
+    }
+    /// Fails if nobody looks at this field.
+    pub(crate) fn needs_vectors(&self, field: &str) -> Result<()> {
+        if self.is_enabled()? && self.config()?.vectors.iter().any(|f| f == field) {
+            return Ok(());
+        }
+        let message =
+            format!("Query looks for near vectors, but \"{field}\" is not one of the vectors in the text setup of this database.");
+        Err(QueryError { message, code: Some(NOT_ENABLED) }.into())
+    }
     fn needs_enabled(&self, no: &str) -> Result<()> {
-        if !self.is_enabled()? {
+        if !self.config()?.enabled || !self.is_enabled()? {
             let message = format!("{no}. Enable it with set_text_setup, or fulltext_with on this device.");
             return Err(QueryError { message, code: Some(NOT_ENABLED) }.into());
         }
@@ -299,7 +315,7 @@ impl<'a> FullText<'a> {
         let c = self.config()?;
         let too_large = || Ok::<_, anyhow::Error>(self.db.store().changed_docs(0, self.db.until)?.len() > c.max_memory_documents);
         let in_memory = self.db.loose_dir().is_none();
-        Ok(c.enabled && (!in_memory || c.max_memory_documents == 0 || !too_large()?))
+        Ok(c.wants_any() && (!in_memory || c.max_memory_documents == 0 || !too_large()?))
     }
     pub fn update(&self) -> Result<()> {
         self.update_with(&UpdateOptions::default()).map(|_| ())
@@ -406,13 +422,14 @@ impl<'a> FullText<'a> {
         loop {
             let select = Select { order: Some("seq".into()), limit: Some(batch), offset: 0 };
             let page = summary.read().all(&Condition::since(at), &select)?;
-            let read = parallel::map(&page, |e| self.text_of(&e.doc_id, config)).into_iter().collect::<Result<Vec<_>>>()?;
+            let read = parallel::map(&page, |e| self.read(&e.doc_id, config)).into_iter().collect::<Result<Vec<_>>>()?;
             let is_last = page.len() < batch;
             {
                 let mut index = self.index();
                 index.write(|index| {
-                    for (e, fields) in page.iter().zip(read) {
+                    for (e, (fields, vectors)) in page.iter().zip(read) {
                         index.put(&e.doc_id, &fields)?;
+                        index.put_vectors(&e.doc_id, &vectors)?;
                         at = e.seq;
                     }
                     let seq = if is_last { at.max(now.seq) } else { at };
@@ -430,16 +447,21 @@ impl<'a> FullText<'a> {
             }
         }
     }
-    fn text_of(&self, id: &str, config: &TextConfig) -> Result<BTreeMap<String, String>> {
+    /// The texts and the vectors, by field.
+    fn read(&self, id: &str, config: &TextConfig) -> Result<Read> {
         let doc = match self.db.load_passing(id) {
             Ok(doc) => doc,
             Err(e) if is_storage(&e) => return Err(e),
             // Gone since then, or its key is.
-            Err(_) => return Ok(BTreeMap::new()),
+            Err(_) => return Ok(Read::default()),
         };
+        let vectors = config.vectors.iter().filter_map(|f| Some((f.clone(), vectors::of_doc(&doc, f)?))).collect();
+        if !config.enabled {
+            return Ok((BTreeMap::new(), vectors));
+        }
         let mut fields = extract::of_doc(&doc, config)?;
         fields.extend(self.text_of_files(&doc, config).map(|t| (ATTACHMENTS.to_string(), t)));
-        Ok(fields)
+        Ok((fields, vectors))
     }
     /// What is stored with them, or what the extractors of this device read.
     fn text_of_files(&self, doc: &Document, config: &TextConfig) -> Option<String> {

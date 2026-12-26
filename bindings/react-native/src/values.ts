@@ -42,6 +42,12 @@ function base64(bytes: Uint8Array): string {
 function plain(value: unknown): unknown {
   if (value instanceof Tagged || typeof value !== 'object' || value === null) return value;
   if (value instanceof Date) return new Tagged('timestamp', value.getTime());
+  // What a model made of a text or a picture, for `near` in a query.
+  if (value instanceof Float32Array) {
+    const bytes = new DataView(new ArrayBuffer(value.length * 4));
+    value.forEach((n, i) => bytes.setFloat32(i * 4, n, true));
+    return new Tagged('bytes', base64(new Uint8Array(bytes.buffer)));
+  }
   if (value instanceof Uint8Array) return new Tagged('bytes', base64(value));
   if (Array.isArray(value)) return value.map(plain);
   if ('toJSON' in value && typeof value.toJSON === 'function') return plain(value.toJSON());

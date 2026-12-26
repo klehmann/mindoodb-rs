@@ -1,6 +1,8 @@
 package de.mindoo.mindoodb
 
 import java.time.Instant
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Base64
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -30,7 +32,7 @@ fun atomic(value: String): JsonElement = tagged("atomic", JsonPrimitive(value))
 fun counter(value: Long = 0): JsonElement = tagged("counter", JsonPrimitive(value))
 /** Fields of a document: `fieldsOf("title" to "Sea", "seen" to Instant.now(), "likes" to counter())`. */
 fun fieldsOf(vararg fields: Pair<String, Any?>): JsonObject = JsonObject(fields.associate { (name, value) -> name to jsonOf(value) })
-/** Of numbers, strings, yes/no, [Instant], [ByteArray], enums, lists and maps. */
+/** Of numbers, strings, yes/no, [Instant], [ByteArray], [FloatArray] for vectors, enums, lists and maps. */
 fun jsonOf(value: Any?): JsonElement = when (value) {
     null -> JsonNull
     is JsonElement -> value
@@ -40,6 +42,8 @@ fun jsonOf(value: Any?): JsonElement = when (value) {
     is Enum<*> -> atomic(value.name)
     is Instant -> tagged("timestamp", JsonPrimitive(value.toEpochMilli()))
     is ByteArray -> tagged("bytes", JsonPrimitive(Base64.getEncoder().encodeToString(value)))
+    // What a model made of a text or a picture, for `Near` in a query.
+    is FloatArray -> jsonOf(ByteBuffer.allocate(value.size * 4).order(ByteOrder.LITTLE_ENDIAN).apply { asFloatBuffer().put(value) }.array())
     is Iterable<*> -> JsonArray(value.map(::jsonOf))
     is Map<*, *> -> JsonObject(value.entries.associate { (k, v) -> k.toString() to jsonOf(v) })
     else -> throw IllegalArgumentException("${value::class} is no value of a document")

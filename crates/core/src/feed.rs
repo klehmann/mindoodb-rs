@@ -129,6 +129,21 @@ impl Db<'_> {
         self.settle()?;
         Ok(Changes { db: self, docs: self.store().changed_docs(after, self.until)?.into_iter() })
     }
+    /// The same in parts of about `limit`, for many documents. Returns where to go on, now or
+    /// later, and whether there is more now.
+    pub fn changes_part(&self, after: i64, limit: usize) -> Result<(Vec<Change>, i64, bool)> {
+        let (mut at, now) = (after, self.settle()?);
+        loop {
+            let (docs, next) = self.store().changed_part(at, self.until, limit.max(1))?;
+            let last = docs.iter().map(|(_, place)| *place).max().unwrap_or(at);
+            let found = Changes { db: self, docs: docs.into_iter() }.collect::<Result<Vec<_>>>()?;
+            match next {
+                Some(next) if found.is_empty() => at = next,
+                Some(next) => return Ok((found, next, true)),
+                None => return Ok((found, last.max(now).max(after), false)),
+            }
+        }
+    }
 
     /// Every state that changes after a point brought about, in the order of the
     /// time that access rules go by. If a change turns out to belong further back, the

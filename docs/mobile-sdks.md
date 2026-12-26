@@ -314,8 +314,11 @@ With `network` nothing leaves the network. The other device must have the app op
 | I want to … | |
 |---|---|
 | find words | `enableSearch(in: ["title", "text"])`, then `search("invoice")` |
+| find what means the same | see [Near in meaning](#near-in-meaning) |
+| try out changes before anybody sees them | see [Drafts](#drafts) |
 | show documents below categories, with totals | `view(design, page:)`; it also scrolls through a million rows |
 | join documents | `related` and `include` in a query, as in the TypeScript SDK |
+| keep something else up to date, such as Spotlight or a server of yours | `changedDocuments(since:)`, see [What changed since](#what-changed-since) |
 | see who changed what, and go back | `history(of:)`, `document(_:after:)`, `restore(_:to:)` |
 | attach photos and videos | see the next section |
 
@@ -366,6 +369,91 @@ people.observeView(byCountry).listen((page) => setState(() => rows = page.rows))
 ```tsx
 const { rows } = useView(people, byCountry, { toggled });
 ```
+
+### Near in meaning
+
+A model turns a text or a picture into a list of numbers, and similar ones into similar lists. Your app brings the model; MindooDB keeps
+the numbers as a field of the document, encrypted and synced like the others, and finds the nearest. Filters and words count at the same
+time.
+
+```swift
+try await db.create(["title": "Sea", "year": 2024, "meaning": .vector(numbers)])
+try await db.enableSearch(vectors: ["meaning"])      // at each start
+let found = try await db.query(where: .field("year") > 2020, near: Near("meaning", to: question, limit: 10))
+```
+
+```kotlin
+db.create(fieldsOf("title" to "Sea", "year" to 2024, "meaning" to numbers))   // a FloatArray
+db.enableSearch(vectors = listOf("meaning"))
+val found = db.query<Film>(field("year") gt 2020, near = Near("meaning", question, limit = 10))
+```
+
+```dart
+await db.create({'title': 'Sea', 'year': 2024, 'meaning': numbers}); // a Float32List
+await db.enableSearch([], ['meaning']);
+final found = await db.query(where: field('year') > 2020, near: Near('meaning', question, limit: 10));
+```
+
+```ts
+await db.create({ title: 'Sea', year: 2024, meaning: numbers }); // a Float32Array
+await db.enableSearchIn({ vectors: ['meaning'] });
+const found = await db.query({ filter: gt(field('year'), 2020), near: { field: 'meaning', vector: question, limit: 10 } });
+```
+
+`nearness` of a result is 1 for the same direction and 0 for nothing in common. On a Mac, 60,000 sentences with 512 numbers each take
+14 ms. All documents need vectors of the same model; after a change of the model, write them again.
+
+### What changed since
+
+For a search index of the system, statistics, or a program that is a member of the tenant and passes the data on to a server of yours.
+Each changed document comes once and as it is now, also deleted ones.
+
+```swift
+var place = UserDefaults.standard.string(forKey: "place")       // nil the first time: all documents
+while true {
+    let changed = try await db.changedDocuments(since: place, as: Film.self)
+    for film in changed.docs { film.deleted ? remove(film.id) : save(film.id, film.fields) }
+    place = changed.next
+    UserDefaults.standard.set(place, forKey: "place")
+    if !changed.more { break }
+}
+```
+
+The other languages have `changedDocuments` as well. A place is only good for the database on this device. `changes` tells when it is
+time to look again.
+
+### Drafts
+
+Changes that stay on this device until somebody has looked at them: a form with several steps, what an assistant suggests, a large
+clean-up. The databases of a draft show the live documents with these changes, also what arrives meanwhile, and take the same calls.
+
+```swift
+let draft = try await team.createDraft(label: "New prices")
+try await draft["products"].update(id, ["price": 12])
+let difference = try await draft.difference(of: id, in: "products")   // price: 10, then 12
+try await draft.commit()                                              // or discard()
+```
+
+```kotlin
+val draft = team.createDraft("New prices")
+draft["products"].update(id, fieldsOf("price" to 12))
+draft.changes().forEach { println("${it.name}: ${it.changed} changed") }
+draft.commit()
+```
+
+```dart
+final draft = await team.createDraft('New prices');
+await draft['products'].update(id, {'price': 12});
+await draft.commit('products', [id]); // only this document
+```
+
+```ts
+const draft = await team.createDraft('New prices');
+await draft.database('products').update(id, { price: 12 });
+await draft.commit();
+```
+
+`drafts()` has those that are still open, also after the app was closed.
 
 ## Values that merge
 

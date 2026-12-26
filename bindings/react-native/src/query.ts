@@ -32,8 +32,23 @@ export const exists = (value: Operand): Expression => operation('exists', [value
 export const notExists = (value: Operand): Expression => operation('notExists', [value]);
 export const lower = (value: Operand): Expression => operation('lower', [value]);
 
-/** `special: 'textScore'` has the best first, for a query with `text`. */
-export type Sort = { field: string; direction?: 'ascending' | 'descending' } | { special: 'textScore'; direction?: 'ascending' | 'descending' };
+/** `special: 'textScore'` has the best first, for a query with `text`, and `nearness` the nearest for one with `near`. */
+export type Sort =
+  | { field: string; direction?: 'ascending' | 'descending' }
+  | { special: 'textScore' | 'nearness'; direction?: 'ascending' | 'descending' };
+
+/**
+ * The documents with the most similar vectors, of those that everything else in a query allows, the
+ * nearest first if it has no other order. What makes the vectors is up to the app, such as a model on the
+ * device or on a server.
+ */
+export interface Near {
+  /** Has a `Float32Array` with as many numbers. */
+  field: string;
+  vector: Float32Array | number[];
+  /** 100 if not given. */
+  limit?: number;
+}
 
 export interface Query {
   /** See {@link and} and its neighbours. */
@@ -41,14 +56,16 @@ export interface Query {
   sortBy?: Sort[];
   /** Searches for words; see {@link Database.enableSearch}. */
   text?: string;
+  near?: Near;
   limit?: number;
   offset?: number;
   /** What else `queryDocuments` of mindoodb takes, such as `include` and `related`. */
   [more: string]: unknown;
 }
-export const encodeQuery = ({ text, ...query }: Query): string =>
+export const encodeQuery = ({ text, near, ...query }: Query): string =>
   JSON.stringify({
     ...query,
     ...(text === undefined ? {} : { text: { query: text } }),
+    ...(near === undefined ? {} : { near: { ...near, vector: Array.from(near.vector) } }),
     sortBy: query.sortBy?.map((s) => ({ direction: 'special' in s ? 'descending' : 'ascending', ...s })),
   });

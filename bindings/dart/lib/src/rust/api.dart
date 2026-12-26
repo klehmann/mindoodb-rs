@@ -91,6 +91,21 @@ abstract class Mindoo implements RustOpaqueInterface {
     required String update,
   });
 
+  /// The documents that changed after a place, each once and as it is now.
+  /// `{ "docs": [..], "next": place, "more": whether there is more now }`
+  Future<String> changesSince({
+    required String db,
+    String? after,
+    required int limit,
+  });
+
+  /// All of it, a database or some of its documents.
+  Future<String> commitDraft({
+    required String draft,
+    String? db,
+    List<String>? docs,
+  });
+
   static Future<Mindoo> create({
     required String dir,
     required String label,
@@ -105,6 +120,10 @@ abstract class Mindoo implements RustOpaqueInterface {
 
   Future<String> createDoc({required String db, required String fields});
 
+  /// Changes that stay on this device until someone has looked at them. Its databases have the
+  /// names `draft:ID/NAME`. Returns the id.
+  Future<String> createDraft({String? label});
+
   Future<void> decideDevice({required String id, required bool approve});
 
   Future<void> decideJoinRequest({required String id, required bool accept});
@@ -116,6 +135,12 @@ abstract class Mindoo implements RustOpaqueInterface {
   /// The others, as far as this one knows by its last sync.
   Future<List<Device>> devices();
 
+  Future<void> discardDraft({
+    required String draft,
+    String? db,
+    List<String>? docs,
+  });
+
   Future<String?> doc({required String db, required String id});
 
   Future<String?> docAfter({
@@ -123,6 +148,19 @@ abstract class Mindoo implements RustOpaqueInterface {
     required String id,
     required String change,
   });
+
+  /// What a draft changed, by database.
+  Future<String> draftChanges({required String draft, String? db});
+
+  /// The fields of a document that differ from the live one.
+  Future<String> draftDiff({
+    required String draft,
+    required String db,
+    required String id,
+  });
+
+  /// `[{ "id", "createdAt", "label", "databases" }]`
+  Future<String> drafts();
 
   Future<void> editDoc({
     required String db,

@@ -54,27 +54,40 @@ public struct Sort: Sendable, ExpressibleByStringLiteral {
     public static func descending(_ field: String) -> Sort { Sort(json: ["field": .string(field), "direction": "descending"]) }
     /// The best first, for a query with `text`.
     public static let relevance = Sort(json: ["special": "textScore", "direction": "descending"])
+    /// The nearest first, for a query with `near`. It has this order anyway if no other one is given.
+    public static let nearness = Sort(json: ["special": "nearness", "direction": "descending"])
+}
+
+/// The documents with the most similar vectors, of those that everything else in a query allows. What
+/// makes the vectors is up to the app, such as `NLContextualEmbedding` or a model on a server.
+public struct Near: Sendable {
+    let json: JSON
+    /// `field` has a `JSON.vector` with as many numbers.
+    public init(_ field: String, to vector: [Float], limit: Int = 100) {
+        json = ["field": .string(field), "vector": .array(vector.map { .number(Double($0)) }), "limit": .number(Double(limit))]
+    }
 }
 
 extension Database {
-    private func query(_ filter: Filter?, _ sort: [Sort], _ text: String?, _ limit: Int?, _ offset: Int) -> JSON {
+    private func query(_ filter: Filter?, _ sort: [Sort], _ text: String?, _ near: Near?, _ limit: Int?, _ offset: Int) -> JSON {
         var q: [String: JSON] = ["sortBy": .array(sort.map(\.json)), "offset": .number(Double(offset))]
         q["filter"] = filter?.json
         q["text"] = text.map { ["query": .string($0)] }
+        q["near"] = near?.json
         q["limit"] = limit.map { .number(Double($0)) }
         return .object(q)
     }
     /// ```swift
     /// let films = try await db.query(where: .field("likes") > 10, sortBy: [.descending("likes")], limit: 20, as: Film.self)
     /// ```
-    /// `text` searches for words; see `enableSearch`.
-    public func query<T: Decodable>(where filter: Filter? = nil, sortBy sort: [Sort] = [], text: String? = nil, limit: Int? = nil,
+    /// `text` searches for words, `near` for vectors; see `enableSearch`.
+    public func query<T: Decodable>(where filter: Filter? = nil, sortBy sort: [Sort] = [], text: String? = nil, near: Near? = nil, limit: Int? = nil,
                                     offset: Int = 0, as type: T.Type = JSON.self) async throws -> [Doc<T>] {
-        try await query(query(filter, sort, text, limit, offset), as: type)
+        try await query(query(filter, sort, text, near, limit, offset), as: type)
     }
     /// The result now and after every change, for a list on the screen.
-    public func observe<T: Decodable & Sendable>(where filter: Filter? = nil, sortBy sort: [Sort] = [], text: String? = nil, limit: Int? = nil,
+    public func observe<T: Decodable & Sendable>(where filter: Filter? = nil, sortBy sort: [Sort] = [], text: String? = nil, near: Near? = nil, limit: Int? = nil,
                                                  offset: Int = 0, as type: T.Type = JSON.self) -> AsyncThrowingStream<[Doc<T>], Error> {
-        observe(query(filter, sort, text, limit, offset), as: type)
+        observe(query(filter, sort, text, near, limit, offset), as: type)
     }
 }

@@ -24,6 +24,7 @@ fn fingerprint(keys: &[SortKey]) -> String {
             SortBy::Field(f) => json!([f, null, null, direction]),
             SortBy::Expr(e) => json!([null, e, null, direction]),
             SortBy::TextScore => json!([null, null, "textScore", direction]),
+            SortBy::Nearness => json!([null, null, "nearness", direction]),
             SortBy::Related { name, total } => json!([null, null, [name, total], direction]),
         }
     };

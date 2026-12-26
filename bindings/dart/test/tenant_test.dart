@@ -205,4 +205,57 @@ void main() {
     ben.close();
     eva.close();
   });
+
+  test('drafts', () async {
+    final dir = await Directory.systemTemp.createTemp('mindoodb');
+    addTearDown(() => dir.delete(recursive: true));
+    final team = await Tenant.create('${dir.path}/t', label: 'Our team', name: 'anna/team', password: 'secret');
+    final films = team['films'];
+    final alien = await films.create({'title': 'Alien', 'year': 1979});
+    final cats = await films.create({'title': 'Cats'});
+    final draft = await team.createDraft('Clean up');
+    expect(draft.label, 'Clean up');
+    final changed = draft['films'];
+    await changed.update(alien, {'title': 'Aliens'});
+    await changed.delete(cats);
+    await changed.create({'title': 'Dune'});
+    Future<List<Object?>> titles(Database db) async => [for (final d in await db.query(sortBy: const [Sort.ascending('title')])) d['title']];
+    expect(await titles(changed), ['Aliens', 'Dune']);
+    expect(await titles(films), ['Alien', 'Cats']);
+    final before = await films.changedDocuments(limit: 1);
+    expect((before.docs.length, before.more), (1, true));
+    final rest = await films.changedDocuments(since: before.next);
+    expect((rest.docs.single.id, rest.docs.single.fields!['title'], rest.more), (cats, 'Cats', false));
+    final all = (await draft.changes()).single;
+    expect((all.name, all.created, all.changed, all.deleted), ('films', 1, 1, 1));
+    expect(all.docs.first, (id: alien, kind: DraftKind.changed));
+    final difference = await draft.difference('films', alien);
+    expect(difference.fields, [(field: 'title', before: 'Alien', after: 'Aliens')]);
+    expect(await draft.commit('films', [alien]), isFalse);
+    await draft.discard('films', [cats]);
+    expect([for (final d in await team.drafts()) d.id], [draft.id]);
+    expect(await draft.commit(), isTrue);
+    expect(await titles(films), ['Aliens', 'Cats', 'Dune']);
+    expect(await team.drafts(), isEmpty);
+    expect((await films.changedDocuments(since: rest.next)).docs.length, 2);
+    await expectLater(changed.query(), fails);
+  });
+
+  test('vectors', () async {
+    final dir = await Directory.systemTemp.createTemp('mindoodb');
+    addTearDown(() => dir.delete(recursive: true));
+    final films = (await Tenant.create('${dir.path}/t', label: 'Our team', name: 'anna/team', password: 'secret'))['films'];
+    Future<void> add(String title, int year, List<double> meaning) =>
+        films.create({'title': title, 'year': year, 'meaning': Float32List.fromList(meaning)});
+    await add('Cat', 1990, [1, 0, 0.1]);
+    await add('Dog', 2000, [1, 0.8, 0]);
+    await add('Car', 2010, [0, 1, 0]);
+    await films.enableSearch([], ['meaning']);
+    const near = Near('meaning', [1, 0, 0], limit: 2);
+    final found = await films.query(near: near);
+    expect([for (final d in found) d['title']], ['Cat', 'Dog']);
+    expect(found.first.nearness, closeTo(0.995, 0.01));
+    expect([for (final d in await films.query(near: near, where: field('year') > 1995)) d['title']], ['Dog', 'Car']);
+    expect([for (final d in await films.query(near: near, sortBy: const [Sort.nearness])) d['title']], ['Cat', 'Dog']);
+  });
 }

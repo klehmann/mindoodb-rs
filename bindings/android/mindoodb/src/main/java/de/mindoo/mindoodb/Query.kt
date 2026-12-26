@@ -43,12 +43,22 @@ class Sort private constructor(internal val json: JsonObject) {
         fun descending(field: String) = Sort(fieldsOf("field" to field, "direction" to "descending"))
         /** The best first, for a query with `text`. */
         val relevance = Sort(fieldsOf("special" to "textScore", "direction" to "descending"))
+        /** The nearest first, for a query with [Near]. It has this order anyway if no other one is given. */
+        val nearness = Sort(fieldsOf("special" to "nearness", "direction" to "descending"))
     }
 }
+/**
+ * The documents with the most similar vectors, of those that everything else in a query allows. What makes
+ * the vectors is up to the app, such as a model with LiteRT or one on a server. [field] has a [FloatArray]
+ * with as many numbers.
+ */
+class Near(field: String, vector: FloatArray, limit: Int = 100) {
+    internal val json = fieldsOf("field" to field, "vector" to vector.toList(), "limit" to limit)
+}
 
-@PublishedApi internal fun queryOf(where: Filter?, sortBy: List<Sort>, text: String?, limit: Int?, offset: Int): JsonObject {
+@PublishedApi internal fun queryOf(where: Filter?, sortBy: List<Sort>, text: String?, near: Near?, limit: Int?, offset: Int): JsonObject {
     val all: Map<String, JsonElement> = fieldsOf(
-        "filter" to where?.json, "sortBy" to sortBy.map { it.json }, "text" to text?.let { fieldsOf("query" to it) }, "limit" to limit, "offset" to offset,
+        "filter" to where?.json, "sortBy" to sortBy.map { it.json }, "text" to text?.let { fieldsOf("query" to it) }, "near" to near?.json, "limit" to limit, "offset" to offset,
     )
     return JsonObject(all.filterValues { it !is kotlinx.serialization.json.JsonNull })
 }
@@ -56,12 +66,12 @@ class Sort private constructor(internal val json: JsonObject) {
  * ```
  * val films = db.query<Film>(where = field("likes") gt 10, sortBy = listOf(Sort.descending("likes")), limit = 20)
  * ```
- * [text] searches for words; see [Database.enableSearch].
+ * [text] searches for words, [near] for vectors; see [Database.enableSearch].
  */
 suspend inline fun <reified T> Database.query(
-    where: Filter? = null, sortBy: List<Sort> = emptyList(), text: String? = null, limit: Int? = null, offset: Int = 0,
-): List<Doc<T>> = query(queryOf(where, sortBy, text, limit, offset))
+    where: Filter? = null, sortBy: List<Sort> = emptyList(), text: String? = null, near: Near? = null, limit: Int? = null, offset: Int = 0,
+): List<Doc<T>> = query(queryOf(where, sortBy, text, near, limit, offset))
 /** The result now and after every change, for a list on the screen. */
 inline fun <reified T> Database.observe(
-    where: Filter? = null, sortBy: List<Sort> = emptyList(), text: String? = null, limit: Int? = null, offset: Int = 0,
-): kotlinx.coroutines.flow.Flow<List<Doc<T>>> = observe(queryOf(where, sortBy, text, limit, offset))
+    where: Filter? = null, sortBy: List<Sort> = emptyList(), text: String? = null, near: Near? = null, limit: Int? = null, offset: Int = 0,
+): kotlinx.coroutines.flow.Flow<List<Doc<T>>> = observe(queryOf(where, sortBy, text, near, limit, offset))

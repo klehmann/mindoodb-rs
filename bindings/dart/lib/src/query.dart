@@ -44,13 +44,28 @@ class Filter {
 Filter field(String path) => Filter._({'kind': 'field', 'path': path});
 
 class Sort {
-  const Sort.ascending(String this.field) : _direction = 'ascending';
-  const Sort.descending(String this.field) : _direction = 'descending';
-  const Sort._relevance() : field = null, _direction = 'descending';
+  const Sort.ascending(String this.field) : _direction = 'ascending', _special = null;
+  const Sort.descending(String this.field) : _direction = 'descending', _special = null;
+  const Sort._special(this._special) : field = null, _direction = 'descending';
 
   /// The best first, for a query with `text`.
-  static const relevance = Sort._relevance();
+  static const relevance = Sort._special('textScore');
+
+  /// The nearest first, for a query with [Near]. It has this order anyway if no other one is given.
+  static const nearness = Sort._special('nearness');
   final String? field;
   final String _direction;
-  Map<String, Object?> toJson() => {if (field == null) 'special': 'textScore' else 'field': field, 'direction': _direction};
+  final String? _special;
+  Map<String, Object?> toJson() => {'field': ?field, 'special': ?_special, 'direction': _direction};
+}
+
+/// The documents with the most similar vectors, of those that everything else in a query allows. What
+/// makes the vectors is up to the app, such as a model on the device or on a server.
+class Near {
+  /// [field] has a [Float32List] with as many numbers.
+  const Near(this.field, this.vector, {this.limit = 100});
+  final String field;
+  final List<double> vector;
+  final int limit;
+  Map<String, Object?> toJson() => {'field': field, 'vector': vector, 'limit': limit};
 }

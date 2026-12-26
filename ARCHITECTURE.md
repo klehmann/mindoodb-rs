@@ -113,7 +113,7 @@ People, not only devices, have keys (`person.rs`): documents for certain people 
 <tenant>/<database>/summary.cache    rows for queries, SQLite
 <tenant>/<database>/documents.cache  documents that were read, SQLite
 <tenant>/<database>/past/<time>.cache  summaries of a time in the past
-<tenant>/<database>/fulltext.cache   words, SQLite with FTS5
+<tenant>/<database>/fulltext.cache   words, SQLite with FTS5, and vectors
 <tenant>/<database>/history.cache    values of fields over time, SQLite
 <tenant>/<database>/activity.cache   events, SQLite
 <tenant>/views.cache                 rows of views, SQLite
@@ -133,6 +133,13 @@ Bringing one of them up to date works the same everywhere: ask the store for the
 (`Store::changed_part`), read those documents with several threads, write them down with the new place, go on. That something was
 removed from the store is seen by comparing how many numbers are missing in it (`Store::gaps`); only then all documents are compared,
 again in parts.
+
+**Vectors** (`fulltext/vectors.rs`) are fields with the numbers that a model made of a text or a picture; the app has the model, the
+database only compares. They are in the same cache as the words, twice: with 8 bits for each number, and with one bit in pages of 256
+vectors. A search (`near` in a query) reads all the pages, which is little, compares bits, and compares the best thousand and more again
+with 8 bits. There is no graph to keep up to date, so it is as quick to change as words are, and exact enough: of 59,900 sentences with
+512 numbers it takes 14 ms and finds 997 of 1000 that an exact comparison finds. What else the query asks for is answered first, and
+the nearest are looked for among those documents only.
 
 ## Server
 
@@ -166,6 +173,10 @@ what has arrived stays.
 
 `watch_query` and `watch_view` find out which databases a query or view shows, and tell of changes in any of them. The SDKs then ask
 again; a stored view only reads what changed.
+
+**Drafts** (`app/draft.rs`) need no calls of their own for documents: a database in one has the name `draft:ID/NAME`, and `App::db`
+opens it. So everything that takes a name works there. Names in a query or a design are those of the draft, too, and whoever watches also
+hears of changes in the live database, which show in a draft. A sync takes no such name.
 
 **Device to device** (`app/direct.rs`). `start_direct` takes an `Endpoint`, publishes its id with a label in `userdirectory`, and answers
 others. The key of the endpoint is derived from the signing key of the device and the id of the tenant, so there is no file for it. A

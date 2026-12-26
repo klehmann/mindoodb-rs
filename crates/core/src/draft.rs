@@ -62,15 +62,18 @@ pub enum Part<'a> {
     Docs(&'a str, &'a [&'a str]),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Difference {
     Created,
     Changed,
     Deleted,
     /// Only with `TenantDraft::diff`.
+    #[serde(rename = "unchanged")]
     None,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChangedDoc {
     pub doc_id: String,
     pub kind: Difference,
@@ -79,7 +82,8 @@ pub struct ChangedDoc {
     pub first_changed_at: i64,
     pub last_changed_at: i64,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChangedDb {
     pub db_id: String,
     /// In the order of their first change.
@@ -105,13 +109,15 @@ pub struct FieldDiff {
     pub before: Option<Value>,
     pub after: Option<Value>,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Committed {
     pub databases: Vec<CommittedDb>,
     /// Nothing is left, so the draft has ended.
     pub finished: bool,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CommittedDb {
     pub db_id: String,
     pub doc_ids: Vec<String>,

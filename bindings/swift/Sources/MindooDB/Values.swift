@@ -13,6 +13,10 @@ extension JSON {
     public static func date(_ d: Date) -> JSON { tagged("timestamp", .number((d.timeIntervalSince1970 * 1000).rounded())) }
     /// For a few bytes. Larger ones are better off as a file of the document.
     public static func bytes(_ d: Data) -> JSON { tagged("bytes", .string(d.base64EncodedString())) }
+    /// What a model made of a text or a picture, for `Near` in a query.
+    public static func vector(_ v: [Float]) -> JSON {
+        bytes(v.reduce(into: Data(capacity: v.count * 4)) { d, x in withUnsafeBytes(of: x.bitPattern.littleEndian) { d.append(contentsOf: $0) } })
+    }
 
     public var date: Date? { string.flatMap(isoDate) }
     public var bytes: Data? { array.map { Data($0.compactMap { $0.number.map { UInt8(truncatingIfNeeded: Int($0)) } }) } }

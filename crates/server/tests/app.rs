@@ -606,3 +606,168 @@ fn views_need_no_name() {
     assert!(now.len() == 50 && !first.iter().any(|id| now.contains(id)), "{}", now.len());
     assert_eq!((rows("a", design), ids().len()), (3, 50));
 }
+
+#[test]
+fn drafts() {
+    const NO_DOCS: Option<&[&str]> = None;
+    let dir = Dir::new("app-drafts");
+    let app = App::create(&dir.0, "Team", "cn=Anna/o=Team", "pw").unwrap();
+    let json = |s: String| -> Value { serde_json::from_str(&s).unwrap() };
+    let film = app.create_doc("films", r#"{ "title": "Alien", "year": 1979, "by": "scott" }"#).unwrap();
+    let gone = app.create_doc("films", r#"{ "title": "Cats" }"#).unwrap();
+    app.create_doc("people", r#"{ "key": "scott", "name": "Ridley Scott" }"#).unwrap();
+    let draft = app.create_draft(Some("Clean up")).unwrap();
+    let films = format!("draft:{draft}/films");
+    let heard = Arc::new(AtomicUsize::new(0));
+    let hears = |db: &str| {
+        let heard = heard.clone();
+        app.watch_query(db, "{}", move || _ = heard.fetch_add(1, Ordering::Relaxed)).unwrap()
+    };
+    let titles = |db: &str| -> Vec<String> {
+        let found = json(app.query(db, r#"{ "sortBy": [{ "field": "title" }] }"#).unwrap());
+        found["rows"].as_array().unwrap().iter().map(|r| r["fields"]["title"].as_str().unwrap().into()).collect()
+    };
+    let watch = hears(&films);
+    app.update_doc(&films, &film, r#"{ "title": "Aliens", "year": null }"#).unwrap();
+    assert!(heard.swap(0, Ordering::Relaxed) > 0);
+    app.delete_doc(&films, &gone).unwrap();
+    let new = app.create_doc(&films, r#"{ "title": "Dune" }"#).unwrap();
+    app.add_file(&films, &new, "a.txt", "text/plain", b"sand").unwrap();
+    assert_eq!((titles(&films), titles("films")), (vec!["Aliens".to_string(), "Dune".into()], vec!["Alien".to_string(), "Cats".into()]));
+    // What changes in the live one is there, too, and is told.
+    heard.store(0, Ordering::Relaxed);
+    app.create_doc("films", r#"{ "title": "Brazil" }"#).unwrap();
+    assert!(heard.load(Ordering::Relaxed) > 0 && titles(&films) == ["Aliens", "Brazil", "Dune"]);
+    drop(watch);
+    // Its changes, and those of the live one, from some place on.
+    let since = |db: &str, after: Option<&str>, limit| json(app.changes_since(db, after, limit).unwrap());
+    let all = since(&films, None, 10);
+    assert!(all["docs"].as_array().unwrap().len() == 4 && all["more"] == false, "{all}");
+    let next = all["next"].as_str().unwrap();
+    app.update_doc(&films, &new, r#"{ "year": 2021 }"#).unwrap();
+    let one = since(&films, Some(next), 10);
+    assert!(one["docs"].as_array().unwrap().len() == 1 && one["docs"][0]["fields"]["year"] == 2021, "{one}");
+    // Names in a query and in a view are those of the draft.
+    app.create_doc(&format!("draft:{draft}/people"), r#"{ "key": "villeneuve", "name": "Denis Villeneuve" }"#).unwrap();
+    app.update_doc(&films, &new, r#"{ "by": "villeneuve" }"#).unwrap();
+    let by = json!({ "db": "people", "cardinality": "one", "filter":
+        { "kind": "operation", "op": "eq", "args": [{ "kind": "field", "path": "key" }, { "kind": "parent", "path": "by" }] } });
+    let joined = json(app.query(&films, &json!({ "include": { "by": by }, "sortBy": [{ "field": "title" }] }).to_string()).unwrap());
+    let names = [0, 2].map(|n| joined["rows"][n]["includes"]["by"]["fields"]["name"].clone());
+    assert_eq!(names, [json!("Ridley Scott"), json!("Denis Villeneuve")], "{joined}");
+    let design = r#"{ "columns": [{ "name": "title", "sorting": "ascending" }], "sources": [{ "db": "films", "origin": "f" }] }"#;
+    let rows = |db: &str| json(app.view(db, design, "{}").unwrap())["rows"].as_array().unwrap().len();
+    assert_eq!((rows(&films), rows("films"), rows(&films)), (3, 3, 3));
+
+    let all = json(app.drafts().unwrap());
+    assert!(all[0]["id"] == draft.as_str() && all[0]["label"] == "Clean up" && all[0]["databases"].as_array().unwrap().len() == 2);
+    let changes = json(app.draft_changes(&draft, Some("films")).unwrap());
+    let c = &changes[0];
+    assert!(
+        c["dbId"] == "films" && c["created"] == 1 && c["changed"] == 1 && c["deleted"] == 1 && c["docs"][0]["docId"] == film.as_str(),
+        "{c}"
+    );
+    let diff = json(app.draft_diff(&draft, "films", &film).unwrap());
+    let fields = json!([{ "field": "title", "kind": "changed", "before": "Alien", "after": "Aliens" }, { "field": "year", "kind": "removed", "before": 1979 }]);
+    assert!(diff["kind"] == "changed" && diff["fields"] == fields, "{diff}");
+    // Nothing of it is ever synced under its own name.
+    assert!(app.sync(&[&films]).is_err());
+
+    let done = json(app.commit_draft(&draft, Some("films"), Some(&[&film])).unwrap());
+    assert!(done["finished"] == false && done["databases"][0]["docIds"] == json!([film]), "{done}");
+    assert_eq!(titles("films"), ["Aliens", "Brazil", "Cats"]);
+    app.discard_draft(&draft, Some("films"), Some(&[&gone])).unwrap();
+    let done = json(app.commit_draft(&draft, None, NO_DOCS).unwrap());
+    assert!(done["finished"] == true && titles("films") == ["Aliens", "Brazil", "Cats", "Dune"]);
+    assert_eq!(app.drafts().unwrap(), "[]");
+    assert!(app.query(&films, "{}").unwrap_err().to_string().contains("has ended"));
+    let other = app.create_draft(None).unwrap();
+    app.create_doc(&format!("draft:{other}/films"), "{}").unwrap();
+    app.discard_draft(&other, None, NO_DOCS).unwrap();
+    assert!(app.drafts().unwrap() == "[]" && titles("films").len() == 4 && app.commit_draft(&other, None, NO_DOCS).is_err());
+}
+
+#[test]
+fn near_vectors() {
+    let dir = Dir::new("app-near");
+    let app = App::create(&dir.0, "Team", "cn=Anna/o=Team", "pw").unwrap();
+    let list = json!([0.0, 1.0, 0.1]);
+    let bytes = |v: [f32; 3]| mindoodb_core::value::bytes(&v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>());
+    let add = |title: &str, year: u32, v: Value| {
+        app.create_doc("films", &json!({ "title": title, "year": year, "meaning": v }).to_string()).unwrap()
+    };
+    let cat = add("Cat film", 1990, bytes([2.0, 0.0, 0.2]));
+    add("Dog film", 2000, bytes([1.0, 0.8, 0.0]));
+    add("Car film", 2010, list);
+    add("No vector", 2010, json!("text"));
+    add("Another size", 2010, json!([1.0, 0.0]));
+    let ask = |more: Value| {
+        let mut q = json!({ "near": { "field": "meaning", "vector": [1.0, 0.0, 0.0], "limit": 2 }, "fields": ["title"] });
+        q.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let found: Result<Value, _> = app.query("films", &q.to_string()).map(|s| serde_json::from_str(&s).unwrap());
+        found.map(|f| {
+            f["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| (r["fields"]["title"].as_str().unwrap().to_string(), r["nearness"].as_f64().unwrap()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let names = |more: Value| ask(more).unwrap().into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert!(ask(json!({})).unwrap_err().to_string().contains("vectors"));
+    app.set_search("films", r#"{ "vectors": ["meaning"] }"#).unwrap();
+    let best = ask(json!({})).unwrap();
+    assert!(
+        best[0].0 == "Cat film" && best[1].0 == "Dog film" && (best[0].1 - 0.995).abs() < 0.01 && (best[1].1 - 0.78).abs() < 0.01,
+        "{best:?}"
+    );
+    // Words were not asked for.
+    assert!(app.search("films", "cat", 5).is_err());
+    let after = |year: u32| json!({ "kind": "operation", "op": "gt", "args": [{ "kind": "field", "path": "year" }, { "kind": "literal", "value": year }] });
+    assert_eq!(names(json!({ "filter": after(1995) })), ["Dog film", "Car film"]);
+    app.set_search("films", r#"{ "include": ["title"], "vectors": ["meaning"] }"#).unwrap();
+    assert_eq!(names(json!({ "text": { "query": "film" }, "sortBy": [{ "field": "title" }] })), ["Cat film", "Dog film"]);
+    assert_eq!(names(json!({ "text": { "query": "car" } })), ["Car film"]);
+    app.update_doc("films", &cat, &json!({ "meaning": bytes([0.0, 0.0, 1.0]) }).to_string()).unwrap();
+    assert_eq!(names(json!({})), ["Dog film", "Car film"]);
+    app.delete_doc("films", &cat).unwrap();
+    assert!(names(json!({ "near": { "field": "meaning", "vector": [0.0, 0.0, 1.0] } })) == ["Car film", "Dog film"]);
+    assert!(ask(json!({ "near": { "field": "meaning", "vector": [] } })).is_err());
+}
+
+#[test]
+fn changes_since() {
+    let dir = Dir::new("app-since");
+    let app = App::create(&dir.0, "Team", "cn=Anna/o=Team", "pw").unwrap();
+    let ids: Vec<String> = (0..25).map(|n| app.create_doc("films", &json!({ "n": n }).to_string()).unwrap()).collect();
+    // The first one changes again and again, so it comes last and only once.
+    for n in 0..12 {
+        app.update_doc("films", &ids[0], &json!({ "n": n }).to_string()).unwrap();
+    }
+    app.delete_doc("films", &ids[1]).unwrap();
+    let all = |mut after: Option<String>| {
+        let (mut out, mut parts) = (vec![], 0);
+        loop {
+            let part: Value = serde_json::from_str(&app.changes_since("films", after.as_deref(), 5).unwrap()).unwrap();
+            let docs = part["docs"].as_array().unwrap();
+            assert!(docs.len() <= 5 && (!docs.is_empty() || part["more"] == false));
+            out.extend(docs.iter().cloned());
+            parts += 1;
+            after = part["next"].as_str().map(Into::into);
+            if part["more"] == false {
+                return (out, after, parts);
+            }
+        }
+    };
+    let (docs, next, parts) = all(None);
+    let found: Vec<&str> = docs.iter().map(|d| d["docId"].as_str().unwrap()).collect();
+    let expected: Vec<&String> = ids[2..].iter().chain([&ids[0], &ids[1]]).collect();
+    assert!(found == expected && parts > 4, "{found:?}");
+    assert!(docs[23]["fields"]["n"] == 11 && docs[24]["deleted"] == true && docs[24].get("fields").is_none());
+    assert!(all(next.clone()).0.is_empty() && all(next.clone()).1 == next);
+    app.update_doc("films", &ids[5], r#"{ "n": 0 }"#).unwrap();
+    let (docs, ..) = all(next);
+    assert!(docs.len() == 1 && docs[0]["docId"] == ids[5].as_str() && docs[0]["at"].as_i64().unwrap() > 0);
+    assert!(app.changes_since("films", Some("yesterday"), 5).is_err());
+}

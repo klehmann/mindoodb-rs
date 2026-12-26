@@ -4,6 +4,8 @@ import Foundation
 public struct Doc<Fields: Decodable>: Decodable, Identifiable {
     public let docId: String
     public let fields: Fields
+    /// In a query for `near`: 1 has the same direction, 0 has nothing to do with it.
+    public let nearness: Double?
     public var id: String { docId }
 }
 extension Doc: Sendable where Fields: Sendable {}
@@ -15,6 +17,26 @@ public struct Hit: Decodable, Sendable, Identifiable {
     public let score: Double
     public var id: String { docId }
 }
+
+/// Documents that changed; see `Database.changedDocuments`.
+public struct ChangedDocuments<Fields: Decodable>: Decodable {
+    public struct Document: Decodable, Identifiable {
+        public let docId: String
+        public let deleted: Bool
+        let at: Double
+        /// Nil if it was deleted, or if its key is not here.
+        public let fields: Fields?
+        public var id: String { docId }
+        public var date: Date { Date(timeIntervalSince1970: at / 1000) }
+    }
+    public let docs: [Document]
+    /// For `since` in the next call.
+    public let next: String
+    /// There are more right now.
+    public let more: Bool
+}
+extension ChangedDocuments: Sendable where Fields: Sendable {}
+extension ChangedDocuments.Document: Sendable where Fields: Sendable {}
 
 /// A file of a document.
 public struct Attachment: Decodable, Sendable, Identifiable {
@@ -174,6 +196,13 @@ public struct Database: @unchecked Sendable {
     }
     /// Something changed, here or by a sync.
     public var changes: AsyncThrowingStream<Void, Error> { MindooDB.changes { try core.watch(db: name, listener: $0) } }
+    /// The documents that changed since the last time, each once and as it is now, to keep something else up
+    /// to date, such as a search index of the system or a server of your own. Keep `next` for the next time;
+    /// it is only good for the database on this device. Without `since` all documents come.
+    public func changedDocuments<Fields: Decodable & Sendable>(since: String? = nil, limit: Int = 200, as: Fields.Type = JSON.self)
+        async throws -> ChangedDocuments<Fields> {
+        try await inBackground { try read(core.changesSince(db: name, after: since, limit: UInt32(clamping: limit))) }
+    }
     /// Totals by groups.
     public func aggregate(_ query: JSON) async throws -> JSON {
         try await inBackground { try read(core.aggregate(db: name, query: write(query))) }
@@ -190,8 +219,10 @@ public struct Database: @unchecked Sendable {
         }
     }
     /// Which fields can be searched on this device; none stands for all. To be said at each start.
-    public func enableSearch(in fields: [String] = []) async throws {
-        try await inBackground { try core.setSearch(db: name, config: write(["include": .array(fields.map(JSON.string))] as JSON)) }
+    /// `vectors` are fields for `Near`. Without others only these are searched.
+    public func enableSearch(in fields: [String] = [], vectors: [String] = []) async throws {
+        let config: JSON = ["include": .array(fields.map(JSON.string)), "vectors": .array(vectors.map(JSON.string))]
+        try await inBackground { try core.setSearch(db: name, config: write(config)) }
     }
     /// The best documents first.
     public func search(_ words: String, limit: Int = 50) async throws -> [Hit] {

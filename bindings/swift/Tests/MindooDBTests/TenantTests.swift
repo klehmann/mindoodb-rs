@@ -216,3 +216,53 @@ private let invitation = ProcessInfo.processInfo.environment["MINDOODB_LINK"]
     await #expect(throws: MindooError.self) { try await ben.sync(with: device) }
     try await ben.stopDirect()
 }
+
+@Test func drafts() async throws {
+    let dir = directory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let team = try await Tenant.create(at: dir, label: "Our team", name: "anna/team", password: "secret")
+    let films = team["films"]
+    let alien = try await films.create(["title": "Alien", "year": 1979])
+    let cats = try await films.create(["title": "Cats"])
+    let draft = try await team.createDraft(label: "Clean up")
+    #expect(draft.label == "Clean up" && abs(draft.created.timeIntervalSinceNow) < 60)
+    let new = draft["films"]
+    try await new.update(alien, ["title": "Aliens"])
+    try await new.delete(cats)
+    try await new.create(["title": "Dune"])
+    func titles(_ db: Database) async throws -> [String?] { try await db.query(sortBy: ["title"]).map { $0.fields["title"]?.string } }
+    #expect(try await titles(new) == ["Aliens", "Dune"])
+    #expect(try await titles(films) == ["Alien", "Cats"])
+    let before = try await films.changedDocuments(limit: 1)
+    #expect(before.docs.count == 1 && before.more)
+    let rest = try await films.changedDocuments(since: before.next)
+    #expect(rest.docs.map(\.id) == [cats] && rest.docs[0].fields?["title"] == "Cats" && !rest.more)
+    let changes = try await draft.changes()
+    #expect(changes.map(\.name) == ["films"] && changes[0].created == 1 && changes[0].changed == 1 && changes[0].deleted == 1)
+    #expect(changes[0].docs.first?.id == alien && changes[0].docs.first?.kind == .changed)
+    let difference = try await draft.difference(of: alien, in: "films")
+    #expect(difference.fields.map(\.field) == ["title"] && difference.fields[0].before == "Alien" && difference.fields[0].after == "Aliens")
+    #expect(try await draft.commit("films", documents: [alien]) == false)
+    try await draft.discard("films", documents: [cats])
+    #expect(try await team.drafts().map(\.id) == [draft.id])
+    #expect(try await draft.commit())
+    #expect(try await titles(films) == ["Aliens", "Cats", "Dune"])
+    #expect(try await team.drafts().isEmpty)
+    #expect(try await films.changedDocuments(since: rest.next).docs.count == 2)
+    await #expect(throws: MindooError.self) { try await new.query() }
+}
+
+@Test func vectors() async throws {
+    let dir = directory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let films = try await Tenant.create(at: dir, label: "Our team", name: "anna/team", password: "secret")["films"]
+    try await films.create(["title": "Cat", "year": 1990, "meaning": .vector([1, 0, 0.1])])
+    try await films.create(["title": "Dog", "year": 2000, "meaning": .vector([1, 0.8, 0])])
+    try await films.create(["title": "Car", "year": 2010, "meaning": .vector([0, 1, 0])])
+    try await films.enableSearch(vectors: ["meaning"])
+    let near = Near("meaning", to: [1, 0, 0], limit: 2)
+    let found = try await films.query(near: near)
+    #expect(found.map { $0.fields["title"]?.string } == ["Cat", "Dog"] && abs((found[0].nearness ?? 0) - 0.995) < 0.01)
+    #expect(try await films.query(where: .field("year") > 1995, near: near).map { $0.fields["title"]?.string } == ["Dog", "Car"])
+    #expect(try await films.query(sortBy: ["title"], near: near).map { $0.fields["title"]?.string } == ["Cat", "Dog"])
+}

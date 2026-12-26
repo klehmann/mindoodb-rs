@@ -3,6 +3,7 @@
 //! an app calls it from a thread of its own.
 #[cfg(not(target_family = "wasm"))]
 mod direct;
+mod draft;
 #[cfg(not(target_family = "wasm"))]
 mod edit;
 mod files;
@@ -18,7 +19,7 @@ pub use files::{FileReader, FileWriter};
 pub use team::JoinRequest;
 
 use crate::crypto::Identity;
-use crate::db::{Db, NewDoc};
+use crate::db::NewDoc;
 use crate::invitations::InvitationLink;
 use crate::join::{discover, Delivery, NewTenant};
 use crate::join_inbox::{Admit, Admitted};
@@ -291,9 +292,6 @@ impl App {
 
     // ---- documents
 
-    fn db(&self, db: &str) -> Result<Db<'_>> {
-        self.tenant.open_db(db)
-    }
     /// Returns the id of the new document.
     pub fn create_doc(&self, db: &str, fields: &str) -> Result<String> {
         Ok(self.db(db)?.create_doc(NewDoc { values: object(fields)?, ..Default::default() })?.id)
@@ -318,8 +316,30 @@ impl App {
     }
     /// In the format of the TypeScript variant's `queryDocuments`.
     pub fn query(&self, db: &str, query: &str) -> Result<String> {
-        let query = Query::from_json(&serde_json::from_str(query).context("the query is no JSON")?, &|name| self.db(name))?;
+        let query =
+            Query::from_json(&serde_json::from_str(query).context("the query is no JSON")?, &|name| self.db(&draft::beside(db, name)))?;
         Ok(serde_json::to_string(&self.db(db)?.query(&query)?)?)
+    }
+    /// The documents that changed after a place, each once and as it is now, to keep something
+    /// else up to date: `{ "docs": [{ "docId", "deleted", "at", "fields" }], "next", "more" }`.
+    /// `next` is the place to go on from, now if there is `more`, otherwise some day. It is only
+    /// good for the database of this device. Without fields a document is deleted or its key is
+    /// not here.
+    pub fn changes_since(&self, db: &str, after: Option<&str>, limit: usize) -> Result<String> {
+        let after = after.map(str::parse).transpose().context("this is no place among the changes")?.unwrap_or(0);
+        let db = self.db(db)?;
+        let (docs, next, more) = db.changes_part(after, limit)?;
+        let one = |c: crate::feed::Change| {
+            let mut out = serde_json::json!({ "docId": c.doc_id, "deleted": c.deleted, "at": c.last_modified });
+            if !c.deleted && c.readable {
+                if let Some(doc) = db.find(&c.doc_id)? {
+                    out["fields"] = doc.to_json()?;
+                }
+            }
+            Ok(out)
+        };
+        let docs = docs.into_iter().map(one).collect::<Result<Vec<Value>>>()?;
+        Ok(serde_json::json!({ "docs": docs, "next": next.to_string(), "more": more }).to_string())
     }
     /// Calls `f` after every change, on the thread that writes. It must not use the
     /// database, only arrange that another thread does. Ends with the `Watch`.
@@ -332,8 +352,10 @@ impl App {
     pub fn watch_query(&self, db: &str, query: &str, f: impl Fn() + Send + Sync + 'static) -> Result<Watch> {
         let dbs = RefCell::new(BTreeSet::from([db.to_string()]));
         let found = Query::from_json(&serde_json::from_str(query).unwrap_or_default(), &|name| {
-            dbs.borrow_mut().insert(name.to_string());
-            self.db(name)
+            let name = draft::beside(db, name);
+            let found = self.db(&name);
+            dbs.borrow_mut().insert(name);
+            found
         });
         drop(found);
         self.watch_all(dbs.into_inner(), f)
@@ -346,6 +368,8 @@ impl App {
         let watch = Watch::with_waker(f);
         // One that cannot be opened may be there later.
         dbs.iter().filter_map(|db| self.db(db).ok()).for_each(|db| watch.add(&db));
+        // A draft also shows what comes into the live ones.
+        dbs.iter().filter_map(|db| self.db(draft::live(db)?).ok()).for_each(|db| watch.add(&db));
         Ok(watch)
     }
 

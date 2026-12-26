@@ -310,6 +310,35 @@ impl Mindoo {
     pub fn text(&self, db: String, id: String, field: String) -> Result<Option<String>, MindooError> {
         self.0.text(&db, &id, &field).map_err(err)
     }
+    /// Changes that stay on this device until someone has looked at them. Its databases have the
+    /// names `draft:ID/NAME`. Returns the id.
+    pub fn create_draft(&self, label: Option<String>) -> Result<String, MindooError> {
+        self.0.create_draft(label.as_deref()).map_err(err)
+    }
+    /// `[{ "id", "createdAt", "label", "databases" }]`
+    pub fn drafts(&self) -> Result<String, MindooError> {
+        self.0.drafts().map_err(err)
+    }
+    /// What a draft changed, by database.
+    pub fn draft_changes(&self, draft: String, db: Option<String>) -> Result<String, MindooError> {
+        self.0.draft_changes(&draft, db.as_deref()).map_err(err)
+    }
+    /// The fields of a document that differ from the live one.
+    pub fn draft_diff(&self, draft: String, db: String, id: String) -> Result<String, MindooError> {
+        self.0.draft_diff(&draft, &db, &id).map_err(err)
+    }
+    /// All of it, a database or some of its documents.
+    pub fn commit_draft(&self, draft: String, db: Option<String>, docs: Option<Vec<String>>) -> Result<String, MindooError> {
+        self.0.commit_draft(&draft, db.as_deref(), docs.as_deref()).map_err(err)
+    }
+    pub fn discard_draft(&self, draft: String, db: Option<String>, docs: Option<Vec<String>>) -> Result<(), MindooError> {
+        self.0.discard_draft(&draft, db.as_deref(), docs.as_deref()).map_err(err)
+    }
+    /// The documents that changed after a place, each once and as it is now.
+    /// `{ "docs": [..], "next": place, "more": whether there is more now }`
+    pub fn changes_since(&self, db: String, after: Option<String>, limit: u32) -> Result<String, MindooError> {
+        self.0.changes_since(&db, after.as_deref(), limit as usize).map_err(err)
+    }
     pub fn undelete_doc(&self, db: String, id: String) -> Result<(), MindooError> {
         self.0.undelete_doc(&db, &id).map_err(err)
     }

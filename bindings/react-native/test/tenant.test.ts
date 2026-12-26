@@ -244,3 +244,51 @@ test('joining and syncing', { skip: link ? false : 'no MINDOODB_LINK' }, async (
   ben.close();
   eva.close();
 });
+
+test('drafts', async (t) => {
+  const at = mkdtempSync(join(tmpdir(), 'mindoodb-'));
+  t.after(() => rmSync(at, { recursive: true }));
+  const team = await Tenant.create(join(at, 't'), { label: 'Our team', name: 'anna/team', password: 'secret' });
+  const films = team.database('films');
+  const alien = await films.create({ title: 'Alien', year: 1979 });
+  const cats = await films.create({ title: 'Cats' });
+  const draft = await team.createDraft('Clean up');
+  assert.equal(draft.label, 'Clean up');
+  const changed = draft.database('films');
+  await changed.update(alien, { title: 'Aliens' });
+  await changed.delete(cats);
+  await changed.create({ title: 'Dune' });
+  const titles = async (db: typeof films) => (await db.query({ sortBy: [{ field: 'title' }] })).map((d) => d.fields.title);
+  assert.deepEqual([await titles(changed), await titles(films)], [['Aliens', 'Dune'], ['Alien', 'Cats']]);
+  const before = await films.changedDocuments({ limit: 1 });
+  assert.deepEqual([before.docs.length, before.more], [1, true]);
+  const rest = await films.changedDocuments({ since: before.next });
+  assert.deepEqual([rest.docs.map((d) => [d.id, d.fields?.title]), rest.more], [[[cats, 'Cats']], false]);
+  const [all] = await draft.changes();
+  assert.deepEqual([all!.name, all!.created, all!.changed, all!.deleted], ['films', 1, 1, 1]);
+  assert.deepEqual(all!.docs[0], { id: alien, kind: 'changed' });
+  assert.deepEqual(await draft.difference('films', alien), { kind: 'changed', fields: [{ field: 'title', before: 'Alien', after: 'Aliens' }] });
+  assert.equal(await draft.commit('films', [alien]), false);
+  await draft.discard('films', [cats]);
+  assert.deepEqual((await team.drafts()).map((d) => d.id), [draft.id]);
+  assert.equal(await draft.commit(), true);
+  assert.deepEqual(await titles(films), ['Aliens', 'Cats', 'Dune']);
+  assert.deepEqual(await team.drafts(), []);
+  assert.equal((await films.changedDocuments({ since: rest.next })).docs.length, 2);
+  await assert.rejects(changed.query(), /has ended/);
+});
+
+test('vectors', async (t) => {
+  const at = mkdtempSync(join(tmpdir(), 'mindoodb-'));
+  t.after(() => rmSync(at, { recursive: true }));
+  const films = (await Tenant.create(join(at, 't'), { label: 'Our team', name: 'anna/team', password: 'secret' })).database('films');
+  await films.create({ title: 'Cat', year: 1990, meaning: Float32Array.of(1, 0, 0.1) });
+  await films.create({ title: 'Dog', year: 2000, meaning: Float32Array.of(1, 0.8, 0) });
+  await films.create({ title: 'Car', year: 2010, meaning: [0, 1, 0] });
+  await films.enableSearchIn({ vectors: ['meaning'] });
+  const near = { field: 'meaning', vector: Float32Array.of(1, 0, 0), limit: 2 };
+  const found = await films.query({ near });
+  assert.deepEqual(found.map((d) => d.fields.title), ['Cat', 'Dog']);
+  assert.ok(Math.abs(found[0]!.nearness! - 0.995) < 0.01);
+  assert.deepEqual((await films.query({ near, filter: gt(field('year'), 1995) })).map((d) => d.fields.title), ['Dog', 'Car']);
+});

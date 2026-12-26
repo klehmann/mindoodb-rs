@@ -22,7 +22,7 @@ pub use related::{Figures, Related, RelatedEntries, Require};
 use crate::db::Db;
 use crate::doc::Document;
 use crate::expr::{parse, Context, Expr, Op};
-use crate::fulltext::{Scores, TextSearch};
+use crate::fulltext::{Near, Scores, TextSearch};
 use crate::sort_key::value_key;
 use crate::summary::extract::{evaluation_doc, field_value};
 use crate::summary::sql::{self, Condition, SortColumn};
@@ -117,6 +117,8 @@ pub enum SortBy {
     Expr(Expr),
     /// How well the text matches.
     TextScore,
+    /// How near the vector is.
+    Nearness,
     /// How many related documents there are, or one of their totals.
     Related {
         name: String,
@@ -146,6 +148,9 @@ pub struct Query<'a> {
     /// Only documents with these words. The best matches come first, unless `sort_by`
     /// says otherwise.
     pub text: Option<TextSearch>,
+    /// Of the documents that everything else allows, only those with the nearest vectors. They
+    /// come first, unless `sort_by` says otherwise.
+    pub near: Option<Near>,
     /// Only documents whose ids have one of these.
     pub id_prefixes: Vec<String>,
     /// Rows that are equal in all of them come in the order of their ids.
@@ -173,6 +178,9 @@ impl Query<'_> {
     pub fn text(self, text: impl Into<TextSearch>) -> Self {
         Self { text: Some(text.into()), ..self }
     }
+    pub fn near(self, near: Near) -> Self {
+        Self { near: Some(near), ..self }
+    }
     pub fn sorted(self, sort_by: impl Into<Vec<SortKey>>) -> Self {
         Self { sort_by: sort_by.into(), ..self }
     }
@@ -186,10 +194,13 @@ impl Query<'_> {
 impl<'a> Query<'a> {
     /// With the order it has if none is given.
     fn ordered(&self) -> Cow<'_, Self> {
-        if self.text.is_none() || !self.sort_by.is_empty() {
-            return Cow::Borrowed(self);
-        }
-        Cow::Owned(self.clone().sorted([SortKey { by: SortBy::TextScore, descending: true }]))
+        let by = match (&self.near, &self.text) {
+            _ if !self.sort_by.is_empty() => return Cow::Borrowed(self),
+            (Some(_), _) => SortBy::Nearness,
+            (None, Some(_)) => SortBy::TextScore,
+            (None, None) => return Cow::Borrowed(self),
+        };
+        Cow::Owned(self.clone().sorted([SortKey { by, descending: true }]))
     }
     pub fn with(mut self, slot: &str, include: Include<'a>) -> Self {
         self.include.insert(slot.into(), include);
@@ -218,6 +229,9 @@ pub struct Row {
     /// How well the text matches, in a query for one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_score: Option<f64>,
+    /// How near the vector is: 1 has the same direction, 0 has nothing to do with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nearness: Option<f64>,
     /// By slot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub includes: Option<BTreeMap<String, Included>>,
@@ -229,7 +243,7 @@ pub struct Row {
 }
 impl Row {
     fn new(doc_id: &str, fields: Map<String, Value>, last_modified: i64) -> Self {
-        Self { doc_id: doc_id.into(), fields, last_modified, text_score: None, includes: None, related: None, origin: None }
+        Self { doc_id: doc_id.into(), fields, last_modified, text_score: None, nearness: None, includes: None, related: None, origin: None }
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -371,11 +385,11 @@ fn sort_fields(keys: &[SortKey]) -> Vec<String> {
     let one = |k: &SortKey| match &k.by {
         SortBy::Field(f) => vec![f.clone()],
         SortBy::Expr(e) => e.needs().fields,
-        SortBy::TextScore | SortBy::Related { .. } => vec![],
+        SortBy::TextScore | SortBy::Nearness | SortBy::Related { .. } => vec![],
     };
     keys.iter().flat_map(one).collect()
 }
-fn sort_values(keys: &[SortKey], c: &Context, score: f64, figures: Option<&related::RowFigures>) -> Vec<Value> {
+fn sort_values(keys: &[SortKey], c: &Context, (score, nearness): (f64, f64), figures: Option<&related::RowFigures>) -> Vec<Value> {
     let one = |k: &SortKey| match &k.by {
         SortBy::Field(f) => field_value(object(c.doc), f).cloned().unwrap_or(Value::Null),
         SortBy::Expr(e) => e.eval(c).map_or(Value::Null, |v| v.into_owned()),
@@ -387,6 +401,7 @@ fn sort_values(keys: &[SortKey], c: &Context, score: f64, figures: Option<&relat
             v.filter(|v| !v.is_null()).unwrap_or_else(|| last.into())
         }
         SortBy::TextScore => score.into(),
+        SortBy::Nearness => nearness.into(),
     };
     keys.iter().map(one).collect()
 }
@@ -412,11 +427,13 @@ struct Order<'q> {
     after: Option<(cursor::Cursor, bool)>,
     /// Of the documents with the text.
     scores: Option<Arc<Scores>>,
+    /// Of those with the nearest vectors.
+    near: Option<Arc<Scores>>,
     collation: crate::collate::Collation,
 }
 impl<'q> Order<'q> {
     fn new(db: &Db, keys: &'q [SortKey], limit: Option<usize>, offset: usize) -> Self {
-        Self { keys, limit, offset, after: None, scores: None, collation: db.tenant().collation() }
+        Self { keys, limit, offset, after: None, scores: None, near: None, collation: db.tenant().collation() }
     }
     fn of(db: &Db, query: &'q Query) -> Self {
         Self::new(db, &query.sort_by, query.limit, query.offset)
@@ -429,12 +446,15 @@ impl<'q> Order<'q> {
         }
     }
     fn hit(&self, doc_id: &str, c: &Context, figures: Option<&related::RowFigures>) -> Hit {
-        let score = self.score(doc_id).unwrap_or(0.0);
-        let values = sort_values(self.keys, c, score, figures);
+        let scores = (self.score(doc_id).unwrap_or(0.0), self.nearness(doc_id).unwrap_or(0.0));
+        let values = sort_values(self.keys, c, scores, figures);
         Hit { place: self.place(&values, doc_id), values }
     }
     fn score(&self, doc_id: &str) -> Option<f64> {
         self.scores.as_ref()?.get(doc_id)
+    }
+    fn nearness(&self, doc_id: &str) -> Option<f64> {
+        self.near.as_ref()?.get(doc_id)
     }
     fn end(&self) -> usize {
         self.limit.map_or(usize::MAX, |l| self.offset.saturating_add(l))
@@ -548,7 +568,11 @@ impl<'a> Db<'a> {
     }
     /// The answer from the documents themselves.
     fn scan(&self, query: &Query, o: &UpdateOptions) -> Result<QueryResult> {
-        for (given, what) in [(!query.include.is_empty(), "include lookups"), (!query.related.is_empty(), "related entries")] {
+        for (given, what) in [
+            (!query.include.is_empty(), "include lookups"),
+            (!query.related.is_empty(), "related entries"),
+            (query.near.is_some(), "near vectors"),
+        ] {
             if given {
                 return fail(format!("Queries cannot combine allowFullScan with {what}; those are answered from the summary."));
             }
@@ -620,6 +644,13 @@ impl<'a> Summary<'a> {
         let plan = self.db().plan(query, false)?;
         let include = include::plan(&query.include, "", 1)?;
         let scores = self.db().scores(query.text.as_ref(), o)?;
+        let vectors = query.near.as_ref().map(|near| {
+            let index = self.db().fulltext()?;
+            index.needs_vectors(&near.field)?;
+            let complete = index.update_with(o)?;
+            Ok::<_, anyhow::Error>((index, near, complete))
+        });
+        let vectors = vectors.transpose()?;
         // Which fields there are is in a document that may be new, too.
         let complete = self.update_with(o)?;
         let config = self.config()?;
@@ -631,13 +662,16 @@ impl<'a> Summary<'a> {
         let text = scores.as_ref().map(|(scores, _)| Condition::hits(scores));
         let (scores, searched) = scores.map_or((None, Coverage::Full), |(s, c)| (Some(s), c));
         coverage = coverage.and(searched);
+        if let Some((index, _, complete)) = &vectors {
+            coverage = coverage.and(if *complete { index.coverage() } else { Coverage::Rebuilding });
+        }
         let decides = related::decide(&query.related, &query.sort_by);
-        let order = Order { after, scores, ..Order::of(self.db(), query) };
+        let mut order = Order { after, scores, ..Order::of(self.db(), query) };
         let origin = self.db().origin();
 
         let filter = plan.filter.as_ref().map(|f| sql::compile(f, &config));
         let exact = filter.as_ref().is_none_or(|f| f.exact);
-        let found = Condition::all([Condition::id_prefixes(&plan.prefixes)].into_iter().chain(filter).chain(text).collect());
+        let mut found = Condition::all([Condition::id_prefixes(&plan.prefixes)].into_iter().chain(filter).chain(text).collect());
         let column = |k: &SortKey| match &k.by {
             SortBy::Field(f) => SortColumn::of(f, k.descending, &config),
             _ => None,
@@ -645,6 +679,27 @@ impl<'a> Summary<'a> {
         let columns: Option<Vec<SortColumn>> = order.keys.iter().map(column).collect();
         // Nothing changes until the rows are read.
         let table = self.read();
+        if let Some((index, near, _)) = vectors {
+            let is_any = plan.filter.is_none() && plan.prefixes.is_empty() && query.text.is_none() && !decides;
+            let among = || {
+                Scores::collect(|add| {
+                    table.select(&found, &Select::default(), |e| {
+                        let allowed = match &plan.filter {
+                            Some(f) if !exact => f.test(&seen(&e).context(&origin)),
+                            _ => true,
+                        };
+                        if allowed && (!decides || related::row_figures(&related, &e)?.is_some()) {
+                            add(&e.doc_id, 0.0);
+                        }
+                        Ok(true)
+                    })
+                })
+            };
+            let among = if is_any { None } else { Some(among()?) };
+            let nearest = index.near(near, among.as_deref())?;
+            found = Condition::all(vec![found, Condition::hits(&nearest)]);
+            order.near = Some(nearest);
+        }
         let page = match columns.filter(|_| exact && !decides && !by_evaluation()) {
             Some(columns) => {
                 let total = table.count(&found)?;
@@ -690,6 +745,7 @@ impl<'a> Summary<'a> {
                 hit,
                 Row {
                     text_score: order.score(&e.doc_id),
+                    nearness: order.nearness(&e.doc_id),
                     includes: (!include.is_empty()).then_some(slots),
                     related: related::row_figures(&related, e)?.filter(|_| !related.is_empty()),
                     ..Row::new(&e.doc_id, project(seen(e).doc, query.fields.as_deref()), e.last_modified)

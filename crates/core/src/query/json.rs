@@ -2,7 +2,7 @@
 //! Databases are names in there.
 use super::{fail, Aggregate, CompareAt, Filter, Include, Includes, Query, Related, RelatedEntries, Require, SortBy, SortKey, Total};
 use crate::db::Db;
-use crate::fulltext::TextSearch;
+use crate::fulltext::{Near, TextSearch, MAX_VECTOR};
 use crate::time::{point, AsOf, Rounding, TimeBasis};
 use anyhow::Result;
 use serde::Deserialize;
@@ -54,6 +54,20 @@ impl From<RawText> for TextSearch {
         Self { query: r.query, fields: r.fields, prefix: r.prefix.unwrap_or(true), fuzzy, any: matches!(r.combine_with, Some(Combine::Or)) }
     }
 }
+/// `limit` is about the vectors, before the pages of the query.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawNear {
+    field: String,
+    vector: Vec<f32>,
+    limit: Option<usize>,
+}
+fn near(r: RawNear) -> Result<Near> {
+    if !(1..=MAX_VECTOR).contains(&r.vector.len()) {
+        return fail(format!("near needs a vector with 1 to {MAX_VECTOR} numbers."));
+    }
+    Ok(Near { field: r.field, vector: r.vector, limit: r.limit.unwrap_or(Near::LIMIT) })
+}
 #[derive(Deserialize)]
 struct Sort {
     field: Option<String>,
@@ -68,6 +82,7 @@ struct Sort {
 struct RawQuery {
     filter: Option<Value>,
     text: Option<RawText>,
+    near: Option<RawNear>,
     id_prefix: Option<Prefix>,
     #[serde(default)]
     sort_by: Vec<Sort>,
@@ -184,6 +199,7 @@ fn sort(all: Vec<Sort>) -> Result<Vec<SortKey>> {
             Sort { expression: Some(e), .. } => SortBy::Expr(super::expr_from_json(&e)?),
             Sort { related: Some(name), total, .. } => SortBy::Related { name, total },
             Sort { special: Some(s), .. } if s == "textScore" => SortBy::TextScore,
+            Sort { special: Some(s), .. } if s == "nearness" => SortBy::Nearness,
             _ => return fail("A sort key needs a field, an expression, special: \"textScore\" or a related entry."),
         };
         Ok(SortKey { by, descending: descending(s.direction.as_deref())? })
@@ -240,6 +256,7 @@ impl<'a> Query<'a> {
         Ok(Self {
             filter: filter(r.filter)?,
             text: r.text.map(TextSearch::from),
+            near: r.near.map(near).transpose()?,
             id_prefixes: prefixes(r.id_prefix),
             sort_by: sort(r.sort_by)?,
             limit: r.limit,

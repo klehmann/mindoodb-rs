@@ -111,6 +111,13 @@ class Tenant internal constructor(
     /** Something is new on the server, or the connection is back: time for [sync]. */
     val serverChanges: Flow<Unit> get() = changes { core.followServer(it) }
 
+    // ---- drafts
+
+    /** See [Draft]. */
+    suspend fun createDraft(label: String? = null): Draft = inBackground { core.createDraft(label) }.let { id -> drafts().first { it.id == id } }
+    /** The oldest first. They are still there after the app was closed. */
+    suspend fun drafts(): List<Draft> = inBackground { json.decodeFromString<List<DraftInfo>>(core.drafts()).map { Draft(core, it) } }
+
     // ---- directly between devices
 
     /**

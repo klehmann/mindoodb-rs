@@ -292,8 +292,26 @@ aside! {
     text(db: String, id: String, field: String) -> Option<String> = |app| app.text(&db, &id, &field);
     delete_doc(db: String, id: String) -> () = |app| app.delete_doc(&db, &id);
     undelete_doc(db: String, id: String) -> () = |app| app.undelete_doc(&db, &id);
+    /// Changes that stay on this device until someone has looked at them. Its databases have the
+    /// names `draft:ID/NAME`. Returns the id.
+    create_draft(label: Option<String>) -> String = |app| app.create_draft(label.as_deref());
+    /// `[{ "id", "createdAt", "label", "databases" }]`
+    drafts() -> String = |app| app.drafts();
+    /// What a draft changed, by database.
+    draft_changes(draft: String, db: Option<String>) -> String = |app| app.draft_changes(&draft, db.as_deref());
+    /// The fields of a document that differ from the live one.
+    draft_diff(draft: String, db: String, id: String) -> String = |app| app.draft_diff(&draft, &db, &id);
+    /// All of it, a database or some of its documents.
+    commit_draft(draft: String, db: Option<String>, docs: Option<Vec<String>>) -> String =
+        |app| app.commit_draft(&draft, db.as_deref(), docs.as_deref());
+    discard_draft(draft: String, db: Option<String>, docs: Option<Vec<String>>) -> () =
+        |app| app.discard_draft(&draft, db.as_deref(), docs.as_deref());
     /// A query and its result as JSON, as `queryDocuments` in TypeScript has them.
     query(db: String, query: String) -> String = |app| app.query(&db, &query);
+    /// The documents that changed after a place, each once and as it is now.
+    /// `{ "docs": [..], "next": place, "more": whether there is more now }`
+    changes_since(db: String, after: Option<String>, limit: u32) -> String =
+        |app| app.changes_since(&db, after.as_deref(), limit as usize);
     /// Totals by groups.
     aggregate(db: String, query: String) -> String = |app| app.aggregate(&db, &query);
     /// A page of documents below categories, with totals. The rows stay on this device, so the

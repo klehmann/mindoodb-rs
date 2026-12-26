@@ -21,10 +21,14 @@ import uniffi.mindoodb_ffi.Mindoo
 
 @PublishedApi internal val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-/** A document in the result of a query. */
-@Serializable data class Doc<T>(val docId: String, val fields: T)
+/** A document in the result of a query. [nearness], for [Near]: 1 has the same direction, 0 has nothing to do with it. */
+@Serializable data class Doc<T>(val docId: String, val fields: T, val nearness: Double? = null)
 @Serializable @PublishedApi internal data class Rows<T>(val rows: List<Doc<T>>)
 @Serializable data class Hit(val docId: String, val score: Double)
+/** [fields] are null if it was deleted, or if its key is not here. [at] is in milliseconds. */
+@Serializable data class ChangedDocument<T>(val docId: String, val deleted: Boolean, val at: Long, val fields: T? = null)
+/** [next] is for `since` in the next call; with [more] there are more right now. */
+@Serializable data class ChangedDocuments<T>(val docs: List<ChangedDocument<T>>, val next: String, val more: Boolean)
 /** A file of a document. */
 @Serializable data class Attachment(val attachmentId: String, val fileName: String, val mimeType: String, val size: Long)
 /** A change of a document. [at] is in milliseconds; [by] is empty if the device is not known here. */
@@ -147,6 +151,13 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
         changes(andNow = true) { core.watchQuery(name, query.toString(), it) }
     /** Something changed, here or by a sync. */
     val changes: Flow<Unit> get() = changes { core.watch(name, it) }
+    /**
+     * The documents that changed since the last time, each once and as it is now, to keep something else up
+     * to date, such as a search index of the system or a server of your own. Keep `next` for the next time;
+     * it is only good for the database on this device. Without [since] all documents come.
+     */
+    suspend inline fun <reified T : Any> changedDocuments(since: String? = null, limit: Int = 200): ChangedDocuments<T> =
+        inBackground { json.decodeFromString(core.changesSince(name, since, limit.coerceAtLeast(1).toUInt())) }
     /** Totals by groups. */
     suspend fun aggregate(query: JsonObject): JsonObject = inBackground { json.decodeFromString(core.aggregate(name, query.toString())) }
     /**
@@ -159,9 +170,10 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
     /** The page now and after every change, for a list on the screen. */
     fun observeView(design: JsonObject, page: ViewPage = ViewPage()): Flow<ViewRows> =
         changes(andNow = true) { core.watchView(name, design.toString(), it) }.map { view(design, page) }
-    /** Which fields can be searched on this device; none stands for all. To be said at each start. */
-    suspend fun enableSearch(vararg fields: String) =
-        inBackground { core.setSearch(name, JsonObject(mapOf("include" to JsonArray(fields.map(::JsonPrimitive)))).toString()) }
+    /** Which fields can be searched on this device; none stands for all. To be said at each start.
+     *  [vectors] are fields for [Near]. Without others only these are searched. */
+    suspend fun enableSearch(vararg fields: String, vectors: List<String> = emptyList()) =
+        inBackground { core.setSearch(name, fieldsOf("include" to fields.toList(), "vectors" to vectors).toString()) }
     /** The best documents first. */
     suspend fun search(words: String, limit: Int = 50): List<Hit> =
         inBackground { json.decodeFromString(core.search(name, words, limit.coerceAtLeast(1).toUInt())) }

@@ -1,5 +1,6 @@
 import * as core from '#core';
 import { Database, toPath } from './database.ts';
+import { Draft } from './draft.ts';
 import { follow, type Stop } from './follow.ts';
 import type { Fields } from './values.ts';
 
@@ -143,6 +144,19 @@ export class Tenant {
   /** Something is new on the server, or the connection is back: time for {@link sync}. */
   onServerChange(changed: () => void, failed?: (e: unknown) => void): Stop {
     return follow(() => this.core.serverChanges(), changed, { failed });
+  }
+
+  // ---- drafts
+
+  /** See {@link Draft}. */
+  async createDraft(label?: string): Promise<Draft> {
+    const id = await this.core.createDraft(label);
+    return (await this.drafts()).find((d) => d.id === id)!;
+  }
+  /** The oldest first. They are still there after the app was closed. */
+  async drafts(): Promise<Draft[]> {
+    const all = JSON.parse(await this.core.drafts());
+    return all.map((d: any) => new Draft(this.core, (name) => this.database(name), d));
   }
 
   // ---- directly between devices

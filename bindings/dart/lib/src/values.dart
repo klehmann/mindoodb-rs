@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 // A field of a document knows more than JSON: numbers that add up what several people count, texts
-// that merge, words that do not, dates and bytes. [DateTime] and [Uint8List] go in as they are.
+// that merge, words that do not, dates and bytes. [DateTime], [Uint8List] and, for
+// vectors, [Float32List] go in as they are.
 
 Map<String, Object?> _tagged(String kind, Object value) => {r'$mindoo': kind, 'value': value};
 
@@ -26,9 +27,19 @@ extension Values on Map<String, dynamic> {
   };
 }
 
+Uint8List _littleEndian(Float32List vector) {
+  final out = ByteData(vector.length * 4);
+  for (var i = 0; i < vector.length; i++) {
+    out.setFloat32(i * 4, vector[i], Endian.little);
+  }
+  return out.buffer.asUint8List();
+}
+
 Object? _plain(Object? value) => switch (value) {
   DateTime() => _tagged('timestamp', value.millisecondsSinceEpoch),
   Uint8List() => _tagged('bytes', base64Encode(value)),
+  // What a model made of a text or a picture, for `Near` in a query.
+  Float32List() => _tagged('bytes', base64Encode(_littleEndian(value))),
   Enum() => atomic(value.name),
   Map() => {for (final e in value.entries) e.key as String: _plain(e.value)},
   Iterable() => [for (final v in value) _plain(v)],

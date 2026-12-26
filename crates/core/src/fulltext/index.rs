@@ -40,13 +40,20 @@ pub(super) struct State {
     pub complete: bool,
     /// By their numbers.
     pub fields: Vec<String>,
+    /// Fields with vectors and how long these are, by their numbers.
+    pub vectors: Vec<(String, usize)>,
 }
 impl sqlite::State for State {
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
     /// The words come in lower case already, and only spaces are between them.
     const SCHEMA: &'static str = r#"
 CREATE TABLE doc (id INTEGER PRIMARY KEY, doc_id TEXT NOT NULL UNIQUE);
 CREATE VIRTUAL TABLE word USING fts5(tokens, content='', contentless_delete=1, tokenize="ascii tokenchars '._:,;'");
+CREATE TABLE vector (id INTEGER PRIMARY KEY, doc INTEGER NOT NULL, kind INTEGER NOT NULL, v BLOB NOT NULL);
+CREATE INDEX vector_doc ON vector(doc, kind);
+CREATE TABLE page (id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, free INTEGER NOT NULL);
+CREATE INDEX page_kind ON page(kind, free);
+CREATE TABLE bits (id INTEGER PRIMARY KEY, v BLOB NOT NULL);
 "#;
 }
 pub(super) type Index = Kept<State>;
@@ -54,6 +61,7 @@ impl Kept<State> {
     /// Empty, for this configuration. Inside of `write`.
     pub fn reset(&mut self, fingerprint: String) -> Result<()> {
         self.db.execute_batch("DELETE FROM doc; INSERT INTO word(word) VALUES('delete-all');")?;
+        self.clear_vectors()?;
         self.state = State { fingerprint, ..State::default() };
         Ok(())
     }
@@ -77,6 +85,7 @@ impl Kept<State> {
             self.db.prepare_cached("DELETE FROM doc WHERE doc_id=? RETURNING id")?.query_row([doc_id], |r| r.get(0)).optional()?;
         let Some(id) = id else { return Ok(false) };
         self.db.prepare_cached("DELETE FROM word WHERE rowid=?")?.execute([id])?;
+        self.remove_vectors(id)?;
         Ok(true)
     }
     /// So that nothing of what was removed is left, not even unseen.

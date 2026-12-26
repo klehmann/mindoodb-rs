@@ -16,6 +16,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -234,5 +235,64 @@ class TenantTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun drafts() = runBlocking {
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        try {
+            val team = Tenant.create(File(dir, "t"), "Our team", "anna/team", "secret")
+            val films = team["films"]
+            val alien = films.create(fieldsOf("title" to "Alien", "year" to 1979))
+            val cats = films.create(fieldsOf("title" to "Cats"))
+            val draft = team.createDraft("Clean up")
+            assertEquals("Clean up", draft.label)
+            val changed = draft["films"]
+            changed.update(alien, fieldsOf("title" to "Aliens"))
+            changed.delete(cats)
+            changed.create(fieldsOf("title" to "Dune"))
+            suspend fun titles(db: Database) = db.query<JsonObject>(sortBy = listOf(Sort.ascending("title"))).map { it.fields["title"]!!.jsonPrimitive.content }
+            assertEquals(listOf("Aliens", "Dune"), titles(changed))
+            assertEquals(listOf("Alien", "Cats"), titles(films))
+            val before = films.changedDocuments<JsonObject>(limit = 1)
+            assertTrue(before.docs.size == 1 && before.more)
+            val rest = films.changedDocuments<JsonObject>(before.next)
+            assertEquals(listOf(cats to JsonPrimitive("Cats")), rest.docs.map { it.docId to it.fields!!["title"] })
+            val all = draft.changes().single()
+            assertEquals(listOf("films", 1, 1, 1), listOf(all.name, all.created, all.changed, all.deleted))
+            assertEquals(DraftDocument(alien, "changed"), all.docs.first())
+            val field = draft.difference("films", alien).fields.single()
+            assertEquals(listOf("title", JsonPrimitive("Alien"), JsonPrimitive("Aliens")), listOf(field.field, field.before, field.after))
+            assertTrue(!draft.commit("films", listOf(alien)))
+            draft.discard("films", listOf(cats))
+            assertEquals(listOf(draft.id), team.drafts().map { it.id })
+            assertTrue(draft.commit())
+            assertEquals(listOf("Aliens", "Cats", "Dune"), titles(films))
+            assertTrue(team.drafts().isEmpty())
+            assertEquals(2, films.changedDocuments<JsonObject>(rest.next).docs.size)
+            fails { titles(changed) }
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test fun vectors() = runBlocking {
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        try {
+            val films = Tenant.create(File(dir, "t"), "Our team", "anna/team", "secret")["films"]
+            films.create(fieldsOf("title" to "Cat", "year" to 1990, "meaning" to floatArrayOf(1f, 0f, 0.1f)))
+            films.create(fieldsOf("title" to "Dog", "year" to 2000, "meaning" to floatArrayOf(1f, 0.8f, 0f)))
+            films.create(fieldsOf("title" to "Car", "year" to 2010, "meaning" to floatArrayOf(0f, 1f, 0f)))
+            films.enableSearch(vectors = listOf("meaning"))
+            val near = Near("meaning", floatArrayOf(1f, 0f, 0f), limit = 2)
+            fun titles(rows: List<Doc<JsonObject>>) = rows.map { it.fields["title"]!!.jsonPrimitive.content }
+            val found = films.query<JsonObject>(near = near)
+            assertEquals(listOf("Cat", "Dog"), titles(found))
+            assertEquals(0.995, found[0].nearness!!, 0.01)
+            assertEquals(listOf("Dog", "Car"), titles(films.query<JsonObject>(where = field("year") gt 1995, near = near)))
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
     }
 }

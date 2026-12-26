@@ -7,10 +7,21 @@ import { Edits, encodeValues, type EditableText, type Fields, type Place } from 
 export interface Doc<T = Fields> {
   id: string;
   fields: T;
+  /** For a query with `near`: 1 has the same direction, 0 has nothing to do with it. */
+  nearness?: number;
 }
 export interface Hit {
   id: string;
   score: number;
+}
+/** Documents that changed; see {@link Database.changedDocuments}. */
+export interface ChangedDocuments<T = Fields> {
+  /** Without `fields` it was deleted, or its key is not here. */
+  docs: { id: string; deleted: boolean; date: Date; fields?: T }[];
+  /** For `since` in the next call. */
+  next: string;
+  /** There are more right now. */
+  more: boolean;
 }
 /** A file of a document. */
 export interface Attachment {
@@ -167,7 +178,7 @@ export class Database<T extends object = Fields> {
    */
   async query(query: Query = {}): Promise<Doc<T>[]> {
     const { rows } = JSON.parse(await this.core.query(this.name, encodeQuery(query)));
-    return rows.map((r: { docId: string; fields: T }) => ({ id: r.docId, fields: r.fields }));
+    return rows.map(({ docId, fields, nearness }: any) => ({ id: docId, fields, ...(nearness === undefined ? {} : { nearness }) }));
   }
   /**
    * The result now and after every change, until somebody calls what this returns. In a component
@@ -186,6 +197,15 @@ export class Database<T extends object = Fields> {
   /** Something changed, here or by a sync. */
   onChange(changed: () => void, failed?: (e: unknown) => void): Stop {
     return follow(() => this.core.changes(this.name), changed, { failed });
+  }
+  /**
+   * The documents that changed since the last time, each once and as it is now, to keep something else up
+   * to date, such as a search index of the system or a server of your own. Keep `next` for the next time;
+   * it is only good for the database on this device. Without `since` all documents come.
+   */
+  async changedDocuments({ since, limit = 200 }: { since?: string; limit?: number } = {}): Promise<ChangedDocuments<T>> {
+    const { docs, next, more } = JSON.parse(await this.core.changesSince(this.name, since, limit));
+    return { docs: docs.map(({ docId, at, ...d }: any) => ({ ...d, id: docId, date: new Date(at) })), next, more };
   }
   /** Totals by groups. */
   async aggregate(query: object): Promise<Fields> {
@@ -215,7 +235,11 @@ export class Database<T extends object = Fields> {
   }
   /** Which fields can be searched on this device; none stands for all. To be said at each start. */
   enableSearch(...fields: string[]): Promise<void> {
-    return this.core.setSearch(this.name, JSON.stringify({ include: fields }));
+    return this.enableSearchIn({ fields });
+  }
+  /** `vectors` are fields for {@link Near}. Without `fields` only these are searched. */
+  enableSearchIn({ fields = [], vectors = [] }: { fields?: string[]; vectors?: string[] }): Promise<void> {
+    return this.core.setSearch(this.name, JSON.stringify({ include: fields, vectors }));
   }
   /** The best documents first. */
   async search(words: string, limit = 50): Promise<Hit[]> {

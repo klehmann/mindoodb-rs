@@ -36,6 +36,9 @@ pub struct TextConfig {
     /// Fields that may be HTML. Only the text someone sees is searched.
     #[serde(default, skip_serializing_if = "is_default")]
     pub html: Vec<String>,
+    /// Fields with a vector each, for `Near` in a query. Without words, `enabled` is not needed.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub vectors: Vec<String>,
     /// Reads files with the extractors of this device. Text that is stored with a file
     /// is always searched.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -56,6 +59,7 @@ impl Default for TextConfig {
             enabled: false,
             include: vec![],
             html: vec![],
+            vectors: vec![],
             attachments: false,
             language: no_language(),
             max_field_bytes: MAX_FIELD_BYTES,
@@ -80,6 +84,12 @@ impl TextConfig {
     pub fn html(self, fields: &[&str]) -> Self {
         Self { html: fields.iter().map(|f| f.to_string()).collect(), ..self }
     }
+    pub fn vectors(self, fields: &[&str]) -> Self {
+        Self { vectors: fields.iter().map(|f| f.to_string()).collect(), ..self }
+    }
+    pub(super) fn wants_any(&self) -> bool {
+        self.enabled || !self.vectors.is_empty()
+    }
     /// Anyone can write the setup document: what makes no sense in it is left out.
     /// None if it is no configuration at all.
     pub fn from_json(v: &Value) -> Option<Self> {
@@ -90,6 +100,7 @@ impl TextConfig {
             enabled: flag(v, "enabled"),
             include: texts(v, "include", usize::MAX),
             html: texts(v, "html", usize::MAX),
+            vectors: texts(v, "vectors", usize::MAX),
             attachments: flag(v, "attachments"),
             language: language.map_or_else(no_language, String::from),
             max_field_bytes: number("maxFieldBytes").unwrap_or(MAX_FIELD_BYTES),
@@ -103,7 +114,7 @@ impl TextConfig {
             l.sort();
             l
         };
-        json!({
+        let mut print = json!({
             "format": FORMAT,
             "enabled": self.enabled,
             "include": sorted(&self.include),
@@ -111,8 +122,11 @@ impl TextConfig {
             "attachments": self.attachments,
             "language": self.language,
             "max": self.max_field_bytes,
-        })
-        .to_string()
+        });
+        if !self.vectors.is_empty() {
+            print["vectors"] = json!(sorted(&self.vectors));
+        }
+        print.to_string()
     }
 }
 

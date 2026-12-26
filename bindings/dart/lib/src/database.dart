@@ -10,9 +10,12 @@ typedef Json = Map<String, dynamic>;
 
 /// A document in the result of a query.
 class Doc {
-  Doc._(Json r) : id = r['docId'] as String, fields = r['fields'] as Json;
+  Doc._(Json r) : id = r['docId'] as String, fields = r['fields'] as Json, nearness = (r['nearness'] as num?)?.toDouble();
   final String id;
   final Json fields;
+
+  /// For [Near]: 1 has the same direction, 0 has nothing to do with it.
+  final double? nearness;
   dynamic operator [](String field) => fields[field];
 }
 
@@ -21,6 +24,24 @@ class Hit {
   final String id;
   final double score;
 }
+
+/// A document that changed; see [Database.changedDocuments].
+class ChangedDocument {
+  ChangedDocument._(Json r)
+    : id = r['docId'] as String,
+      deleted = r['deleted'] as bool,
+      date = DateTime.fromMillisecondsSinceEpoch(r['at'] as int),
+      fields = r['fields'] as Json?;
+  final String id;
+  final bool deleted;
+  final DateTime date;
+
+  /// Null if it was deleted, or if its key is not here.
+  final Json? fields;
+}
+
+/// [next] is for `since` in the next call; with [more] there are more right now.
+typedef ChangedDocuments = ({List<ChangedDocument> docs, String next, bool more});
 
 /// A file of a document.
 class Attachment {
@@ -183,20 +204,22 @@ class Database {
   /// ```dart
   /// final films = await db.query(where: field('likes') > 10, sortBy: [Sort.descending('likes')], limit: 20);
   /// ```
-  /// [text] searches for words; see [enableSearch]. [more] is for what else `queryDocuments` of the
-  /// TypeScript variant takes, such as `include` and `related`.
+  /// [text] searches for words, [near] for vectors; see [enableSearch]. [more] is for what else
+  /// `queryDocuments` of the TypeScript variant takes, such as `include` and `related`.
   Future<List<Doc>> query({
     Filter? where,
     List<Sort> sortBy = const [],
     String? text,
+    Near? near,
     int? limit,
     int offset = 0,
     Json more = const {},
-  }) => _query(_json(where, sortBy, text, limit, offset, more));
-  static String _json(Filter? where, List<Sort> sortBy, String? text, int? limit, int offset, Json more) => jsonEncode({
+  }) => _query(_json(where, sortBy, text, near, limit, offset, more));
+  static String _json(Filter? where, List<Sort> sortBy, String? text, Near? near, int? limit, int offset, Json more) => jsonEncode({
     if (where != null) 'filter': where.json,
     if (sortBy.isNotEmpty) 'sortBy': sortBy,
     if (text != null) 'text': {'query': text},
+    'near': ?near,
     'limit': ?limit,
     'offset': offset,
     ...more,
@@ -209,11 +232,12 @@ class Database {
     Filter? where,
     List<Sort> sortBy = const [],
     String? text,
+    Near? near,
     int? limit,
     int offset = 0,
     Json more = const {},
   }) async* {
-    final query = _json(where, sortBy, text, limit, offset, more);
+    final query = _json(where, sortBy, text, near, limit, offset, more);
     await for (final _ in follow(_core, (id) => _core.watchQuery(name: id, db: name, query: query), andNow: true)) {
       yield await _query(query);
     }
@@ -221,6 +245,14 @@ class Database {
 
   /// Something changed, here or by a sync.
   Stream<void> get changes => follow(_core, (id) => _core.watch(name: id, db: name));
+
+  /// The documents that changed since the last time, each once and as it is now, to keep something else up
+  /// to date, such as a search index of the system or a server of your own. Keep `next` for the next time;
+  /// it is only good for the database on this device. Without [since] all documents come.
+  Future<ChangedDocuments> changedDocuments({String? since, int limit = 200}) async {
+    final r = jsonDecode(await _core.changesSince(db: name, after: since, limit: limit)) as Json;
+    return (docs: _list(r['docs'], ChangedDocument._), next: r['next'] as String, more: r['more'] as bool);
+  }
 
   /// Totals by groups.
   Future<Json> aggregate(Json query) async => jsonDecode(await _core.aggregate(db: name, query: jsonEncode(query))) as Json;
@@ -242,8 +274,9 @@ class Database {
   }
 
   /// Which fields can be searched on this device; none stands for all. To be said at each start.
-  Future<void> enableSearch([List<String> fields = const []]) =>
-      _core.setSearch(db: name, config: jsonEncode({'include': fields}));
+  /// [vectors] are fields for [Near]. Without others only these are searched.
+  Future<void> enableSearch([List<String> fields = const [], List<String> vectors = const []]) =>
+      _core.setSearch(db: name, config: jsonEncode({'include': fields, 'vectors': vectors}));
 
   /// The best documents first.
   Future<List<Hit>> search(String words, {int limit = 50}) async =>
