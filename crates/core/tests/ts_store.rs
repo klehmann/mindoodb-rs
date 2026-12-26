@@ -723,6 +723,20 @@ fn directory_shared_with_typescript() {
     s.put(&new).unwrap();
 }
 
+/// A file Haven's SQLite made in a browser, encrypted with the key `ab…`: see `interop/haven`.
+#[test]
+#[ignore = "needs MDB_HAVEN_FILE"]
+fn file_of_haven() {
+    let key = mindoodb_core::sqlite::Key::new([0xab; 32]);
+    let mut s =
+        Store::new(Box::new(mindoodb_core::store::SqliteBackend::open(std::env::var("MDB_HAVEN_FILE").unwrap(), Some(&key)).unwrap()))
+            .unwrap();
+    let got = s.get(&s.all_ids().unwrap()).unwrap();
+    assert_eq!((got.len(), got.iter().filter(|e| e.data.len() == 100_000).count()), (30, 3));
+    assert!(got.iter().all(|e| mindoodb_core::crypto::sha256_hex(&e.data) == e.meta.content_hash));
+    assert_eq!(s.put(&many(10)).unwrap(), 10);
+}
+
 // ts: BasicOnDiskContentAddressedStore.stress › high-volume append + restart + cursor scan remains consistent
 // ts: BasicOnDiskContentAddressedStore.stress › concurrent writer instances preserve visibility and completeness
 #[test]
