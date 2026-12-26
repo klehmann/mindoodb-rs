@@ -1,5 +1,5 @@
 // The database class of the TypeScript variant, as far as Haven uses it, over the core.
-import { BaseMindooDB, DocumentDeletedError, DocumentNotFoundError } from 'mindoodb/browser';
+import { BaseMindooDB, DocumentDeletedError, DocumentNotFoundError, DraftNotAllowedError, MindooQueryError } from 'mindoodb/browser';
 import type { Mindoo } from '../../web/dist/web/src/core.js';
 import { ChangeDocDraft, type DraftOp } from '#draft';
 import { RustDoc, type State } from './doc.ts';
@@ -56,9 +56,23 @@ function steps(ops: DraftOp[]): Fields[] {
   });
 }
 
+const DRAFT = /^draft:([^/]+)\//;
+/** The core's name of a database in a draft. */
+export const inDraft = (draft: string, db: string) => `draft:${draft}/${db}`;
+/** What reaches beyond a draft. */
+const NOT_IN_DRAFT = new Set(
+  ('addRecipients removeRecipients setRecipients repairRecipients revealHistory createDepositKey purgeDocumentHistory ' +
+    'requestPurgeOfDeletedDocuments pullChangesFrom pushChangesTo').split(' '),
+);
+
+const wrongQuery = (e: Error): never => {
+  throw /^(Query|Aggregat)/.test(e.message) ? new MindooQueryError(e.message) : e;
+};
+
 export class RustDB {
   constructor(
     private tenant: RustTenant,
+    /** What the core calls it. */
     readonly dbId: string,
   ) {}
   /** The core, when it knows what the directories say now. */
@@ -68,7 +82,7 @@ export class RustDB {
   isTimeTravelMode = () => false;
   isReadOnly = () => false;
   getTimeTravelDate = () => null;
-  getDraftId = () => null;
+  getDraftId = (): string | null => DRAFT.exec(this.dbId)?.[1] ?? null;
   getStore = () => new RustStore(this.tenant.open, this.dbId, false, this.told);
   getAttachmentStore = () => new RustStore(this.tenant.open, this.dbId, true, this.told);
 
@@ -118,10 +132,10 @@ export class RustDB {
   canDelete = async (doc: RustDoc) => (await this.app()).may(this.dbId, 'delete', doc.getId());
   canUndelete = async (doc: RustDoc) => (await this.app()).may(this.dbId, 'undelete', doc.getId());
   async query(query: Fields, _?: unknown): Promise<any> {
-    return JSON.parse(await (await this.app()).query(this.dbId, JSON.stringify(query)));
+    return JSON.parse(await (await this.app()).query(this.dbId, JSON.stringify(query)).catch(wrongQuery));
   }
   async aggregate(query: Fields): Promise<any> {
-    return JSON.parse(await (await this.app()).aggregate(this.dbId, JSON.stringify(query)));
+    return JSON.parse(await (await this.app()).aggregate(this.dbId, JSON.stringify(query)).catch(wrongQuery));
   }
   queryLive(query: Fields, onResult: (r: any) => void, o?: { onError?: (e: unknown) => void }) {
     let [seen, isOver, isRunning, again] = [undefined as string | undefined, false, false, false];
@@ -468,7 +482,9 @@ export class RustDB {
 
   // ---- how a database is set up, folders: as in the other variant, on top of this one
 
-  private assertNotDraft = () => {};
+  private assertNotDraft(operation: string): void {
+    if (this.getDraftId()) throw new DraftNotAllowedError(operation);
+  }
   private assertWritable = () => {};
   getSummarySetup = original.getSummarySetup;
   setSummarySetup = original.setSummarySetup;
@@ -650,6 +666,11 @@ export function noticing(db: RustDB): RustDB {
       if (!there && typeof name === 'string' && name !== 'then' && !missed.has(name)) {
         missed.add(name);
         console.warn(`[core] MindooDB.${name} is not there yet`);
+      }
+      if (target.getDraftId() && NOT_IN_DRAFT.has(name as string)) {
+        return async () => {
+          throw new DraftNotAllowedError(name as string);
+        };
       }
       const value = Reflect.get(target, name, me) as unknown;
       return typeof value === 'function' && there ? value.bind(target) : value;

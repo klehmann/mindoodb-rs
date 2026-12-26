@@ -4,11 +4,12 @@ import { BaseMindooTenantFactory as Original } from 'mindoodb/browser';
 import { openWith, type Mindoo } from '../../web/dist/web/src/core.js';
 import { noticing, RustDB } from './db.ts';
 import { directoryOver } from './directory.ts';
+import { draftsOver, type RustDraft } from './drafts.ts';
 import { bytesOf } from './keys.ts';
 import { personKeys, personOver } from './person.ts';
 import { fromBase64, metaOut, pack, toBase64, unpack, type Meta } from './wire.ts';
 
-const DIRECTORIES = ['directory', 'userdirectory'];
+export const DIRECTORIES = ['directory', 'userdirectory'];
 const servers = new WeakMap<object, string>();
 /** Its address, if the core can reach it. */
 export const serverOf = (store: object): string | undefined => servers.get(store);
@@ -107,6 +108,7 @@ export class RustTenant {
     if (!db) this.dbs.set(id, (db = noticing(new RustDB(this, id))));
     return db;
   }
+  readonly drafts = new Map<string, RustDraft>();
   /** For what the databases borrow from the usual variant. */
   getCryptoAdapter = () => this.ts.getCryptoAdapter();
   forget = (id: string) => this.dbs.delete(id);
@@ -170,8 +172,14 @@ export class BaseMindooTenantFactory extends Original {
       });
     }
     personOver(ts, rust);
+    draftsOver(ts, rust);
     ts.openDB = async (db: string, o?: Record<string, unknown>) => {
-      const special = o && (o.timeTravelDate !== undefined || o.draftId || o.adminOnlyDb || o.ephemeral);
+      const special = o && (o.timeTravelDate !== undefined || o.adminOnlyDb || o.ephemeral);
+      if (o?.draftId) {
+        const draft = await ts.openDraft(o.draftId);
+        if (!draft) throw new Error(`Draft ${String(o.draftId)} has ended (committed or discarded)`);
+        return draft.openDB(db);
+      }
       if (DIRECTORIES.includes(db) || special) return openDB(db, o);
       const t = await rust!;
       await t.ready();
