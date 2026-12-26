@@ -263,8 +263,21 @@ impl Draft<'_> {
         data: impl Read,
         key_id: Option<&str>,
     ) -> Result<Attachment> {
+        self.add_attachment_as(ids::object_id(), file_name, mime_type, data, key_id)
+    }
+    /// With an id made elsewhere, by the rules of `ids::object_id`, for a caller who needs it before.
+    pub(crate) fn add_attachment_as(
+        &mut self,
+        attachment_id: String,
+        file_name: &str,
+        mime_type: &str,
+        data: impl Read,
+        key_id: Option<&str>,
+    ) -> Result<Attachment> {
+        let is_id = attachment_id.len() == 24 && attachment_id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        ensure!(is_id && self.file(&attachment_id).is_err(), "not an id for a new attachment: {attachment_id}");
         let files = self.files.context("this draft cannot hold files")?;
-        let (attachment_id, created_at) = (ids::object_id(), clock::now());
+        let created_at = clock::now();
         let key_id = key_id.unwrap_or(&files.key_id);
         let (last_chunk_id, size) = files.write(&attachment_id, key_id, "", created_at, data)?;
         let new = Attachment {

@@ -107,6 +107,8 @@ export class RustTenant {
     if (!db) this.dbs.set(id, (db = noticing(new RustDB(this, id))));
     return db;
   }
+  /** For what the databases borrow from the usual variant. */
+  getCryptoAdapter = () => this.ts.getCryptoAdapter();
   forget = (id: string) => this.dbs.delete(id);
 }
 

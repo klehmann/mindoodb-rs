@@ -354,6 +354,10 @@ methods! {
     "askStore"(db: String, files: bool, method: String, args: String) = |app| app.ask_store(&db, files, &method, &args);
     "isGenuine"(db: Option<String>, entry: Vec<u8>) = |app| app.is_genuine(db.as_deref(), &entry);
     "refusesFromDevice"(db: String, entries: Vec<u8>) = |app| app.refuses_from_device(&db, &entries);
+    "database"(db: String, request: String) = |app| app.database(&db, &request);
+    "writeDoc"(db: String, id: String, change: String, how: String, data: BlobReader) = |app| app.write_doc(&db, &id, &change, &how, data);
+    "exportArchive"(db: String, docs: Vec<String>, options: String) = |app| app.export_archive(&db, &docs, &options);
+    "importArchive"(db: String, files: Vec<u8>, options: String, check: bool) = |app| app.import_archive(&db, &files, &options, check);
     "changedDocs"(db: String, after: u64, limit: u32) = |app| app.changed_docs(&db, after, limit as usize);
     "docIds"(db: String, deleted: bool) = |app| app.doc_ids(&db, deleted);
     "docState"(db: String, id: String) = |app| app.doc_state(&db, &id);

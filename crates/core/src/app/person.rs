@@ -51,9 +51,9 @@ struct Shares {
 }
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct Sealing {
-    include_self: Option<bool>,
-    strict: bool,
+pub(super) struct Sealing {
+    pub include_self: Option<bool>,
+    pub strict: bool,
 }
 
 fn setup<T: Serialize>(s: &Setup<T>, kind: &str) -> Value {
@@ -69,10 +69,10 @@ fn certificate(c: &Certificate) -> Value {
 fn half(h: Option<&Half>) -> Value {
     h.map_or(Value::Null, |h| json!({ "publicKey": h.public_key, "private": h.private.as_ref().map(|p| b64(p)) }))
 }
-fn refs(all: &[String]) -> Vec<&str> {
+pub(super) fn refs(all: &[String]) -> Vec<&str> {
     all.iter().map(String::as_str).collect()
 }
-fn reader(v: &Value) -> Result<Reader> {
+pub(super) fn reader(v: &Value) -> Result<Reader> {
     let text = |k: &str| v[k].as_str().map(String::from);
     Ok(match (v.as_str().map(String::from).or(text("user")), text("device"), text("devicePem")) {
         (Some(user), ..) => Reader::User(user),

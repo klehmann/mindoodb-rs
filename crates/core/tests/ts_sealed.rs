@@ -7,6 +7,7 @@ mod crew;
 mod readers;
 use common::*;
 use crew::*;
+use mindoodb_core::copy::{CopyOptions, Target};
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::doc::Document;
 use mindoodb_core::files::NewFile;
@@ -681,4 +682,45 @@ fn a_restart_reads_only_what_is_new() {
     let db = second.open_db("mail").unwrap();
     assert_eq!(db.get(&late).unwrap().get("n").unwrap(), Some(json!(12)));
     assert!(ids.iter().all(|id| db.get(id).is_ok()));
+}
+
+#[test]
+fn copies() {
+    let (f, t) = crew(&["alice", "bob"]);
+    let [alice, bob] = &t[..] else { unreachable!() };
+    let (from, into) = (alice.open_db("mail").unwrap(), alice.open_db("copies").unwrap());
+    let file = [NewFile { name: "a.txt", mime_type: "text/plain", data: b"for two" }];
+    let to_bob = crate::to(&[bob]);
+    let new = NewDoc {
+        readers: Some(to_bob.clone()),
+        values: values(json!({ "text": "secret" })),
+        attachments: file.to_vec(),
+        ..Default::default()
+    };
+    let doc = from.create_doc(new).unwrap().id;
+    let copy = |o: &CopyOptions| from.copy_doc(&doc, &into, o).map(|c| c.doc_id);
+
+    // Without a word about readers it is for whoever copies.
+    let mine = into.get(&copy(&CopyOptions::default()).unwrap()).unwrap();
+    assert!(mine.is_sealed() && mine.readers().unwrap().len() == 1 && !mine.is_sealed_for(&[&bob.user().username]).unwrap());
+    let shared = into.get(&copy(&CopyOptions { readers: Some(&to_bob), ..Default::default() }).unwrap()).unwrap();
+    assert_eq!(shared.readers().unwrap().len(), 2);
+    let open = into.get(&copy(&CopyOptions { key_id: Some("default"), ..Default::default() }).unwrap()).unwrap();
+    assert!(!open.is_sealed() && open.get("_encryptFor").unwrap().is_none());
+    for d in [&mine, &shared, &open] {
+        assert_eq!(d.get("text").unwrap(), Some(json!("secret")));
+        assert_eq!(into.read_attachment(d, &d.attachments().unwrap()[0].attachment_id).unwrap(), b"for two");
+    }
+    // Nobody else may get to read it by accident.
+    assert!(copy(&CopyOptions { history: true, ..Default::default() }).unwrap_err().to_string().contains("readers"));
+    let there = into.create(Some("there"), &[]).unwrap().id;
+    let same = CopyOptions { target: Target::Named(&there), assume_unique_id: true, ..Default::default() };
+    assert!(copy(&same).unwrap_err().to_string().contains("exists"));
+
+    f.sync("copies");
+    let b = bob.open_db("copies").unwrap();
+    pull_files(bob, alice, "copies");
+    assert!(b.get(&mine.id).is_err());
+    let d = b.get(&shared.id).unwrap();
+    assert_eq!(b.read_attachment(&d, &d.attachments().unwrap()[0].attachment_id).unwrap(), b"for two");
 }

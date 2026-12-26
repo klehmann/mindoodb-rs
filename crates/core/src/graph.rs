@@ -6,8 +6,9 @@ use crate::edit::{Path, Seg};
 use crate::plan::{self, ancestors, roots, ById};
 use crate::EntryMeta;
 use anyhow::Result;
-use automerge::{Patch, PatchAction, Prop, ReadDoc};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use automerge::{Change, Patch, PatchAction, Prop, ReadDoc};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Debug, Default)]
 pub struct Graph {
@@ -30,6 +31,8 @@ impl Graph {
 #[derive(Clone, Debug)]
 pub struct Node {
     pub entry: EntryMeta,
+    /// See `Details`. Only from `graph_with_actors`, and none for a snapshot.
+    pub actor: Option<String>,
     /// What builds on it.
     pub children: Vec<String>,
     /// The heads that contain it.
@@ -65,14 +68,20 @@ pub struct Details {
     pub operations: usize,
     /// The fields it changed: `title`, `rows[].name`.
     pub touched: Vec<String>,
+    /// `{ actorId, hash, seq, dependencyHashes, opCount, actionCounts, touchedKeys, operations }` for
+    /// experts, with the first operations.
+    pub decoded: Value,
 }
 
 fn build(entries: &[EntryMeta]) -> Graph {
     let replay: ById = entries.iter().filter(|e| e.is_replay()).map(|e| (e.id.as_str(), e)).collect();
-    // What an entry stands on, as far as it is here.
+    let place: HashMap<&str, usize> = entries.iter().enumerate().map(|(i, e)| (e.id.as_str(), i)).collect();
+    // What an entry stands on, as far as it is here, the oldest first.
     let bases = |e: &EntryMeta| -> Vec<&str> {
         let ids = if e.is_replay() { e.dependency_ids.iter().map(String::as_str).collect() } else { roots(e) };
-        ids.into_iter().filter_map(|id| replay.get(id).map(|e| e.id.as_str())).collect()
+        let mut here: Vec<&str> = ids.into_iter().filter_map(|id| replay.get(id).map(|e| e.id.as_str())).collect();
+        here.sort_by_key(|id| place[id]);
+        here
     };
     let mut children: HashMap<&str, Vec<String>> = HashMap::new();
     for e in entries.iter().filter(|e| e.is_replay()) {
@@ -128,6 +137,7 @@ fn build(entries: &[EntryMeta]) -> Graph {
             fork: children.len() > 1,
             children,
             deleted: deleted(&at),
+            actor: None,
             entry: e.clone(),
         }
     };
@@ -175,12 +185,58 @@ fn pattern(path: &Path) -> String {
     s
 }
 
+const PREVIEWS: usize = 12;
+fn preview(v: &Value) -> Value {
+    let text = match v {
+        Value::Null => return Value::Null,
+        Value::String(s) => s.clone(),
+        v => v.to_string(),
+    };
+    match text.chars().count() {
+        0..=80 => json!(text),
+        _ => json!(text.chars().take(77).chain("...".chars()).collect::<String>()),
+    }
+}
+fn decoded(c: &Change) -> Result<Value> {
+    let v = serde_json::to_value(c.decode())?;
+    let ops = v["ops"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let (mut counts, mut keys) = (BTreeMap::<&str, usize>::new(), BTreeSet::new());
+    for op in ops {
+        *counts.entry(op["action"].as_str().unwrap_or("unknown")).or_default() += 1;
+        keys.extend(op["key"].as_str());
+    }
+    let one = |op: &Value| {
+        let key = op["key"].as_str().or(op["elemId"].as_str());
+        let mut one = json!({ "action": op["action"], "key": key, "obj": op["obj"], "valuePreview": preview(&op["value"]) });
+        if op["insert"].is_boolean() {
+            one["insert"] = op["insert"].clone();
+        }
+        one
+    };
+    Ok(json!({
+        "actorId": v["actor"], "hash": c.hash().to_string(), "seq": v["seq"], "dependencyHashes": v["deps"], "opCount": ops.len(),
+        "actionCounts": counts, "touchedKeys": keys, "operations": ops.iter().take(PREVIEWS).map(one).collect::<Vec<_>>(),
+    }))
+}
+
 impl Db<'_> {
     /// The changes of a document, on request as they were at an author time.
     pub fn graph(&self, doc_id: &str, at: Option<i64>) -> Result<Graph> {
         let mut metas = self.valid_metas(doc_id)?;
         metas.retain(|m| at.is_none_or(|t| m.created_at <= t));
         Ok(build(&plan::causal(plan::grounded(metas))))
+    }
+
+    /// The same, and who wrote each change, for which it reads them all.
+    pub fn graph_with_actors(&self, doc_id: &str, at: Option<i64>) -> Result<Graph> {
+        let mut g = self.graph(doc_id, at)?;
+        let metas: Vec<EntryMeta> = g.nodes.iter().map(|n| n.entry.clone()).collect();
+        let keys = self.ring_for(&metas)?;
+        for n in g.nodes.iter_mut().filter(|n| n.entry.is_replay()) {
+            let change = self.read(&keys, &n.entry).ok().flatten();
+            n.actor = change.and_then(|c| Change::from_bytes(c).ok()).map(|c| c.actor_id().to_string());
+        }
+        Ok(g)
     }
 
     /// What a change did. None for a snapshot and for an entry that is not of this
@@ -199,6 +255,7 @@ impl Db<'_> {
             message: change.message().map(String::from),
             attribution: change.message().and_then(Attribution::decode),
             operations: change.len(),
+            decoded: decoded(&change)?,
             touched: all.iter().filter(|p| !p.is_empty() && !holds(p)).cloned().collect(),
         }))
     }

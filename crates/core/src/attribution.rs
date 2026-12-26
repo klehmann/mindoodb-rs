@@ -19,6 +19,7 @@ const MAX_LABEL: usize = 128;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attribution {
+    #[serde(default)]
     pub v: u64,
     /// So far always `agent`.
     pub kind: String,

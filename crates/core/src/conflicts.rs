@@ -44,11 +44,15 @@ pub struct Side {
     pub value: Value,
     /// Who wrote it.
     pub entry_id: String,
+    /// What Automerge calls it.
+    pub id: String,
 }
 #[derive(Clone, Debug)]
 pub struct Resolved {
     pub entry: EntryMeta,
     pub path: Path,
+    /// What there was to choose from.
+    pub sides: Vec<Side>,
 }
 
 /// A conflict nobody has decided yet.
@@ -105,7 +109,7 @@ fn sides(am: &AutoCommit, at: &ObjId, key: &Prop, entries: &HashMap<String, Stri
             automerge::Value::Scalar(s) => read_scalar(s, As::Plain),
         };
         let by = am.hash_for_opid(&id).and_then(|h| entries.get(&h.to_string()).cloned());
-        Ok(Side { value, entry_id: by.unwrap_or_default() })
+        Ok(Side { value, entry_id: by.unwrap_or_default(), id: id.to_string() })
     };
     am.get_all(at, key.clone())?.into_iter().rev().map(side).collect()
 }
@@ -152,7 +156,8 @@ impl Db<'_> {
                         out.found[i].open = false;
                     }
                     if new(m) {
-                        out.resolved.push(Resolved { entry: m.clone(), path });
+                        let sides = o.found.map(|i| out.found[i].sides.clone()).unwrap_or_default();
+                        out.resolved.push(Resolved { entry: m.clone(), path, sides });
                     }
                 }
                 let lasts = !matches!(now, Now::Decided);

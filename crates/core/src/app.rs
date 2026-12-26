@@ -2,6 +2,7 @@
 //! of this device, with documents and queries as JSON. Everything waits until it is done, so
 //! an app calls it from a thread of its own.
 mod admin;
+mod database;
 #[cfg(not(target_family = "wasm"))]
 mod direct;
 mod directory;

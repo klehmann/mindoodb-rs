@@ -4,9 +4,11 @@ use super::App;
 use crate::access::{Content, Decision};
 use crate::admins::{AdminKey, NewAdmin, Status};
 use crate::admissions::{AdmissionInfo, GuestRight, NewAdmission, NewChat};
+use crate::attribution::Attribution;
 use crate::audience::{self, Audience, SyncSetup};
 use crate::certificates::Certificate;
 use crate::crypto::{unlock_key, EncryptedPrivateKey, Identity};
+use crate::db::Db;
 use crate::distribution::{Distribution, KeyVersion, Recipient, Share};
 use crate::guests::{NewTicket, PinKind, TicketInfo, TicketMode};
 use crate::people::{Device, UserChange};
@@ -31,6 +33,7 @@ pub(super) struct Call {
     #[serde(default)]
     pub args: Vec<Value>,
     /// Who signs a change.
+    #[serde(default)]
     admin: Option<AdminKeyFile>,
 }
 #[derive(Deserialize)]
@@ -39,13 +42,31 @@ struct AdminKeyFile {
     password: String,
 }
 
+impl AdminKeyFile {
+    fn open(&self, t: &Tenant) -> Result<Identity> {
+        t.who.signing_with(&unlock_key(&self.key, &self.password, SIGNING).context("the key of the administrator cannot be opened")?)
+    }
+}
 impl Call {
     pub fn admin(&self, t: &Tenant) -> Result<Option<Identity>> {
-        let open = |a: &AdminKeyFile| {
-            let key = unlock_key(&a.key, &a.password, SIGNING).context("the key of the administrator cannot be opened")?;
-            t.who.signing_with(&key)
-        };
-        self.admin.as_ref().map(open).transpose()
+        self.admin.as_ref().map(|a| a.open(t)).transpose()
+    }
+}
+/// What applies to a change of a document.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct Writing {
+    attribution: Option<Attribution>,
+    bypass_access_control_precheck: bool,
+    signer: Option<AdminKeyFile>,
+}
+impl Writing {
+    pub fn to<'d>(&self, db: Db<'d>) -> Result<Db<'d>> {
+        let db = if self.bypass_access_control_precheck { db.without_precheck() } else { db };
+        self.attribution.as_ref().map_or(Ok(db.clone()), |a| db.attributed(a))
+    }
+    pub fn signer(&self, t: &Tenant) -> Result<Option<Identity>> {
+        self.signer.as_ref().map(|a| a.open(t)).transpose()
     }
 }
 

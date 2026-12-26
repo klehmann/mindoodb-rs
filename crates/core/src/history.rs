@@ -100,6 +100,18 @@ pub(crate) fn states(metas: Vec<EntryMeta>) -> Vec<Event> {
     metas.into_iter().zip(state).map(|(entry, deleted)| Event { entry, deleted, attribution: None }).collect()
 }
 
+/// The state of a document at some of its entries.
+pub struct Branched {
+    pub doc: Document,
+    /// Of those asked for, by time.
+    pub heads: Vec<EntryMeta>,
+    /// Where it starts, and what comes on top.
+    pub snapshot: Option<String>,
+    pub applied: Vec<String>,
+    /// All it builds on, by time.
+    pub entries: Vec<String>,
+}
+
 impl Db<'_> {
     pub(crate) fn plain(&self, keys: &KeyRing, m: &EntryMeta) -> Result<Vec<u8>> {
         self.read(keys, m)?.ok_or_else(|| anyhow!("invalid author signature: {}", m.id))
@@ -153,6 +165,21 @@ impl Db<'_> {
     /// before it. None if no head is there.
     pub fn get_at_heads(&self, doc_id: &str, heads: &[&str]) -> Result<Option<Document>> {
         self.load_some(doc_id, |all| plan::up_to(all, heads))
+    }
+
+    /// The same with what the state is made of. Only entries up to `at` count, if given.
+    pub fn branch(&self, doc_id: &str, heads: &[&str], at: Option<i64>) -> Result<Option<Branched>> {
+        let mut parts = None;
+        let doc = self.load_some(doc_id, |all| {
+            let all = plan::up_to(all.into_iter().filter(|m| at.is_none_or(|at| m.created_at <= at)).collect(), heads);
+            let mut entries: Vec<&EntryMeta> = all.iter().filter(|m| m.is_replay()).collect();
+            entries.sort_by_key(|m| (m.created_at, &m.id));
+            let found: Vec<EntryMeta> = entries.iter().filter(|m| heads.contains(&m.id.as_str())).map(|m| (*m).clone()).collect();
+            parts = Some((found, plan::plan(doc_id, &all), entries.iter().map(|m| m.id.clone()).collect()));
+            all
+        })?;
+        let (Some(doc), Some((heads, plan, entries))) = (doc, parts) else { return Ok(None) };
+        Ok((!heads.is_empty()).then_some(Branched { doc, heads, snapshot: plan.snapshot, applied: plan.apply, entries }))
     }
 
     /// Makes the document read as it did right after an entry, as one more change:

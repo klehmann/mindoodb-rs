@@ -1,9 +1,10 @@
 //! For an app that has an account of its own and keeps the keys itself, such as one that worked
 //! with another client of the database before. The core gets the open keys and keeps only the data.
 //! Such an app moves entries itself, too.
+use super::directory::Writing;
+use super::person::{reader, Sealing};
 use super::{others, App, Other, SyncRun, Synced, STEPS};
 use crate::asked::{answer, plain, STORE_METHODS};
-use crate::attribution::Attribution;
 use crate::crypto::{b64, random, unb64, EncryptedPrivateKey, Identity};
 use crate::db::{none_if_gone, NewDoc};
 use crate::entry::Entry;
@@ -11,7 +12,6 @@ use crate::framing::{put_chunk, put_json, Reader as Chunks};
 use crate::keys::{KeyBag, Version, WrappingKey};
 use crate::lock::Mutex;
 use crate::person::{Half, Held};
-use crate::sealed::Reader;
 use crate::tenant::Kind;
 use crate::user::{KeyPair, PrivateUserId};
 use crate::Tenant;
@@ -77,11 +77,12 @@ struct NewOne {
     id_prefix: Option<String>,
     assume_unique_id: bool,
     decryption_key_id: Option<String>,
-    /// Names of persons
-    recipients: Option<Vec<String>>,
+    recipients: Option<Vec<Value>>,
+    recipient_options: Option<Sealing>,
     group_key_doc_id: Option<String>,
     initial_values: Map<String, Value>,
-    attribution: Option<Attribution>,
+    #[serde(flatten)]
+    how: Writing,
 }
 
 /// One of the four parts of syncing a database.
@@ -91,11 +92,17 @@ pub struct Part {
     pub sending: bool,
 }
 
-fn state(mut d: crate::doc::Document) -> Result<Value> {
-    Ok(json!({
+pub(super) fn state(mut d: crate::doc::Document) -> Result<Value> {
+    let mut v = json!({
         "id": d.id, "deleted": d.deleted, "createdAt": d.created_at, "lastModified": d.last_modified, "keyId": d.key_id(),
         "isAwaitingWitness": d.is_awaiting_witness(), "isWitnessed": d.is_witnessed(), "heads": d.heads(), "data": d.to_json()?,
-    }))
+    });
+    if d.is_sealed() {
+        let epoch = d.readers_epoch();
+        v["recipients"] = d.readers()?.iter().map(|r| super::database::recipient(r, epoch)).collect();
+        v["epoch"] = json!(epoch);
+    }
+    Ok(v)
 }
 fn kind(files: bool) -> Kind {
     if files {
@@ -323,16 +330,17 @@ impl App {
     /// With the options of the TypeScript variant's `createDocument`. Returns the id.
     pub fn create_doc_with(&self, db: &str, options: &str) -> Result<String> {
         let o: NewOne = serde_json::from_str(options).context("the options are not valid")?;
-        let mut db = self.db(db)?;
-        if let Some(a) = &o.attribution {
-            db = db.attributed(a)?;
-        }
+        let (db, signer) = (o.how.to(self.db(db)?)?, o.how.signer(&self.tenant)?);
+        let sealing = o.recipient_options.unwrap_or_default();
         let new = NewDoc {
             id: o.id.as_deref(),
             id_prefix: o.id_prefix.as_deref(),
             assume_unique_id: o.assume_unique_id,
             key_id: o.decryption_key_id.as_deref(),
-            readers: o.recipients.map(|r| r.into_iter().map(Reader::User).collect()),
+            readers: o.recipients.map(|r| r.iter().map(reader).collect()).transpose()?,
+            without_me: sealing.include_self == Some(false),
+            strict: sealing.strict,
+            signer: signer.as_ref(),
             group: o.group_key_doc_id.as_deref(),
             values: o.initial_values,
             ..Default::default()

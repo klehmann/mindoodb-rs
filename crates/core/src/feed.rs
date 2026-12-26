@@ -74,6 +74,10 @@ pub struct Revisions<'a> {
     pub cursor: i64,
 }
 impl<'a> Revisions<'a> {
+    /// The documents still to come, for asking for each alone.
+    pub fn doc_ids(&self) -> &[String] {
+        self.docs.as_slice()
+    }
     fn open(&mut self, doc_id: &str) -> Result<()> {
         let mut metas = plan::grounded(self.db.valid_metas(doc_id)?);
         let keys = self.db.ring_for(&metas)?;

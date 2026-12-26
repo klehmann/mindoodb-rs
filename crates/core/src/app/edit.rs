@@ -1,12 +1,15 @@
 //! Changes inside of documents: single values, counters, lists and texts.
+use super::directory::Writing;
 use super::App;
 use crate::edit::{
     self, DocumentUpdate, Draft, IncrementAt, JsonPatch, ListDelete, ListInsert, MarkAt, Path, RichSpan, RichTextPatch, Seg, SetAt,
     TextSpliceAt, UnsetAt,
 };
-use anyhow::{Context, Result};
+use crate::files::{Extraction, ExtractionStatus};
+use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use std::io::Read;
 
 /// `"title"` or `["rows", 0, "name"]`
 #[derive(Deserialize)]
@@ -106,7 +109,60 @@ fn splice(path: &Path, index: usize, delete_count: usize, insert: String) -> Tex
     TextSpliceAt { path: path.clone(), index, delete_count, insert: Some(insert) }
 }
 
+/// What to do with the files of a document. `size` bytes of what comes with the change belong to it.
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+enum FileStep {
+    Add { id: String, name: String, mime_type: String, size: u64, key_id: Option<String> },
+    Append { id: String, size: u64 },
+    Remove { id: String },
+    Text { id: String, result: Extracted },
+}
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Extracted {
+    text: Option<String>,
+    status: Option<ExtractionStatus>,
+    engine: Option<String>,
+    extracted_at: Option<i64>,
+}
+impl FileStep {
+    fn run(self, d: &mut Draft, data: &mut impl Read) -> Result<()> {
+        match self {
+            Self::Add { id, name, mime_type, size, key_id } => {
+                let file = d.add_attachment_as(id, &name, &mime_type, data.take(size), key_id.as_deref())?;
+                ensure!(file.size == size, "the content of {name} is not complete");
+                Ok(())
+            }
+            Self::Append { id, size } => d.append_to_attachment(&id, data.take(size)),
+            Self::Remove { id } => d.remove_attachment(&id),
+            Self::Text { id, result: r } => {
+                d.set_extracted_text(&id, Extraction { text: r.text, status: r.status, engine: r.engine, at: r.extracted_at })
+            }
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Whole {
+    #[serde(default)]
+    steps: Vec<Step>,
+    #[serde(default)]
+    files: Vec<FileStep>,
+}
+
 impl App {
+    /// Fields and files as one change: all or nothing. `data` has the content of the files, one after
+    /// the other. `how`: see `Writing`.
+    pub fn write_doc(&self, db: &str, id: &str, change: &str, how: &str, mut data: impl Read) -> Result<()> {
+        let change: Whole = serde_json::from_str(change).context("the change is not valid")?;
+        let how: Writing = serde_json::from_str(how).context("the options are not valid")?;
+        let (db, who) = (how.to(self.db(db)?)?, how.signer(&self.tenant)?);
+        db.edit_with(who.as_ref().unwrap_or(&self.tenant.who), &mut db.get(id)?, |d| {
+            change.steps.into_iter().try_for_each(|s| s.run(d))?;
+            change.files.into_iter().try_for_each(|f| f.run(d, &mut data))
+        })
+    }
     /// Several steps, one after the other, as one change: all or nothing. `since` is the
     /// `version` of a text that somebody had on the screen. The steps are then made to the
     /// document as it was, and merged with what others did meanwhile.

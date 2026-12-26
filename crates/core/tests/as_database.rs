@@ -1,0 +1,93 @@
+//! What a client with its own idea of a database asks: `App::database`, `App::write_doc` and archives.
+mod common;
+use common::*;
+use mindoodb_core::app::App;
+use serde_json::{json, Value};
+
+fn app(name: &str) -> (Dir, App) {
+    let dir = Dir::new(name);
+    let app = App::create(&dir.0, "Team", "cn=ada/o=test", PW).unwrap();
+    (dir, app)
+}
+fn ask(app: &App, call: &str, args: Value) -> anyhow::Result<Value> {
+    let answer = app.database("notes", &json!({ "call": call, "args": args }).to_string())?;
+    Ok(serde_json::from_str(&answer.expect("the call exists")).unwrap())
+}
+
+#[test]
+fn fields_and_files_are_one_change() {
+    let (_dir, app) = app("as-database-change");
+    let id = app.create_doc("notes", r#"{ "title": "One" }"#).unwrap();
+    let entries = || ask(&app, "getDocumentHistoryPage", json!([id])).unwrap()["entries"].as_array().unwrap().len();
+    let write = |change: Value, data: &[u8]| app.write_doc("notes", &id, &change.to_string(), "{}", data);
+    let file = |id: &str, size: u64| json!({ "do": "add", "id": id, "name": "a.txt", "mimeType": "text/plain", "size": size });
+    let first = "0123456789abcdef01234567";
+
+    let before = entries();
+    let both = json!({ "steps": [{ "do": "set", "field": "title", "value": "Two" }], "files": [file(first, 3), file("0123456789abcdef01234568", 2)] });
+    write(both, b"abcde").unwrap();
+    assert_eq!(entries(), before + 1);
+    let read = || {
+        let db = app.tenant().open_db("notes").unwrap();
+        let doc = db.get(&id).unwrap();
+        let files: Vec<Vec<u8>> = doc.attachments().unwrap().iter().map(|a| db.read_attachment(&doc, &a.attachment_id).unwrap()).collect();
+        (doc.get("title").unwrap().unwrap(), files)
+    };
+    assert_eq!(read(), (json!("Two"), vec![b"abc".to_vec(), b"de".to_vec()]));
+    write(json!({ "files": [{ "do": "append", "id": first, "size": 1 }, { "do": "remove", "id": "0123456789abcdef01234568" }] }), b"!")
+        .unwrap();
+    assert_eq!(read().1, [b"abc!".to_vec()]);
+
+    // The file is not all there: nothing of the change stays.
+    let short = json!({ "steps": [{ "do": "set", "field": "title", "value": "Three" }], "files": [file("0123456789abcdef01234569", 9)] });
+    assert!(why(write(short, b"abc")).contains("not complete"));
+    assert_eq!(read(), (json!("Two"), vec![b"abc!".to_vec()]));
+}
+
+#[test]
+fn history_and_editors() {
+    let (_dir, app) = app("as-database-history");
+    let id = app.create_doc("notes", r#"{ "title": "One" }"#).unwrap();
+    app.edit_doc("notes", &id, r#"[{ "do": "set", "field": "title", "value": "Two" }]"#, None).unwrap();
+    let page = ask(&app, "getDocumentHistoryPage", json!([id, { "limit": 1 }])).unwrap();
+    assert_eq!(page["entries"].as_array().unwrap().len(), 1);
+    let all = ask(&app, "getDocumentHistoryPage", json!([id])).unwrap()["entries"].clone();
+    let ids: Vec<&str> = all.as_array().unwrap().iter().map(|e| e["entryId"].as_str().unwrap()).collect();
+    let title = || app.tenant().open_db("notes").unwrap().get(&id).unwrap().get("title").unwrap();
+    let old = ids.iter().find(|e| ask(&app, "restoreDocumentToEntry", json!([id, e])).is_ok() && title() == Some(json!("One")));
+    assert!(old.is_some(), "one of {ids:?} is the first state");
+
+    assert!(why(ask(&app, "applyAutomergeChanges", json!([id, { "changes": [] }]))).contains("at least one change"));
+    assert!(ask(&app, "exportAutomergeSnapshot", json!([id])).unwrap()["binary"].is_string());
+    assert_eq!(app.database("notes", r#"{ "call": "somethingElse", "args": [] }"#).unwrap(), None);
+}
+
+#[test]
+fn readers_and_copies() {
+    let (_dir, app) = app("as-database-copies");
+    let id = app.create_doc_with("notes", r#"{ "recipients": [], "initialValues": { "title": "Mine" } }"#).unwrap();
+    let copy = |o: Value| ask(&app, "copyDocumentTo", json!([id, null, "others", o]));
+    let others = app.tenant().open_db("others").unwrap();
+    let made = copy(json!({})).unwrap()["targetDocId"].as_str().unwrap().to_string();
+    let made = others.get(&made).unwrap();
+    assert!(made.is_sealed() && made.get("title").unwrap() == Some(json!("Mine")));
+    let open = copy(json!({ "decryptionKeyId": "default" })).unwrap()["targetDocId"].as_str().unwrap().to_string();
+    assert!(!others.get(&open).unwrap().is_sealed());
+    let can = ask(&app, "canCopyDocumentTo", json!([id, null, "others", {}])).unwrap();
+    assert_eq!((&can["allowed"], &can["requiresReEncryption"]), (&json!(true), &json!(true)));
+    assert!(why(copy(json!({ "recipients": ["cn=nobody/o=test"], "recipientOptions": { "strict": true } }))).contains("nobody"));
+}
+
+#[test]
+fn archives() {
+    let (_dir, app) = app("as-database-archives");
+    let id = app.create_doc("notes", r#"{ "title": "Kept" }"#).unwrap();
+    let files = app.export_archive("notes", std::slice::from_ref(&id), "{}").unwrap();
+    let there = |only_check| app.import_archive("again", &files, "{}", only_check).unwrap();
+    let db = app.tenant().open_db("again").unwrap();
+    there(true);
+    assert!(db.find(&id).unwrap().is_none(), "only checked");
+    there(false);
+    assert_eq!(db.get(&id).unwrap().get("title").unwrap(), Some(json!("Kept")));
+    assert!(app.import_archive("again", &files[..files.len() - 5], "{}", true).is_err());
+}

@@ -12,6 +12,9 @@ export interface State {
   isUnreadable?: boolean;
   heads: string[];
   data: Record<string, any>;
+  /** Of a sealed document */
+  recipients?: Record<string, any>[];
+  epoch?: number;
 }
 const only = (what: string) => async () => {
   throw new Error(`${what}() can only be called within changeDoc() callback`);
@@ -37,6 +40,11 @@ export class RustDoc {
     const owner = /^\$sealed:(.+)$/.exec(this.state.keyId)?.[1];
     return owner && owner !== this.state.id ? owner : undefined;
   };
+  getRecipients = (): Record<string, any>[] => this.state.recipients ?? [];
+  getRecipientEpoch = () => this.state.epoch ?? 0;
+  isEncryptedFor = (users: string[]) =>
+    users.length > 0 &&
+    users.every((u) => this.getRecipients().some((r) => r.kind === 'user' && r.sealed && r.id.toLowerCase() === u.trim().toLowerCase()));
   getHeads = () => this.state.heads;
   getData = (): Record<string, any> => this.state.data;
   getAttachments = (): any[] => this.state.data._attachments ?? [];
@@ -66,4 +74,5 @@ export class RustDoc {
   addAttachmentStream = only('addAttachmentStream');
   removeAttachment = only('removeAttachment');
   appendToAttachment = only('appendToAttachment');
+  setAttachmentExtractedText = only('setAttachmentExtractedText');
 }

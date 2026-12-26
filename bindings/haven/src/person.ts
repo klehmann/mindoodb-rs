@@ -54,6 +54,16 @@ export function personOver(ts: any, rust: Promise<RustTenant>): void {
     };
   }
   for (const name of PLAIN) ts[name] = (...args: any[]) => ask(name, args);
+  for (const name of ['encryptPayload', 'decryptPayload']) {
+    const [own, original] = [ts[name], usual.BaseMindooTenant.prototype[name as 'encryptPayload'].bind(ts)];
+    ts[name] = async (bytes: Uint8Array, key: string) => {
+      // The usual variant has this key from the entries of the document. It uses it for drafts and earlier states.
+      if (key.startsWith('$sealed:')) return original(bytes, key);
+      return own(bytes, key).catch((e: Error) => {
+        throw /^no (key|version of key) /.test(e.message) ? new usual.SymmetricKeyNotFoundError(key) : e;
+      });
+    };
+  }
   for (const name of WRITES) ts[name] = (...args: any[]) => write(name, args);
   ts.approveJoinRequest = (request: unknown, { adminSigningKey, adminPassword, ...options }: any) =>
     write('approveJoinRequest', [request, { ...options, rootEncryptionKey: ts.administrationEncryptionPublicKey }, adminSigningKey, adminPassword]);

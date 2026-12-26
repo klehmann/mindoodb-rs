@@ -6,7 +6,7 @@ import { RustDoc, type State } from './doc.ts';
 import { RustStore } from './store.ts';
 import type { RustTenant } from './tenant.ts';
 import { serverOf } from './tenant.ts';
-import { pack, typed, type Meta } from './wire.ts';
+import { fromBase64, pack, packFiles, toBase64, typed, unpackFiles, type Meta } from './wire.ts';
 
 type Fields = Record<string, any>;
 interface Cursor {
@@ -31,6 +31,17 @@ const prefixes = (o?: { idPrefix?: string | readonly string[] }): readonly strin
   o?.idPrefix === undefined ? undefined : typeof o.idPrefix === 'string' ? [o.idPrefix] : o.idPrefix;
 /** `task` stands for `task` and `task_…`, not for `tasks`. */
 const fits = (id: string, p?: readonly string[]) => !p || p.map((x) => x.replace(/_+$/, '')).some((x) => !x || id === x || id.startsWith(`${x}_`));
+
+const original = BaseMindooDB.prototype as any;
+const COPIES = 20;
+/** The files an archive was read from. */
+const archives = new WeakMap<object, Record<string, Uint8Array>>();
+let count = crypto.getRandomValues(new Uint32Array(1))[0]!;
+const process = [...crypto.getRandomValues(new Uint8Array(5))].map((b) => b.toString(16).padStart(2, '0')).join('');
+/** Like `ids::object_id` in the core. */
+const objectId = () => Math.floor(Date.now() / 1000).toString(16).padStart(8, '0') + process + (count++ & 0xffffff).toString(16).padStart(6, '0');
+const innermost = new WeakMap<object, RustDB>();
+const inner = (db: any): RustDB => innermost.get(db) ?? db;
 
 function steps(ops: DraftOp[]): Fields[] {
   return ops.flatMap((op): Fields[] => {
@@ -210,11 +221,9 @@ export class RustDB {
   // ---- writing
 
   async createDocument(o: Fields = {}): Promise<RustDoc> {
-    const { attachments, initialValues, recipients, recipientOptions: _, ...rest } = o;
-    const names = recipients?.map((r: any) => (typeof r === 'string' ? r : r.username));
-    const options = { ...rest, recipients: names, initialValues: typed(initialValues ?? {}) };
+    const { attachments, initialValues, signingKeyPair: _, signingKeyPassword: __, ...rest } = o;
     const app = await this.app();
-    const id = await app.createDocWith(this.dbId, JSON.stringify(options));
+    const id = await app.createDocWith(this.dbId, JSON.stringify({ ...rest, ...this.how(o), initialValues: typed(initialValues ?? {}) }));
     for (const a of attachments ?? []) await app.addFile(this.dbId, id, a.fileName, a.mimeType, a.data);
     return new RustDoc(this, (await this.read(id))!);
   }
@@ -223,7 +232,12 @@ export class RustDB {
     for (const o of all) out.push(await this.createDocument(o));
     return out;
   }
-  async changeDoc(doc: RustDoc, change: (d: any) => void | Promise<void>, _?: Fields): Promise<void> {
+  /** What the core needs to know about a change, from the options of any writing call. */
+  private how(o: Fields = {}): Fields {
+    const { signingKeyPair: key, signingKeyPassword: password, attribution, bypassAccessControlPrecheck } = o;
+    return { attribution, bypassAccessControlPrecheck: !!bypassAccessControlPrecheck, ...(key ? { signer: { key: key.privateKey ?? key, password } } : {}) };
+  }
+  async changeDoc(doc: RustDoc, change: (d: any) => void | Promise<void>, o?: Fields): Promise<void> {
     const [app, id] = [await this.app(), doc.getId()];
     const now = (await this.getDocument(id)).state;
     let isActive = true;
@@ -238,14 +252,22 @@ export class RustDB {
       assertActive: active,
     });
     const path = (p: string | (string | number)[]) => (typeof p === 'string' ? [p] : [...p]);
-    const files: (() => Promise<unknown>)[] = [];
-    const [gone, added] = [new Set<string>(), [] as Fields[]];
-    const add = async (parts: BlobPart[], fileName: string, mimeType: string) => {
+    // Fields and files are one change: it holds, or nothing does.
+    const [files, contents] = [[] as Fields[], [] as Blob[]];
+    let refs: Fields[] = [...(now.data._attachments ?? [])];
+    const find = (file: string) => {
+      const found = refs.find((a) => a.attachmentId === file);
+      if (!found) throw new Error(`Attachment ${file} not found in document ${id}`);
+      return found;
+    };
+    const add = async (parts: BlobPart[], name: string, mimeType: string, keyId?: string) => {
       active('addAttachment');
-      const file = new Blob(parts);
-      const ref: Fields = { attachmentId: '', fileName, mimeType, size: file.size, createdAt: Date.now() };
-      added.push(ref);
-      files.push(async () => (ref.attachmentId = await app.addFile(this.dbId, id, fileName, mimeType, file)));
+      const content = new Blob(parts);
+      const ref: Fields = { attachmentId: objectId(), fileName: name, mimeType, size: content.size, createdAt: Date.now() };
+      ref.decryptionKeyId = keyId ?? now.keyId;
+      refs.push(ref);
+      contents.push(content);
+      files.push({ do: 'add', id: ref.attachmentId, name, mimeType, size: content.size, keyId });
       return ref;
     };
     const edited = Object.assign(new RustDoc(this, now), {
@@ -253,26 +275,42 @@ export class RustDB {
       updateText: (p: string | (string | number)[], v: string) => draft.updateText(path(p), v),
       incrementCounter: (p: string | (string | number)[], n: number) => draft.incrementCounter(path(p), n),
       getFieldType: (p: string | (string | number)[]) => draft.getFieldType(path(p)),
-      getAttachments: () => [...(now.data._attachments ?? []).filter((a: Fields) => !gone.has(a.attachmentId)), ...added],
-      addAttachment: (data: Uint8Array, name: string, type: string) => add([data as BlobPart], name, type),
-      addAttachmentStream: async (data: AsyncIterable<Uint8Array>, name: string, type: string) => {
+      getAttachments: () => refs,
+      addAttachment: (data: Uint8Array, name: string, type: string, keyId?: string) => add([data as BlobPart], name, type, keyId),
+      addAttachmentStream: async (data: AsyncIterable<Uint8Array>, name: string, type: string, keyId?: string) => {
         const parts: BlobPart[] = [];
         for await (const p of data) parts.push(p as BlobPart);
-        return add(parts, name, type);
+        return add(parts, name, type, keyId);
+      },
+      appendToAttachment: async (file: string, data: Uint8Array) => {
+        active('appendToAttachment');
+        const content = new Blob([data as BlobPart]);
+        refs = refs.map((a) => (a === find(file) ? { ...a, size: a.size + content.size } : a));
+        contents.push(content);
+        files.push({ do: 'append', id: file, size: content.size });
       },
       removeAttachment: async (file: string) => {
         active('removeAttachment');
-        gone.add(file);
-        files.push(() => app.removeFile(this.dbId, id, file));
+        const gone = find(file);
+        refs = refs.filter((a) => a !== gone);
+        files.push({ do: 'remove', id: file });
+      },
+      setAttachmentExtractedText: (file: string, result: Fields) => {
+        active('setAttachmentExtractedText');
+        find(file);
+        files.push({ do: 'text', id: file, result });
       },
     });
     await change(edited);
     isActive = false;
-    if (draft.ops.length) await app.editDoc(this.dbId, id, JSON.stringify(steps(draft.ops)));
-    // One change each, so far.
-    for (const f of files) await f();
+    if (draft.ops.length || files.length) {
+      const whole = JSON.stringify({ steps: steps(draft.ops), files });
+      await app.writeDoc(this.dbId, id, whole, JSON.stringify(this.how(o)), new Blob(contents));
+    }
     doc.state = (await this.read(id))!;
   }
+  changeDocWithSigningKey = (doc: RustDoc, change: (d: any) => void | Promise<void>, signingKeyPair: any, signingKeyPassword: string) =>
+    this.changeDoc(doc, change, { signingKeyPair, signingKeyPassword });
   async applyDocumentUpdate(doc: RustDoc, update: Fields, _?: Fields): Promise<Fields> {
     await (await this.app()).changeDoc(this.dbId, doc.getId(), JSON.stringify(typed(update)));
     doc.state = (await this.read(doc.getId()))!;
@@ -288,15 +326,256 @@ export class RustDB {
     const { spans, version } = JSON.parse(text);
     return { path, spans, heads: version.split(',') };
   }
-  async deleteDocument(id: string): Promise<void> {
-    await (await this.app()).deleteDoc(this.dbId, id);
+  async deleteDocument(id: string, o?: Fields): Promise<void> {
+    await this.ask('deleteDocument', id, this.how(o));
   }
-  async deleteDocuments(ids: string[]): Promise<void> {
-    for (const id of ids) await this.deleteDocument(id);
+  async deleteDocuments(ids: string[], o?: Fields): Promise<void> {
+    for (const id of ids) await this.deleteDocument(id, o);
   }
-  async undeleteDocument(id: string): Promise<void> {
-    await (await this.app()).undeleteDoc(this.dbId, id);
+  async undeleteDocument(id: string, o?: Fields): Promise<void> {
+    await this.ask('undeleteDocument', id, this.how(o));
   }
+  createEncryptedDocument = (decryptionKeyId?: string) => this.createDocument({ decryptionKeyId });
+
+  /** See `app/database.rs`. */
+  private async ask(call: string, ...args: any[]): Promise<any> {
+    const given = args.map((a) => (a === undefined ? null : typed(a)));
+    const answer = await (await this.app()).database(this.dbId, JSON.stringify({ call, args: given }));
+    if (answer === undefined) throw new Error(`the core does not know ${call}`);
+    return JSON.parse(answer);
+  }
+
+  // ---- who can read a document
+
+  private async readers(call: string, doc: RustDoc, who: any[], o: Fields = {}): Promise<Fields> {
+    const { change, includeSelf, strict, history } = o;
+    const result = await this.ask(call, doc.getId(), who, { includeSelf: includeSelf ?? true, strict: !!strict, history: history ?? 'all', ...this.how(o) });
+    doc.state = (await this.read(doc.getId()))!;
+    // With the new key, so that nobody who was removed reads it.
+    if (change) await this.changeDoc(doc, change, o);
+    return result;
+  }
+  addRecipients = (doc: RustDoc, who: any[], o?: Fields) => this.readers('addRecipients', doc, who, o);
+  removeRecipients = (doc: RustDoc, who: any[], o?: Fields) => this.readers('removeRecipients', doc, who, o);
+  setRecipients = (doc: RustDoc, who: any[], o?: Fields) => this.readers('setRecipients', doc, who, o);
+  revealHistory = (doc: RustDoc, who: any[], o?: Fields) => this.readers('revealHistory', doc, who, o);
+  repairRecipients = (doc: RustDoc, o?: Fields) => this.readers('repairRecipients', doc, [], o);
+  recipientsNeedRepair = (doc: RustDoc) => this.ask('recipientsNeedRepair', doc.getId());
+  canChangeRecipients = (doc: RustDoc, _: any[]) => this.canChange(doc, doc.getData());
+  createDepositKey = (group: string) => this.ask('createDepositKey', group);
+  listDepositKeys = (group?: string) => this.ask('listDepositKeys', group);
+
+  // ---- what was before
+
+  getDocumentHistoryPage = (id: string, o?: Fields) => this.ask('getDocumentHistoryPage', id, o);
+  restoreDocumentToEntry = (id: string, entry: string, o?: Fields) => this.ask('restoreDocumentToEntry', id, entry, this.how(o));
+  getAllDocumentIdsAtTimestamp = (at: number) => this.ask('getAllDocumentIdsAtTimestamp', at);
+  analyzeDocumentDagAtTimestamp = (id: string, at: number | 'now') => this.ask('analyzeDocumentDagAtTimestamp', id, at === 'now' ? undefined : at);
+  describeDocumentDagEntry = (id: string, entry: string) => this.ask('describeDocumentDagEntry', id, entry);
+  private async branch(id: string, heads: string[], at?: number): Promise<Fields | null> {
+    const found = await this.ask('materialize', id, heads, at);
+    if (!found) return null;
+    const { state, ...rest } = found;
+    return { ...rest, doc: new RustDoc(this, state) };
+  }
+  materializeDocumentAtHeads = (id: string, heads: string[]) => this.branch(id, heads);
+  async materializeDocumentBranchAtEntry(id: string, entry: string): Promise<Fields | null> {
+    const { headEntryIds: _, ...found } = (await this.branch(id, [entry])) ?? {};
+    return found.docId ? found : null;
+  }
+  async materializeDocumentBranchAtTimestamp(id: string, at: number | 'now', entry: string): Promise<Fields | null> {
+    const { headEntryIds: _, ...found } = (await this.branch(id, [entry], at === 'now' ? undefined : at)) ?? {};
+    return found.docId ? found : null;
+  }
+  async *iterateChangeRevisionsSince(cursor: Fields | null) {
+    const { docIds, next } = await this.ask('revisedSince', cursor?.receiptOrder);
+    for (const id of docIds) yield* this.revisions(id, cursor, next);
+  }
+  iterateDocRevisionsSince = (id: string, cursor: Fields | null) => this.revisions(id, cursor);
+  private async *revisions(id: string, cursor: Fields | null, end?: number) {
+    const { revisions, next } = await this.ask('docRevisionsSince', id, cursor?.receiptOrder);
+    for (const { state, ...r } of revisions) yield { ...r, doc: new RustDoc(this, state), cursor: { receiptOrder: end ?? next, id: '' } };
+  }
+
+  // ---- conflicts
+
+  getConflictScanCheckpoint = () => this.ask('latestChange');
+  async *analyzeDocumentConflicts(ids: string[], o: Fields = {}): AsyncGenerator<Fields, void, unknown> {
+    const { signal, maxConflictsPerDoc, ...options } = o;
+    const checkpoint = await this.getConflictScanCheckpoint();
+    let wanted = ids;
+    if (o.since && !o.includeUnresolvedFromBefore) {
+      const moved = new Set<string>();
+      for await (const c of this.feed({ changeSeq: o.since.changeSeqAsOf, feedEpoch: EPOCH, lastModified: 0, docId: '' })) moved.add(c.docId);
+      wanted = ids.filter((id) => moved.has(id));
+    }
+    const [mode, totalDocs] = [o.mode ?? 'quick', wanted.length];
+    let scannedDocs = 0;
+    for (const docId of wanted) {
+      signal?.throwIfAborted();
+      yield { type: 'docStart', docId };
+      try {
+        const all = await this.ask('conflicts', docId, { ...options, mode });
+        const about = { scannedDocs, totalDocs, docId, scannedEntries: all.entries };
+        yield { type: 'progress', ...about, message: `Scanned conflict metadata for document ${docId}` };
+        const byConflict = (path: Fields) => path.values?.sort((a: Fields, b: Fields) => a.conflictId.localeCompare(b.conflictId));
+        let [found, left] = [0, maxConflictsPerDoc ?? (mode === 'quick' ? 1 : Infinity)];
+        for (const { open: _, ...conflict } of all.conflicts) {
+          const byName = (a: Fields, b: Fields) => a.pathString.localeCompare(b.pathString);
+          const paths = conflict.paths.sort(byName).slice(0, left - found);
+          if (!paths.length) break;
+          for (const p of paths) byConflict(p);
+          found += paths.length;
+          yield { type: 'conflictDetected', conflict: { ...conflict, paths }, quick: mode === 'quick' };
+          signal?.throwIfAborted();
+        }
+        // The search ends where enough was found.
+        if (mode === 'full' && found < left)
+          for (const r of all.resolutions) {
+            byConflict(r.path);
+            yield r;
+          }
+        scannedDocs++;
+        yield { type: 'docDone', docId, hadConflicts: found > 0, conflictsFound: found, entriesScanned: all.entries };
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        yield { type: 'error', docId, error };
+        scannedDocs++;
+      }
+      yield { type: 'progress', scannedDocs, totalDocs, docId, message: `Completed conflict analysis for document ${docId}` };
+    }
+    yield { type: 'scanCheckpoint', checkpoint };
+  }
+  getDocumentConflictReport = original.getDocumentConflictReport;
+  getDocumentConflictBaseValues = (id: string, queries: Fields[]) => this.ask('getDocumentConflictBaseValues', id, queries);
+
+  // ---- for editors
+
+  getTextCursors = (doc: RustDoc, path: (string | number)[], at: any[], o?: Fields) => this.ask('getTextCursors', doc.getId(), path, at, o);
+  resolveTextCursors = (doc: RustDoc, path: (string | number)[], cursors: string[], o?: Fields) =>
+    this.ask('resolveTextCursors', doc.getId(), path, cursors, o);
+  async exportAutomergeSnapshot(doc: RustDoc): Promise<Fields> {
+    const { binary, heads } = await this.ask('exportAutomergeSnapshot', doc.getId());
+    return { binary: fromBase64(binary), heads };
+  }
+  async applyAutomergeChanges(doc: RustDoc, patch: Fields): Promise<Fields> {
+    const changes = patch.changes.map(toBase64);
+    const { changesSince: since } = await this.ask('applyAutomergeChanges', doc.getId(), { changes, replicaHeads: patch.replicaHeads });
+    doc.state = (await this.read(doc.getId()))!;
+    const all = since ? { changesSince: { ...since, changes: since.changes.map(fromBase64) } } : {};
+    return { doc, heads: doc.getHeads(), data: doc.getData(), ...all };
+  }
+
+  // ---- how a database is set up, folders: as in the other variant, on top of this one
+
+  private assertNotDraft = () => {};
+  private assertWritable = () => {};
+  getSummarySetup = original.getSummarySetup;
+  setSummarySetup = original.setSummarySetup;
+  getFulltextSetup = original.getFulltextSetup;
+  setFulltextSetup = original.setFulltextSetup;
+  getExtractionSetup = original.getExtractionSetup;
+  setExtractionSetup = original.setExtractionSetup;
+  getHistorySetup = original.getHistorySetup;
+  setHistorySetup = original.setHistorySetup;
+  private filingStores = new Map();
+  private filingIndexes = new Set();
+  private attachFilingIndexCache = () => {};
+  filing = original.filing;
+
+  // ---- searching. The core keeps its tables up to date by itself.
+
+  searchText = (query: string, o?: Fields) => this.ask('searchText', query, o);
+  getSummaryStore = () => ({ update: async () => {}, isReady: () => true });
+  setSummaryAutoUpdateEnabled = (_: boolean) => {};
+  setFulltextAutoUpdateEnabled = (_: boolean) => {};
+  startBackgroundWarmer = async (_?: Fields) => {};
+  stopBackgroundWarmer = async () => {};
+  isWarmerRunning = () => false;
+  getBackgroundWarmerProgress = () => null;
+
+  // ---- copies
+
+  private async place(target: any): Promise<[string, string]> {
+    if (!(target instanceof RustDB)) throw new Error('the target is not a database of the core');
+    await target.app();
+    return [target.tenant.ts.getId(), target.dbId];
+  }
+  private copying = ({ onProgress: _, signal: __, signingKeyPair: ___, signingKeyPassword: ____, ...rest }: Fields = {}, o?: Fields) => ({ ...rest, ...this.how(o) });
+  canCopyDocumentTo = async (id: string, target: any, o?: Fields) => this.ask('canCopyDocumentTo', id, ...(await this.place(inner(target))), this.copying(o, o));
+  async copyDocumentTo(id: string, target: any, o?: Fields): Promise<Fields> {
+    const to = inner(target);
+    const done = await this.ask('copyDocumentTo', id, ...(await this.place(to)), this.copying(o, o));
+    await to.tell();
+    return done;
+  }
+  async copyDocumentsTo(which: Fields, target: any, o: Fields = {}): Promise<Fields> {
+    const [to, sum] = [inner(target), { documents: [], copiedDocIds: [], failed: [], copiedEntries: 0, copiedBytes: 0, copiedAttachments: 0, cancelled: false } as Fields];
+    const place = await this.place(to);
+    const ids: string[] = which.docIds ?? (await this.getAllDocumentIds({ idPrefix: which.idPrefix }));
+    const tell = (phase: string) =>
+      o.onProgress?.({
+        phase, message: '', copiedEntries: sum.copiedEntries, copiedBytes: sum.copiedBytes, scannedEntries: sum.copiedEntries,
+        documentsCompleted: sum.documents.length + sum.failed.length, totalDocuments: ids.length,
+      });
+    for (let i = 0; i < ids.length && !sum.cancelled; i += COPIES) {
+      if (o.signal?.aborted) {
+        sum.cancelled = true;
+        break;
+      }
+      const r = await this.ask('copyDocumentsTo', { docIds: ids.slice(i, i + COPIES) }, ...place, this.copying(o, o));
+      for (const k of ['documents', 'copiedDocIds', 'failed']) sum[k].push(...r[k]);
+      for (const k of ['copiedEntries', 'copiedBytes', 'copiedAttachments']) sum[k] += r[k];
+      sum.cancelled = r.cancelled;
+      tell('transferring');
+    }
+    await to.tell();
+    tell('complete');
+    return sum;
+  }
+
+  // ---- archives
+
+  async exportDocumentArchive(ids: string[], o: Fields = {}): Promise<Fields> {
+    const { signal, ...options } = o;
+    signal?.throwIfAborted();
+    return Object.fromEntries(unpackFiles(await (await this.app()).exportArchive(this.dbId, ids, JSON.stringify(options))));
+  }
+  async readDocumentArchive(files: Record<string, Uint8Array>): Promise<Fields> {
+    const archive = await original.readDocumentArchive.call(this, files);
+    archives.set(archive, files);
+    return archive;
+  }
+  private async archive(archive: Fields, o: Fields, check: boolean): Promise<Fields> {
+    const files = archives.get(archive);
+    if (!files) throw new Error('This archive was not read by readDocumentArchive');
+    return (await this.app()).importArchive(this.dbId, packFiles(files), JSON.stringify(o), check);
+  }
+  checkDocumentArchiveImport = (archive: Fields) => this.archive(archive, {}, true);
+  async importDocumentArchive(archive: Fields, o: Fields = {}): Promise<Fields> {
+    const { signal, ...options } = o;
+    signal?.throwIfAborted();
+    const done = await this.archive(archive, options, false);
+    await this.tell();
+    return done;
+  }
+
+  // ---- taking care
+
+  private quarantined: any[] = [];
+  private hidden = 0;
+  /** These two answer at once, with what was known when they were asked last. */
+  getQuarantineLog = () => {
+    void this.ask('getQuarantineLog').then((l) => (this.quarantined = l), () => {});
+    return this.quarantined;
+  };
+  getInaccessibleDocumentCount = () => {
+    void this.ask('getInaccessibleDocumentCount').then((n) => (this.hidden = n), () => {});
+    return this.hidden;
+  };
+  purgeDocumentHistory = (id: string) => this.ask('purgeDocumentHistory', id);
+  requestPurgeOfDeletedDocuments = (ids: string[]) => this.ask('requestPurgeOfDeletedDocuments', ids);
+  reclaimIncompleteAttachmentUploads = (o?: Fields) => this.ask('reclaimIncompleteAttachmentUploads', o ?? {});
 
   // ---- syncing
 
@@ -344,7 +623,6 @@ export class RustDB {
   /** Another device, a server that is reached another way, or a database here. How two stores are compared stays with the original. */
   private async withStore(app: Mindoo, remote: any, files: boolean, sending: boolean, o: Fields): Promise<Fields> {
     const mine = new RustStore(app, this.dbId, files, () => {});
-    const original = BaseMindooDB.prototype as any;
     const { cursors } = this.tenant;
     const host = {
       logger: this.tenant.ts.logger,
@@ -366,7 +644,7 @@ export class RustDB {
 const missed = new Set<string>();
 /** Says once what somebody looked for and is not there yet. */
 export function noticing(db: RustDB): RustDB {
-  return new Proxy(db, {
+  const seen = new Proxy(db, {
     get(target, name, me) {
       const there = name in target;
       if (!there && typeof name === 'string' && name !== 'then' && !missed.has(name)) {
@@ -377,4 +655,6 @@ export function noticing(db: RustDB): RustDB {
       return typeof value === 'function' && there ? value.bind(target) : value;
     },
   });
+  innermost.set(seen, db);
+  return seen;
 }

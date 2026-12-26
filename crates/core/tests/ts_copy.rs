@@ -11,6 +11,7 @@ use mindoodb_core::doc::{Document, Snapshots};
 use mindoodb_core::files::{Extraction, ExtractionStatus};
 use mindoodb_core::keys::{KeyBag, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::rights::Rule;
+use mindoodb_core::sealed::ReaderOptions;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::{Entry, EntryMeta, Tenant};
 use serde_json::{json, Value};
@@ -27,6 +28,8 @@ const NONE: CopyOptions = CopyOptions {
     assume_unique_id: false,
     keep_authors: false,
     key_id: None,
+    readers: None,
+    reader_options: ReaderOptions { without_me: false, strict: false, without_history: false, signer: None },
     without_provenance: false,
     without_attachments: false,
     at: None,

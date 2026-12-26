@@ -7,7 +7,7 @@
 //! - *Replay* writes every change again in the name of whoever copies. Each new entry
 //!   names the one it came from, with its author's signature (`Origin`).
 use crate::crypto::{sha256_hex, unb64, verify_ed25519};
-use crate::db::{none_if_gone, Db};
+use crate::db::{none_if_gone, Db, NewDoc};
 use crate::doc::{is_state, Document, Gone};
 use crate::draft::DraftNotAllowed;
 use crate::edit::{differences, Draft};
@@ -17,6 +17,8 @@ use crate::keys::DEFAULT_KEY;
 use crate::tenant::SharedStore;
 use crate::time::{TimeBasis, Until};
 use crate::trust::{norm, DIRECTORY_DB, HEAD};
+
+use crate::sealed::{Reader, ReaderOptions, READERS};
 use crate::{access::Content, clock, ids, path, plan, Entry, EntryMeta, Identity};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
@@ -55,6 +57,10 @@ pub struct CopyOptions<'a> {
     pub keep_authors: bool,
     /// None: the key of the source, or the default key in another tenant.
     pub key_id: Option<&'a str>,
+    /// Only these can read a flat copy, and whoever makes it. The copy of a sealed document has no other
+    /// readers than that person if neither this nor `key_id` says something else.
+    pub readers: Option<&'a [Reader]>,
+    pub reader_options: ReaderOptions<'a>,
     pub without_provenance: bool,
     pub without_attachments: bool,
     /// A flat copy of an earlier state.
@@ -319,6 +325,8 @@ struct Job<'a> {
     doc_id: String,
     key_id: String,
     source_key: String,
+    /// The copy gets readers of its own.
+    sealed: bool,
     same_tenant: bool,
     feasible: Feasibility,
     o: &'a CopyOptions<'a>,
@@ -397,14 +405,17 @@ impl Db<'_> {
         metas.retain(is_state);
         let first = metas.iter().min_by_key(|m| m.created_at);
         let source_key =
-            first.with_context(|| format!("Document {source_id} was not found in database {}", self.id))?.decryption_key_id.clone();
+            first.with_context(|| format!("Document {source_id} was not found in database {}.", self.id))?.decryption_key_id.clone();
         let doc_id = match o.target {
             Target::New => ids::doc_id(o.id_prefix),
             Target::Same => source_id.into(),
             Target::Named(id) => id.into(),
         };
         let same_tenant = self.tenant.id() == to.tenant.id() && norm(self.tenant.root_admin()) == norm(to.tenant.root_admin());
-        let key_id = o.key_id.unwrap_or(if same_tenant { &source_key } else { DEFAULT_KEY }).to_string();
+        let was_sealed = source_key.starts_with(SEALED);
+        let keeps_key = same_tenant && (!was_sealed || o.history && o.keep_authors);
+        let key_id = o.key_id.unwrap_or(if keeps_key { &source_key } else { DEFAULT_KEY }).to_string();
+        let sealed = o.readers.is_some() || was_sealed && !keeps_key && o.key_id.is_none();
         let same_store = std::sync::Arc::ptr_eq(&self.store, &to.store);
         let merges = to.store().has_doc(&doc_id)?;
 
@@ -430,7 +441,19 @@ impl Db<'_> {
         };
         let reencrypts = !same_tenant || key_id != source_key;
         let feasible = Feasibility { allowed, strategy, merges, same_store, reencrypts, obstacles };
-        Ok(Job { from: self, to, source_id, doc_id, key_id, source_key, same_tenant, feasible, o, who: o.signer.unwrap_or(&to.tenant.who) })
+        Ok(Job {
+            from: self,
+            to,
+            source_id,
+            doc_id,
+            key_id,
+            source_key,
+            sealed,
+            same_tenant,
+            feasible,
+            o,
+            who: o.signer.unwrap_or(&to.tenant.who),
+        })
     }
 
     fn copy_one(&self, doc_id: &str, to: &Db, o: &CopyOptions, report: &mut Report) -> Result<Copied> {
@@ -441,11 +464,12 @@ impl Db<'_> {
             let why: Vec<String> = job.feasible.obstacles.iter().map(ToString::to_string).collect();
             bail!("Document copy is not possible with the requested options: {}", why.join("; "));
         }
-        // Its key is for the recipients only. A copy under another key would show it to everyone who has that.
+        // Without that, everyone with the other key would read it.
         ensure!(
-            job.feasible.strategy == Strategy::Graft || !job.source_key.starts_with(SEALED),
-            "copying a sealed document is not supported yet"
+            !job.sealed || !o.history,
+            "a copy with history has no readers of its own; make a flat copy, or name the key whose holders may read all of it"
         );
+        ensure!(!job.sealed || !job.feasible.merges, "a copy with readers of its own cannot become part of a document that exists");
         to.check_writable(job.who)?;
         let before = (report.now.entries, report.now.bytes);
         let mut out = Copied {
@@ -733,15 +757,15 @@ impl Job<'_> {
         let files = if self.o.without_attachments { vec![] } else { source.attachments()? };
         let before = self.written()?;
         report.phase(Phase::Transferring);
-        let fill = |d: &mut Draft| self.fill(d, &source, &files);
+        let fill = |d: &mut Draft, key: &str| self.fill(d, &source, &files, key);
         let done = if self.o.target == Target::New {
             self.create(&fill)
         } else {
             let id = self.doc_id.as_str();
-            let new = crate::db::NewDoc { id: Some(id), key_id: Some(&self.key_id), signer: Some(self.who), ..Default::default() };
+            let new = NewDoc { id: Some(id), assume_unique_id: self.o.assume_unique_id, ..self.new_doc() };
             new.check().context("a flat copy cannot keep this id; copy with history, or name another one")?;
             match self.feasible.merges || shared {
-                true => self.to.create_doc(new).and_then(|mut doc| self.to.edit_with(self.who, &mut doc, fill)),
+                true => self.to.create_doc(new).and_then(|mut doc| self.to.edit_with(self.who, &mut doc, |d| fill(d, &self.key_id))),
                 false => self.create(&fill),
             }
         };
@@ -761,15 +785,34 @@ impl Job<'_> {
         Ok(Some((files.len(), left)))
     }
     /// Everything in one entry.
-    fn create(&self, fill: &dyn Fn(&mut Draft) -> Result<()>) -> Result<()> {
-        let keys = self.to.tenant.ring();
-        let files = self.to.files(&keys, self.who, &self.doc_id, &self.key_id)?;
-        let (mut doc, entry) = Document::create_with(&self.doc_id, &self.key_id, self.to.by(&keys, self.who), Some(&files), None, fill)?;
+    fn create(&self, fill: &dyn Fn(&mut Draft, &str) -> Result<()>) -> Result<()> {
+        let mut keys = self.to.tenant.ring();
+        let (key_id, sealing) = self.to.sealing(&self.new_doc(), &self.doc_id, self.who)?;
+        if let Some(s) = &sealing {
+            keys.put_sealed(&key_id, vec![s.key.clone()], false);
+        }
+        let (block, list) = sealing.map(|s| (s.block, s.list)).unzip();
+        let files = self.to.files(&keys, self.who, &self.doc_id, &key_id)?;
+        let (mut doc, entry) = Document::create_with(&self.doc_id, &key_id, self.to.by(&keys, self.who), Some(&files), block, |d| {
+            fill(d, &key_id)?;
+            list.map_or(Ok(()), |l| d.set(READERS, l))
+        })?;
         self.to.check_rules(self.who, "doc_create", &mut doc, None, true)?;
         self.to.store().put(&[entry])?;
         Files::keep(files)
     }
-    fn fill(&self, d: &mut Draft, source: &Document, files: &[Attachment]) -> Result<()> {
+    fn new_doc(&self) -> NewDoc<'_> {
+        let (sealed, o) = (self.sealed, &self.o.reader_options);
+        NewDoc {
+            key_id: (!sealed).then_some(&self.key_id),
+            readers: sealed.then(|| self.o.readers.unwrap_or_default().to_vec()),
+            without_me: o.without_me,
+            strict: o.strict,
+            signer: Some(self.who),
+            ..Default::default()
+        }
+    }
+    fn fill(&self, d: &mut Draft, source: &Document, files: &[Attachment], key_id: &str) -> Result<()> {
         // Texts stay texts, with their formatting. Fields that only the target has stay.
         let (set, _) = differences(&source.am, d.am)?;
         d.take_fields(&source.am, &set, &[])?;
@@ -791,7 +834,7 @@ impl Job<'_> {
             let data =
                 Pieces { from: self.from.stream_attachment(source, &f.attachment_id, 0)?, rest: vec![], at: 0, cancel: self.o.cancel };
             let own_key = self.same_tenant && f.decryption_key_id != self.source_key;
-            let key = if own_key { &f.decryption_key_id } else { &self.key_id };
+            let key = if own_key { &f.decryption_key_id } else { key_id };
             let new = d.add_attachment_with_key(&f.file_name, &f.mime_type, data, Some(key))?;
             if f.extracted_text.is_some() || f.extraction_status.is_some() {
                 let (text, status, engine, at) =

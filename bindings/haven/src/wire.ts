@@ -19,9 +19,10 @@ export function metaIn(meta: Meta): Meta {
   for (const f of BINARY) if (out[f]) out[f] = fromBase64(out[f]);
   return out;
 }
-export function pack(entries: Meta[]): Uint8Array {
-  const text = new TextEncoder();
-  const parts = entries.flatMap((e) => [text.encode(JSON.stringify(metaOut(e))), e.encryptedData as Uint8Array]);
+const text = new TextEncoder();
+export const pack = (entries: Meta[]) => join(entries.flatMap((e) => [text.encode(JSON.stringify(metaOut(e))), e.encryptedData as Uint8Array]));
+export const packFiles = (files: Record<string, Uint8Array>) => join(Object.entries(files).flatMap(([name, data]) => [text.encode(name), data]));
+function join(parts: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((n, p) => n + 4 + p.length, 0));
   const view = new DataView(out.buffer);
   let at = 0;
@@ -32,18 +33,17 @@ export function pack(entries: Meta[]): Uint8Array {
   }
   return out;
 }
-export function unpack(buffer: ArrayBuffer): Meta[] {
-  const [all, view, text, out] = [new Uint8Array(buffer), new DataView(buffer), new TextDecoder(), [] as Meta[]];
+export const unpack = (buffer: ArrayBuffer): Meta[] => split(buffer).map(([meta, encryptedData]) => ({ ...metaIn(JSON.parse(meta)), encryptedData }));
+export const unpackFiles = (buffer: ArrayBuffer): [string, Uint8Array][] => split(buffer);
+function split(buffer: ArrayBuffer): [string, Uint8Array][] {
+  const [all, view, text, out] = [new Uint8Array(buffer), new DataView(buffer), new TextDecoder(), [] as [string, Uint8Array][]];
   let at = 0;
   const next = () => {
     const n = view.getUint32(at);
     at += 4 + n;
     return all.slice(at - n, at);
   };
-  while (at < all.length) {
-    const meta = JSON.parse(text.decode(next()));
-    out.push({ ...metaIn(meta), encryptedData: next() });
-  }
+  while (at < all.length) out.push([text.decode(next()), next()]);
   return out;
 }
 

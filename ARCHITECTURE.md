@@ -226,6 +226,12 @@ module with the same names, over the core in a browser. What the core does not d
   everything that another device may ask (`App::ask_store` over `asked.rs`, the same code as `rpc` has), and `is_genuine` and
   `refuses_from_device` are what Haven checks before it takes an entry. To compare two stores, the original's own code is used, for
   devices and for servers that the core cannot reach itself.
+- `db.ts` and `doc.ts` have databases and documents. Reading, writing and queries use the calls that the packages use, too. The rest goes to
+  `App::database` (`app/database.rs`): readers, history, conflicts, text cursors, copies, words and care, with the names and the JSON of
+  `MindooDB`. A change with files is one call, `App::write_doc`, so either all of it is stored or nothing. How a database is set up and its
+  folders are ordinary documents, so that code is borrowed from the original.
+- A copy of a sealed document gets readers of its own (`copy.rs`): those that are named, or only who copies. With history it needs the name
+  of a key, because everyone who has that key reads all of it.
 - `views.ts` has views and navigators over `app/walk.rs`. Marks are kept in JavaScript, because there they are set without waiting, and
   sent before the next step. Views with functions or filing stay with the original.
 - The tests in `bindings/haven/test` ask both variants the same and compare the answers.

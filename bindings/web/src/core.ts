@@ -272,6 +272,11 @@ export class Mindoo {
   askStore = (db: string, files: boolean, method: string, args: string): Promise<string> => this.ask('askStore', db, files, method, args);
   isGenuine = (db: string | undefined, entry: Uint8Array): Promise<boolean> => this.ask('isGenuine', db, entry);
   refusesFromDevice = (db: string, entries: Uint8Array): Promise<string | undefined> => this.ask('refusesFromDevice', db, entries);
+  database = (db: string, request: string): Promise<string | undefined> => this.ask('database', db, request);
+  /** Fields and files as one change. `data` has the content of the files, one after the other. */
+  writeDoc = (db: string, id: string, change: string, how: string, data: Blob): Promise<void> => this.ask('writeDoc', db, id, change, how, data);
+  exportArchive = (db: string, docs: string[], options: string): Promise<ArrayBuffer> => this.ask('exportArchive', db, docs, options);
+  importArchive = (db: string, files: Uint8Array, options: string, check: boolean): Promise<any> => this.ask('importArchive', db, files, options, check);
   takeEntries = (db: string, files: boolean, entries: Uint8Array): Promise<number> => this.ask('takeEntries', db, files, entries);
   changedDocs = (db: string, after: number, limit: number): Promise<any> => this.ask('changedDocs', db, after, limit);
   docIds = (db: string, deleted: boolean): Promise<string[]> => this.ask('docIds', db, deleted);
