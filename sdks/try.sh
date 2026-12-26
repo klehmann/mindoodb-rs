@@ -5,6 +5,7 @@
 # Needs Xcode; ANDROID_HOME and JAVA_HOME; flutter; for the web PLAYWRIGHT_DIR, a directory with Playwright.
 set -euo pipefail
 cd "$(dirname "$0")/.."; W=$PWD; T=$W/build/try
+export LANG=en_US.UTF-8   # for CocoaPods
 VERSION=$(sed -n "s/^VERSION = '\(.*\)'/\1/p" sdks/make.py)
 
 swift_() {
