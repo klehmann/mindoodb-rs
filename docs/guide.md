@@ -436,6 +436,92 @@ for (const device of await phone.waitingDevices()) {
 await phone.sync(); // and then on the tablet
 ```
 
+### Groups, rights, and people who leave
+
+`administration` has who is in the tenant and what they may do. Everybody in it can read that, only an administrator can change it. As with
+all other changes, others get it with the next `sync` on both sides, so it also works without a connection.
+
+A new tenant has no limits: everybody may do everything. With `setAccess` you say what people may do where no rule says otherwise, and only
+from then on rules count. In this example everybody can read and write notes, but only editors, and whoever wrote a note, can change it:
+
+```swift
+let administration = team.administration
+try await administration.addToGroup("Editors", ["Ben Miller/Acme"])
+try await administration.setAccess(Access(change: false, delete: false))
+try await administration.setRule(AccessRule(.change, in: "notes", groups: ["Editors"], author: true))
+try await team.sync()
+
+// On every device: is the button there?
+if try await team["notes"].can(.change, note.id) { showEditButton() }
+```
+
+```kotlin
+val administration = team.administration
+administration.addToGroup("Editors", listOf("Ben Miller/Acme"))
+administration.setAccess(Access(change = false, delete = false))
+administration.setRule(AccessRule(AccessOperation.CHANGE, "notes", groups = listOf("Editors"), author = true))
+team.sync()
+
+// On every device: is the button there?
+if (team["notes"].can(AccessOperation.CHANGE, note.id)) showEditButton()
+```
+
+```dart
+final administration = team.administration;
+await administration.addToGroup('Editors', ['Ben Miller/Acme']);
+await administration.setAccess(const Access(change: false, delete: false));
+await administration.setRule(const AccessRule(AccessOperation.change, database: 'notes', groups: ['Editors'], author: true));
+await team.sync();
+
+// On every device: is the button there?
+if (await team['notes'].can(AccessOperation.change, id: note.id)) showEditButton();
+```
+
+```ts
+const { administration } = team;
+await administration.addToGroup('Editors', ['Ben Miller/Acme']);
+await administration.setAccess({ create: true, change: false, delete: false, undelete: true, read: true, readOthers: true });
+await administration.setRule({ operation: 'change', database: 'notes', allow: true, groups: ['Editors'], author: true });
+await team.sync();
+
+// On every device: is the button there?
+if (await team.database('notes').can('change', { id: note.id })) showEditButton();
+```
+
+- A rule can name people, groups, everybody, administrators and the author of a document. `*/Acme` means all whose name ends like that. Groups
+  can have other groups as members.
+- If a rule that allows and one that forbids both fit, the one that forbids wins.
+- `setAccess` for one database replaces what counts for all others. `clearAccess` takes that back, and without a database it ends all limits.
+- With `readOthers: false` people only see the documents that they created. The server does not give out the others then.
+- With `conditions` a rule is only about some documents, such as `{ "key": "status", "op": "equals", "value": "open" }`. The server cannot read
+  documents, so it lets such a change pass, and the devices of the others ignore it if the rule does not allow it.
+
+When somebody leaves, or a device is lost:
+
+```swift
+try await administration.removeMember("Ben Miller/Acme", wipe: true)   // or only one: device: member.devices[0]
+try await team.sync()
+```
+
+```kotlin
+administration.removeMember("Ben Miller/Acme", wipe = true)   // or only one: device = member.devices[0]
+team.sync()
+```
+
+```dart
+await administration.removeMember('Ben Miller/Acme', wipe: true); // or only one: device: member.devices[0]
+await team.sync();
+```
+
+```ts
+await administration.removeMember('Ben Miller/Acme', { wipe: true }); // or only one: device: member.devices[0]
+await team.sync();
+```
+
+From then on the device gets nothing any more, and nothing new from it counts. What Ben wrote before stays. With `wipe` the device deletes the
+tenant when it connects next, and its `sync` fails with a message that says so. A device that never connects again keeps what it has.
+`members()` shows both for each device, also for those that people took back themselves, and `cancelWipe` changes your mind.
+
 ### Sync, and how far it is
 
 Call `sync` when the app starts, when it comes to the front, and when the server says that there is something new. The first sync of

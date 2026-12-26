@@ -1,4 +1,5 @@
 import * as core from '#core';
+import { Administration } from './administration.ts';
 import { Database, toPath } from './database.ts';
 import { Draft } from './draft.ts';
 import { follow, type Stop } from './follow.ts';
@@ -49,6 +50,7 @@ export class Tenant {
     this.id = core.tenantId();
     this.isAdmin = core.isAdmin();
     this.deviceCode = core.deviceCode();
+    this.administration = new Administration(core);
   }
   private core: core.MindooLike;
   private readonly opened = new Map<string, Database<any>>();
@@ -56,6 +58,8 @@ export class Tenant {
   readonly isAdmin: boolean;
   /** For comparing before another device approves this one. */
   readonly deviceCode: string;
+  /** Members, groups and rights. */
+  readonly administration: Administration;
 
   static exists(directory: string): Promise<boolean> {
     return core.hasTenant(toPath(directory));

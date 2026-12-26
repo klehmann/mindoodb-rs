@@ -373,6 +373,10 @@ impl Mindoo {
     pub fn decide_device(&self, id: String, approve: bool) -> Result<(), MindooError> {
         self.0.decide_device(&id, approve).map_err(err)
     }
+    /// People, groups and rights: `{ "do": "members" }` and others, see `App::manage` in the core.
+    pub fn manage(&self, request: String) -> Result<String, MindooError> {
+        self.0.manage(&request).map_err(err)
+    }
     /// More than `update_doc` can: inside of fields, parts of texts and lists. As
     /// `applyDocumentUpdate` in TypeScript has it.
     pub fn change_doc(&self, db: String, id: String, update: String) -> Result<(), MindooError> {

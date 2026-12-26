@@ -433,6 +433,32 @@ export async function waysIn(dir: string, assert: Assert, url: string, user: { f
   await add(cleo, 'D');
   for (const team of [cleo, ben, anna, tablet]) assert.deepEqual(await titles(team), ['A', 'B', 'C', 'D']);
 
+  // Groups and rights.
+  const { administration } = anna;
+  await administration.addToGroup('Editors', ['Ben Miller/Acme']);
+  assert.deepEqual(await administration.groups(), [{ name: 'editors', members: ['cn=Ben Miller/o=Acme'] }]);
+  assert.equal(await administration.access(), undefined);
+  await administration.setAccess({ create: true, change: false, delete: false, undelete: false, read: true, readOthers: true });
+  const conditions = [{ key: 'title', op: 'equals' as const, value: 'A' }];
+  const rule = await administration.setRule({ operation: 'change', database: 'notes', allow: true, groups: ['Editors'], conditions });
+  const [stored] = await administration.rules();
+  assert.deepEqual([stored!.id, stored!.groups, stored!.conditions], [rule, ['Editors'], conditions]);
+  assert.equal(await administration.setRule(stored!), rule);
+  await assert.rejects(cleo.administration.deleteRule(rule), /administrator/);
+  for (const team of [anna, ben, cleo]) await team.sync(['notes']);
+  const [first] = await anna.database('notes').query({ sortBy: [{ field: 'title' }] });
+  const may = (team: Tenant, title: string) => team.database('notes').can('change', { id: first!.id, fields: { title } });
+  assert.deepEqual([await may(ben, 'A'), await may(cleo, 'A'), await cleo.database('notes').can('create')], [true, false, true]);
+  await assert.rejects(cleo.database('notes').update(first!.id, { title: 'Z' }));
+  await administration.clearAccess();
+  // Somebody leaves.
+  await administration.removeMember('Cleo Jones/Acme', { wipe: true });
+  const left = (await administration.members()).find((m) => m.name === 'cn=Cleo Jones/o=Acme');
+  assert.deepEqual([left!.isMe, left!.devices.map((d) => [d.label, d.isRemoved, d.shallWipe])], [false, [['Phone', true, true]]]);
+  await anna.sync();
+  await assert.rejects(cleo.sync());
+  assert.ok(!(await Tenant.exists(`${dir}/cleo`)));
+
   // A device is taken back.
   await ben.removeOwnDevice((await ben.ownDevices())[0]!);
   await ben.sync();

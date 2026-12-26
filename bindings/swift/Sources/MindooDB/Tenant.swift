@@ -204,6 +204,8 @@ public struct Tenant: @unchecked Sendable {
     public func remove(_ device: OwnDevice) async throws { try await inBackground { try core.removeOwnDevice(id: device.id) } }
     /// Whether this device has the keys of its person. If an administrator let it in, another one has to approve it.
     public func isApproved() async throws -> Bool { try await inBackground { try core.isApproved() } }
+    /// Members, groups and rights.
+    public var administration: Administration { Administration(core: core) }
     /// For comparing before another device approves this one.
     public var deviceCode: String { core.deviceCode() }
     public func waitingDevices() async throws -> [OwnDevice] { try await inBackground { try core.waitingDevices() } }

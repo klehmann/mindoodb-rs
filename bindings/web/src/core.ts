@@ -220,6 +220,7 @@ export class Mindoo {
   addOwnDevice = (request: string): Promise<void> => this.ask('addOwnDevice', request);
   ownDevices = (): Promise<OwnDevice[]> => this.ask('ownDevices');
   removeOwnDevice = (id: string): Promise<void> => this.ask('removeOwnDevice', id);
+  manage = (request: string): Promise<string> => this.ask('manage', request);
   pause = (): Promise<void> => this.ask('pause');
 
   changes = (db: string): Promise<Changes> => Changes.of(this.about.handle, 'changes', db);

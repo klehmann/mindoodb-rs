@@ -460,6 +460,8 @@ aside! {
     remove_own_device(id: String) -> () = |app| app.remove_own_device(&id);
     /// The other device learns of it after a sync on both.
     decide_device(id: String, approve: bool) -> () = |app| app.decide_device(&id, approve);
+    /// People, groups and rights: `{ "do": "members" }` and others, see `App::manage` in the core.
+    manage(request: String) -> String = |app| app.manage(&request);
     /// When the app goes to the background.
     pause() -> () = |app| app.pause();
     /// Of this database.

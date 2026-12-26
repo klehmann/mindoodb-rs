@@ -13,7 +13,7 @@ mod others;
 mod show;
 mod team;
 mod walk;
-pub use admin::{Access, AccessRule, Group, Operation, Person, PersonDevice};
+pub use admin::{Access, AccessRule, Group, Member, MemberDevice, Operation};
 #[cfg(not(target_family = "wasm"))]
 pub use direct::Device;
 pub use files::FileReader;

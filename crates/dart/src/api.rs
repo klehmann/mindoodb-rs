@@ -487,6 +487,9 @@ impl Mindoo {
     pub fn decide_device(&self, id: String, approve: bool) -> Result<()> {
         self.0.decide_device(&id, approve)
     }
+    pub fn manage(&self, request: String) -> Result<String> {
+        self.0.manage(&request)
+    }
     pub fn pause(&self) -> Result<()> {
         self.0.pause()
     }

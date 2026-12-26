@@ -210,6 +210,8 @@ class Tenant internal constructor(
     suspend fun remove(device: OwnDevice) = inBackground { core.removeOwnDevice(device.id) }
     /** Whether this device has the keys of its person. If an administrator let it in, another one has to approve it. */
     suspend fun isApproved(): Boolean = inBackground { core.isApproved() }
+    /** Members, groups and rights. */
+    val administration = Administration(core)
     /** For comparing before another device approves this one. */
     val deviceCode: String get() = core.deviceCode()
     suspend fun waitingDevices(): List<OwnDevice> = inBackground { core.waitingDevices() }

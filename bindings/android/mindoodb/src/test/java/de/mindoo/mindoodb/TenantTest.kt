@@ -334,6 +334,33 @@ class TenantTest {
             add(cleo, "D")
             for (team in listOf(cleo, ben, anna, tablet)) assertEquals(listOf("A", "B", "C", "D"), titles(team))
 
+            // Groups and rights.
+            val administration = anna.administration
+            administration.addToGroup("Editors", listOf("Ben Miller/Acme"))
+            assertEquals(listOf(MemberGroup("editors", listOf("cn=Ben Miller/o=Acme"))), administration.groups())
+            assertEquals(null, administration.access())
+            val limits = Access(change = false, delete = false, undelete = false)
+            administration.setAccess(limits)
+            assertEquals(limits, administration.access("notes"))
+            val conditions = listOf(obj("""{ "key": "title", "op": "equals", "value": "A" }"""))
+            val rule = AccessRule(AccessOperation.CHANGE, "notes", groups = listOf("Editors"), conditions = conditions)
+            val stored = rule.copy(id = administration.setRule(rule))
+            assertEquals(listOf(stored), administration.rules())
+            assertEquals(stored.id, administration.setRule(stored))
+            fails { cleo.administration.deleteRule(stored.id) }
+            for (team in listOf(anna, ben, cleo)) team.sync("notes")
+            val first = anna["notes"].query<JsonObject>(sortBy = listOf(Sort.ascending("title"))).first().id
+            suspend fun may(team: Tenant) = team["notes"].can(AccessOperation.CHANGE, first, obj("""{ "title": "A" }"""))
+            assertEquals(Triple(true, false, true), Triple(may(ben), may(cleo), cleo["notes"].can(AccessOperation.CREATE)))
+            fails { cleo["notes"].update(first, obj("""{ "title": "Z" }""")) }
+            administration.clearAccess()
+            // Somebody leaves.
+            administration.removeMember("Cleo Jones/Acme", wipe = true)
+            val left = administration.members().single { it.name == "cn=Cleo Jones/o=Acme" }
+            assertEquals(listOf(false, true, true), listOf(left.isMe, left.devices.single().isRemoved, left.devices.single().shallWipe))
+            anna.sync()
+            fails { cleo.sync() }
+
             // A device is taken back.
             ben.remove(ben.ownDevices().single())
             ben.sync()

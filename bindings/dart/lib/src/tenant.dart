@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show ExternalLibrary;
 
+import 'administration.dart';
 import 'database.dart';
 import 'draft.dart';
 import 'library.dart';
@@ -232,6 +233,9 @@ class Tenant {
 
   /// Whether this device has the keys of its person. If an administrator let it in, another one has to approve it.
   Future<bool> isApproved() => _core.isApproved();
+
+  /// Members, groups and rights.
+  Administration get administration => Administration(_core);
 
   /// For comparing before another device approves this one.
   String get deviceCode => _core.deviceCode();

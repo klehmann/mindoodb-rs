@@ -292,6 +292,7 @@ methods! {
     "ownDevices"() = |app| app.own_devices().map(own_devices);
     "removeOwnDevice"(id: String) = |app| app.remove_own_device(&id);
     "decideDevice"(id: String, approve: bool) = |app| app.decide_device(&id, approve);
+    "manage"(request: String) = |app| app.manage(&request);
     "pause"() = |app| app.pause();
     "server"() = |app| anyhow::Ok(app.server());
     // For `open_with`.

@@ -7,20 +7,23 @@ use crate::rights::Rule;
 use crate::trust::{norm, HEAD};
 use crate::{ids, names, Identity};
 use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Person {
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Member {
     pub name: String,
     /// The person at this device.
     pub is_me: bool,
     /// Those that name the person. A group can be in others.
     pub groups: Vec<String>,
     /// Empty of ones that may still work if the person was removed.
-    pub devices: Vec<PersonDevice>,
+    pub devices: Vec<MemberDevice>,
 }
-#[derive(Clone, Debug, PartialEq)]
-pub struct PersonDevice {
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberDevice {
     pub id: String,
     pub label: String,
     /// It gets nothing any more: an administrator removed it, or the person did.
@@ -29,7 +32,8 @@ pub struct PersonDevice {
     pub shall_wipe: bool,
     pub is_this: bool,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Group {
     pub name: String,
     pub members: Vec<String>,
@@ -38,7 +42,8 @@ pub struct Group {
 macro_rules! operations {
     ($($(#[$doc:meta])* $name:ident = $text:literal,)*) => {
         /// What a rule is about.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "camelCase")]
         pub enum Operation { $($(#[$doc])* $name),* }
         impl Operation {
             pub const ALL: &[Self] = &[$(Self::$name),*];
@@ -72,32 +77,44 @@ impl Operation {
 }
 
 /// Allows or forbids something to some people. Whatever forbids wins.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AccessRule {
     /// Empty: a new one gets its own.
+    #[serde(default)]
     pub id: String,
     pub operation: Operation,
     /// `*` for all. For reading and leaving documents also the start of a name with a `*`.
     pub database: String,
     pub allow: bool,
+    #[serde(default)]
     pub people: Vec<String>,
+    #[serde(default)]
     pub groups: Vec<String>,
+    #[serde(default)]
     pub everyone: bool,
+    #[serde(default)]
     pub admins: bool,
     /// Whoever created the document.
+    #[serde(default)]
     pub author: bool,
-    /// Only for documents that meet all of these conditions: a JSON array of `{"key", "op", "value"}`. The
+    /// Only for documents that meet all of these conditions: a list of `{"key", "op", "value"}`. The
     /// server cannot read documents, so the devices of the others check it.
-    pub conditions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Only for `Deposit`: for how many people one document may be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_recipients: Option<u32>,
     /// Only for `Deposit`: how the ids of the documents may start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id_prefixes: Option<Vec<String>>,
 }
 
 /// What people may do where no rule says otherwise.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Access {
     pub create: bool,
     pub change: bool,
@@ -133,7 +150,7 @@ impl App {
         }
         super::full_name(name)
     }
-    fn members(&self, all: &[&str]) -> Result<Vec<String>> {
+    fn full_names(&self, all: &[&str]) -> Result<Vec<String>> {
         all.iter().map(|n| self.member(n)).collect()
     }
     /// The name under which the directory has somebody.
@@ -150,12 +167,12 @@ impl App {
     // ---- people
 
     /// Everybody who was let in, also those who were removed.
-    pub fn people(&self) -> Result<Vec<Person>> {
+    pub fn members(&self) -> Result<Vec<Member>> {
         let (me, groups) = (self.tenant.my_name()?, self.groups()?);
         let one = |name: String| {
             let hashes = self.tenant.name_hashes(&name);
             let is_in = |g: &&Group| g.members.iter().any(|m| hashes.contains(&self.tenant.name_hash(m)));
-            Ok(Person {
+            Ok(Member {
                 is_me: names::equal(&name, &me),
                 groups: groups.iter().filter(is_in).map(|g| g.name.clone()).collect(),
                 devices: self.devices_of(&name)?.into_iter().map(|(d, wipe)| self.row(&d, wipe)).collect(),
@@ -164,8 +181,8 @@ impl App {
         };
         self.tenant.usernames()?.into_iter().map(one).collect()
     }
-    fn row(&self, d: &Device, shall_wipe: bool) -> PersonDevice {
-        PersonDevice {
+    fn row(&self, d: &Device, shall_wipe: bool) -> MemberDevice {
+        MemberDevice {
             id: device_id(&d.signing_public_key),
             label: d.label.clone().unwrap_or_default(),
             is_removed: d.revoked,
@@ -193,7 +210,7 @@ impl App {
     /// Takes a device away from a person, or all if `device` is None. They get nothing any more, and nothing new
     /// from them counts. What a device has it keeps, unless it shall `wipe` it: then it deletes the tenant when it
     /// connects next.
-    pub fn remove_person(&self, name: &str, device: Option<&str>, wipe: bool) -> Result<()> {
+    pub fn remove_member(&self, name: &str, device: Option<&str>, wipe: bool) -> Result<()> {
         let (admin, name) = (self.admin_key()?, self.known(name)?);
         let found = self.chosen(&name, device)?;
         let this = norm(&self.tenant.who.signing_public_pem);
@@ -225,10 +242,10 @@ impl App {
     /// Makes the group if there is none. Members can be people, groups, or all below a level as in `*/Acme`.
     pub fn add_to_group(&self, group: &str, members: &[&str]) -> Result<()> {
         ensure!(!group.trim().is_empty() && !group.contains('/'), "\"{group}\" cannot be the name of a group");
-        self.tenant.add_to_group(self.admin_key()?, group, &refs(&self.members(members)?))
+        self.tenant.add_to_group(self.admin_key()?, group, &refs(&self.full_names(members)?))
     }
     pub fn remove_from_group(&self, group: &str, members: &[&str]) -> Result<()> {
-        self.tenant.remove_from_group(self.admin_key()?, group, &refs(&self.members(members)?))
+        self.tenant.remove_from_group(self.admin_key()?, group, &refs(&self.full_names(members)?))
     }
     /// Rules that name it stay.
     pub fn delete_group(&self, group: &str) -> Result<()> {
@@ -280,7 +297,7 @@ impl App {
                 everyone: is(EVERYONE),
                 admins: is(ADMIN),
                 author: is(AUTHOR),
-                conditions: r.rule["withfields"].as_array().filter(|a| !a.is_empty()).map(|a| json!(a).to_string()),
+                conditions: r.rule["withfields"].as_array().filter(|a| !a.is_empty()).map(|a| json!(a)),
                 description: r.rule["description"].as_str().map(String::from),
                 max_recipients: r.rule["maxRecipients"].as_f64().map(|n| n as u32),
                 id_prefixes: r.rule["docIdPrefixes"].is_array().then(|| crate::people::strings(&r.rule["docIdPrefixes"])),
@@ -295,10 +312,9 @@ impl App {
     pub fn set_rule(&self, r: &AccessRule) -> Result<String> {
         let admin = self.admin_key()?;
         let id = if r.id.is_empty() { ids::object_id() } else { r.id.clone() };
-        let people = self.members(&refs(&r.people))?;
-        let conditions: Option<Value> =
-            r.conditions.as_deref().map(serde_json::from_str).transpose().context("the conditions are not JSON")?;
-        ensure!(conditions.as_ref().is_none_or(Value::is_array), "the conditions must be a list");
+        let people = self.full_names(&refs(&r.people))?;
+        let conditions = r.conditions.as_ref();
+        ensure!(conditions.is_none_or(Value::is_array), "the conditions must be a list");
         let pseudo: Vec<&str> =
             [(EVERYONE, r.everyone), (ADMIN, r.admins), (AUTHOR, r.author)].into_iter().filter(|p| p.1).map(|p| p.0).collect();
         ensure!(!(people.is_empty() && r.groups.is_empty() && pseudo.is_empty()), "the rule is about nobody");
@@ -311,7 +327,7 @@ impl App {
             users: &refs(&people),
             groups: &refs(&r.groups),
             pseudo: &pseudo,
-            fields: conditions.as_ref(),
+            fields: conditions,
             description: r.description.as_deref(),
             max_recipients: r.max_recipients.map(i64::from),
             doc_id_prefixes: prefixes.as_deref(),
@@ -325,8 +341,7 @@ impl App {
     /// Whether the person at this device may do it, without doing it. For `Create` with the `fields` of the
     /// document, for others with its `id`, and for `Change` with the fields that change. Without them
     /// it is about any document, and no rule with conditions applies.
-    pub fn can(&self, what: Operation, db: &str, id: Option<&str>, fields: Option<&str>) -> Result<Decision> {
-        let given: Option<Map<String, Value>> = fields.map(serde_json::from_str).transpose().context("the fields must be a JSON object")?;
+    pub fn can(&self, what: Operation, db: &str, id: Option<&str>, given: Option<Map<String, Value>>) -> Result<Decision> {
         let doc = |id: &str| self.db(db)?.load(id, None);
         match (what, id) {
             (Operation::UseAi, _) => self.tenant.can_use_llm(),
@@ -360,4 +375,44 @@ impl App {
             }
         }
     }
+
+    /// All of this for programs in other languages: `request` says what to do, the answer is JSON.
+    pub fn manage(&self, request: &str) -> Result<String> {
+        fn json<T: Serialize>(v: T) -> Result<String> {
+            Ok(serde_json::to_string(&v)?)
+        }
+        match serde_json::from_str(request).context("the request is not valid")? {
+            Request::Members => json(self.members()?),
+            Request::RemoveMember { name, device, wipe } => json(self.remove_member(&name, device.as_deref(), wipe)?),
+            Request::CancelWipe { name, device } => json(self.cancel_wipe(&name, device.as_deref())?),
+            Request::Groups => json(self.groups()?),
+            Request::AddToGroup { group, members } => json(self.add_to_group(&group, &refs(&members))?),
+            Request::RemoveFromGroup { group, members } => json(self.remove_from_group(&group, &refs(&members))?),
+            Request::DeleteGroup { group } => json(self.delete_group(&group)?),
+            Request::Access { database } => json(self.access(database.as_deref())?),
+            Request::SetAccess { database, access } => json(self.set_access(database.as_deref(), access.as_ref())?),
+            Request::Rules => json(self.rules()?),
+            Request::SetRule { rule } => json(self.set_rule(&rule)?),
+            Request::DeleteRule { id } => json(self.delete_rule(&id)?),
+            Request::Can { operation, database, id, fields } => json(self.can(operation, &database, id.as_deref(), fields)?.allowed),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase", deny_unknown_fields)]
+enum Request {
+    Members,
+    RemoveMember { name: String, device: Option<String>, wipe: bool },
+    CancelWipe { name: String, device: Option<String> },
+    Groups,
+    AddToGroup { group: String, members: Vec<String> },
+    RemoveFromGroup { group: String, members: Vec<String> },
+    DeleteGroup { group: String },
+    Access { database: Option<String> },
+    SetAccess { database: Option<String>, access: Option<Access> },
+    Rules,
+    SetRule { rule: AccessRule },
+    DeleteRule { id: String },
+    Can { operation: Operation, database: String, id: Option<String>, fields: Option<Map<String, Value>> },
 }
