@@ -40,6 +40,7 @@ with a real tenant.
 
 ```bash
 ./test.sh                                       # all tests: layouts against TS vectors, store, directory, login, server
+test/linux.sh                                   # the same on Linux, in Docker; `--clean` deletes what was compiled
 ./each.py ts_sync                               # the tests with this in their name, each by itself; a hanging one is stopped and sampled
 DIRECT=1 ./interop/peers.sh                     # a Node server, a client and the Rust server over Iroh, without leaving the machine
 ./interop/check.sh                              # clients of both kinds on one data directory: Node, Rust, Node server; a tenant founded on the Rust server
