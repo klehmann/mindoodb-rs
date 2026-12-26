@@ -652,6 +652,14 @@ fn databases_on_this_device() {
     doc(&ben, "notes", "New");
     assert_eq!(ben.sync(&[]).unwrap().sent, 1);
     assert_eq!(here(&ben), [("notes".into(), 0)]);
+    // The list comes from what is stored: after a restart nothing was named or opened yet.
+    doc(&ben, "old-version", "Forgotten");
+    drop((_watch, ben));
+    let ben = App::open(&two, "pass").unwrap();
+    assert_eq!(here(&ben), [("notes".into(), 0), ("old-version".into(), 1)]);
+    ben.delete_database("old-version", true).unwrap();
+    assert!(!two.join("data/old-version").exists());
+    assert_eq!(here(&ben), [("notes".into(), 0)]);
 
     // All of it.
     std::fs::write(two.join("mine.txt"), "of the app").unwrap();
