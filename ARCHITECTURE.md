@@ -138,7 +138,7 @@ again in parts.
 database only compares. They are in the same cache as the words, twice: with 8 bits for each number, and with one bit in pages of 256
 vectors. A search (`near` in a query) reads all the pages, which is little, compares bits, and compares the best thousand and more again
 with 8 bits. There is no graph to keep up to date, so it is as quick to change as words are, and exact enough: of 59,900 sentences with
-512 numbers it takes 14 ms and finds 997 of 1000 that an exact comparison finds. What else the query asks for is answered first, and
+512 numbers it takes 14 ms and finds 985 of the 1000 that are really nearest, and others that are as near within 0.002 for the rest. What else the query asks for is answered first, and
 the nearest are looked for among those documents only.
 
 ## Server
