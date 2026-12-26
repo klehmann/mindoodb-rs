@@ -102,7 +102,7 @@ impl Tenant {
         let wraps = devices.iter().map(|d| Ok((fingerprint(d), self.wrap_versions(key_id, d)?))).collect::<Result<_>>()?;
         Ok(Recipient { username: username.into(), wraps })
     }
-    fn encryption_keys(&self, username: &str) -> Result<Vec<String>> {
+    pub(crate) fn encryption_keys(&self, username: &str) -> Result<Vec<String>> {
         let keys = self.user_devices(username)?.into_iter().map(|d| d.encryption_public_key);
         Ok(keys.filter(|k| !k.is_empty()).collect())
     }

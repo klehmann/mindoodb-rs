@@ -124,6 +124,8 @@ pub struct Directory {
     /// Read last, because who may let guests in follows from all the rest.
     pub(crate) guests: Guests,
     witnesses: HashMap<String, Vec<(i64, i64)>>,
+    /// The keys of all witnesses there ever were, as they were written.
+    witness_pems: BTreeSet<String>,
     pub(crate) admins: HashMap<String, States>,
     /// The last change to these has no receipt yet.
     pub(crate) unstamped_admins: HashSet<String>,
@@ -214,7 +216,10 @@ impl Directory {
                     let key = text(v, "witnessPublicKey").filter(|_| is_acl(v, "trustedwitness"));
                     key.map(norm).into_iter().collect::<Vec<_>>()
                 };
-                add_spans(&mut stamped_by, &doc.states(store, keys, &mine, |m| m.received_at.unwrap_or(m.created_at))?, named);
+                let revs = doc.states(store, keys, &mine, |m| m.received_at.unwrap_or(m.created_at))?;
+                let found = revs.iter().filter_map(|r| r.data.as_ref()).filter(|v| is_acl(v, "trustedwitness"));
+                d.witness_pems.extend(found.filter_map(|v| text(v, "witnessPublicKey")).map(String::from));
+                add_spans(&mut stamped_by, &revs, named);
                 add_spans(&mut d.witnesses, &doc.states(store, keys, &mine, |m| m.trusted_time(HEAD))?, named);
             }
         }
@@ -313,6 +318,10 @@ impl Directory {
         covers(&self.witnesses, pem, at)
     }
 
+    /// The keys themselves of all witnesses that counted then.
+    pub(crate) fn witness_keys_at(&self, at: i64) -> BTreeSet<&str> {
+        self.witness_pems.iter().map(String::as_str).filter(|k| self.is_witness_at(k, at)).collect()
+    }
     /// Whether join requests with this signature count: of a witness, or of the server
     /// that an administrator named in an invitation. For no other database.
     pub fn is_join_server(&self, pem: &str) -> bool {

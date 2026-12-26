@@ -2,3 +2,4 @@
 export * from 'mindoodb/browser';
 export { createCryptoAdapter } from './keys.ts';
 export { BaseMindooTenantFactory, localDatabasesOf } from './tenant.ts';
+export { VirtualViewFactory } from './views.ts';

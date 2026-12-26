@@ -241,6 +241,8 @@ export class Mindoo {
   ownDevices = (): Promise<OwnDevice[]> => this.ask('ownDevices');
   removeOwnDevice = (id: string): Promise<void> => this.ask('removeOwnDevice', id);
   manage = (request: string): Promise<string> => this.ask('manage', request);
+  /** The calls of `MindooTenantDirectory`, for a client that uses those. Nothing: there is no such call. */
+  directory = (request: string): Promise<string | undefined> => this.ask('directory', request);
   pause = (): Promise<void> => this.ask('pause');
 
   changes = (db: string): Promise<Changes> => Changes.of(this.about.handle, 'changes', db);
@@ -264,6 +266,8 @@ export class Mindoo {
   entryMetas = (db: string, files: boolean, doc?: string): Promise<any[]> => this.ask('entryMetas', db, files, doc);
   entryIds = (db: string, files: boolean): Promise<string[]> => this.ask('entryIds', db, files);
   entries = (db: string, files: boolean, ids: string[]): Promise<ArrayBuffer> => this.ask('entries', db, files, ids);
+  waitingIds = (db: string, files: boolean): Promise<string[]> => this.ask('waitingIds', db, files);
+  takeReceipts = (db: string, files: boolean, metas: string): Promise<void> => this.ask('takeReceipts', db, files, metas);
   takeEntries = (db: string, files: boolean, entries: Uint8Array): Promise<number> => this.ask('takeEntries', db, files, entries);
   changedDocs = (db: string, after: number, limit: number): Promise<any> => this.ask('changedDocs', db, after, limit);
   docIds = (db: string, deleted: boolean): Promise<string[]> => this.ask('docIds', db, deleted);

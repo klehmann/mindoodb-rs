@@ -611,8 +611,10 @@ impl Tenant {
         let mut doc = db.get(&format!("{TICKET}{id}"))?;
         let d = self.directory()?;
         let creator = db.store().creator(&doc.id)?;
-        let me = d.user_hash_at(&self.user().user_signing_public_key, HEAD);
-        let same = creator.is_some_and(|(key, at)| me.is_some() && d.user_hash_at(&key, at) == me);
+        let my_key = &self.user().user_signing_public_key;
+        let me = d.user_hash_at(my_key, HEAD);
+        // This very device, too, as long as no server has said since when it belongs to the person.
+        let same = creator.is_some_and(|(key, at)| norm(&key) == norm(my_key) || me.is_some() && d.user_hash_at(&key, at) == me);
         ensure!(same, "guest ticket: only the person who issued a ticket can change it");
         db.change(&mut doc, fields)
     }

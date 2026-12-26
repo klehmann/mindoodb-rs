@@ -349,7 +349,7 @@ class TenantTest {
             assertEquals(stored.id, administration.setRule(stored))
             fails { cleo.administration.deleteRule(stored.id) }
             for (team in listOf(anna, ben, cleo)) team.sync("notes")
-            val first = anna["notes"].query<JsonObject>(sortBy = listOf(Sort.ascending("title"))).first().id
+            val first = anna["notes"].query<JsonObject>(sortBy = listOf(Sort.ascending("title"))).first().docId
             suspend fun may(team: Tenant) = team["notes"].can(AccessOperation.CHANGE, first, obj("""{ "title": "A" }"""))
             assertEquals(Triple(true, false, true), Triple(may(ben), may(cleo), cleo["notes"].can(AccessOperation.CREATE)))
             fails { cleo["notes"].update(first, obj("""{ "title": "Z" }""")) }

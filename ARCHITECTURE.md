@@ -208,6 +208,20 @@ the Java VM of the process, for the multicast lock and the name servers, so an a
 **Administration** (`app/admin.rs`). People, groups and rights go through a single call, `App::manage`, with a request and an answer in
 JSON. `Administration` in each language is what gives them types, so a new request needs no change in the glue.
 
+When limits are set for all databases, `directory` and `userdirectory` first get a policy of their own that keeps them open. Otherwise
+servers would refuse what the administrator writes there later.
+
+**Behind the interfaces of the TypeScript variant** (`bindings/haven`). For a program that was written for the package `mindoodb`, this is a
+module with the same names, over the core in a browser. What the core does not do yet stays with the original classes:
+
+- `tenant.ts` opens databases of the core and hands entries back and forth, so both sides know the same. That includes receipts that come
+  later for entries that are there already (`App::waiting_ids`, `App::take_receipts`).
+- `directory.ts` sends the calls about people, groups, rights, keys and guests to `App::directory` (`app/directory.rs`), which knows the
+  names and the JSON of `MindooTenantDirectory`.
+- `views.ts` has views and navigators over `app/walk.rs`. Marks are kept in JavaScript, because there they are set without waiting, and
+  sent before the next step. Views with functions or filing stay with the original.
+- The tests in `bindings/haven/test` ask both variants the same and compare the answers.
+
 Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs`, `crates/dart/src/api.rs`, `crates/rn/src/lib.rs` and `crates/wasm/src/app.rs`, and to the four `Database` or
 `Tenant` classes. Each package has a test that goes through all of it.
 

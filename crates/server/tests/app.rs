@@ -488,6 +488,15 @@ fn a_walk_through_a_view() {
     assert_eq!(labels(&ask(&part, json!({ "op": "children", "of": of(&madrid) }))), ["Abe", "Ada", "Ben"]);
     assert_eq!(labels(&ask(&part, json!({ "op": "children", "of": of(&spain) }))), ["Madrid", "Sevilla"]);
 
+    assert_eq!(some(json!({ "category": ["Spain", "Madrid"] })), ["Abe", "Ada", "Ben"]);
+    // The nearest one around it that there is.
+    assert_eq!(some(json!({ "category": "Spain\\Lugo\\Center", "nearest": true })), ["Madrid", "Abe", "Ada", "Ben", "Sevilla", "Dan"]);
+    assert_eq!(some(json!({ "category": "Atlantis", "nearest": true, "only": "categories" })).len(), 5);
+    let detailed = app.walk("people", &design, r#"{ "detail": true }"#).unwrap();
+    let spain_in_detail = ask(&detailed, json!({ "op": "at", "place": "2" }));
+    assert_eq!((&spain_in_detail["childCategories"], &spain_in_detail["descendantCategories"]), (&json!(2), &json!(2)));
+    assert!(spain["childCategories"].is_null());
+
     // A category that comes later.
     let peru = app.walk("people", &design, r#"{ "category": "Peru" }"#).unwrap();
     ask(&peru, json!({ "op": "expandAll", "on": true }));
@@ -1656,10 +1665,18 @@ fn administration() {
     anna.set_access(Some("notes"), Some(&Access { read_others: false, ..open })).unwrap();
     both();
     assert!(!may(&eve, Operation::ReadOthers, None, None) && may(&eve, Operation::Read, None, None));
+    // Nothing but reading. The administrator still administers, and people their own devices.
+    let closed = Access { create: false, change: false, delete: false, undelete: false, ..open };
+    anna.set_access(None, Some(&closed)).unwrap();
+    both();
+    assert_eq!((anna.access(None).unwrap(), anna.access(Some("directory")).unwrap()), (Some(closed), Some(open)));
+    assert!(!eve.can(Operation::Create, "films", None, None).unwrap().allowed);
+    anna.add_to_group("Late", &["Eve/Acme"]).unwrap();
+    anna.delete_group("Late").unwrap();
+    assert_eq!(anna.sync(&[]).unwrap().refused, 0);
     // None at all.
     anna.set_access(None, None).unwrap();
     assert_eq!(anna.access(None).unwrap(), None);
-    both();
 
     // Somebody leaves, and the device deletes what it has.
     let [phone] = &find(&anna, eve_name).devices[..] else { panic!() };

@@ -7,7 +7,7 @@ use getrandom::{rand_core::UnwrapErr, SysRng};
 use rsa::pkcs8::EncodePrivateKey as _;
 use serde::{Deserialize, Serialize};
 
-const SIGNING: &str = "signing";
+pub(crate) const SIGNING: &str = "signing";
 const ENCRYPTION: &str = "encryption";
 pub(crate) const USER_KEY: &str = "userkey";
 pub(crate) const SELF_GRANT: &str = "deviceselfgrant";

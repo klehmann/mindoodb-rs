@@ -29,7 +29,8 @@ const cursorOf = (c: Listed): Cursor => ({ changeSeq: c.at, feedEpoch: EPOCH, la
 const placeOf = (c: Cursor | null | undefined): number => (c?.feedEpoch === EPOCH ? (c.changeSeq ?? 0) : 0);
 const prefixes = (o?: { idPrefix?: string | readonly string[] }): readonly string[] | undefined =>
   o?.idPrefix === undefined ? undefined : typeof o.idPrefix === 'string' ? [o.idPrefix] : o.idPrefix;
-const fits = (id: string, p?: readonly string[]) => !p || p.some((x) => id.startsWith(x));
+/** `task` stands for `task` and `task_…`, not for `tasks`. */
+const fits = (id: string, p?: readonly string[]) => !p || p.map((x) => x.replace(/_+$/, '')).some((x) => !x || id === x || id.startsWith(`${x}_`));
 
 function steps(ops: DraftOp[]): Fields[] {
   return ops.flatMap((op): Fields[] => {

@@ -16,13 +16,24 @@ use std::sync::{Arc, Weak};
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 struct Options {
     /// Only what is below this category. As long as there is none, there is nothing.
-    category: Option<String>,
+    category: Option<Category>,
+    /// Then the next one around it that is there, or everything.
+    nearest: bool,
+    /// Rows say more about what is below them, and which key a document has.
+    detail: bool,
     /// Without the others.
     only: Option<Only>,
     /// Only these documents and the categories they are in.
     ids: Option<Vec<String>>,
     /// The documents of these categories as one sorted list. A path has a value for each level.
     merge: Option<Vec<Vec<Value>>>,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Category {
+    /// Such as `Spain\\Madrid`.
+    Text(String),
+    Path(Vec<Value>),
 }
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,6 +187,7 @@ struct State {
     allowed: Arc<Mutex<HashSet<EntryId>>>,
     origins: Vec<String>,
     root: Arc<Entry>,
+    detail: bool,
 }
 
 impl App {
@@ -196,8 +208,22 @@ impl State {
         }
         let mut base = Some(vec![]);
         if let Some(c) = &options.category {
-            let found = nav.find_category(c)?;
-            base = found.as_ref().map(|e| e.path.clone());
+            let mut found = match c {
+                Category::Text(t) => nav.find_category(t)?,
+                Category::Path(p) => nav.find_category_at(p)?,
+            };
+            if let (None, true, Category::Text(t)) = (&found, options.nearest, c) {
+                let around = t.rmatch_indices('\\').map(|(at, _)| &t[..at]);
+                for t in around {
+                    found = nav.find_category(t)?;
+                    if found.is_some() {
+                        break;
+                    }
+                }
+            }
+            if found.is_some() || !options.nearest {
+                base = found.as_ref().map(|e| e.path.clone());
+            }
             nav = found.map_or_else(|| view.nav(), |e| view.nav().from_entry(&e));
         }
         nav = match options.only {
@@ -212,7 +238,7 @@ impl State {
             merged = merged.map(|m| m.with_check(check(allowed.clone())));
         }
         let origins = view.origins().into_iter().map(Into::into).collect();
-        Ok(Self { nav, base, merged, allowed, origins, root: view.root()? })
+        Ok(Self { nav, base, merged, allowed, origins, root: view.root()?, detail: options.detail })
     }
     /// After an update of the view. It stays where it is.
     fn follow(&mut self, view: &View, options: &Options) -> Result<()> {
@@ -235,6 +261,11 @@ impl State {
     fn row<'e>(&self, e: &'e Entry) -> Row<'e> {
         let mut r = row(e, self.nav.is_expanded(e));
         r.is_selected = Some(self.nav.is_selected(&e.entry_id()));
+        if self.detail {
+            r.child_categories = Some(e.counts.child_categories as usize);
+            r.descendant_categories = Some(e.counts.descendant_categories as usize);
+            r.key_id = e.key_id.as_deref();
+        }
         r.cursor = self.merged.as_ref().map(|_| e.cursor());
         r
     }

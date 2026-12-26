@@ -188,6 +188,12 @@ pub(super) struct Row<'e> {
     pub is_selected: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<&'e str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_categories: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub descendant_categories: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<&'e str>,
 }
 
 /// A change of a document.
@@ -368,5 +374,8 @@ pub(super) fn row(e: &Entry, is_open: bool) -> Row<'_> {
         path: &e.path,
         is_selected: None,
         cursor: None,
+        child_categories: None,
+        descendant_categories: None,
+        key_id: None,
     }
 }

@@ -4,7 +4,8 @@ use super::App;
 use crate::access::{Content, Decision, ADMIN, AUTHOR, EVERYONE};
 use crate::people::{Device, UserChange};
 use crate::rights::Rule;
-use crate::trust::{norm, HEAD};
+use crate::rights::USER_DIRECTORY_DB;
+use crate::trust::{norm, DIRECTORY_DB, HEAD};
 use crate::{ids, names, Identity};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -268,7 +269,7 @@ impl App {
         Ok(Some(Access { create, change, delete, undelete, read, read_others: !own }))
     }
     /// What people may do where no rule says otherwise. Without a database it is for all of them, and switches limits
-    /// on: only then those of a database and rules count. None switches them off, or lets a database be like the others.
+    /// on: only then those of a database and rules count. The tenant's own databases, with people and rights, stay open. None switches them off, or lets a database be like the others.
     pub fn set_access(&self, db: Option<&str>, access: Option<&Access>) -> Result<()> {
         let admin = self.admin_key()?;
         ensure!(db.is_none_or(|d| !d.is_empty() && !d.contains('*')), "limits are for one database or for all");
@@ -283,6 +284,15 @@ impl App {
         let mut fields: Vec<(&str, Value)> = DENY.into_iter().zip(may).map(|(k, may)| (k, json!(!may))).collect();
         fields.push((SCOPE, json!(if a.read_others { "all" } else { "own" })));
         fields.push((OFF, json!(false)));
+        if db.is_none() {
+            // Limits for all databases would count for these two as well: then servers refuse what administrators
+            // write from now on, also that the limits are gone, and nobody could take an own device back.
+            let rules = self.tenant.directory()?.rules_at(HEAD);
+            for own in [DIRECTORY_DB, USER_DIRECTORY_DB].into_iter().filter(|d| !rules.databases.contains_key(*d)) {
+                let open: Vec<_> = DENY.into_iter().map(|k| (k, json!(false))).chain([(SCOPE, json!("all"))]).collect();
+                self.tenant.set_policy(admin, Some(own), &open)?;
+            }
+        }
         self.tenant.set_policy(admin, db, &fields)
     }
     pub fn rules(&self) -> Result<Vec<AccessRule>> {

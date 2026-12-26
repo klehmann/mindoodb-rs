@@ -4,6 +4,7 @@
 mod admin;
 #[cfg(not(target_family = "wasm"))]
 mod direct;
+mod directory;
 mod draft;
 mod edit;
 mod files;

@@ -189,6 +189,15 @@ impl App {
         }
         Ok(self.db(db)?.take_entries(kind(files), all)?.rejected.len() as u32)
     }
+    /// The entries that no server has accepted yet, as far as is known here.
+    pub fn waiting_ids(&self, db: &str, files: bool) -> Result<Vec<String>> {
+        let all = self.tenant.store(db, kind(files))?.lock().unwrap().scan(None, usize::MAX)?.0;
+        Ok(all.into_iter().filter(|m| m.received_at.is_none()).map(|m| m.id).collect())
+    }
+    /// What servers said about entries that are here already. `metas` as `entry_metas` gives them.
+    pub fn take_receipts(&self, db: &str, files: bool, metas: &str) -> Result<()> {
+        self.tenant.store(db, kind(files))?.lock().unwrap().apply_receipts(&serde_json::from_str::<Vec<_>>(metas)?)
+    }
     /// One database with one server, only the parts from `first` to `last`. Then `sync_part`.
     pub fn start_sync_of(&self, url: &str, db: &str, first: Part, last: Part) -> SyncRun {
         let step = |p: Part| usize::from(p.files) * 2 + usize::from(p.sending);

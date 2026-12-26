@@ -82,6 +82,10 @@ const KNOWN: [&str; 6] = ["signingPublicKey", "encryptionPublicKey", "label", "a
 const WELCOME: &str = "joinResponseWrapped";
 
 impl Device {
+    /// Fields this version does not know.
+    pub(crate) fn more(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.extra.iter()
+    }
     /// For the device when it looks for its tenants on a server.
     pub fn welcome(&self) -> Option<&str> {
         self.extra.get(WELCOME)?.as_str().filter(|s| !s.is_empty())

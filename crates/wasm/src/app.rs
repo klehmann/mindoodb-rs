@@ -338,6 +338,7 @@ methods! {
     "removeOwnDevice"(id: String) = |app| app.remove_own_device(&id);
     "decideDevice"(id: String, approve: bool) = |app| app.decide_device(&id, approve);
     "manage"(request: String) = |app| app.manage(&request);
+    "directory"(request: String) = |app| app.directory(&request);
     "pause"() = |app| app.pause();
     "server"() = |app| anyhow::Ok(app.server());
     // For `open_with`.
@@ -346,6 +347,8 @@ methods! {
     "entryMetas"(db: String, files: bool, doc: Option<String>) = |app| app.entry_metas(&db, files, doc.as_deref());
     "entryIds"(db: String, files: bool) = |app| app.entry_ids(&db, files);
     "entries"(db: String, files: bool, ids: Vec<String>) = |app| app.entries(&db, files, &ids);
+    "waitingIds"(db: String, files: bool) = |app| app.waiting_ids(&db, files);
+    "takeReceipts"(db: String, files: bool, metas: String) = |app| app.take_receipts(&db, files, &metas);
     "takeEntries"(db: String, files: bool, entries: Vec<u8>) = |app| app.take_entries(&db, files, &entries);
     "changedDocs"(db: String, after: u64, limit: u32) = |app| app.changed_docs(&db, after, limit as usize);
     "docIds"(db: String, deleted: bool) = |app| app.doc_ids(&db, deleted);

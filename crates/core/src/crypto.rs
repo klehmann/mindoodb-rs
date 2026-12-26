@@ -300,6 +300,12 @@ impl Identity {
             encryption: RsaPrivateKey::from_pkcs8_der(encryption).map_err(|e| anyhow!("encryption key: {e}"))?,
         })
     }
+    /// The same with another key to sign with, as PKCS#8: whoever has it signs with the public key that belongs to it.
+    pub(crate) fn signing_with(&self, key: &[u8]) -> Result<Self> {
+        let signing = <SigningKey as DecodePrivateKey>::from_pkcs8_der(key).map_err(|e| anyhow!("signing key: {e}"))?;
+        let public = ed25519_dalek::pkcs8::EncodePublicKey::to_public_key_der(&signing.verifying_key()).map_err(|e| anyhow!("{e}"))?;
+        Ok(Self { signing_public_pem: pem(public.as_bytes()), signing, ..self.clone() })
+    }
     /// For what this user keeps on the device in readable form otherwise.
     pub(crate) fn cache_key(&self) -> [u8; 32] {
         hkdf(&self.signing.to_bytes(), "mindoodb-cache/v1")

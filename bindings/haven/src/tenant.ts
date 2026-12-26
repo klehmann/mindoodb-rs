@@ -3,8 +3,9 @@
 import { BaseMindooTenantFactory as Original } from 'mindoodb/browser';
 import { openWith, type Mindoo } from '../../web/dist/web/src/core.js';
 import { noticing, RustDB } from './db.ts';
+import { directoryOver } from './directory.ts';
 import { bytesOf } from './keys.ts';
-import { pack, toBase64 } from './wire.ts';
+import { metaOut, pack, toBase64, unpack } from './wire.ts';
 
 const DIRECTORIES = ['directory', 'userdirectory'];
 const servers = new WeakMap<object, string>();
@@ -50,8 +51,22 @@ export class RustTenant {
       for (let i = 0; i < fresh.length; i += 200) {
         await this.open.takeEntries(id, false, pack(await store.getEntries(fresh.slice(i, i + 200))));
       }
+      const waiting = await Promise.all((await this.open.waitingIds(id, false)).map((e: string) => store.getEntryMetadata(e)));
+      const accepted = waiting.filter((m: any) => m?.receivedAt !== undefined);
+      if (accepted.length) await this.open.takeReceipts(id, false, JSON.stringify(accepted.map(metaOut)));
+      if (await this.giveBack(id, db)) this.stale.delete(id);
     }
     this.listening = true;
+  }
+  /** What the core wrote into a directory, for the parts that still ask the other variant. */
+  async giveBack(id: string, given?: any): Promise<boolean> {
+    const db = given ?? (await this.openDB(id));
+    const known = new Set<string>(await db.getStore().getAllIds());
+    const fresh = (await this.open.entryIds(id, false)).filter((e: string) => !known.has(e));
+    if (!fresh.length) return false;
+    await db.getStore().putEntries(unpack(await this.open.entries(id, false, fresh)));
+    await db.syncStoreChanges();
+    return true;
   }
   private dbs = new Map<string, RustDB>();
   db(id: string): RustDB {
@@ -126,6 +141,8 @@ export class BaseMindooTenantFactory extends Original {
       await t.ready();
       return t.db(db);
     };
+    const openDirectory = ts.openDirectory.bind(ts);
+    ts.openDirectory = async () => directoryOver(await openDirectory(), await rust!);
     const closeDB = ts.closeDB?.bind(ts);
     ts.closeDB = async (db: string) => (DIRECTORIES.includes(db) ? closeDB?.(db) : (await rust!).forget(db));
     const connect = ts.connectToServer.bind(ts);

@@ -1,10 +1,10 @@
 // Haven's own functions over the core, at the server of interop/joining.sh, in a browser:
-//   interop/joining.sh ts|rust node bindings/haven/test/run.cjs [chromium]
+//   interop/joining.sh ts|rust node bindings/haven/test/run.cjs [chromium], with PAGE=directory for the directory
 // HAVEN is the address of a running dev server with the layer, see vite.rust.config.ts of the local copy.
 const fs = require("fs"), env = process.env, HAVEN = env.HAVEN ?? "http://127.0.0.1:6174";
 const pw = require(require.resolve("playwright", { paths: [env.PLAYWRIGHT_DIR ?? __dirname] }));
 const admin = JSON.parse(fs.readFileSync(env.MINDOODB_SERVER_USER, "utf8"));
-const body = fs.readFileSync(`${__dirname}/page.js`, "utf8");
+const body = fs.readFileSync(`${__dirname}/${env.PAGE ?? "page"}.js`, "utf8").replace(/^\/\/.*\n/gm, "");
 (async () => {
   const browser = await pw[process.argv[2] ?? "chromium"].launch(), ctx = await browser.newContext();
   let code = 1;
@@ -13,7 +13,7 @@ const body = fs.readFileSync(`${__dirname}/page.js`, "utf8");
     page.on("console", (m) => (m.type() === "error" || /\[core\]/.test(m.text())) && log.push(m.text()));
     page.on("pageerror", (e) => log.push(String(e)));
     await page.goto(`${HAVEN}/favicon.png`);
-    const given = { server: env.MINDOODB_SERVER_URL, admin, password: env.MINDOODB_SERVER_PASSWORD };
+    const given = { sdk: `/@fs${require.resolve("mindoodb-app-sdk", { paths: [`${__dirname}/../../../../haven-rust`] })}`, server: env.MINDOODB_SERVER_URL, admin, password: env.MINDOODB_SERVER_PASSWORD };
     const over = new Promise((ok) => setTimeout(() => ok({ error: "no end" }), 240_000).unref());
     const out = await Promise.race([page.evaluate(`(${body})(${JSON.stringify(given)})`).catch((e) => ({ error: String(e) })), over]);
     console.log(JSON.stringify(out, null, 1));
