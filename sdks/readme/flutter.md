@@ -48,5 +48,5 @@ cd example && flutter run
 
 - The library adds about @SIZE@ MB to an app for a phone.
 - Everything runs on other threads, so scrolling stays smooth. There are no isolates to manage.
-- It works in programs in Dart without Flutter as well, on a Mac.
+- It works in `flutter test` and in programs in Dart without Flutter as well, on a Mac.
 - There is no build for Windows, Linux and the web yet.

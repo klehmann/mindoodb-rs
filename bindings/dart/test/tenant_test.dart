@@ -8,7 +8,7 @@ import 'package:test/test.dart';
 
 void main() {
   late Directory dir;
-  setUpAll(() => Tenant.load(library: Platform.environment['MINDOODB_LIBRARY'] ?? 'native/macos_arm64/libmindoodb_dart.dylib'));
+  setUpAll(() => Tenant.load(library: Platform.environment['MINDOODB_LIBRARY']));
   setUp(() => dir = Directory.systemTemp.createTempSync('mindoodb'));
   tearDown(() => dir.deleteSync(recursive: true));
   final fails = throwsA(anything);

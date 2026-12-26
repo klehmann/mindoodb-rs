@@ -1,7 +1,7 @@
 // The example for browsers, as it was built and while it is developed: a list that is still there after
 // the page was loaded again.
 const { spawn } = require('node:child_process');
-const assert = require('node:assert');
+const assert = require('node:assert'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { createRequire } = require('node:module');
 const { chromium, webkit } = createRequire(`${process.env.PLAYWRIGHT_DIR}/`)('playwright');
 
@@ -16,11 +16,18 @@ const app = process.argv[2];
         server.on('exit', () => failed(new Error('vite ended')));
       });
       for (const kind of [chromium, webkit]) {
-        const browser = await kind.launch();
+        // WebKit has no private files in a private window.
+        const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'mindoodb-try-'));
+        const browser = await kind.launchPersistentContext(profile, { viewport: { width: 760, height: 520 } });
         try {
-          const page = await (await browser.newContext()).newPage();
+          const page = await browser.newPage();
           page.on('pageerror', (e) => console.error(kind.name(), e.message));
           page.on('console', (m) => m.type() === 'error' && console.error(kind.name(), m.text()));
+          page.setDefaultTimeout(15_000);
+          // WebKit keeps these files outside of the profile, from one run to the next.
+          await page.route('**/empty', (r) => r.fulfill({ contentType: 'text/html', body: '' }));
+          await page.goto(`http://localhost:${port}/empty`);
+          await page.evaluate(async () => (await navigator.storage.getDirectory()).removeEntry('mindoodb', { recursive: true }).catch(() => {}));
           await page.goto(`http://localhost:${port}/`);
           await page.getByLabel('Your name').fill('Anna Smith');
           await page.getByLabel('A new password').fill('secret');
@@ -39,8 +46,12 @@ const app = process.argv[2];
           assert.deepEqual(await page.locator('li span').allTextContents(), ['Milk', 'Bread']);
           if (process.env.SCREENSHOT && mode === 'preview') await page.screenshot({ path: `${process.env.SCREENSHOT}-${kind.name()}.png` });
           console.log(mode, kind.name(), 'fine');
+        } catch (e) {
+          for (const page of browser.pages()) console.error(mode, kind.name(), 'shows:', await page.innerText('body'));
+          throw e;
         } finally {
           await browser.close();
+          fs.rmSync(profile, { recursive: true, force: true });
         }
       }
     } finally {

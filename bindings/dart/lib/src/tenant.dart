@@ -4,6 +4,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show
 
 import 'database.dart';
 import 'draft.dart';
+import 'library.dart';
 import 'rust/api.dart' as rust;
 import 'rust/frb_generated.dart';
 
@@ -42,8 +43,10 @@ class Tenant {
 
   /// Before anything else; more than once does no harm. [library] is only for programs that keep
   /// the library elsewhere.
-  static Future<void> load({String? library}) =>
-      _loaded ??= RustLib.init(externalLibrary: library == null ? null : ExternalLibrary.open(library));
+  static Future<void> load({String? library}) {
+    final path = library ?? libraryOutsideOfApps();
+    return _loaded ??= RustLib.init(externalLibrary: path == null ? null : ExternalLibrary.open(path));
+  }
 
   static bool exists(String directory) => rust.hasTenant(dir: directory);
 

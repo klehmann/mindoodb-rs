@@ -58,6 +58,10 @@ async function start(): Promise<void> {
     (watch: number) => post({ watch }),
     (progress: SyncProgress) => post({ watch: progressOf, progress }),
   );
+  // The browser itself only says that it was a "transient reason".
+  await navigator.storage.getDirectory().catch(() => {
+    throw new Error('This browser keeps no files here. It may be a private window.');
+  });
   await wasm.use_opfs(DIRECTORY);
 }
 let started: Promise<void> | undefined;

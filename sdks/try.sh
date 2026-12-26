@@ -28,7 +28,8 @@ X
   swift run -q | tee /dev/stderr | grep -q '^found 1 Milk$'
   xcodebuild -quiet -project "$R/Example/Notes.xcodeproj" -scheme Notes -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath ios build
   xcodebuild -quiet -project "$R/Example/Notes.xcodeproj" -scheme Notes -configuration Release -destination 'generic/platform=iOS' -derivedDataPath ios CODE_SIGNING_ALLOWED=NO build
-  du -sh ios/Build/Products/*/Notes.app
+  # Otherwise it does not find the library when it starts.
+  for a in ios/Build/Products/*/Notes.app; do otool -l "$a/Notes" | grep -q '@executable_path/Frameworks'; du -sh "$a"; done
 }
 android_() {
   cd "$R/example"; ./gradlew -q assembleRelease
@@ -54,7 +55,11 @@ void main() async {
 X
   dart pub get > /dev/null; dart run bin/app.dart | tee /dev/stderr | grep -q 'found 1 Milk$'
   cd "$R/example"; flutter pub get > /dev/null; flutter analyze --no-pub
-  flutter build apk --release --target-platform android-arm64; flutter build ios --release --no-codesign; flutter build macos --release
+  flutter test
+  # Not `flutter build apk`, which may take the Java of an old Android Studio.
+  flutter build apk --release --config-only
+  (cd android && ./gradlew -q assembleRelease -Ptarget-platform=android-arm64); ls -l build/app/outputs/flutter-apk/*.apk
+  flutter build ios --release --no-codesign; flutter build macos --release
 }
 react_native_() {
   # The example of the package, in a directory of its own.
@@ -75,7 +80,9 @@ for sdk in "$@"; do
   R=$T/$sdk/mindoodb-sdk-$sdk; rm -rf "${T:?}/$sdk"; mkdir -p "$T/$sdk"
   cp -R "$W/build/sdks/mindoodb-sdk-$sdk" "$R"
   (cd "$R"; git init -q; git add -A; git -c user.name=try -c user.email=try@localhost commit -qm "$VERSION"; git tag "$VERSION")
-  cd "$T/$sdk"; "${sdk//-/_}_" > "$T/$sdk.log" 2>&1 && echo "$sdk: fine" || { echo "$sdk: FAILED, see $T/$sdk.log"; failed=1; }
+  # Without `if` or `||` around it: bash would go on after errors then.
+  set +e; (set -e; cd "$T/$sdk"; "${sdk//-/_}_") > "$T/$sdk.log" 2>&1; code=$?; set -e
+  if [ $code = 0 ]; then echo "$sdk: fine"; else echo "$sdk: FAILED, see $T/$sdk.log"; failed=1; fi
   cd "$W"
 done
 exit ${failed:-0}

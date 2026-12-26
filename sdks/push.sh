@@ -17,7 +17,8 @@ for sdk in "$@"; do
   rsync -a --delete --exclude /.git "$from/" "$at/"
   cd "$at"
   git checkout -q -B main; git add -A
-  git -c http.postBuffer=524288000 commit -q -m "MindooDB $VERSION" -m "Built from mindoodb-rs $(git -C "$W" rev-parse --short HEAD)"
+  git -c http.postBuffer=524288000 commit -q -m "MindooDB $VERSION" -m "Built from mindoodb-rs $(git -C "$W" rev-parse --short HEAD)" \
+    -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
   git tag "$VERSION"
   git -c http.postBuffer=524288000 push -q origin main "$VERSION"
   cd "$W"; rm -rf "$at"

@@ -41,6 +41,8 @@ devices of the same person. The password is in the keychain. Open the project an
 ## Good to know
 
 - The library adds about 22 MB to an app on the device, about 10 MB to its download.
+- It is a dynamic framework, which Xcode puts into the app by itself. A project that was not made from a template of Xcode needs
+  `@executable_path/Frameworks` in *Runpath Search Paths*.
 - Everything is `async` and does its work on other threads.
 - To find other devices without a server, an app needs two entries in its Info.plist, see
   [the guide](GUIDE.md#without-a-server-from-device-to-device).
