@@ -116,6 +116,18 @@ impl Tenant {
         }
         Ok(out)
     }
+    /// Devices the person added and took back again.
+    pub fn withdrawn_devices(&self, username: &str) -> Result<Vec<Device>> {
+        let (d, mut out) = (self.directory()?, vec![]);
+        for (_, grant) in self.grants(username)? {
+            for c in d.certificates.iter().filter(|c| c.withdrawn_at.is_some() && c.is_from(&grant)) {
+                let mut device = c.device();
+                (device.revoked, device.revoked_at) = (true, c.withdrawn_at.filter(|t| *t != HEAD));
+                out.push(device);
+            }
+        }
+        Ok(out)
+    }
     /// Every certificate with its times, also those that do not count, oldest first.
     pub fn device_certificates(&self) -> Result<Vec<Certificate>> {
         let mut out = self.directory()?.certificates.clone();

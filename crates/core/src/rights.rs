@@ -65,6 +65,14 @@ impl Tenant {
         let id = db.map_or("acl_defaultpolicy".into(), |db| format!("acl_dbpolicy_{}", escape(db)));
         self.write_kind(admin, &id, "defaultpolicy", fields, &[])
     }
+    /// Takes settings of a database away, so that those of the tenant count.
+    pub(crate) fn clear_policy(&self, admin: &Identity, db: &str, keys: &[&str]) -> Result<()> {
+        let id = format!("acl_dbpolicy_{}", escape(db));
+        if self.open_db(DIRECTORY_DB)?.find(&id)?.is_none() {
+            return Ok(());
+        }
+        self.write_kind(admin, &id, "defaultpolicy", &[], keys)
+    }
     /// Replaces the rule with the same id.
     pub fn set_rule(&self, admin: &Identity, r: &Rule) -> Result<()> {
         ensure!(!r.id.is_empty(), "rule requires a non-empty id");

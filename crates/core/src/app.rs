@@ -1,6 +1,7 @@
 //! What a native app needs, in one place: a tenant whose keys and data are in one directory
 //! of this device, with documents and queries as JSON. Everything waits until it is done, so
 //! an app calls it from a thread of its own.
+mod admin;
 #[cfg(not(target_family = "wasm"))]
 mod direct;
 mod draft;
@@ -12,6 +13,7 @@ mod others;
 mod show;
 mod team;
 mod walk;
+pub use admin::{Access, AccessRule, Group, Operation, Person, PersonDevice};
 #[cfg(not(target_family = "wasm"))]
 pub use direct::Device;
 pub use files::FileReader;

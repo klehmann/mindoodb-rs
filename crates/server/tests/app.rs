@@ -1542,3 +1542,143 @@ fn keys_from_outside() {
     drop(app);
     assert_eq!(titles(&App::open_with(&two, &given.to_string()).unwrap()), ["Tea"]);
 }
+
+/// Who is in the tenant and what they may do, with nothing but what the packages have.
+#[test]
+fn administration() {
+    use mindoodb_core::app::{Access, AccessRule, Operation, Person};
+    let dir = Dir::new("app-admin");
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve(&dir.0.join("server"), &boss);
+    let anna = App::create(&dir.0.join("one"), "Our team", "Anna Smith/Acme", "pass").unwrap();
+    anna.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    let link = anna.invite(None, 7, None).unwrap();
+    let enter = |at: &str, name: &str| {
+        let at = dir.0.join(at);
+        App::ask_to_join(&at, &link, name, "pass", "Phone").unwrap();
+        anna.admit_everyone().unwrap();
+        App::enter(&at, "pass", None).unwrap().unwrap()
+    };
+    let (ben, eve) = (enter("two", "Ben/Sales/Acme"), enter("three", "Eve/Acme"));
+    let everybody = |a: &App| a.people().unwrap();
+    let find = |a: &App, name: &str| -> Person { everybody(a).into_iter().find(|p| p.name == name).unwrap() };
+    let names: Vec<String> = everybody(&anna).into_iter().map(|p| p.name).collect();
+    assert_eq!(
+        names,
+        ["cn=anna smith/o=acme", "cn=ben/ou=sales/o=acme", "cn=eve/o=acme"]
+            .map(|n| { names.iter().find(|m| m.to_lowercase() == n).unwrap().clone() })
+    );
+    let [anna_name, ben_name, eve_name] = [&names[0], &names[1], &names[2]];
+    let me = find(&anna, anna_name);
+    assert!(me.is_me && me.devices.len() == 1 && me.devices[0].is_this && !me.devices[0].is_removed);
+    let both = || {
+        for a in [&anna, &ben, &eve, &anna, &ben, &eve] {
+            a.sync(&["notes"]).unwrap();
+        }
+    };
+
+    // Groups. A group can have groups and whole levels.
+    anna.add_to_group("Editors", &["Ben/Sales/Acme"]).unwrap();
+    anna.add_to_group("Staff", &["editors", "*/Sales/Acme"]).unwrap();
+    assert!(anna.add_to_group("A/B", &[]).is_err() && anna.add_to_group("Staff", &["Nobody"]).is_err());
+    both();
+    assert_eq!(find(&ben, ben_name).groups, ["editors"]);
+    assert_eq!(
+        ben.groups().unwrap().iter().map(|g| (g.name.as_str(), g.members.len())).collect::<Vec<_>>(),
+        [("editors", 1), ("staff", 2)]
+    );
+    for refused in [ben.add_to_group("Editors", &["Eve/Acme"]), ben.remove_person("Eve/Acme", None, false), ben.set_access(None, None)] {
+        assert!(refused.unwrap_err().to_string().contains("administrator"));
+    }
+
+    // Without limits everybody may do everything.
+    let note = ben.create_doc("notes", &json!({ "title": "Ben's", "open": true }).to_string()).unwrap();
+    both();
+    let may = |a: &App, what, id: Option<&str>, fields: Option<Value>| {
+        a.can(what, "notes", id, fields.map(|f| f.to_string()).as_deref()).unwrap().allowed
+    };
+    assert_eq!((anna.access(None).unwrap(), anna.access(Some("notes")).unwrap(), anna.rules().unwrap().len()), (None, None, 0));
+    assert!(may(&eve, Operation::Change, Some(&note), None));
+
+    // A rule can be made before there are limits.
+    let rule = |operation, allow| AccessRule {
+        id: String::new(),
+        operation,
+        database: "notes".into(),
+        allow,
+        people: vec![],
+        groups: vec![],
+        everyone: false,
+        admins: false,
+        author: false,
+        conditions: None,
+        description: None,
+        max_recipients: None,
+        id_prefixes: None,
+    };
+    assert!(anna.set_rule(&rule(Operation::Delete, false)).is_err());
+    let id = anna.set_rule(&AccessRule { people: vec!["Eve/Acme".into()], ..rule(Operation::Delete, false) }).unwrap();
+    let open = Access { create: true, change: true, delete: true, undelete: true, read: true, read_others: true };
+    both();
+    assert!(anna.access(None).unwrap().is_none() && may(&eve, Operation::Delete, Some(&note), None));
+    anna.set_access(None, Some(&open)).unwrap();
+    assert_eq!(anna.access(None).unwrap(), Some(open));
+    both();
+    assert!(!may(&eve, Operation::Delete, Some(&note), None) && !may(&eve, Operation::Delete, None, None));
+    assert!(may(&ben, Operation::Delete, Some(&note), None) && may(&eve, Operation::Change, Some(&note), None));
+    assert!(eve.delete_doc("notes", &note).is_err());
+    let stored = anna.rules().unwrap();
+    assert_eq!((stored[0].id.as_str(), &stored[0].people[..], stored[0].allow), (id.as_str(), &[eve_name.clone()][..], false));
+    assert_eq!(ben.rules().unwrap(), stored);
+    // What was read can be written again.
+    assert_eq!(anna.set_rule(&stored[0]).unwrap(), id);
+    assert_eq!(anna.rules().unwrap(), stored);
+    anna.delete_rule(&id).unwrap();
+    assert!(anna.rules().unwrap().is_empty());
+
+    // Only editors change notes, and others only while they are open. The author always.
+    anna.set_access(Some("notes"), Some(&Access { change: false, ..open })).unwrap();
+    anna.set_rule(&AccessRule { groups: vec!["Editors".into()], ..rule(Operation::Change, true) }).unwrap();
+    anna.set_rule(&AccessRule { author: true, ..rule(Operation::Change, true) }).unwrap();
+    let conditions = Some(json!([{ "key": "open", "op": "equals", "value": true }]).to_string());
+    anna.set_rule(&AccessRule { everyone: true, conditions: conditions.clone(), ..rule(Operation::Change, true) }).unwrap();
+    assert!(!anna.access(Some("notes")).unwrap().unwrap().change && anna.access(None).unwrap() == Some(open));
+    both();
+    assert!(may(&eve, Operation::Change, Some(&note), Some(json!({ "title": "x" }))) && !may(&eve, Operation::Change, None, None));
+    ben.update_doc("notes", &note, &json!({ "open": false }).to_string()).unwrap();
+    both();
+    assert!(!may(&eve, Operation::Change, Some(&note), None) && may(&ben, Operation::Change, Some(&note), None));
+    assert!(eve.update_doc("notes", &note, &json!({ "title": "x" }).to_string()).is_err());
+    anna.set_access(Some("notes"), None).unwrap();
+    assert_eq!(anna.access(Some("notes")).unwrap(), Some(open));
+
+    // People only see their own.
+    anna.set_access(Some("notes"), Some(&Access { read_others: false, ..open })).unwrap();
+    both();
+    assert!(!may(&eve, Operation::ReadOthers, None, None) && may(&eve, Operation::Read, None, None));
+    // None at all.
+    anna.set_access(None, None).unwrap();
+    assert_eq!(anna.access(None).unwrap(), None);
+    both();
+
+    // Somebody leaves, and the device deletes what it has.
+    let [phone] = &find(&anna, eve_name).devices[..] else { panic!() };
+    assert_eq!((phone.label.as_str(), phone.is_removed, phone.shall_wipe), ("Phone", false, false));
+    assert!(anna.remove_person("Eve/Acme", Some("other"), false).is_err() && anna.remove_person("Nobody/Acme", None, false).is_err());
+    assert!(anna.remove_person(anna_name, None, false).is_err());
+    anna.remove_person("Eve/Acme", Some(&phone.id), true).unwrap();
+    let gone = || find(&anna, eve_name).devices.iter().map(|d| (d.is_removed, d.shall_wipe)).collect::<Vec<_>>();
+    assert_eq!(gone(), [(true, true)]);
+    anna.cancel_wipe("Eve/Acme", None).unwrap();
+    assert_eq!(gone(), [(true, false)]);
+    // Decided later, for a device that is out already.
+    anna.remove_person("Eve/Acme", None, true).unwrap();
+    assert_eq!(gone(), [(true, true)]);
+    anna.sync(&[]).unwrap();
+    let e = eve.sync(&[]).unwrap_err();
+    assert!(e.is::<mindoodb_core::app::Wiped>(), "{e:#}");
+    ben.sync(&[]).unwrap();
+    anna.remove_from_group("editors", &["Ben/Sales/Acme"]).unwrap();
+    anna.delete_group("Staff").unwrap();
+    assert_eq!(anna.groups().unwrap().iter().map(|g| (g.name.as_str(), g.members.len())).collect::<Vec<_>>(), [("editors", 0)]);
+}
