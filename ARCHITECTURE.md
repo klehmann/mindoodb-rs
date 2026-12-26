@@ -205,6 +205,9 @@ sync goes through the same steps as with a server (`Other::Server`, `Other::Devi
 the system does it (`dns_sd.h`), because an app may not send multicast itself; elsewhere `mdns-sd` does. On Android `android.rs` gets
 the Java VM of the process, for the multicast lock and the name servers, so an app has nothing to hand over.
 
+**Administration** (`app/admin.rs`). People, groups and rights go through a single call, `App::manage`, with a request and an answer in
+JSON. `Administration` in each language is what gives them types, so a new request needs no change in the glue.
+
 Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs`, `crates/dart/src/api.rs`, `crates/rn/src/lib.rs` and `crates/wasm/src/app.rs`, and to the four `Database` or
 `Tenant` classes. Each package has a test that goes through all of it.
 
@@ -221,8 +224,19 @@ runs in Node with `@ubjs/node`, which is how the tests run.
 - News of the server come through a `fetch` that stays open. `App::news_address` has the address with a token.
 - `core::disk` replaces small files such as `account.json` as a whole. In a browser each is a tiny SQLite file, because OPFS
   cannot rename.
-- Cryptography is several times slower there than in a native program. So a signature is checked once and then remembered, stores keep a write-ahead log
-  (which needs a connection of its own, `sqlite::open`), and a sync moves more entries at a time.
+- Cryptography is several times slower there than in a native program. So a signature is checked once and then remembered, stores keep a
+  write-ahead log (which needs a connection of its own, `sqlite::open`), and a sync moves more entries at a time. SQLCipher uses the same
+  provider as elsewhere (`sqlite/cipher.rs`), but writes with table-based AES (`sqlite/aes_table.rs`), and the build needs `simd128`.
+- WebCrypto is not used: it only answers later, and the core cannot wait in the middle of something.
+- While a sync computes, the browser already fetches what is needed next (`transport::ahead`, `Peer::scan_ahead`, `Peer::get_ahead`).
+  Between two parts the worker waits for the answer that was asked for last, for nothing else.
+- Up to four more workers, the helpers (`src/helper.ts`), do what needs neither files nor keys of the tenant. The page starts them,
+  because only that works with every browser and bundler, and ends them after ten seconds without work. If one fails, nobody asks them
+  again, and the core does all of it itself, with the same result.
+  - Before a query they replay documents (`summary/elsewhere.rs`). They get entries that were already judged and decrypted, and run the
+    same `Document::load_from`. An answer only counts if nothing it depends on has changed since.
+  - During a sync they check signatures as soon as the list of entries is there (`crypto::soon`, `to_check`). What they found right is
+    not checked again; everything else is checked as if they did not exist.
 - A lock of the browser keeps a second tab out, with an error it can show. It gets in as soon as the first is closed.
 - Files come and go as `Blob`, which a browser may keep on disk. There are no paths and no direct connections.
 
