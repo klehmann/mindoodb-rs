@@ -12,9 +12,9 @@ import uniffi.mindoodb_ffi.ViewWalk
 /** How many documents are different after an update. */
 @Serializable data class ViewUpdate(val added: Int, val removed: Int)
 
-private suspend inline fun <reified T> ViewWalk.ask(op: String, vararg what: Pair<String, Any?>): T =
+private suspend inline fun <reified T> ViewWalk.answer(op: String, vararg what: Pair<String, Any?>): T =
     inBackground { json.decodeFromString<T>(ask(fieldsOf("op" to op, *what).toString())) }
-private suspend fun ViewWalk.row(op: String, vararg what: Pair<String, Any?>): ViewRow? = ask(op, *what)
+private suspend fun ViewWalk.row(op: String, vararg what: Pair<String, Any?>): ViewRow? = answer(op, *what)
 private suspend fun ViewWalk.tell(op: String, vararg what: Pair<String, Any?>) {
     inBackground { ask(fieldsOf("op" to op, *what).toString()) }
 }
@@ -36,7 +36,7 @@ class ViewNavigator internal constructor(private val core: ViewWalk) : AutoClose
      * Brings the rows up to date. Until then everything stays as it was, unless somebody else looks at the same view.
      * It stays at its row, also if others came before it.
      */
-    suspend fun update(): ViewUpdate = core.ask("update")
+    suspend fun update(): ViewUpdate = core.answer("update")
     override fun close() = core.close()
 
     // ---- steps
@@ -65,9 +65,9 @@ class ViewNavigator internal constructor(private val core: ViewWalk) : AutoClose
     /** By the values on the way to it, such as `category("Spain", "Madrid")`, or `category(2026, 1)`. */
     suspend fun category(vararg path: Any?): ViewRow? = core.row("findCategory", "path" to path.toList())
     /** What all rows together are: its [ViewRow.totals] and [ViewRow.descendants] are those of the view. */
-    suspend fun root(): ViewRow = core.ask("root")
+    suspend fun root(): ViewRow = core.answer("root")
     /** What is directly below a category, or at the top, whether it is open or not. All at once: for very many use [read]. */
-    suspend fun children(of: ViewRow? = null): List<ViewRow> = core.ask("children", "of" to below(of))
+    suspend fun children(of: ViewRow? = null): List<ViewRow> = core.answer("children", "of" to below(of))
     /**
      * Those of the categories directly below [of], or at the top, that have the value [key], one [from] .. [to], where
      * null is an open end, or a text that [startsWith] this.
@@ -78,16 +78,16 @@ class ViewNavigator internal constructor(private val core: ViewWalk) : AutoClose
     suspend fun documents(of: ViewRow? = null, key: Any? = null, from: Any? = null, to: Any? = null, startsWith: String? = null) =
         children(of, false, key, from, to, startsWith)
     private suspend fun children(of: ViewRow?, categories: Boolean, key: Any?, from: Any?, to: Any?, startsWith: String?): List<ViewRow> =
-        if (startsWith != null) core.ask("childrenStarting", "of" to below(of), "categories" to categories, "text" to startsWith)
-        else core.ask("childrenBetween", "of" to below(of), "categories" to categories, "from" to (key ?: from), "to" to (key ?: to))
+        if (startsWith != null) core.answer("childrenStarting", "of" to below(of), "categories" to categories, "text" to startsWith)
+        else core.answer("childrenBetween", "of" to below(of), "categories" to categories, "from" to (key ?: from), "to" to (key ?: to))
     /** Everywhere a document is in the view. */
-    suspend fun rowsOf(document: EntryId): List<ViewRow> = core.ask("places", "document" to of(document))
+    suspend fun rowsOf(document: EntryId): List<ViewRow> = core.answer("places", "document" to of(document))
 
     // ---- many rows
 
     /** Goes on by so many rows, 1,000 at most, and returns them. Fewer: that was the end. */
     suspend fun read(count: Int, backwards: Boolean = false, selectedOnly: Boolean = false, withCurrent: Boolean = false): List<ViewRow> =
-        core.ask("read", "count" to count.coerceAtLeast(0), "backwards" to backwards, "selectedOnly" to selectedOnly, "withCurrent" to withCurrent)
+        core.answer("read", "count" to count.coerceAtLeast(0), "backwards" to backwards, "selectedOnly" to selectedOnly, "withCurrent" to withCurrent)
     /** All open rows from the first one down, or from the last one up. It moves along, a page ahead. */
     fun rows(backwards: Boolean = false, selectedOnly: Boolean = false): Flow<ViewRow> = flow {
         var here = (if (backwards) last() else first()) != null
@@ -103,10 +103,10 @@ class ViewNavigator internal constructor(private val core: ViewWalk) : AutoClose
     // ---- ids
 
     /** These documents in the order of the view, each once. Those that are not in it are left out. */
-    suspend fun sorted(documents: Iterable<EntryId>): List<EntryId> = core.ask("sorted", "documents" to of(documents))
+    suspend fun sorted(documents: Iterable<EntryId>): List<EntryId> = core.answer("sorted", "documents" to of(documents))
     /** Of all documents that the view has from there. */
-    suspend fun documentIds(origin: String): List<String> = core.ask("docIds", "origin" to origin)
-    suspend fun origins(): List<String> = core.ask("origins")
+    suspend fun documentIds(origin: String): List<String> = core.answer("docIds", "origin" to origin)
+    suspend fun origins(): List<String> = core.answer("origins")
 
     // ---- open categories
 
@@ -116,7 +116,7 @@ class ViewNavigator internal constructor(private val core: ViewWalk) : AutoClose
     suspend fun collapseAll() = core.tell("expandAll", "on" to false)
     /** So many levels are open, whatever else is closed. 0 is none. */
     suspend fun expandLevels(levels: Int) = core.tell("expandToLevel", "level" to levels.coerceAtLeast(0))
-    suspend fun expansion(): RowMarks = core.ask("expansion")
+    suspend fun expansion(): RowMarks = core.answer("expansion")
     suspend fun setExpansion(marks: RowMarks) = core.tell("setExpansion", "marks" to json.encodeToJsonElement(RowMarks.serializer(), marks))
 
     // ---- selected rows
@@ -127,7 +127,7 @@ class ViewNavigator internal constructor(private val core: ViewWalk) : AutoClose
     suspend fun deselect(vararg entries: EntryId) = core.tell("select", "entries" to of(entries.asIterable()), "on" to false)
     suspend fun selectAll() = core.tell("selectAll", "on" to true)
     suspend fun deselectAll() = core.tell("selectAll", "on" to false)
-    suspend fun selection(): RowMarks = core.ask("selection")
+    suspend fun selection(): RowMarks = core.answer("selection")
     suspend fun setSelection(marks: RowMarks) = core.tell("setSelection", "marks" to json.encodeToJsonElement(RowMarks.serializer(), marks))
 }
 
@@ -136,7 +136,7 @@ class ViewNavigator internal constructor(private val core: ViewWalk) : AutoClose
  * Make one with [Database.merge].
  */
 class MergedList internal constructor(private val core: ViewWalk) : AutoCloseable {
-    suspend fun update(): ViewUpdate = core.ask("update")
+    suspend fun update(): ViewUpdate = core.answer("update")
     override fun close() = core.close()
     suspend fun current(): ViewRow? = core.row("current")
     suspend fun first(): ViewRow? = core.row("first")
@@ -150,9 +150,9 @@ class MergedList internal constructor(private val core: ViewWalk) : AutoCloseabl
     suspend fun rowAt(place: String): ViewRow? = core.row("at", "place" to place)
     /** A page, wherever the list is. [after] is [ViewRows.next] of the one before. */
     suspend fun page(after: String? = null, count: Int = 50, backwards: Boolean = false): ViewRows =
-        core.ask("page", "after" to after, "count" to count.coerceAtLeast(0), "backwards" to backwards)
+        core.answer("page", "after" to after, "count" to count.coerceAtLeast(0), "backwards" to backwards)
     /** The categories that are there. */
-    suspend fun categories(): List<ViewRow> = core.ask("roots")
+    suspend fun categories(): List<ViewRow> = core.answer("roots")
     /** Has to go through the list. [atMost] is quick, but counts documents that are in several categories several times. */
-    suspend fun count(atMost: Boolean = false): Int = core.ask("count", "atMost" to atMost)
+    suspend fun count(atMost: Boolean = false): Int = core.answer("count", "atMost" to atMost)
 }
