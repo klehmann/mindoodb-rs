@@ -203,7 +203,8 @@ impl App {
             step: step(first),
             part: 0.,
             until: step(last) + 1,
-            closed: None, known: None,
+            closed: None,
+            known: None,
         }
     }
 
