@@ -17,6 +17,8 @@ export interface SyncProgress {
 export interface SyncResult {
   received: number;
   sent: number;
+  /** The server did not take them, because of the rights there. They stay on this device. */
+  refused: number;
   /** What came goes on being there, and the next sync goes on from here. */
   cancelled: boolean;
 }
@@ -27,6 +29,12 @@ export interface Device {
   label: string;
   isMine: boolean;
   isNearby: boolean;
+}
+/** A database of which there is something on this device. */
+export interface LocalDatabase {
+  name: string;
+  /** So many changes of documents and files are not on the server, also those in drafts. */
+  unsent: number;
 }
 export interface OwnDevice {
   id: string;
@@ -42,6 +50,8 @@ export interface JoinRequest {
   code: string;
   /** It came through the link of this very person. */
   isProven: boolean;
+  /** It names the person at this device, who can add it without an administrator: `addOwnDevice`. */
+  isOwnName: boolean;
   /** Why it cannot be accepted. Empty if it can. */
   problems: string[];
 }
@@ -106,6 +116,9 @@ export async function setStorage(_: string, storage: Storage): Promise<void> {
 }
 export const askToJoin = (dir: string, link: string, name: string, password: string, device: string): Promise<string> =>
   ask('askToJoin', [dir, link, name, password, device]);
+export const requestToJoin = (dir: string, name: string, password: string, device: string): Promise<string> =>
+  ask('requestToJoin', [dir, name, password, device]);
+export const waitingRequest = (dir: string): Promise<string | undefined> => ask('waitingRequest', [dir]);
 export const waitingCode = (dir: string): Promise<string | undefined> => ask('waitingCode', [dir]);
 
 /** What the worker says about an open tenant. */
@@ -119,8 +132,8 @@ export const createTenant = async (dir: string, label: string, name: string, pas
   new Mindoo(await ask<About>('createTenant', [dir, label, name, password]));
 export const openTenant = async (dir: string, password: string): Promise<Mindoo> =>
   new Mindoo(await ask<About>('openTenant', [dir, password]));
-export async function enter(dir: string, password: string): Promise<Mindoo | undefined> {
-  const about = await ask<About | undefined>('enter', [dir, password]);
+export async function enter(dir: string, password: string, server?: string): Promise<Mindoo | undefined> {
+  const about = await ask<About | undefined>('enter', [dir, password, server]);
   return about && new Mindoo(about);
 }
 
@@ -190,12 +203,20 @@ export class Mindoo {
   server = (): Promise<string | undefined> => this.ask('server');
   changePassword = (old: string, next: string): Promise<void> => this.ask('changePassword', old, next);
   publish = (url: string, user?: string, password?: string): Promise<void> => this.ask('publish', url, user, password);
-  invite = (label: string | undefined, days: number): Promise<string> => this.ask('invite', label, days);
+  invite = (label: string | undefined, days: number, person?: string): Promise<string> => this.ask('invite', label, days, person);
   joinRequests = (): Promise<JoinRequest[]> => this.ask('joinRequests');
+  readRequest = (text: string): Promise<JoinRequest> => this.ask('readRequest', text);
   decideJoinRequest = (id: string, accept: boolean): Promise<void> => this.ask('decideJoinRequest', id, accept);
   isApproved = (): Promise<boolean> => this.ask('isApproved');
   waitingDevices = (): Promise<OwnDevice[]> => this.ask('waitingDevices');
   decideDevice = (id: string, approve: boolean): Promise<void> => this.ask('decideDevice', id, approve);
+  databases = (): Promise<LocalDatabase[]> => this.ask('databases');
+  deleteDatabase = (db: string, unsentToo: boolean): Promise<void> => this.ask('deleteDatabase', db, unsentToo);
+  deleteTenant = (anyway: boolean): Promise<void> => this.ask('deleteTenant', anyway);
+  canAddDevices = (): Promise<boolean> => this.ask('canAddDevices');
+  addOwnDevice = (request: string): Promise<void> => this.ask('addOwnDevice', request);
+  ownDevices = (): Promise<OwnDevice[]> => this.ask('ownDevices');
+  removeOwnDevice = (id: string): Promise<void> => this.ask('removeOwnDevice', id);
   pause = (): Promise<void> => this.ask('pause');
 
   changes = (db: string): Promise<Changes> => Changes.of(this.about.handle, 'changes', db);

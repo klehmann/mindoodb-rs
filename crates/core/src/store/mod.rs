@@ -193,6 +193,9 @@ impl Store {
         }
         self.watchers.push(w);
     }
+    pub(crate) fn take_watchers(&mut self) -> Vec<Watcher> {
+        std::mem::take(&mut self.watchers)
+    }
     /// After `put`, if it was us.
     pub(crate) fn wrote(&self, entries: &[Entry]) {
         let docs: std::collections::BTreeSet<&String> = entries.iter().map(|e| &e.meta.doc_id).collect();

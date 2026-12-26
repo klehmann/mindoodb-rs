@@ -35,5 +35,9 @@ dependencies {
 publishing {
     // `./gradlew :mindoodb:publish` writes a Maven repository into build/maven.
     repositories { maven(rootProject.file("../../build/maven")) }
-    publications { register<MavenPublication>("release") { artifactId = "mindoodb"; afterEvaluate { from(components["release"]) } } }
+    publications { register<MavenPublication>("release") { 
+        artifactId = "mindoodb"
+        pom { licenses { license { name = "Apache-2.0"; url = "https://www.apache.org/licenses/LICENSE-2.0.txt" } } }
+        afterEvaluate { from(components["release"]) }
+    } }
 }

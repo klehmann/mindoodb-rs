@@ -71,11 +71,28 @@ class Tenant internal constructor(
             setStorage(directory.path, storage)
             uniffi.mindoodb_ffi.askToJoin(directory.path, link, name, password, device)
         }
+        /**
+         * Asks to be let into a tenant without a link. Returns a text without secrets for a device that can let this
+         * one in, to show as QR code or to send: one of the same person (`addOwnDevice` there), or an administrator's
+         * (`readRequest` there). Then `enter` with the address of the server.
+         */
+        suspend fun requestToJoin(
+            directory: File, name: String, password: String, device: String, storage: Storage = Storage.ENCRYPTED,
+        ): String = inBackground {
+            setStorage(directory.path, storage)
+            uniffi.mindoodb_ffi.requestToJoin(directory.path, name, password, device)
+        }
+        /** What [requestToJoin] returned, as long as it is waiting. */
+        suspend fun waitingRequest(directory: File): String? = inBackground { uniffi.mindoodb_ffi.waitingRequest(directory.path) }
         /** The code of a request that is still waiting. */
         suspend fun waitingCode(directory: File): String? = inBackground { uniffi.mindoodb_ffi.waitingCode(directory.path) }
-        /** Null as long as nobody let this device in. */
-        suspend fun enter(directory: File, password: String): Tenant? =
-            inBackground { uniffi.mindoodb_ffi.enter(directory.path, password)?.let(::Tenant) }
+        /**
+         * Null as long as nobody let this device in. Asking every 15 seconds is enough, servers limit it. After
+         * `requestToJoin` it needs the address of the `server` once, or what an administrator with another program
+         * answered, `mdb://join-response/…`.
+         */
+        suspend fun enter(directory: File, password: String, server: String? = null): Tenant? =
+            inBackground { uniffi.mindoodb_ffi.enter(directory.path, password, server)?.let(::Tenant) }
     }
 
     val id: String get() = core.tenantId()
@@ -137,11 +154,55 @@ class Tenant internal constructor(
 
     // ---- people and devices
 
-    /** A link with which people can ask to join. [label] is a note for administrators. */
-    suspend fun invite(label: String? = null, days: Int = 7): String = inBackground { core.invite(label, days.coerceAtLeast(1).toUInt()) }
+    /**
+     * A link with which people can ask to join. `label` is a note for administrators. With a `person`, such as `Ben
+     * Miller/Acme`, it is only for them and needs no code: whoever has the link is taken for them.
+     */
+    suspend fun invite(label: String? = null, days: Int = 7, person: String? = null): String =
+        inBackground { core.invite(label, days.coerceAtLeast(1).toUInt(), person) }
+    /**
+     * What `requestToJoin` returned on another device. Compare the `code`, then decide.
+     */
+    suspend fun readRequest(text: String): JoinRequest = inBackground { core.readRequest(text) }
     suspend fun joinRequests(): List<JoinRequest> = inBackground { core.joinRequests() }
     suspend fun decide(request: JoinRequest, accept: Boolean) = inBackground { core.decideJoinRequest(request.id, accept) }
-    /** Whether this device has the keys of its person. A second device gets them from the first. */
+    /**
+     * The databases of the tenant that this device has something of, each with how many changes are not on the server yet.
+     * There may be more on the server.
+     */
+    suspend fun databases(): List<LocalDatabase> = inBackground { core.databases() }
+    /**
+     * Deletes a database from this device, with its files and what drafts changed in it. It stays on the server and with
+     * others, and comes back when `sync` gets its name. Fails if there are changes that are not on the server, unless
+     * `unsentToo`: they are lost then.
+     */
+    suspend fun deleteDatabase(name: String, unsentToo: Boolean = false) = inBackground { core.deleteDatabase(name, unsentToo) }
+    /**
+     * Deletes all of the tenant from this device, also the keys. The server and others keep what they have, but this
+     * device has to join again. Fails if there are changes that are not on the server, or if this device founded the
+     * tenant and so has the only keys of its administrator, unless `anyway`. Then nothing can be done with this object.
+     */
+    suspend fun deleteFromDevice(anyway: Boolean = false) = inBackground { core.deleteTenant(anyway) }
+    /**
+     * Whether this device may add others of the same person. Administrators can take that right.
+     */
+    suspend fun canAddDevices(): Boolean = inBackground { core.canAddDevices() }
+    /**
+     * Lets another device of the same person in, without an administrator, and gives it the keys. `request` is what
+     * `requestToJoin` returned there. Whoever has that device can read all that this person can, so take the request
+     * from its screen, or compare the code of `readRequest` first.
+     */
+    suspend fun addOwnDevice(request: String) = inBackground { core.addOwnDevice(request) }
+    /**
+     * Those that were added with `addOwnDevice`.
+     */
+    suspend fun ownDevices(): List<OwnDevice> = inBackground { core.ownDevices() }
+    /**
+     * From the next `sync` on it gets nothing any more. If it was stolen, an administrator has to remove it: it can
+     * add devices itself.
+     */
+    suspend fun remove(device: OwnDevice) = inBackground { core.removeOwnDevice(device.id) }
+    /** Whether this device has the keys of its person. If an administrator let it in, another one has to approve it. */
     suspend fun isApproved(): Boolean = inBackground { core.isApproved() }
     /** For comparing before another device approves this one. */
     val deviceCode: String get() = core.deviceCode()

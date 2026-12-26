@@ -39,6 +39,14 @@ pub fn ask_to_join(dir: &str, link: &str, name: &str, password: &str, device: &s
     App::ask_to_join(Path::new(dir), link, name, password, device).map_err(err)
 }
 #[wasm_bindgen]
+pub fn request_to_join(dir: &str, name: &str, password: &str, device: &str) -> Js<String> {
+    App::request_to_join(Path::new(dir), name, password, device).map_err(err)
+}
+#[wasm_bindgen]
+pub fn waiting_request(dir: &str) -> Js<Option<String>> {
+    App::waiting_request(Path::new(dir)).map_err(err)
+}
+#[wasm_bindgen]
 pub fn waiting_code(dir: &str) -> Js<Option<String>> {
     App::waiting(Path::new(dir)).map_err(err)
 }
@@ -51,8 +59,18 @@ pub fn open_tenant(dir: &str, password: &str) -> Js<WebApp> {
     App::open(Path::new(dir), password).map(WebApp::of).map_err(err)
 }
 #[wasm_bindgen]
-pub fn enter(dir: &str, password: &str) -> Js<Option<WebApp>> {
-    App::enter(Path::new(dir), password).map(|a| a.map(WebApp::of)).map_err(err)
+pub fn enter(dir: &str, password: &str, server: Option<String>) -> Js<Option<WebApp>> {
+    App::enter(Path::new(dir), password, server.as_deref()).map(|a| a.map(WebApp::of)).map_err(err)
+}
+
+fn join_request(r: mindoodb_core::app::JoinRequest) -> serde_json::Value {
+    json!({
+        "id": r.id, "name": r.name, "device": r.device, "code": r.code, "isProven": r.is_proven, "isOwnName": r.is_own_name,
+        "problems": r.problems,
+    })
+}
+fn own_devices(all: Vec<mindoodb_core::app::OwnDevice>) -> serde_json::Value {
+    all.into_iter().map(|d| json!({ "id": d.id, "label": d.label, "code": d.code })).collect()
 }
 
 /// What came from JavaScript.
@@ -240,15 +258,20 @@ methods! {
     "changePassword"(old: String, new: String) = |app| app.change_password(&old, &new);
     "publish"(url: String, user: Option<String>, password: Option<String>) =
         |app| app.publish(&url, user.as_deref().map(|u| (u, password.as_deref().unwrap_or_default())));
-    "invite"(label: Option<String>, days: u32) = |app| app.invite(label.as_deref(), days);
-    "joinRequests"() = |app| app.join_requests().map(|all| all.into_iter().map(|r| json!({
-        "id": r.id, "name": r.name, "device": r.device, "code": r.code, "isProven": r.is_proven, "problems": r.problems,
-    })).collect::<serde_json::Value>());
+    "invite"(label: Option<String>, days: u32, person: Option<String>) = |app| app.invite(label.as_deref(), days, person.as_deref());
+    "joinRequests"() = |app| app.join_requests().map(|all| all.into_iter().map(join_request).collect::<serde_json::Value>());
+    "readRequest"(text: String) = |app| app.read_request(&text).map(join_request);
     "decideJoinRequest"(id: String, accept: bool) = |app| app.decide_join_request(&id, accept);
     "isApproved"() = |app| app.is_approved();
-    "waitingDevices"() = |app| app.waiting_devices().map(|all| {
-        all.into_iter().map(|d| json!({ "id": d.id, "label": d.label, "code": d.code })).collect::<serde_json::Value>()
-    });
+    "waitingDevices"() = |app| app.waiting_devices().map(own_devices);
+    "databases"() =
+        |app| app.databases().map(|all| all.into_iter().map(|d| json!({ "name": d.name, "unsent": d.unsent })).collect::<serde_json::Value>());
+    "deleteDatabase"(db: String, unsent_too: bool) = |app| app.delete_database(&db, unsent_too);
+    "deleteTenant"(anyway: bool) = |app| app.delete_tenant(anyway);
+    "canAddDevices"() = |app| app.can_add_devices();
+    "addOwnDevice"(request: String) = |app| app.add_own_device(&request);
+    "ownDevices"() = |app| app.own_devices().map(own_devices);
+    "removeOwnDevice"(id: String) = |app| app.remove_own_device(&id);
     "decideDevice"(id: String, approve: bool) = |app| app.decide_device(&id, approve);
     "pause"() = |app| app.pause();
     "server"() = |app| anyhow::Ok(app.server());
@@ -282,7 +305,7 @@ impl WebApp {
         let end = Date::now() + budget;
         let part = self.app.sync_part(run, &progressed, &|| Date::now() > end).map_err(err)?;
         Ok(match part {
-            Ok(s) => json!({ "received": s.received, "sent": s.sent, "cancelled": s.cancelled }).js(),
+            Ok(s) => json!({ "received": s.received, "sent": s.sent, "refused": s.refused, "cancelled": s.cancelled }).js(),
             Err(run) => {
                 self.sync.replace(Some(run));
                 JsValue::UNDEFINED

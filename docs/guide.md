@@ -186,7 +186,8 @@ because rules can apply to a whole organization, `*/o=Acme`. An app for families
 You need a [MindooDB server](https://github.com/klehmann/MindooDB). It passes on encrypted entries and cannot read them. Setting one up
 makes an identity file for its administrator, with a password.
 
-**1. Anna, who founded the tenant, puts it on the server and makes a link.** She sends it as she likes, or shows it as a QR code.
+**1. Anna, who founded the tenant, puts it on the server and makes a link.** She sends it as she likes, or shows it as a QR code. This one
+is for everybody. With `person`, such as `Ben Miller/Acme`, a link is only for that person.
 
 ```swift
 try await team.publish(to: url, user: identityFile, password: identityPassword)
@@ -227,7 +228,7 @@ const code = await Tenant.askToJoin(directory, { link, name: 'Ben Miller/Acme', 
 ```
 
 **3. Anna compares the code with Ben, by phone or across the table, and lets him in.** Then she knows that it is really him, and not
-somebody who found the link.
+somebody who found the link. A request that came through a link for one person has `isProven`, and there is nothing to compare.
 
 ```swift
 for request in try await team.joinRequests() {
@@ -257,7 +258,8 @@ for (const request of await team.joinRequests()) {
 }
 ```
 
-**4. Ben gets in.** `enter` returns nothing until Anna has decided, so ask again every five seconds while he waits, and when he opens the app.
+**4. Ben gets in.** `enter` returns nothing until Anna has decided, so ask again every 15 seconds while he waits, and when he opens the app.
+More often is of no use: servers answer an address only five times in a minute.
 
 ```swift
 if let team = try await Tenant.enter(at: directory, password: password) { try await team.sync("shopping") }
@@ -277,10 +279,107 @@ const team = await Tenant.enter(directory, { password });
 await team?.sync(['shopping']);
 ```
 
-### A second device of your own
+### Another device of your own
 
-Anna's tablet joins with a link as well, under **the same name**. The administrator's yes is not enough here: her phone, which has her
-keys, must approve the tablet. So nobody else, not even an administrator, can add a device in her name.
+Anna adds her tablet herself. No administrator is needed and no link: the tablet makes its own keys and shows a text, and her phone, which
+is in already, vouches for it. The phone also gives it her personal key, encrypted for the tablet, so it can read everything at once.
+
+**1. The tablet asks**, under **the same name**. The text has only public keys in it. Show it as a QR code, or let her send it to herself.
+
+```swift
+let request = try await Tenant.requestToJoin(at: directory, name: "Anna Smith/Acme", password: password, device: "Anna's iPad")
+```
+
+```kotlin
+val request = Tenant.requestToJoin(directory, "Anna Smith/Acme", password, "Anna's tablet")
+```
+
+```dart
+final request = await Tenant.requestToJoin(directory, name: 'Anna Smith/Acme', password: password, device: "Anna's tablet");
+```
+
+```ts
+const request = await Tenant.requestToJoin(directory, { name: 'Anna Smith/Acme', password, device: "Anna's tablet" });
+```
+
+**2. The phone takes it**, best with its camera from the screen of the tablet. If the text came another way, compare the code first: whoever
+has the device that is added can read all that Anna can.
+
+```swift
+let device = try await phone.readRequest(request)
+if userConfirmed(device.device, device.code) { try await phone.addOwnDevice(request) }   // the tablet shows Tenant.waitingCode(at:)
+```
+
+```kotlin
+val device = phone.readRequest(request)
+if (userConfirmed(device.device, device.code)) phone.addOwnDevice(request)   // the tablet shows Tenant.waitingCode(directory)
+```
+
+```dart
+final device = await phone.readRequest(request);
+if (await userConfirmed(device.device, device.code)) await phone.addOwnDevice(request); // the tablet shows Tenant.waitingCode(directory)
+```
+
+```ts
+const device = await phone.readRequest(request);
+if (await userConfirmed(device.device, device.code)) await phone.addOwnDevice(request); // the tablet shows Tenant.waitingCode(directory)
+```
+
+**3. The tablet gets in**, with nothing but the address of the server, which knows by now which tenant the tablet belongs to.
+
+```swift
+let tablet = try await Tenant.enter(at: directory, password: password, server: url)
+```
+
+```kotlin
+val tablet = Tenant.enter(directory, password, "https://db.example.com")
+```
+
+```dart
+final tablet = await Tenant.enter(directory, password: password, server: 'https://db.example.com');
+```
+
+```ts
+const tablet = await Tenant.enter(directory, { password, server: 'https://db.example.com' });
+```
+
+The tablet can add the next device in turn. `ownDevices` lists those that were added like this, and one can be removed: from the next sync
+on it gets nothing any more, and what it has it keeps. If it was stolen, the administrator has to remove it, because it can add devices
+itself.
+
+```swift
+for device in try await phone.ownDevices() where device.label == "Anna's iPad" { try await phone.remove(device) }
+try await phone.sync()
+```
+
+```kotlin
+phone.ownDevices().find { it.label == "Anna's tablet" }?.let { phone.remove(it) }
+phone.sync()
+```
+
+```dart
+for (final device in await phone.ownDevices()) {
+  if (device.label == "Anna's tablet") await phone.removeOwnDevice(device);
+}
+await phone.sync();
+```
+
+```ts
+for (const device of await phone.ownDevices()) if (device.label === "Anna's tablet") await phone.removeOwnDevice(device);
+await phone.sync();
+```
+
+Everybody who was let in with one of these packages may do that, and so may whoever founded the tenant. An administrator with another
+program can let somebody in without this right. Then `canAddDevices` is false, and the device needs the administrator, as follows.
+
+### Without a link, or with the administrator's help
+
+The text of `requestToJoin` works for other people too: the administrator reads it with `readRequest` and decides about it as in step 3
+above, and the device enters with the address of the server. If a request names the administrator's own person, `isOwnName` is true, and
+`addOwnDevice` is the better answer.
+
+An administrator can let a second device of Anna in like this, or by a link that she follows under the same name. But nobody other than
+Anna can give it her personal key, not even the administrator. So one of her other devices has to approve it.
 
 ```swift
 // On the tablet, after `enter`: what was encrypted for Anna cannot be read yet.
@@ -1737,7 +1836,7 @@ app is ended in the middle of it, either the old or the new password is right, n
 - **It protects from now on.** The keys behind the password stay the same. Who has a copy of the files from before and the old password can
   still open that copy. It does not lock out a lost device either; an administrator has to revoke that device, which this SDK cannot do yet.
 - **Nobody can reset it.** Without the password the data on this device is lost. If others have the tenant too, delete the directory and
-  join again; another device of the same person must [approve this one](#a-second-device-of-your-own). If this was the only device,
+  join again; another device of yours can [let this one in](#another-device-of-your-own). If this was the only device,
   everything is lost, also what is on a server, because nobody else has the keys.
 <!-- for swift,kotlin,dart,react-native -->
 - **When your app makes the password itself**, save the new one next to the old one first, then change it, then delete the old one. After a
@@ -1751,7 +1850,7 @@ app is ended in the middle of it, either the old or the new password is right, n
 <!-- for swift -->
 The system puts Application Support into backups, but a password in the keychain with `…ThisDeviceOnly` stays on the device. On a new
 iPhone the files would be there and could not be opened. Leave them out, as the example does; the new iPhone joins as
-[another device](#a-second-device-of-your-own):
+[another device](#another-device-of-your-own):
 
 ```swift
 var values = URLResourceValues()
@@ -1764,7 +1863,7 @@ try place.setResourceValues(values)
 Android puts the files of an app into its backup, but the key in the keystore stays on the device. On a new phone the files would be there
 and could not be opened. So set `android:allowBackup="false"` in the manifest, as the example does, or leave the directory out with
 [backup rules](https://developer.android.com/identity/data/autobackup). The new phone joins as
-[another device](#a-second-device-of-your-own).
+[another device](#another-device-of-your-own).
 
 <!-- end -->
 <!-- for dart,react-native -->
@@ -1777,6 +1876,59 @@ Browsers have no backup of this data. What was synced comes back from the server
 
 What nobody synced is only here. If it matters, sync.
 
-<!-- for swift,kotlin,dart,react-native -->
-To take a tenant off the device, close it and delete its directory.
-<!-- end -->
+### Which databases are here, and deleting them
+
+`databases` names the databases that this device has something of, each with the number of changes that are not on the server yet. The server
+may have more. `deleteDatabase` takes one off the device, to make room or because somebody no longer needs it here:
+
+```swift
+for database in try await team.databases() { print(database.name, database.unsent) }
+try await team.deleteDatabase("films")
+```
+
+```kotlin
+for (database in team.databases()) println("${database.name} ${database.unsent}")
+team.deleteDatabase("films")
+```
+
+```dart
+for (final database in await team.databases()) {
+  print('${database.name} ${database.unsent}');
+}
+await team.deleteDatabase('films');
+```
+
+```ts
+for (const { name, unsent } of await team.databases()) console.log(name, unsent);
+await team.deleteDatabase('films');
+```
+
+- **Only this device forgets it.** The server and everybody else keep the database. To delete documents for everybody, use `delete`.
+- **Its files go too**, and what [drafts](#drafts) changed in it.
+- **It stays away.** `sync` leaves it out from then on, until you name it, as in `sync("films")`, or write to it.
+- **Nothing is lost by accident.** With unsent changes it fails. Sync first, or say `unsentToo`. A change that the server refused in a
+  sync no longer counts as unsent.
+- `directory` and `userdirectory`, which say who belongs to the tenant, cannot be deleted alone and are not in the list.
+
+`deleteFromDevice` deletes the whole tenant here, with the keys, for example when somebody signs out:
+
+```swift
+try await team.deleteFromDevice()
+```
+
+```kotlin
+team.deleteFromDevice()
+```
+
+```dart
+await team.deleteFromDevice();
+```
+
+```ts
+await team.deleteFromDevice();
+team.close();
+```
+
+Afterwards the device has to join again, as a new one. This fails, too, if there are unsent changes. It also fails on the device that founded
+the tenant, because only that one has the administrator's keys: without them nobody can let others in any more. `anyway` deletes it all the
+same. Your own files in the directory stay.

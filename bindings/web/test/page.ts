@@ -1,5 +1,5 @@
 // Runs in a page, see run.cjs. The first tests are those of the other platforms.
-import { cases, type Assert } from '../../react-native/test/common.ts';
+import { cases, waysIn, type Assert } from '../../react-native/test/common.ts';
 import { Tenant, fileAsBlob } from '../src/index.ts';
 
 /** The order of fields does not matter. */
@@ -124,6 +124,11 @@ test('joining and syncing', async (dir) => {
   ben.close();
   eva.close();
 });
+
+const server = new URLSearchParams(location.search).get('server');
+if (server) {
+  test('all ways into a tenant', async (dir) => waysIn(dir, assert, server, await (await fetch('/user')).json()));
+}
 
 async function main() {
   const at = new URLSearchParams(location.search);

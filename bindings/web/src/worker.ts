@@ -77,10 +77,12 @@ const without: Record<string, (...args: any[]) => unknown> = {
   hasTenant: (dir: string) => wasm.has_tenant(dir),
   askToJoin: (dir: string, link: string, name: string, password: string, device: string) =>
     wasm.ask_to_join(dir, link, name, password, device),
+  requestToJoin: (dir: string, name: string, password: string, device: string) => wasm.request_to_join(dir, name, password, device),
+  waitingRequest: (dir: string) => wasm.waiting_request(dir),
   waitingCode: (dir: string) => wasm.waiting_code(dir),
   createTenant: (dir: string, label: string, name: string, password: string) => opened(wasm.create_tenant(dir, label, name, password)),
   openTenant: (dir: string, password: string) => opened(wasm.open_tenant(dir, password)),
-  enter: (dir: string, password: string) => opened(wasm.enter(dir, password)),
+  enter: (dir: string, password: string, server?: string) => opened(wasm.enter(dir, password, server)),
   unwatch(number: number) {
     watches.get(number)?.();
     watches.delete(number);

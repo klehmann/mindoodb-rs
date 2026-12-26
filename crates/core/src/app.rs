@@ -6,6 +6,7 @@ mod direct;
 mod draft;
 mod edit;
 mod files;
+mod local;
 mod others;
 mod show;
 mod team;
@@ -15,14 +16,15 @@ pub use direct::Device;
 pub use files::FileReader;
 #[cfg(not(target_family = "wasm"))]
 pub use files::FileWriter;
+pub use local::{LocalDatabase, OnlyHere};
 pub use team::JoinRequest;
 pub use walk::Walk;
 
 use crate::crypto::Identity;
 use crate::db::NewDoc;
 use crate::invitations::InvitationLink;
-use crate::join::{discover, Delivery, NewTenant};
-use crate::join_inbox::{Admit, Admitted};
+use crate::join::{discover, JoinResponse, NewTenant};
+use crate::join_inbox::{verification_code, Admit, Admitted};
 use crate::keys::{KeyBag, WrappingKey};
 use crate::person::State;
 use crate::query::Query;
@@ -30,12 +32,12 @@ use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::store::{Location, Storage};
 use crate::sync::HttpClient;
 use crate::tenant::Kind;
-use crate::transfer::{AccessDenied, Options, Outcome, Peer, Phase, Progress};
+use crate::transfer::{AccessDenied, Options, Outcome, Peer, Phase, Progress, RateLimited};
 use crate::trust::DIRECTORY_DB;
 use crate::user::PrivateUserId;
 use crate::watch::Watch;
 use crate::{ids, names, Tenant};
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
@@ -68,9 +70,15 @@ struct Account {
 #[derive(Serialize, Deserialize)]
 struct Waiting {
     user: PrivateUserId,
-    server: String,
-    tenant: String,
+    /// Not known if the request goes another way than through a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tenant: Option<String>,
     code: String,
+    /// See `App::request_to_join`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<String>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Synced {
@@ -126,7 +134,7 @@ enum Other {
 }
 /// Documents and files, each in both directions.
 const STEPS: usize = 4;
-/// A further device of the person at this one.
+/// Another device of the person at this one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnDevice {
     pub id: String,
@@ -177,8 +185,13 @@ impl App {
         ensure!(!Self::is_in(dir), "there is a tenant in {} already", dir.display());
         ensure!(!label.trim().is_empty(), "a tenant needs a label that people can read");
         let name = full_name(name)?;
-        let user = PrivateUserId::create(&name, password)?;
-        let admin = PrivateUserId::create(&format!("cn=admin/o={}", names::parse(&name).o), password)?;
+        let mut user = PrivateUserId::create(&name, password)?;
+        // Before the tenant: with it goes the right to add devices.
+        user.ensure_user_key(password)?;
+        Self::found(dir, label, user, password)
+    }
+    fn found(dir: &Path, label: &str, user: PrivateUserId, password: &str) -> Result<Self> {
+        let admin = PrivateUserId::create(&format!("cn=admin/o={}", names::parse(&user.username).o), password)?;
         let t = Tenant::create(NewTenant {
             id: &ids::object_id(),
             label: Some(label),
@@ -216,33 +229,76 @@ impl App {
             known: Mutex::default(),
         })
     }
+    fn new_user(dir: &Path, name: &str, password: &str) -> Result<PrivateUserId> {
+        ensure!(!Self::is_in(dir), "there is a tenant in {} already", dir.display());
+        let mut user = PrivateUserId::create(&full_name(name)?, password)?;
+        user.ensure_user_key(password)?;
+        Ok(user)
+    }
     /// Asks to be let into a tenant, by an invitation link or its part behind the `#`. The
     /// code is for comparing with the administrator. Then `enter` until it works.
     pub fn ask_to_join(dir: &Path, link: &str, name: &str, password: &str, device: &str) -> Result<String> {
-        ensure!(!Self::is_in(dir), "there is a tenant in {} already", dir.display());
         let link = InvitationLink::parse(link).ok_or_else(|| anyhow!("this is not an invitation link"))?;
-        let mut user = PrivateUserId::create(&full_name(name)?, password)?;
-        user.ensure_user_key(password)?;
+        let user = Self::new_user(dir, name, password)?;
         let sent = link.send(&user.unlock(password)?, &user.join_request(Some(device)), None)?;
-        let waiting = Waiting { user, server: link.server_url, tenant: link.tenant_id, code: sent.code.clone() };
+        let waiting = Waiting { user, server: Some(link.server_url), tenant: Some(link.tenant_id), code: sent.code.clone(), request: None };
         crate::disk::replace(&dir.join(REQUEST), &serde_json::to_vec(&waiting)?)?;
         Ok(sent.code)
+    }
+    /// The same without a link: returns a text without secrets, `mdb://join-request/…`, that somebody
+    /// takes to a device which can let this one in, as a QR code or in a message. That is another
+    /// device of the same person, see `add_own_device`, or an administrator's.
+    pub fn request_to_join(dir: &Path, name: &str, password: &str, device: &str) -> Result<String> {
+        ensure!(!device.trim().is_empty(), "the device needs a name");
+        let user = Self::new_user(dir, name, password)?;
+        let request = user.join_request(Some(device));
+        let (code, text) = (verification_code(&request), request.to_uri()?);
+        let waiting = Waiting { user, server: None, tenant: None, code, request: Some(text.clone()) };
+        crate::disk::replace(&dir.join(REQUEST), &serde_json::to_vec(&waiting)?)?;
+        Ok(text)
     }
     /// The code of a request that is still waiting.
     pub fn waiting(dir: &Path) -> Result<Option<String>> {
         Ok(read::<Waiting>(&dir.join(REQUEST))?.map(|w| w.code))
     }
-    /// None as long as nobody let this device in.
-    pub fn enter(dir: &Path, password: &str) -> Result<Option<Self>> {
+    /// What `request_to_join` returned, as long as it is waiting.
+    pub fn waiting_request(dir: &Path) -> Result<Option<String>> {
+        Ok(read::<Waiting>(&dir.join(REQUEST))?.and_then(|w| w.request))
+    }
+    /// None as long as nobody let this device in. Every 15 seconds is enough: servers limit it. `at` is needed once after `request_to_join`: the
+    /// address of the server, or the answer of an administrator, `mdb://join-response/…`.
+    pub fn enter(dir: &Path, password: &str, at: Option<&str>) -> Result<Option<Self>> {
         if Self::is_in(dir) {
             return Self::open(dir, password).map(Some);
         }
-        let w: Waiting = read(&dir.join(REQUEST))?.context("this device did not ask to join a tenant")?;
-        let here = |d: &Delivery| d.tenant_id.eq_ignore_ascii_case(&w.tenant);
-        let Some(found) = discover(&w.server, &w.user.unlock(password)?)?.into_iter().find(here) else { return Ok(None) };
+        let mut w: Waiting = read(&dir.join(REQUEST))?.context("this device did not ask to join a tenant")?;
+        if let Some(at) = at.map(str::trim).filter(|a| !a.is_empty()) {
+            if at.starts_with("http://") || at.starts_with("https://") {
+                w.server = Some(at.trim_end_matches('/').into());
+            } else {
+                let answer = JoinResponse::from_uri(at)?;
+                (w.server, w.tenant) = (Some(answer.server_url.context("the answer does not name a server")?), Some(answer.tenant_id));
+            }
+        }
+        let server = w.server.clone().context("the address of the server is missing")?;
+        // Servers answer an address only a few times in a minute.
+        let mut found = match discover(&server, &w.user.unlock(password)?) {
+            Err(e) if e.is::<RateLimited>() => vec![],
+            found => found?,
+        };
+        found.retain(|d| w.tenant.as_ref().is_none_or(|t| d.tenant_id.eq_ignore_ascii_case(t)));
+        // Its keys are new, so more than one tenant means that somebody let it in more than once.
+        ensure!(found.len() < 2, "this device was let into {} tenants: a directory has room for one", found.len());
+        let Some(found) = found.pop() else {
+            // The address was right.
+            if at.is_some() {
+                crate::disk::replace(&dir.join(REQUEST), &serde_json::to_vec(&w)?)?;
+            }
+            return Ok(None);
+        };
         let keys = w.user.new_key_bag(password)?;
-        let (t, _) = Tenant::enter(&w.server, &found, &w.user, password, keys, Self::location(dir)?)?;
-        let app = Self::keep(t, dir, password, None, Some(w.server))?;
+        let (t, _) = Tenant::enter(&server, &found, &w.user, password, keys, Self::location(dir)?)?;
+        let app = Self::keep(t, dir, password, None, Some(server))?;
         crate::disk::delete(&dir.join(REQUEST))?;
         Ok(Some(app))
     }
@@ -325,6 +381,7 @@ impl App {
     }
     fn save_keys(&self) -> Result<()> {
         let account = self.account.lock().unwrap();
+        ensure!(!self.tenant.is_gone(), crate::tenant::GONE);
         let mut saved = self.saved.lock().unwrap();
         let (now, bytes) = {
             let keys = self.tenant.keys();
@@ -502,6 +559,10 @@ impl App {
         self.stop.store(false, Ordering::Relaxed);
         while !run.is_over() && !run.done.cancelled {
             let (i, id) = (run.step / STEPS, run.dbs[run.step / STEPS].clone());
+            if self.stays_deleted(&id, run)? {
+                (run.step, run.part) = ((i + 1) * STEPS, 0.);
+                continue;
+            }
             match self.sync_db(&id, run, tell, pause) {
                 // One that is closed to this person does not keep the others from syncing.
                 Err(e) if i > 1 && e.is::<AccessDenied>() => {
@@ -649,6 +710,50 @@ impl App {
             |r: crate::person::DeviceRow| OwnDevice { code: code(&r.fingerprint), id: r.fingerprint, label: r.label.unwrap_or_default() };
         Ok(self.tenant.pending_user_key_devices()?.into_iter().map(named).collect())
     }
+    /// Whether this device may add others of the same person. Administrators can take that right.
+    pub fn can_add_devices(&self) -> Result<bool> {
+        Ok(self.tenant.can_certify_devices()? || self.forgotten_right()?.is_some())
+    }
+    /// Whoever founded a tenant before 0.0.3 does not have it, though nobody took it away.
+    fn forgotten_right(&self) -> Result<Option<(&Identity, String)>> {
+        let none = self.tenant.device_self_grant(&self.tenant.my_name()?)?.is_none();
+        let Some(admin) = self.admin.as_ref().filter(|_| none) else { return Ok(None) };
+        Ok(self.tenant.device_self_grant_key()?.map(|key| (admin, key)))
+    }
+    /// Adds another device of the person at this one, without an administrator, and gives it the
+    /// person's keys. `request` is what `request_to_join` returned there. Whoever has that device can
+    /// read all that this person can: compare the code first, or take the request from its screen.
+    pub fn add_own_device(&self, request: &str) -> Result<()> {
+        let r = crate::join::JoinRequest::from_uri(request)?;
+        let me = self.tenant.my_name()?;
+        if let Some(name) = r.username.as_deref().filter(|n| !names::equal(n, &me)) {
+            bail!("this device is for {}, not for {}", names::abbreviate(name), names::abbreviate(&me));
+        }
+        // What the administrator granted, and which devices there are.
+        self.sync(&[])?;
+        if let Some((admin, key)) = self.forgotten_right()? {
+            self.tenant.set_device_self_grant(admin, &me, Some(&key))?;
+        }
+        ensure!(self.can_add_devices()?, "this person may not add devices: an administrator has to let the device in");
+        self.tenant.certify_device(&r.signing_public_key, &r.encryption_public_key, r.label.as_deref())?;
+        let done = self.sync(&[])?;
+        ensure!(done.refused == 0, "the server did not take the new device");
+        Ok(())
+    }
+    /// Those that were added with `add_own_device`.
+    pub fn own_devices(&self) -> Result<Vec<OwnDevice>> {
+        let one = |c: crate::certificates::Certificate| OwnDevice {
+            code: code(&crate::crypto::fingerprint(&c.encryption_public_key)),
+            label: c.label.unwrap_or_default(),
+            id: c.doc_id,
+        };
+        Ok(self.tenant.own_device_certificates()?.into_iter().map(one).collect())
+    }
+    /// From the next `sync` on it gets nothing any more. What it has it keeps. If it was stolen, an
+    /// administrator has to remove it: it can add devices itself.
+    pub fn remove_own_device(&self, id: &str) -> Result<()> {
+        self.tenant.withdraw_certificate(id).map(|_| ())
+    }
     /// The other device learns of it after `sync` on both.
     pub fn decide_device(&self, id: &str, approve: bool) -> Result<()> {
         if approve {
@@ -679,4 +784,25 @@ fn object(json: &str) -> Result<Map<String, Value>> {
 fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let parse = |bytes: Vec<u8>| serde_json::from_slice(&bytes).with_context(|| format!("{} is damaged", path.display()));
     crate::disk::read(path)?.map(parse).transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_founder_without_the_right_to_add_devices() {
+        let dir = std::env::temp_dir().join(format!("mdb-founder-{}", ids::object_id()));
+        let user = PrivateUserId::create("cn=Anna/o=Team", "pw").unwrap();
+        let app = App::found(&dir, "Our team", user, "pw").unwrap();
+        assert!(!app.tenant.can_certify_devices().unwrap() && app.can_add_devices().unwrap());
+        let (admin, key) = app.forgotten_right().unwrap().unwrap();
+        app.tenant.set_device_self_grant(admin, "cn=Anna/o=Team", Some(&key)).unwrap();
+        assert!(app.tenant.can_certify_devices().unwrap() && app.forgotten_right().unwrap().is_none());
+        // What an administrator took stays taken.
+        app.tenant.set_device_self_grant(app.admin.as_ref().unwrap(), "cn=Anna/o=Team", None).unwrap();
+        assert!(!app.can_add_devices().unwrap());
+        drop(app);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

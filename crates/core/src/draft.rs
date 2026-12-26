@@ -172,6 +172,11 @@ impl Tenant {
         Ok(())
     }
 }
+/// Whether a draft keeps its changes under this id, see `store_id`.
+pub(crate) fn is_of_draft(id: &str) -> bool {
+    let draft = id.strip_prefix("draft.").and_then(|r| r.split_once('.')).map(|(draft, _)| draft);
+    draft.is_some_and(|d| d.len() == 24 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+}
 /// A database id of its own, so the entries lie next to those of the live databases.
 fn store_id(draft: &str, db_id: &str) -> String {
     let plain = format!("draft.{draft}.{db_id}");
@@ -346,6 +351,31 @@ impl<'a> TenantDraft<'a> {
         self.finish(matches!(part, Part::All)).map(|_| ())
     }
 
+    /// As if nobody had opened the database in it.
+    pub(crate) fn forget_db(&self, db_id: &str) -> Result<()> {
+        {
+            let infos = self.tenant.infos()?;
+            let mut infos = infos.lock().unwrap();
+            let mut info = self.read_info(&infos)?;
+            let before = info.databases.len();
+            info.databases.retain(|id| id != db_id);
+            if info.databases.len() == before {
+                return Ok(());
+            }
+            self.tenant.save_info(&mut infos, &info)?;
+        }
+        self.tenant.remove_stores(&store_id(&self.id, db_id))
+    }
+    /// How many changes it has of a database.
+    pub(crate) fn count(&self, db_id: &str) -> Result<usize> {
+        let mut n = 0;
+        for db in self.databases(Some(db_id))? {
+            for kind in [Kind::Docs, Kind::Attachments] {
+                n += self.store(&db, kind)?.lock().unwrap().own_metas(None)?.len();
+            }
+        }
+        Ok(n)
+    }
     /// Ends the draft if nothing is left in it. Returns whether it did.
     fn finish(&self, anyway: bool) -> Result<bool> {
         let databases = self.databases(None)?;
@@ -368,15 +398,7 @@ impl<'a> TenantDraft<'a> {
         }
         self.tenant.infos()?.lock().unwrap().delete_meta(&format!("{INFO}{}", self.id))?;
         let ids: HashSet<String> = databases.iter().map(|db| store_id(&self.id, db)).collect();
-        self.tenant.stores.lock().unwrap().retain(|(id, _), _| !ids.contains(id));
-        for id in &ids {
-            // The same reason as below.
-            let _ = self.tenant.places.remove(id);
-            if let Some(dir) = &self.tenant.dir {
-                // Windows keeps files that somebody has open. They are empty.
-                let _ = crate::disk::delete_dir(&dir.join(id));
-            }
-        }
+        ids.iter().try_for_each(|id| self.tenant.remove_stores(id))?;
         Ok(true)
     }
 }

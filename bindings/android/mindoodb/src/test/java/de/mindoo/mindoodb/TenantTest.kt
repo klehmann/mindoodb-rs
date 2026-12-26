@@ -262,6 +262,89 @@ class TenantTest {
         }
     }
 
+    @Test fun databasesOnThisDevice() = runBlocking {
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        val team = Tenant.create(dir, "Our team", "anna/team", "secret")
+        suspend fun here() = team.databases().map { it.name to it.unsent.toInt() }
+        for (db in listOf("notes", "films")) team[db].create(fieldsOf("title" to db))
+        assertEquals(listOf("films" to 1, "notes" to 1), here())
+        assertTrue(runCatching { team.deleteDatabase("notes") }.isFailure)
+        team.deleteDatabase("notes", unsentToo = true)
+        assertEquals(listOf("films" to 1), here())
+        assertTrue(runCatching { team.deleteFromDevice() }.isFailure)
+        team.deleteFromDevice(anyway = true)
+        assertTrue(!Tenant.exists(dir))
+    }
+
+    /** At a server that runs already: see interop/joining.sh. */
+    @Test fun allWaysIntoATenant() = runBlocking {
+        val url = System.getenv("MINDOODB_SERVER_URL")
+        assumeTrue(url != null)
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        suspend fun enter(name: String, server: String? = null): Tenant = withTimeout(90_000) {
+            var team = Tenant.enter(File(dir, name), "secret", server)
+            while (team == null) { delay(3000); team = Tenant.enter(File(dir, name), "secret", server) }
+            team
+        }
+        suspend fun ask(at: String, name: String, device: String) = Tenant.requestToJoin(File(dir, at), name, "secret", device)
+        suspend fun titles(team: Tenant): List<String?> {
+            assertEquals(0u, team.sync("notes").refused)
+            return team["notes"].query<JsonObject>(sortBy = listOf(Sort.ascending("title"))).map { it.fields["title"]?.jsonPrimitive?.content }
+        }
+        suspend fun add(team: Tenant, title: String) {
+            team["notes"].create(obj("""{ "title": "$title" }"""))
+            assertEquals(0u, team.sync("notes").refused)
+        }
+        try {
+            val anna = Tenant.create(File(dir, "anna"), "Our team", "Anna Smith/Acme", "secret")
+            anna.publish(url!!, File(System.getenv("MINDOODB_SERVER_USER")!!).readText(), System.getenv("MINDOODB_SERVER_PASSWORD")!!)
+            add(anna, "A")
+
+            // A device of her own, without an administrator.
+            val request = ask("tablet", "Anna Smith/Acme", "Tablet")
+            assertEquals(request, Tenant.waitingRequest(File(dir, "tablet")))
+            val seen = anna.readRequest(request)
+            assertEquals(Triple("Tablet", true, Tenant.waitingCode(File(dir, "tablet"))), Triple(seen.device, seen.isOwnName, seen.code))
+            assertTrue(anna.canAddDevices())
+            anna.addOwnDevice(request)
+            val tablet = enter("tablet", url)
+            assertTrue(tablet.isApproved() && !tablet.isAdmin)
+            assertEquals(listOf("A"), titles(tablet))
+            add(tablet, "B")
+            assertEquals(listOf("Tablet" to tablet.deviceCode), anna.ownDevices().map { it.label to it.code })
+
+            // Somebody else: the administrator lets them in, and they add a device themselves.
+            val from = ask("ben", "Ben Miller/Acme", "Phone")
+            fails { anna.addOwnDevice(from) }
+            anna.decide(anna.readRequest(from), accept = true)
+            val ben = enter("ben", url)
+            assertEquals(listOf("A", "B"), titles(ben))
+            ben.addOwnDevice(ask("ben-2", "Ben Miller/Acme", "Tablet"))
+            val second = enter("ben-2", url)
+            assertEquals(listOf("A", "B"), titles(second))
+            add(second, "C")
+
+            // With a link for one person.
+            val link = anna.invite(person = "Cleo Jones/Acme")
+            Tenant.askToJoin(File(dir, "cleo"), link, "Cleo Jones/Acme", "secret", "Phone")
+            val waiting = anna.joinRequests().single()
+            assertEquals(Triple("cn=Cleo Jones/o=Acme", true, emptyList<String>()), Triple(waiting.name, waiting.isProven, waiting.problems))
+            anna.decide(waiting, accept = true)
+            val cleo = enter("cleo")
+            add(cleo, "D")
+            for (team in listOf(cleo, ben, anna, tablet)) assertEquals(listOf("A", "B", "C", "D"), titles(team))
+
+            // A device is taken back.
+            ben.remove(ben.ownDevices().single())
+            ben.sync()
+            assertTrue(ben.ownDevices().isEmpty())
+            fails { second.sync("notes") }
+            for (team in listOf(anna, tablet, ben, second, cleo)) team.close()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private suspend fun join(name: String, at: File): Tenant {
         Tenant.askToJoin(at, System.getenv("MINDOODB_LINK")!!, "$name ${UUID.randomUUID()}/Acme", "secret", "Mac")
         return withTimeout(40_000) {

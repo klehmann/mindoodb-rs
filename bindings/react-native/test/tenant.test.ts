@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { Tenant, type Device } from '../src/index.ts';
-import { cases, type Assert } from './common.ts';
+import { cases, waysIn, type Assert } from './common.ts';
 
 let dir: string;
 beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), 'mindoodb'))));
@@ -33,6 +33,14 @@ test('wrong password', async () => {
   await assert.rejects(Tenant.askToJoin(`${dir}/u`, { link: 'nonsense', name: 'x', password: 'y', device: 'z' }));
   assert.equal(await Tenant.waitingCode(`${dir}/u`), undefined);
 });
+
+const server = process.env.MINDOODB_SERVER_URL;
+test('all ways into a tenant', { skip: server ? false : 'no MINDOODB_SERVER_URL, see interop/joining.sh' }, () =>
+  waysIn(dir, assert as Assert, server!, {
+    file: readFileSync(process.env.MINDOODB_SERVER_USER!, 'utf8'),
+    password: process.env.MINDOODB_SERVER_PASSWORD!,
+  }),
+);
 
 // With a server: `cargo run --release -p mdb-server --example team -- DIR` prints a link and lets everyone in.
 const link = process.env.MINDOODB_LINK;

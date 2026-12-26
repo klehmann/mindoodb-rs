@@ -29,7 +29,7 @@ fn serve(srv: &std::path::Path, boss: &PrivateUserId) -> (String, tokio::runtime
     std::fs::create_dir_all(srv).unwrap();
     let id = PrivateUserId::create("cn=server", "server-pass").unwrap();
     std::fs::write(srv.join("server.identity.json"), serde_json::to_vec(&id).unwrap()).unwrap();
-    let options = http::Options { config_file: Some(srv.join("config.json")), ..Default::default() };
+    let options = http::Options { config_file: Some(srv.join("config.json")), device_requests: 1000, ..Default::default() };
     let who = json!({ "username": boss.username, "publicsignkey": boss.user_signing_key_pair.public_key });
     std::fs::write(srv.join("config.json"), json!({ "capabilities": { "ALL:/system/*": [who] } }).to_string()).unwrap();
     let server = Arc::new(http::Server::new(Hub::open(srv, "server-pass").unwrap(), options).unwrap());
@@ -86,9 +86,9 @@ fn two_devices() {
     let link = invitation.link(anna.tenant().id(), None, None).unwrap().fragment();
     let code = App::ask_to_join(&two, &link, "cn=ben/o=team", "ben-pass", "Phone").unwrap();
     assert_eq!(App::waiting(&two).unwrap(), Some(code));
-    assert!(App::enter(&two, "ben-pass").unwrap().is_none());
+    assert!(App::enter(&two, "ben-pass", None).unwrap().is_none());
     assert_eq!(anna.admit_everyone().unwrap(), ["cn=ben/o=team"]);
-    let ben = App::enter(&two, "ben-pass").unwrap().unwrap();
+    let ben = App::enter(&two, "ben-pass", None).unwrap().unwrap();
     assert!(App::waiting(&two).unwrap().is_none() && ben.admin().is_none());
     ben.sync(&["notes"]).unwrap();
     assert_eq!(titles(&ben), ["Milk"]);
@@ -117,7 +117,7 @@ fn two_devices() {
     let three = dir.0.join("three");
     App::ask_to_join(&three, &link, "cn=ben/o=team", "tablet-pass", "Tablet").unwrap();
     assert_eq!(anna.admit_everyone().unwrap(), ["cn=ben/o=team"]);
-    let tablet = App::enter(&three, "tablet-pass").unwrap().unwrap();
+    let tablet = App::enter(&three, "tablet-pass", None).unwrap().unwrap();
     tablet.sync(&["notes"]).unwrap();
     assert_eq!(tablet.device_code().split('-').map(str::len).collect::<Vec<_>>(), [4, 4, 4]);
     assert!(!tablet.is_approved().unwrap() && tablet.waiting_devices().unwrap().is_empty());
@@ -586,13 +586,99 @@ fn a_view_across_tenants() {
 
 /// A tenant goes to a server and others join, with nothing but what the packages have.
 #[test]
+fn databases_on_this_device() {
+    let dir = Dir::new("app-local");
+    let (one, two) = (dir.0.join("one"), dir.0.join("two"));
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve(&dir.0.join("server"), &boss);
+    let anna = App::create(&one, "Our team", "cn=anna/o=team", "anna-pass").unwrap();
+    let here = |a: &App| a.databases().unwrap().into_iter().map(|d| (d.name, d.unsent)).collect::<Vec<_>>();
+    let only_here = |r: anyhow::Result<()>| r.unwrap_err().is::<mindoodb_core::app::OnlyHere>();
+    let doc = |a: &App, db: &str, title: &str| a.create_doc(db, &json!({ "title": title }).to_string()).unwrap();
+    assert!(here(&anna).is_empty());
+    let note = doc(&anna, "notes", "Milk");
+    let file = anna.add_file("notes", &note, "a.txt", "text/plain", b"what is in it").unwrap();
+    assert!(anna.doc("looked-at", "nothing").unwrap().is_none());
+    assert_eq!(here(&anna), [("notes".into(), 3)]);
+    assert!(only_here(anna.delete_database("notes", false)));
+    anna.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    assert_eq!(here(&anna), [("notes".into(), 0)]);
+    let link = anna.invite(None, 7, None).unwrap();
+    App::ask_to_join(&two, &link, "cn=ben/o=team", "pass", "Phone").unwrap();
+    anna.admit_everyone().unwrap();
+    let ben = App::enter(&two, "pass", None).unwrap().unwrap();
+    ben.sync(&["notes"]).unwrap();
+    assert_eq!(here(&ben), [("notes".into(), 0)]);
+
+    // A draft stays here: it is no database for others.
+    let draft = ben.create_draft(None).unwrap();
+    let in_draft = format!("draft:{draft}/notes");
+    doc(&ben, &in_draft, "Secret");
+    ben.sync(&[]).unwrap();
+    assert_eq!(here(&ben), [("notes".into(), 1)]);
+    let at_server = std::fs::read_dir(dir.0.join("server").join(anna.tenant().id()).join("stores")).unwrap();
+    let names: Vec<String> = at_server.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(names.iter().any(|n| n == "notes") && !names.iter().any(|n| n.starts_with("draft")), "{names:?}");
+
+    // Deleted here, also in the draft. A screen that shows it hears of that and of what comes later.
+    assert!(only_here(ben.delete_database("notes", false)));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let _watch = ben.watch("notes", move || _ = count.fetch_add(1, Ordering::Relaxed)).unwrap();
+    ben.set_search("notes", "{}").unwrap();
+    ben.search("notes", "Milk", 5).unwrap();
+    ben.pause().unwrap();
+    ben.delete_database("notes", true).unwrap();
+    assert!(calls.swap(0, Ordering::Relaxed) > 0 && here(&ben).is_empty() && !two.join("data/notes").exists());
+    assert_eq!(serde_json::from_str::<Value>(&ben.draft_changes(&draft, None).unwrap()).unwrap(), json!([]));
+    for wrong in ["directory", "userdirectory", "nothing"] {
+        assert!(ben.delete_database(wrong, true).is_err());
+    }
+    // Looking at it does not bring it back, also after a restart. Naming it does.
+    assert!(ben.doc("notes", &note).unwrap().is_none());
+    ben.sync(&[]).unwrap();
+    assert!(here(&ben).is_empty());
+    drop((_watch, ben));
+    let ben = App::open(&two, "pass").unwrap();
+    ben.sync(&[]).unwrap();
+    assert!(here(&ben).is_empty() && ben.doc("notes", &note).unwrap().is_none());
+    let count = calls.clone();
+    let _watch = ben.watch("notes", move || _ = count.fetch_add(1, Ordering::Relaxed)).unwrap();
+    ben.sync(&["notes"]).unwrap();
+    assert!(calls.load(Ordering::Relaxed) > 0 && ben.doc("notes", &note).unwrap().is_some());
+    assert_eq!((ben.file("notes", &note, &file).unwrap(), here(&ben)), (b"what is in it".to_vec(), vec![("notes".into(), 0)]));
+    // One that is written to after that is synced as before.
+    ben.delete_database("notes", false).unwrap();
+    doc(&ben, "notes", "New");
+    assert_eq!(ben.sync(&[]).unwrap().sent, 1);
+    assert_eq!(here(&ben), [("notes".into(), 0)]);
+
+    // All of it.
+    std::fs::write(two.join("mine.txt"), "of the app").unwrap();
+    doc(&ben, "notes", "Unsent");
+    assert!(only_here(ben.delete_tenant(false)) && ben.sync(&[]).is_ok());
+    ben.delete_tenant(false).unwrap();
+    let left: Vec<_> = std::fs::read_dir(&two).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["mine.txt"]);
+    assert!(ben.sync(&[]).is_err() && ben.pause().is_err() && ben.create_doc("notes", "{}").is_err() && !App::is_in(&two));
+    drop(ben);
+    assert_eq!(std::fs::read_dir(&two).unwrap().count(), 1);
+    anna.sync(&[]).unwrap();
+    assert_eq!(here(&anna), [("notes".into(), 0)]);
+    assert!(only_here(anna.delete_tenant(false)));
+    anna.delete_tenant(true).unwrap();
+    // The directory can have another one.
+    App::create(&one, "Next", "cn=anna/o=team", "anna-pass").unwrap();
+}
+
+#[test]
 fn a_team() {
     let dir = Dir::new("app-team");
     let (one, two) = (dir.0.join("one"), dir.0.join("two"));
     let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
     let (url, _running) = serve(&dir.0.join("server"), &boss);
     let anna = App::create(&one, "Our team", "cn=anna/o=team", "anna-pass").unwrap();
-    assert!(anna.invite(None, 7).is_err());
+    assert!(anna.invite(None, 7, None).is_err());
     let file = serde_json::to_string(&boss).unwrap();
     assert!(anna.publish(&url, Some((&file, "wrong"))).is_err() && anna.publish(&url, None).is_err() && anna.server().is_none());
     anna.publish(&url, Some((&file, "boss-pass"))).unwrap();
@@ -601,7 +687,7 @@ fn a_team() {
     let wait = || news.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
     wait();
 
-    let link = anna.invite(Some("Everyone"), 7).unwrap();
+    let link = anna.invite(Some("Everyone"), 7, None).unwrap();
     for (name, accept) in [("cn=eve/o=team", false), ("cn=ben/o=team", true)] {
         let at = if accept { two.clone() } else { dir.0.join("eve") };
         let code = App::ask_to_join(&at, &link, name, "pass", "Phone").unwrap();
@@ -610,10 +696,10 @@ fn a_team() {
         assert_eq!((r.name.as_str(), r.device.as_str(), &r.code, r.is_proven, r.problems.len()), (name, "Phone", &code, false, 0));
         anna.decide_join_request(&r.id, accept).unwrap();
         assert!(anna.join_requests().unwrap().is_empty() && anna.decide_join_request(&r.id, true).is_err());
-        assert_eq!(App::enter(&at, "pass").unwrap().is_some(), accept);
+        assert_eq!(App::enter(&at, "pass", None).unwrap().is_some(), accept);
     }
     let ben = App::open(&two, "pass").unwrap();
-    assert!(ben.invite(None, 1).is_err() && ben.join_requests().is_err());
+    assert!(ben.invite(None, 1, None).is_err() && ben.join_requests().is_err());
     ben.sync(&[]).unwrap();
     while news.try_recv().is_ok() {}
     ben.create_doc("notes", r#"{ "title": "From Ben" }"#).unwrap();
@@ -622,6 +708,115 @@ fn a_team() {
     anna.sync(&["notes"]).unwrap();
     assert_eq!(titles(&anna), ["From Ben"]);
     drop(following);
+}
+
+fn add(app: &App, title: &str) {
+    app.create_doc("notes", &json!({ "title": title }).to_string()).unwrap();
+    assert_eq!(app.sync(&["notes"]).unwrap().refused, 0);
+}
+/// It was let in, but servers limit how often one can ask.
+fn enter_soon(dir: &std::path::Path, password: &str, at: Option<&str>) -> App {
+    for _ in 0..40 {
+        if let Some(app) = App::enter(dir, password, at).unwrap() {
+            return app;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    panic!("not let in")
+}
+/// All ways into a tenant, with nothing but what the packages have.
+fn joining(dir: &std::path::Path, url: &str, boss: &str, boss_pass: &str) {
+    let at = |n: &str| dir.join(n);
+    let anna = App::create(&at("anna"), "Our team", "Anna/Team", "anna-pass").unwrap();
+    anna.publish(url, Some((boss, boss_pass))).unwrap();
+    add(&anna, "Milk");
+    let all_have = |apps: &[&App], want: &[&str]| {
+        // Twice: what the first got may be for the others.
+        (0..2).for_each(|_| apps.iter().for_each(|a| assert_eq!(a.sync(&["notes"]).unwrap().refused, 0)));
+        apps.iter().for_each(|a| assert_eq!(titles(a), want));
+    };
+
+    // A device of her own: nobody else has to do anything.
+    let request = App::request_to_join(&at("tablet"), "Anna/Team", "tablet-pass", "Tablet").unwrap();
+    assert!(request.starts_with("mdb://join-request/") && App::waiting_request(&at("tablet")).unwrap().as_ref() == Some(&request));
+    let e = App::enter(&at("tablet"), "tablet-pass", None).err().unwrap().to_string();
+    assert!(e.contains("address of the server"), "{e}");
+    assert!(App::enter(&at("tablet"), "tablet-pass", Some(url)).unwrap().is_none());
+    let seen = anna.read_request(&request).unwrap();
+    assert_eq!((seen.device.as_str(), seen.is_own_name, Some(seen.code)), ("Tablet", true, App::waiting(&at("tablet")).unwrap()));
+    assert!(anna.can_add_devices().unwrap() && anna.own_devices().unwrap().is_empty());
+    anna.add_own_device(&request).unwrap();
+    // It knows the address by now.
+    let tablet = enter_soon(&at("tablet"), "tablet-pass", None);
+    assert!(tablet.is_approved().unwrap() && tablet.admin().is_none() && App::waiting_request(&at("tablet")).unwrap().is_none());
+    tablet.sync(&["notes"]).unwrap();
+    add(&tablet, "From the tablet");
+    all_have(&[&anna, &tablet], &["From the tablet", "Milk"]);
+
+    // Somebody else, whose request goes to the administrator as a text.
+    let request = App::request_to_join(&at("ben"), "Ben/Team", "ben-pass", "Phone").unwrap();
+    let seen = anna.read_request(&request).unwrap();
+    assert_eq!((seen.name.as_str(), seen.is_own_name, seen.problems.len()), ("cn=Ben/o=Team", false, 0));
+    let e = anna.add_own_device(&request).unwrap_err().to_string();
+    assert!(e.contains("Ben/Team") && e.contains("Anna/Team"), "{e}");
+    assert!(tablet.decide_join_request(&request, true).is_err());
+    anna.decide_join_request(&request, false).unwrap();
+    assert!(App::enter(&at("ben"), "ben-pass", Some(url)).unwrap().is_none());
+    anna.decide_join_request(&request, true).unwrap();
+    let ben = enter_soon(&at("ben"), "ben-pass", None);
+    assert!(ben.is_approved().unwrap());
+    all_have(&[&ben], &["From the tablet", "Milk"]);
+
+    // Links for one person and for everybody.
+    for (name, person) in [("Cleo", Some("Cleo/Team")), ("Dora", None)] {
+        let link = anna.invite(Some("Note"), 7, person).unwrap();
+        App::ask_to_join(&at(name), &link, &format!("{name}/Team"), "pass", "Phone").unwrap();
+        assert!(App::enter(&at(name), "pass", None).unwrap().is_none());
+        let waiting = anna.join_requests().unwrap();
+        let [r] = &waiting[..] else { panic!("{waiting:?}") };
+        assert_eq!((r.name.clone(), r.is_proven, r.problems.len()), (format!("cn={name}/o=Team"), person.is_some(), 0));
+        anna.decide_join_request(&r.id, true).unwrap();
+        let app = enter_soon(&at(name), "pass", None);
+        all_have(&[&app], &["From the tablet", "Milk"]);
+    }
+
+    // Somebody who was let in adds devices too, and those go on doing it.
+    let mut last = ben;
+    for n in ["ben-2", "ben-3"] {
+        let request = App::request_to_join(&at(n), "Ben/Team", "pass", n).unwrap();
+        last.add_own_device(&request).unwrap();
+        last = enter_soon(&at(n), "pass", Some(url));
+        last.sync(&["notes"]).unwrap();
+        add(&last, n);
+    }
+    let ben = App::open(&at("ben"), "ben-pass").unwrap();
+    all_have(&[&ben, &last, &anna, &tablet], &["ben-2", "ben-3", "From the tablet", "Milk"]);
+
+    // The first one takes a device back.
+    let mut devices = ben.own_devices().unwrap();
+    devices.sort_by(|a, b| a.label.cmp(&b.label));
+    assert_eq!(devices.iter().map(|d| d.label.as_str()).collect::<Vec<_>>(), ["ben-2", "ben-3"]);
+    assert_eq!(devices[1].code, last.device_code());
+    ben.remove_own_device(&devices[1].id).unwrap();
+    ben.sync(&[]).unwrap();
+    assert_eq!(ben.own_devices().unwrap().len(), 1);
+    add(&anna, "Later");
+    assert!(last.sync(&["notes"]).is_err());
+    all_have(&[&ben, &anna, &tablet], &["ben-2", "ben-3", "From the tablet", "Later", "Milk"]);
+}
+#[test]
+fn all_ways_into_a_tenant() {
+    let dir = Dir::new("app-joining");
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve(&dir.0.join("server"), &boss);
+    joining(&dir.0, &url, &serde_json::to_string(&boss).unwrap(), "boss-pass");
+}
+/// At a server that runs already, see `interop/joining.sh`.
+#[test]
+#[ignore]
+fn all_ways_into_a_tenant_elsewhere() {
+    let [url, file, password] = ["URL", "USER", "PASSWORD"].map(|n| std::env::var(format!("MINDOODB_SERVER_{n}")).unwrap());
+    joining(&Dir::new("app-joining-elsewhere").0, &url, &std::fs::read_to_string(file).unwrap(), &password);
 }
 
 /// Files piece by piece, and reading anywhere in them.
@@ -773,10 +968,10 @@ fn team(dir: &Dir, ends: [Arc<dyn Endpoint>; 2]) -> ([Arc<App>; 2], String, toki
     let (url, running) = serve(&dir.0.join("server"), &boss);
     let anna = Arc::new(App::create(&dir.0.join("one"), "Our team", "Anna/Team", "anna-pass").unwrap());
     anna.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
-    let link = anna.invite(None, 1).unwrap();
+    let link = anna.invite(None, 1, None).unwrap();
     App::ask_to_join(&dir.0.join("two"), &link, "Ben/Team", "ben-pass", "Phone").unwrap();
     anna.admit_everyone().unwrap();
-    let ben = Arc::new(App::enter(&dir.0.join("two"), "ben-pass").unwrap().unwrap());
+    let ben = Arc::new(App::enter(&dir.0.join("two"), "ben-pass", None).unwrap().unwrap());
     let [a, b] = ends;
     anna.start_direct(a, "Anna's laptop").unwrap();
     ben.start_direct(b, "Ben's phone").unwrap();

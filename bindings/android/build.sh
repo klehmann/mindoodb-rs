@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."; H=bindings/android/mindoodb/src/main
 cargo build --release -p mindoodb-ffi
 cargo run -q --release -p mindoodb-ffi --bin uniffi-bindgen -- generate --library target/release/libmindoodb_ffi.dylib --language kotlin --no-format --out-dir $H/java
-if [ "${1:-}" = test ]; then cd bindings/android; exec ./gradlew -q :mindoodb:testReleaseUnitTest; fi
+if [ "${1:-}" = test ]; then cd bindings/android; exec ./gradlew -q :mindoodb:testReleaseUnitTest "${@:2}"; fi
 NDK=$(ls -d "${ANDROID_HOME:?}"/ndk/* | sort -V | tail -1)
 N=$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin)
 all="arm64-v8a=aarch64-linux-android x86_64=x86_64-linux-android armeabi-v7a=armv7-linux-androideabi"

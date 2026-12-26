@@ -6,7 +6,7 @@ members = ["crates/core", "crates/server", "crates/cli", "crates/ffi", "crates/d
 version = "0.0.1"
 edition = "2021"
 publish = false
-license = "UNLICENSED"
+license = "Apache-2.0"
 
 [workspace.dependencies]
 mindoodb-core = { path = "crates/core" }

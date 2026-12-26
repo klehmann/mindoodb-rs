@@ -4,7 +4,7 @@ import { Draft } from './draft.ts';
 import { follow, type Stop } from './follow.ts';
 import type { Fields } from './values.ts';
 
-export type { Device, JoinRequest, OwnDevice, SyncProgress, SyncResult } from '#core';
+export type { Device, JoinRequest, LocalDatabase, OwnDevice, SyncProgress, SyncResult } from '#core';
 
 /**
  * How entries are kept. `encrypted` is the default. MindooDB for Node.js can use `plain` and `files`
@@ -51,7 +51,7 @@ export class Tenant {
     this.deviceCode = core.deviceCode();
   }
   private core: core.MindooLike;
-  private databases = new Map<string, Database<any>>();
+  private readonly opened = new Map<string, Database<any>>();
   readonly id: string;
   readonly isAdmin: boolean;
   /** For comparing before another device approves this one. */
@@ -82,13 +82,30 @@ export class Tenant {
     await core.setStorage(toPath(directory), STORAGE[storage]);
     return core.askToJoin(toPath(directory), link, name, password, device);
   }
+  /**
+   * Asks to be let into a tenant without a link. Returns a text without secrets for a device that can let this one
+   * in, to show as QR code or to send: one of the same person (`addOwnDevice` there), or an administrator's
+   * (`readRequest` there). Then `enter` with the address of the server.
+   */
+  static async requestToJoin(directory: string, { name, password, device, storage = 'encrypted' }: Person & { device: string }): Promise<string> {
+    await core.setStorage(toPath(directory), STORAGE[storage]);
+    return core.requestToJoin(toPath(directory), name, password, device);
+  }
+  /** What {@link requestToJoin} returned, as long as it is waiting. */
+  static waitingRequest(directory: string): Promise<string | undefined> {
+    return core.waitingRequest(toPath(directory));
+  }
   /** The code of a request that is still waiting. */
   static waitingCode(directory: string): Promise<string | undefined> {
     return core.waitingCode(toPath(directory));
   }
-  /** Undefined as long as nobody let this device in. */
-  static async enter(directory: string, { password }: { password: string }): Promise<Tenant | undefined> {
-    const entered = await core.enter(toPath(directory), password);
+  /**
+   * Undefined as long as nobody let this device in. Asking every 15 seconds is enough, servers limit it. After
+   * `requestToJoin` it needs the address of the `server` once, or what an administrator with another program
+   * answered, `mdb://join-response/…`.
+   */
+  static async enter(directory: string, { password, server }: { password: string; server?: string }): Promise<Tenant | undefined> {
+    const entered = await core.enter(toPath(directory), password, server);
     return entered && new Tenant(entered);
   }
 
@@ -99,8 +116,8 @@ export class Tenant {
   /** `T` is what its documents look like, if they are all alike. */
   database<T extends object = Fields>(name: string): Database<T> {
     // The same one each time, so that a component does not take it for another.
-    const known = this.databases.get(name) ?? new Database<T>(this.core, name);
-    this.databases.set(name, known);
+    const known = this.opened.get(name) ?? new Database<T>(this.core, name);
+    this.opened.set(name, known);
     return known;
   }
   /** When the app goes to the background: the next start is quicker. */
@@ -194,9 +211,18 @@ export class Tenant {
 
   // ---- people and devices
 
-  /** A link with which people can ask to join. `label` is a note for administrators. */
-  invite({ label, days = 7 }: { label?: string; days?: number } = {}): Promise<string> {
-    return this.core.invite(label, days);
+  /**
+   * A link with which people can ask to join. `label` is a note for administrators. With a `person`, such as `Ben
+   * Miller/Acme`, it is only for them and needs no code: whoever has the link is taken for them.
+   */
+  invite({ label, days = 7, person }: { label?: string; days?: number; person?: string } = {}): Promise<string> {
+    return this.core.invite(label, days, person);
+  }
+  /**
+   * What `requestToJoin` returned on another device. Compare the `code`, then decide.
+   */
+  readRequest(text: string): Promise<core.JoinRequest> {
+    return this.core.readRequest(text);
   }
   joinRequests(): Promise<core.JoinRequest[]> {
     return this.core.joinRequests();
@@ -204,7 +230,57 @@ export class Tenant {
   decideRequest(request: core.JoinRequest, accept: boolean): Promise<void> {
     return this.core.decideJoinRequest(request.id, accept);
   }
-  /** Whether this device has the keys of its person. A second device gets them from the first. */
+  /**
+   * The databases of the tenant that this device has something of, each with how many changes are not on the server yet.
+   * There may be more on the server.
+   */
+  databases(): Promise<core.LocalDatabase[]> {
+    return this.core.databases();
+  }
+  /**
+   * Deletes a database from this device, with its files and what drafts changed in it. It stays on the server and with
+   * others, and comes back when `sync` gets its name. Fails if there are changes that are not on the server, unless
+   * `unsentToo`: they are lost then.
+   */
+  deleteDatabase(name: string, { unsentToo = false } = {}): Promise<void> {
+    return this.core.deleteDatabase(name, unsentToo);
+  }
+  /**
+   * Deletes all of the tenant from this device, also the keys. The server and others keep what they have, but this
+   * device has to join again. Fails if there are changes that are not on the server, or if this device founded the
+   * tenant and so has the only keys of its administrator, unless `anyway`. Then nothing can be done with this object.
+   */
+  deleteFromDevice({ anyway = false } = {}): Promise<void> {
+    return this.core.deleteTenant(anyway);
+  }
+  /**
+   * Whether this device may add others of the same person. Administrators can take that right.
+   */
+  canAddDevices(): Promise<boolean> {
+    return this.core.canAddDevices();
+  }
+  /**
+   * Lets another device of the same person in, without an administrator, and gives it the keys. `request` is what
+   * `requestToJoin` returned there. Whoever has that device can read all that this person can, so take the request
+   * from its screen, or compare the code of `readRequest` first.
+   */
+  addOwnDevice(request: string): Promise<void> {
+    return this.core.addOwnDevice(request);
+  }
+  /**
+   * Those that were added with `addOwnDevice`.
+   */
+  ownDevices(): Promise<core.OwnDevice[]> {
+    return this.core.ownDevices();
+  }
+  /**
+   * From the next `sync` on it gets nothing any more. If it was stolen, an administrator has to remove it: it can add
+   * devices itself.
+   */
+  removeOwnDevice(device: core.OwnDevice): Promise<void> {
+    return this.core.removeOwnDevice(device.id);
+  }
+  /** Whether this device has the keys of its person. If an administrator let it in, another one has to approve it. */
   isApproved(): Promise<boolean> {
     return this.core.isApproved();
   }

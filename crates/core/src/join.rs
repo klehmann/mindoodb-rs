@@ -7,7 +7,8 @@ use crate::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use crate::people::Device;
 use crate::personal::PersonalRights;
 use crate::store::Location;
-use crate::transport::{Answer, Transport};
+use crate::transfer::RateLimited;
+use crate::transport::Transport;
 use crate::trust::norm;
 use crate::user::{PrivateUserId, PublicUserId};
 use crate::{clock, names, now_ms, uri, validate, Tenant};
@@ -201,10 +202,12 @@ pub fn discover(server: &str, who: &Identity) -> Result<Vec<Delivery>> {
     let base = server.trim_end_matches('/');
     let post = |what: &str, body: Value| -> Result<Value> {
         let url = format!("{base}/device/{what}");
-        let Answer { status, body: bytes, .. } = Transport::default().post(&url, "application/json", None, body.to_string().as_bytes())?;
-        let text = String::from_utf8_lossy(&bytes);
-        ensure!((200..300).contains(&status), "Device discovery failed (HTTP {status}): {}", text.chars().take(500).collect::<String>());
-        Ok(serde_json::from_slice(&bytes)?)
+        let a = Transport::default().post(&url, "application/json", None, body.to_string().as_bytes())?;
+        let text = String::from_utf8_lossy(&a.body);
+        let why = || format!("Device discovery failed (HTTP {}): {}", a.status, text.chars().take(500).collect::<String>());
+        ensure!(a.status != 429, RateLimited { message: why(), wait: a.wait() });
+        ensure!((200..300).contains(&a.status), why());
+        Ok(serde_json::from_slice(&a.body)?)
     };
     let r = post("challenge", json!({ "signingPublicKey": who.signing_public_pem }))?;
     let challenge = r["challenge"].as_str().ok_or_else(|| anyhow!("Device discovery: the server sent no challenge"))?;

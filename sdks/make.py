@@ -9,15 +9,23 @@ import gzip, json, re, shutil, subprocess, sys
 from pathlib import Path
 
 from guide import guide
+from notices import notices
 
 ROOT = Path(__file__).resolve().parent.parent
 B = ROOT / 'bindings'
-VERSION = '0.0.2'
+VERSION = '0.0.3'
 OWNER = 'klehmann'
 PLATFORM = {
     'swift': 'iOS and macOS', 'android': 'Android', 'flutter': 'Flutter and Dart', 'react-native': 'React Native', 'web': 'browsers',
 }
 LANGUAGE = {'android': 'kotlin', 'flutter': 'dart'}
+# What the library of each is made from, and for which platforms.
+APPLE = ['aarch64-apple-darwin', 'aarch64-apple-ios']
+PHONES = ['aarch64-linux-android', 'armv7-linux-androideabi', 'x86_64-linux-android']
+CRATE = {
+    'swift': ('mindoodb-ffi', APPLE), 'android': ('mindoodb-ffi', PHONES), 'flutter': ('mindoodb_dart', APPLE + PHONES),
+    'react-native': ('mindoodb-rn', APPLE[1:] + PHONES), 'web': ('mindoodb-wasm', ['wasm32-unknown-unknown']),
+}
 # GitHub takes no larger files.
 LARGEST = 100_000_000
 
@@ -129,6 +137,8 @@ def make(sdk):
         readme = readme.replace(f'@{name}@', value)
     assert not (left := re.findall(r'@[A-Z]+@', readme)), left
     (to / 'README.md').write_text(readme)
+    shutil.copy2(ROOT / 'LICENSE', to / 'LICENSE')
+    (to / 'THIRD-PARTY.txt').write_text(notices(*CRATE[sdk]))
     (to / 'GUIDE.md').write_text(guide(LANGUAGE.get(sdk, sdk), (ROOT / 'docs/guide.md').read_text()))
     files = [p for p in to.rglob('*') if p.is_file() and not p.is_symlink()]
     for p in files:

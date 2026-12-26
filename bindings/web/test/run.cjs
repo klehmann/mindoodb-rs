@@ -1,7 +1,8 @@
 // Runs page.ts in browsers, each test in a profile of its own, with a server of this repository:
 // node bindings/web/test/run.cjs [chromium] [webkit]. Before: build.sh. PLAYWRIGHT_DIR as in check.cjs.
+// With interop/joining.sh only the ways into a tenant, at its server.
 const http = require("http"), fs = require("fs"), path = require("path"), os = require("os"), { spawn } = require("child_process");
-const web = path.resolve(__dirname, ".."), root = path.resolve(web, "../.."), names = process.argv.slice(2);
+const web = path.resolve(__dirname, ".."), root = path.resolve(web, "../.."), names = process.argv.slice(2), env = process.env;
 const pw = require(require.resolve("playwright", { paths: [process.env.PLAYWRIGHT_DIR ?? __dirname] }));
 const team = process.env.TEAM ?? path.join(root, "target/release/examples/team"), dir = fs.mkdtempSync(path.join(os.tmpdir(), "mdb-web-"));
 const page = `<!doctype html><title>tests</title><body><script type="importmap">{"imports":{"#core":"/dist/web/src/core.js"}}</script><script type="module" src="/dist/web/test/page.js"></script>`;
@@ -15,6 +16,7 @@ const types = { ".js": "text/javascript", ".wasm": "application/wasm" };
     const site = http.createServer((req, res) => {
       const at = decodeURIComponent(req.url.split("?")[0]);
       if (at === "/") { res.setHeader("content-type", "text/html"); return res.end(page); }
+      if (at === "/user") return res.end(JSON.stringify({ file: fs.readFileSync(env.MINDOODB_SERVER_USER, "utf8"), password: env.MINDOODB_SERVER_PASSWORD }));
       if (at.startsWith("/dist/") && !at.includes("..")) {
         const file = path.join(web, at); res.setHeader("content-type", types[path.extname(file)] ?? "text/plain");
         return fs.createReadStream(file).on("error", () => { res.statusCode = 404; res.end(); }).pipe(res);
@@ -37,13 +39,13 @@ const types = { ".js": "text/javascript", ".wasm": "application/wasm" };
         let tell; const said = new Promise((ok) => (tell = ok)); await p.exposeFunction("report", (r) => tell(r));
         p.on("pageerror", (e) => tell({ error: String(e) }));
         const over = new Promise((ok) => setTimeout(() => ok({ error: `no end\n${log.join("\n")}` }), 120_000).unref());
-        await p.goto(`${url}/?${new URLSearchParams({ link, ...(test && { test }) })}`);
+        await p.goto(`${url}/?${new URLSearchParams({ link, ...(test && { test }), ...(env.MINDOODB_SERVER_URL && { server: env.MINDOODB_SERVER_URL }) })}`);
         return await Promise.race([said, over]);
       } finally { await ctx.close(); }
     };
     for (const name of names.length ? names : ["chromium", "webkit"]) {
       const { names: tests = [], error } = await one(pw[name]), bad = error ? [error] : [];
-      const todo = [...tests], work = async () => {
+      const mine = tests.filter((t) => !env.MINDOODB_SERVER_URL || /ways into/.test(t)), todo = [...mine], work = async () => {
         for (let t; (t = todo.shift()); ) {
           const { error } = await one(pw[name], t); if (!error) continue;
           bad.push(t); console.log(`${name}, ${t}: ${error.split("\n").slice(0, 8).join("\n")}`);
@@ -51,7 +53,7 @@ const types = { ".js": "text/javascript", ".wasm": "application/wasm" };
       };
       // There, all tests also share the files.
       await Promise.all(name === "webkit" ? [work()] : [work(), work(), work()]);
-      console.log(`${name}: ${tests.length - bad.length} of ${tests.length} fine`); if (error) console.log(error);
+      console.log(`${name}: ${mine.length - bad.length} of ${mine.length} fine`); if (error) console.log(error);
       failed += bad.length;
     }
   } catch (e) { console.error(e); failed++; }

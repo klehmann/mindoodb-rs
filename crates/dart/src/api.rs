@@ -19,6 +19,8 @@ type Followed = HashMap<String, Option<Source>>;
 pub struct SyncResult {
     pub received: u32,
     pub sent: u32,
+    /// The server did not take them, because of the rights there. They stay on this device.
+    pub refused: u32,
     /// What came goes on being there, and the next sync goes on from here.
     pub cancelled: bool,
 }
@@ -40,7 +42,13 @@ pub struct SyncEvent {
     pub progress: Option<SyncProgress>,
     pub done: Option<SyncResult>,
 }
-/// A further device of the person at this one.
+/// A database of which there is something on this device.
+pub struct LocalDatabase {
+    pub name: String,
+    /// So many changes of documents and files are not on the server, also those in drafts.
+    pub unsent: u32,
+}
+/// Another device of the person at this one.
 pub struct OwnDevice {
     pub id: String,
     pub label: String,
@@ -56,6 +64,8 @@ pub struct JoinRequest {
     pub code: String,
     /// It came through the link of this very person.
     pub is_proven: bool,
+    /// It names the person at this device, who can add it without an administrator: `addOwnDevice`.
+    pub is_own_name: bool,
     /// Why it cannot be accepted. Empty if it can.
     pub problems: Vec<String>,
 }
@@ -128,11 +138,34 @@ pub fn set_storage(dir: String, storage: Storage) -> Result<()> {
 pub fn ask_to_join(dir: String, link: String, name: String, password: String, device: String) -> Result<String> {
     App::ask_to_join(Path::new(&dir), &link, &name, &password, &device)
 }
+pub fn request_to_join(dir: String, name: String, password: String, device: String) -> Result<String> {
+    App::request_to_join(Path::new(&dir), &name, &password, &device)
+}
+pub fn waiting_request(dir: String) -> Result<Option<String>> {
+    App::waiting_request(Path::new(&dir))
+}
 pub fn waiting_code(dir: String) -> Result<Option<String>> {
     App::waiting(Path::new(&dir))
 }
-pub fn enter(dir: String, password: String) -> Result<Option<Mindoo>> {
-    Ok(App::enter(Path::new(&dir), &password)?.map(Mindoo::of))
+pub fn enter(dir: String, password: String, server: Option<String>) -> Result<Option<Mindoo>> {
+    Ok(App::enter(Path::new(&dir), &password, server.as_deref())?.map(Mindoo::of))
+}
+fn join_request(r: mindoodb_core::app::JoinRequest) -> JoinRequest {
+    JoinRequest {
+        id: r.id,
+        name: r.name,
+        device: r.device,
+        code: r.code,
+        is_proven: r.is_proven,
+        is_own_name: r.is_own_name,
+        problems: r.problems,
+    }
+}
+fn local(d: mindoodb_core::app::LocalDatabase) -> LocalDatabase {
+    LocalDatabase { name: d.name, unsent: d.unsent as u32 }
+}
+fn own_device(d: mindoodb_core::app::OwnDevice) -> OwnDevice {
+    OwnDevice { id: d.id, label: d.label, code: d.code }
 }
 
 #[frb(opaque)]
@@ -387,7 +420,12 @@ impl Mindoo {
         };
         _ = match ended {
             Ok(s) => {
-                let done = Some(SyncResult { received: s.received as u32, sent: s.sent as u32, cancelled: s.cancelled });
+                let done = Some(SyncResult {
+                    received: s.received as u32,
+                    sent: s.sent as u32,
+                    refused: s.refused as u32,
+                    cancelled: s.cancelled,
+                });
                 events.add(SyncEvent { progress: None, done })
             }
             Err(e) => events.add_error(e),
@@ -403,19 +441,14 @@ impl Mindoo {
     pub fn publish(&self, url: String, user: Option<String>, password: Option<String>) -> Result<()> {
         self.0.publish(&url, user.as_deref().map(|u| (u, password.as_deref().unwrap_or_default())))
     }
-    pub fn invite(&self, label: Option<String>, days: u32) -> Result<String> {
-        self.0.invite(label.as_deref(), days)
+    pub fn invite(&self, label: Option<String>, days: u32, person: Option<String>) -> Result<String> {
+        self.0.invite(label.as_deref(), days, person.as_deref())
     }
     pub fn join_requests(&self) -> Result<Vec<JoinRequest>> {
-        let one = |r: mindoodb_core::app::JoinRequest| JoinRequest {
-            id: r.id,
-            name: r.name,
-            device: r.device,
-            code: r.code,
-            is_proven: r.is_proven,
-            problems: r.problems,
-        };
-        Ok(self.0.join_requests()?.into_iter().map(one).collect())
+        Ok(self.0.join_requests()?.into_iter().map(join_request).collect())
+    }
+    pub fn read_request(&self, text: String) -> Result<JoinRequest> {
+        self.0.read_request(&text).map(join_request)
     }
     pub fn decide_join_request(&self, id: String, accept: bool) -> Result<()> {
         self.0.decide_join_request(&id, accept)
@@ -424,7 +457,28 @@ impl Mindoo {
         self.0.is_approved()
     }
     pub fn waiting_devices(&self) -> Result<Vec<OwnDevice>> {
-        Ok(self.0.waiting_devices()?.into_iter().map(|d| OwnDevice { id: d.id, label: d.label, code: d.code }).collect())
+        Ok(self.0.waiting_devices()?.into_iter().map(own_device).collect())
+    }
+    pub fn databases(&self) -> Result<Vec<LocalDatabase>> {
+        Ok(self.0.databases()?.into_iter().map(local).collect())
+    }
+    pub fn delete_database(&self, db: String, unsent_too: bool) -> Result<()> {
+        self.0.delete_database(&db, unsent_too)
+    }
+    pub fn delete_tenant(&self, anyway: bool) -> Result<()> {
+        self.0.delete_tenant(anyway)
+    }
+    pub fn can_add_devices(&self) -> Result<bool> {
+        self.0.can_add_devices()
+    }
+    pub fn add_own_device(&self, request: String) -> Result<()> {
+        self.0.add_own_device(&request)
+    }
+    pub fn own_devices(&self) -> Result<Vec<OwnDevice>> {
+        Ok(self.0.own_devices()?.into_iter().map(own_device).collect())
+    }
+    pub fn remove_own_device(&self, id: String) -> Result<()> {
+        self.0.remove_own_device(&id)
     }
     pub fn decide_device(&self, id: String, approve: bool) -> Result<()> {
         self.0.decide_device(&id, approve)

@@ -41,6 +41,8 @@ pub enum Storage {
 pub struct SyncResult {
     pub received: u32,
     pub sent: u32,
+    /// The server did not take them, because of the rights there. They stay on this device.
+    pub refused: u32,
     /// What came goes on being there, and the next sync goes on from here.
     pub cancelled: bool,
 }
@@ -57,6 +59,13 @@ pub struct SyncProgress {
     /// Transferred so far.
     pub entries: f64,
     pub bytes: f64,
+}
+/// A database of which there is something on this device.
+#[derive(uniffi::Record)]
+pub struct LocalDatabase {
+    pub name: String,
+    /// So many changes of documents and files are not on the server, also those in drafts.
+    pub unsent: u32,
 }
 /// A further device of the person at this one.
 #[derive(uniffi::Record)]
@@ -113,8 +122,27 @@ pub struct JoinRequest {
     pub code: String,
     /// It came through the link of this very person.
     pub is_proven: bool,
+    /// It names the person at this device, who can add it without an administrator: `addOwnDevice`.
+    pub is_own_name: bool,
     /// Why it cannot be accepted. Empty if it can.
     pub problems: Vec<String>,
+}
+fn join_request(r: mindoodb_core::app::JoinRequest) -> JoinRequest {
+    JoinRequest {
+        id: r.id,
+        name: r.name,
+        device: r.device,
+        code: r.code,
+        is_proven: r.is_proven,
+        is_own_name: r.is_own_name,
+        problems: r.problems,
+    }
+}
+fn local(d: mindoodb_core::app::LocalDatabase) -> LocalDatabase {
+    LocalDatabase { name: d.name, unsent: d.unsent as u32 }
+}
+fn own_devices(found: Vec<mindoodb_core::app::OwnDevice>) -> Vec<OwnDevice> {
+    found.into_iter().map(|d| OwnDevice { id: d.id, label: d.label, code: d.code }).collect()
 }
 
 /// Changes of a database or on the server, until `stop`.
@@ -243,6 +271,16 @@ pub async fn set_storage(dir: String, storage: Storage) -> Result<()> {
 pub async fn ask_to_join(dir: String, link: String, name: String, password: String, device: String) -> Result<String> {
     aside(move || App::ask_to_join(Path::new(&dir), &link, &name, &password, &device)).await
 }
+/// The same without a link. Returns a text for another device that can let this one in.
+#[uniffi::export]
+pub async fn request_to_join(dir: String, name: String, password: String, device: String) -> Result<String> {
+    aside(move || App::request_to_join(Path::new(&dir), &name, &password, &device)).await
+}
+/// That text, as long as it is waiting.
+#[uniffi::export]
+pub async fn waiting_request(dir: String) -> Result<Option<String>> {
+    aside(move || App::waiting_request(Path::new(&dir))).await
+}
 /// The code of a request that is still waiting.
 #[uniffi::export]
 pub async fn waiting_code(dir: String) -> Result<Option<String>> {
@@ -257,10 +295,10 @@ pub async fn create_tenant(dir: String, label: String, name: String, password: S
 pub async fn open_tenant(dir: String, password: String) -> Result<Arc<Mindoo>> {
     Ok(Mindoo::of(aside(move || App::open(Path::new(&dir), &password)).await?))
 }
-/// None as long as nobody let this device in.
+/// None as long as nobody let this device in. After `requestToJoin` it needs the server.
 #[uniffi::export]
-pub async fn enter(dir: String, password: String) -> Result<Option<Arc<Mindoo>>> {
-    Ok(aside(move || App::enter(Path::new(&dir), &password)).await?.map(Mindoo::of))
+pub async fn enter(dir: String, password: String, server: Option<String>) -> Result<Option<Arc<Mindoo>>> {
+    Ok(aside(move || App::enter(Path::new(&dir), &password, server.as_deref())).await?.map(Mindoo::of))
 }
 
 #[derive(uniffi::Object)]
@@ -372,29 +410,31 @@ aside! {
     /// there, with its password.
     publish(url: String, user: Option<String>, password: Option<String>) -> () =
         |app| app.publish(&url, user.as_deref().map(|u| (u, password.as_deref().unwrap_or_default())));
-    /// A link with which people can ask to join.
-    invite(label: Option<String>, days: u32) -> String = |app| app.invite(label.as_deref(), days);
-    join_requests() -> Vec<JoinRequest> = |app| app.join_requests().map(|found| {
-        found
-            .into_iter()
-            .map(|r| JoinRequest {
-                id: r.id,
-                name: r.name,
-                device: r.device,
-                code: r.code,
-                is_proven: r.is_proven,
-                problems: r.problems,
-            })
-            .collect()
-    });
+    /// A link with which people can ask to join, or only that person.
+    invite(label: Option<String>, days: u32, person: Option<String>) -> String =
+        |app| app.invite(label.as_deref(), days, person.as_deref());
+    join_requests() -> Vec<JoinRequest> = |app| app.join_requests().map(|found| found.into_iter().map(join_request).collect());
+    /// What another device returned from `requestToJoin`.
+    read_request(text: String) -> JoinRequest = |app| app.read_request(&text).map(join_request);
     decide_join_request(id: String, accept: bool) -> () = |app| app.decide_join_request(&id, accept);
     /// Whether this device has the keys of its person. A second device has them once it was
     /// approved on the first one.
     is_approved() -> bool = |app| app.is_approved();
     /// Devices of the same person that are not approved yet, after a sync.
-    waiting_devices() -> Vec<OwnDevice> = |app| app.waiting_devices().map(|found| {
-        found.into_iter().map(|d| OwnDevice { id: d.id, label: d.label, code: d.code }).collect()
-    });
+    waiting_devices() -> Vec<OwnDevice> = |app| app.waiting_devices().map(own_devices);
+    /// The databases that this device has something of.
+    databases() -> Vec<LocalDatabase> = |app| app.databases().map(|all| all.into_iter().map(local).collect());
+    /// Only from this device. Fails if there are changes that are not on the server, unless `unsentToo`.
+    delete_database(db: String, unsent_too: bool) -> () = |app| app.delete_database(&db, unsent_too);
+    /// All of the tenant, only from this device. Nothing works with this object afterwards.
+    delete_tenant(anyway: bool) -> () = |app| app.delete_tenant(anyway);
+    /// Whether this device may add others of the same person.
+    can_add_devices() -> bool = |app| app.can_add_devices();
+    /// Lets another device of the same person in. `request` is what `requestToJoin` returned there.
+    add_own_device(request: String) -> () = |app| app.add_own_device(&request);
+    /// Those that were added like that.
+    own_devices() -> Vec<OwnDevice> = |app| app.own_devices().map(own_devices);
+    remove_own_device(id: String) -> () = |app| app.remove_own_device(&id);
     /// The other device learns of it after a sync on both.
     decide_device(id: String, approve: bool) -> () = |app| app.decide_device(&id, approve);
     /// When the app goes to the background.
@@ -464,7 +504,12 @@ impl Mindoo {
                 Some(id) => app.sync_device(&id, &dbs, &progressed),
                 None => app.sync_with(&dbs, &progressed),
             };
-            let result = |s: app::Synced| SyncResult { received: s.received as u32, sent: s.sent as u32, cancelled: s.cancelled };
+            let result = |s: app::Synced| SyncResult {
+                received: s.received as u32,
+                sent: s.sent as u32,
+                refused: s.refused as u32,
+                cancelled: s.cancelled,
+            };
             let _ = finish.try_send(ended.map(result).map_err(err));
         })
         .detach();

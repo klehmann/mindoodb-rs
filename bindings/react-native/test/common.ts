@@ -345,3 +345,98 @@ test('documents that belong together', async (dir, assert: Assert) => {
   assert.deepEqual([customer.fields.name, all.length, all[0].fields.amount], ['Acme', 1, 80]);
   assert.equal(row!.related!.sum.totals.open, 80);
 });
+
+/**
+ * All ways into a tenant, at a server that runs already: see interop/joining.sh. `user` is the identity file of somebody who may create
+ * tenants there.
+ */
+cases.set('databases on this device', async (dir, assert) => {
+  const at = `${dir}/tenant`;
+  const team = await Tenant.create(at, { label: 'Our team', name: 'anna/team', password: 'secret' });
+  const here = async () => (await team.databases()).map((d) => [d.name, d.unsent]);
+  assert.deepEqual(await here(), []);
+  const id = await team.database('notes').create({ title: 'Milk' });
+  await team.database('films').create({ title: 'Sea' });
+  assert.deepEqual(await here(), [['films', 1], ['notes', 1]]);
+  await assert.rejects(team.deleteDatabase('notes'), /not on the server/);
+  await assert.rejects(team.deleteDatabase('directory', { unsentToo: true }));
+  await team.deleteDatabase('notes', { unsentToo: true });
+  assert.deepEqual(await here(), [['films', 1]]);
+  assert.equal(await team.database('notes').document(id), undefined);
+  await team.database('notes').create({ title: 'New' });
+  assert.deepEqual(await here(), [['films', 1], ['notes', 1]]);
+  await assert.rejects(team.deleteFromDevice(), /administrator/);
+  await team.deleteFromDevice({ anyway: true });
+  await assert.rejects(team.database('films').create({ title: 'Late' }));
+  team.close();
+  assert.equal(await Tenant.exists(at), false);
+  const next = await Tenant.create(at, { label: 'Next', name: 'anna/team', password: 'secret' });
+  assert.deepEqual(await next.databases(), []);
+  next.close();
+});
+
+export async function waysIn(dir: string, assert: Assert, url: string, user: { file: string; password: string }): Promise<void> {
+  const enter = async (at: string, server?: string): Promise<Tenant> => {
+    for (let i = 0; i < 30; i++) {
+      const team = await Tenant.enter(at, { password: 'secret', server });
+      if (team) return team;
+      await new Promise((ok) => setTimeout(ok, 3000));
+    }
+    throw new Error(`nobody let ${at} in`);
+  };
+  const ask = (at: string, name: string, device: string) => Tenant.requestToJoin(at, { name, password: 'secret', device });
+  const titles = async (team: Tenant) => {
+    const { refused } = await team.sync(['notes']);
+    assert.equal(refused, 0);
+    return (await team.database('notes').query({ sortBy: [{ field: 'title' }] })).map((r) => r.fields.title);
+  };
+  const add = async (team: Tenant, title: string) => {
+    await team.database('notes').create({ title });
+    assert.equal((await team.sync(['notes'])).refused, 0);
+  };
+  const anna = await Tenant.create(`${dir}/anna`, { label: 'Our team', name: 'Anna Smith/Acme', password: 'secret' });
+  await anna.publish(url, user);
+  await add(anna, 'A');
+
+  // A device of her own, without an administrator.
+  const request = await ask(`${dir}/tablet`, 'Anna Smith/Acme', 'Tablet');
+  assert.equal(await Tenant.waitingRequest(`${dir}/tablet`), request);
+  const seen = await anna.readRequest(request);
+  assert.deepEqual([seen.device, seen.isOwnName, seen.code], ['Tablet', true, await Tenant.waitingCode(`${dir}/tablet`)]);
+  assert.ok(await anna.canAddDevices());
+  await anna.addOwnDevice(request);
+  const tablet = await enter(`${dir}/tablet`, url);
+  assert.ok((await tablet.isApproved()) && !tablet.isAdmin);
+  assert.deepEqual(await titles(tablet), ['A']);
+  await add(tablet, 'B');
+  const [own, ...more] = await anna.ownDevices();
+  assert.deepEqual([own!.label, own!.code, more.length], ['Tablet', tablet.deviceCode, 0]);
+
+  // Somebody else: the administrator lets them in, and they add a device themselves.
+  const from = await ask(`${dir}/ben`, 'Ben Miller/Acme', 'Phone');
+  await assert.rejects(anna.addOwnDevice(from), /Ben Miller/);
+  await anna.decideRequest(await anna.readRequest(from), true);
+  const ben = await enter(`${dir}/ben`, url);
+  assert.deepEqual(await titles(ben), ['A', 'B']);
+  await ben.addOwnDevice(await ask(`${dir}/ben-2`, 'Ben Miller/Acme', 'Tablet'));
+  const second = await enter(`${dir}/ben-2`, url);
+  assert.deepEqual(await titles(second), ['A', 'B']);
+  await add(second, 'C');
+
+  // With a link for one person.
+  const link = await anna.invite({ person: 'Cleo Jones/Acme' });
+  await Tenant.askToJoin(`${dir}/cleo`, { link, name: 'Cleo Jones/Acme', password: 'secret', device: 'Phone' });
+  const [waiting, ...others] = await anna.joinRequests();
+  assert.deepEqual([waiting!.name, waiting!.isProven, waiting!.problems, others.length], ['cn=Cleo Jones/o=Acme', true, [], 0]);
+  await anna.decideRequest(waiting!, true);
+  const cleo = await enter(`${dir}/cleo`);
+  await add(cleo, 'D');
+  for (const team of [cleo, ben, anna, tablet]) assert.deepEqual(await titles(team), ['A', 'B', 'C', 'D']);
+
+  // A device is taken back.
+  await ben.removeOwnDevice((await ben.ownDevices())[0]!);
+  await ben.sync();
+  assert.deepEqual(await ben.ownDevices(), []);
+  await assert.rejects(second.sync(['notes']));
+  for (const team of [anna, tablet, ben, second, cleo]) team.close();
+}

@@ -80,6 +80,9 @@ sdks/push.sh swift android flutter react-native web                       # with
 
 `MINDOODB_DIR=DIR interop/invitations.sh` runs the TypeScript scenario for invitations against the Rust server.
 `MINDOODB_DIR=DIR interop/peers.sh` lets a TypeScript server and the Rust server sync with each other.
+`MINDOODB_DIR=DIR interop/joining.sh ts|rust COMMAND` starts a server of either kind and runs a command with its address: the tests of the core
+and of every SDK then go through all ways into a tenant (links, requests, own devices with and without an administrator). `interop/mixed.mjs`
+does it with devices of both kinds in one tenant. `interop/joining-all.sh` runs all of that.
 `interop/vectors.cjs` rewrites the test vectors.
 The Linux binary (aarch64, musl, static) is built in `rust:1.97-alpine`; the Node
 server for the comparison is the image from `../mindoodb/src/node/server/Dockerfile`.

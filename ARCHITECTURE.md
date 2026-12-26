@@ -229,8 +229,15 @@ The four notes apps in `bindings` are built the same way:
 - The password is random and only in the keychain or the Android keystore. It protects the private keys in `account.json` and `keys.bag`;
   SQLCipher's keys come from the signing key. `App::change_password` therefore writes only these two files: first the new bag as
   `keys.next`, then the account, which decides which password is right, then `keys.bag`. `open` finishes what was interrupted.
-- A second device of a person has no keys at first: an administrator can let it in, but only the first device can give it the keys.
-  `waiting_devices` lists it there with a code to compare, `decide_device` answers. Until then `is_approved` is false on the new one.
+- People add their own devices without an administrator. `request_to_join` makes the keys of the new one and returns a join request as
+  text; `add_own_device` on another device of the person signs a certificate for it in `userdirectory` and wraps the person's key for it
+  (`certificates.rs`); `enter` finds the tenant by the server's device discovery. The right to do so is given when somebody is let in and
+  when a tenant is founded. The same text can go to an administrator, `read_request` and `decide_join_request`.
+- `app/local.rs`: which databases are here, and deleting one or the whole tenant from this device only. A place of the last push and the
+  receipts say what the server does not have. A deleted database is marked in the store of `directory`, so that `sync` leaves it out.
+- An administrator can let a second device of a person in as well, but it has no keys at first: only a device of the person can give it
+  the keys. `waiting_devices` lists it there with a code to compare, `decide_device` answers. Until then `is_approved` is false.
+- Servers answer an address only a few times in a minute when it asks for its tenants. `enter` takes that for "not yet".
 - When the app goes to the background it calls `pause`, so the next start is quick.
 
 SQLite and SQLCipher are part of the library, compiled in; the app does not link the SQLite of the system.

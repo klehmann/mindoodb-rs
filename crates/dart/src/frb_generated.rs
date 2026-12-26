@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1368906493;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1672857378;
 
 // Section: executor
 
@@ -324,6 +324,44 @@ fn wire__crate__api__Mindoo_add_file_from_impl(
         },
     )
 }
+fn wire__crate__api__Mindoo_add_own_device_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "Mindoo_add_own_device",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Mindoo>>>::sse_decode(&mut deserializer);
+            let api_request = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false),
+                    ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::Mindoo::add_own_device(&*api_that_guard, api_request)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__Mindoo_aggregate_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -397,6 +435,43 @@ fn wire__crate__api__Mindoo_append_file_impl(
                     }
                     let api_that_guard = api_that_guard.unwrap();
                     let output_ok = crate::api::Mindoo::append_file(&*api_that_guard, api_db, api_id, api_file)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__Mindoo_can_add_devices_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "Mindoo_can_add_devices",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Mindoo>>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false),
+                    ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::Mindoo::can_add_devices(&*api_that_guard)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -704,6 +779,43 @@ fn wire__crate__api__Mindoo_create_draft_impl(
         },
     )
 }
+fn wire__crate__api__Mindoo_databases_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "Mindoo_databases",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Mindoo>>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false),
+                    ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::Mindoo::databases(&*api_that_guard)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__Mindoo_decide_device_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -782,6 +894,45 @@ fn wire__crate__api__Mindoo_decide_join_request_impl(
         },
     )
 }
+fn wire__crate__api__Mindoo_delete_database_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "Mindoo_delete_database",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Mindoo>>>::sse_decode(&mut deserializer);
+            let api_db = <String>::sse_decode(&mut deserializer);
+            let api_unsent_too = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false),
+                    ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::Mindoo::delete_database(&*api_that_guard, api_db, api_unsent_too)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__Mindoo_delete_doc_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -815,6 +966,44 @@ fn wire__crate__api__Mindoo_delete_doc_impl(
                     }
                     let api_that_guard = api_that_guard.unwrap();
                     let output_ok = crate::api::Mindoo::delete_doc(&*api_that_guard, api_db, api_id)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__Mindoo_delete_tenant_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "Mindoo_delete_tenant",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Mindoo>>>::sse_decode(&mut deserializer);
+            let api_anyway = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false),
+                    ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::Mindoo::delete_tenant(&*api_that_guard, api_anyway)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1389,6 +1578,7 @@ fn wire__crate__api__Mindoo_invite_impl(
             let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Mindoo>>>::sse_decode(&mut deserializer);
             let api_label = <Option<String>>::sse_decode(&mut deserializer);
             let api_days = <u32>::sse_decode(&mut deserializer);
+            let api_person = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
@@ -1403,7 +1593,7 @@ fn wire__crate__api__Mindoo_invite_impl(
                         }
                     }
                     let api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::Mindoo::invite(&*api_that_guard, api_label, api_days)?;
+                    let output_ok = crate::api::Mindoo::invite(&*api_that_guard, api_label, api_days, api_person)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1656,6 +1846,43 @@ fn wire__crate__api__Mindoo_open_file_impl(
         },
     )
 }
+fn wire__crate__api__Mindoo_own_devices_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "Mindoo_own_devices",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Mindoo>>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false),
+                    ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::Mindoo::own_devices(&*api_that_guard)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__Mindoo_pause_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1772,6 +1999,44 @@ fn wire__crate__api__Mindoo_query_impl(
         },
     )
 }
+fn wire__crate__api__Mindoo_read_request_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "Mindoo_read_request",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Mindoo>>>::sse_decode(&mut deserializer);
+            let api_text = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false),
+                    ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::Mindoo::read_request(&*api_that_guard, api_text)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__Mindoo_remove_file_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1806,6 +2071,44 @@ fn wire__crate__api__Mindoo_remove_file_impl(
                     }
                     let api_that_guard = api_that_guard.unwrap();
                     let output_ok = crate::api::Mindoo::remove_file(&*api_that_guard, api_db, api_id, api_file)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__Mindoo_remove_own_device_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "Mindoo_remove_own_device",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Mindoo>>>::sse_decode(&mut deserializer);
+            let api_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false),
+                    ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::Mindoo::remove_own_device(&*api_that_guard, api_id)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2728,10 +3031,11 @@ fn wire__crate__api__enter_impl(
             let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_dir = <String>::sse_decode(&mut deserializer);
             let api_password = <String>::sse_decode(&mut deserializer);
+            let api_server = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
-                    let output_ok = crate::api::enter(api_dir, api_password)?;
+                    let output_ok = crate::api::enter(api_dir, api_password, api_server)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2758,6 +3062,35 @@ fn wire__crate__api__has_tenant_impl(
                 let output_ok = Ok::<_, ()>(crate::api::has_tenant(api_dir))?;
                 std::result::Result::Ok(output_ok)
             })())
+        },
+    )
+}
+fn wire__crate__api__request_to_join_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "request_to_join",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_dir = <String>::sse_decode(&mut deserializer);
+            let api_name = <String>::sse_decode(&mut deserializer);
+            let api_password = <String>::sse_decode(&mut deserializer);
+            let api_device = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                    let output_ok = crate::api::request_to_join(api_dir, api_name, api_password, api_device)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
         },
     )
 }
@@ -2808,6 +3141,32 @@ fn wire__crate__api__waiting_code_impl(
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
                     let output_ok = crate::api::waiting_code(api_dir)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__waiting_request_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "waiting_request",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_dir = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                    let output_ok = crate::api::waiting_request(api_dir)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2968,6 +3327,7 @@ impl SseDecode for crate::api::JoinRequest {
         let mut var_device = <String>::sse_decode(deserializer);
         let mut var_code = <String>::sse_decode(deserializer);
         let mut var_isProven = <bool>::sse_decode(deserializer);
+        let mut var_isOwnName = <bool>::sse_decode(deserializer);
         let mut var_problems = <Vec<String>>::sse_decode(deserializer);
         return crate::api::JoinRequest {
             id: var_id,
@@ -2975,6 +3335,7 @@ impl SseDecode for crate::api::JoinRequest {
             device: var_device,
             code: var_code,
             is_proven: var_isProven,
+            is_own_name: var_isOwnName,
             problems: var_problems,
         };
     }
@@ -3016,6 +3377,18 @@ impl SseDecode for Vec<crate::api::JoinRequest> {
     }
 }
 
+impl SseDecode for Vec<crate::api::LocalDatabase> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::LocalDatabase>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::OwnDevice> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3037,6 +3410,15 @@ impl SseDecode for Vec<u8> {
             ans_.push(<u8>::sse_decode(deserializer));
         }
         return ans_;
+    }
+}
+
+impl SseDecode for crate::api::LocalDatabase {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_unsent = <u32>::sse_decode(deserializer);
+        return crate::api::LocalDatabase { name: var_name, unsent: var_unsent };
     }
 }
 
@@ -3165,8 +3547,9 @@ impl SseDecode for crate::api::SyncResult {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_received = <u32>::sse_decode(deserializer);
         let mut var_sent = <u32>::sse_decode(deserializer);
+        let mut var_refused = <u32>::sse_decode(deserializer);
         let mut var_cancelled = <bool>::sse_decode(deserializer);
-        return crate::api::SyncResult { received: var_received, sent: var_sent, cancelled: var_cancelled };
+        return crate::api::SyncResult { received: var_received, sent: var_sent, refused: var_refused, cancelled: var_cancelled };
     }
 }
 
@@ -3211,64 +3594,74 @@ fn pde_ffi_dispatcher_primary_impl(
         5 => wire__crate__api__FileWriter_write_impl(port, ptr, rust_vec_len, data_len),
         6 => wire__crate__api__Mindoo_add_file_impl(port, ptr, rust_vec_len, data_len),
         7 => wire__crate__api__Mindoo_add_file_from_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__Mindoo_aggregate_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__Mindoo_append_file_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__Mindoo_change_doc_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__Mindoo_change_password_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__Mindoo_changes_since_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__Mindoo_commit_draft_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__Mindoo_create_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__Mindoo_create_doc_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__Mindoo_create_draft_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__Mindoo_decide_device_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__Mindoo_decide_join_request_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__Mindoo_delete_doc_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__Mindoo_devices_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__Mindoo_discard_draft_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__Mindoo_doc_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__Mindoo_doc_after_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__Mindoo_draft_changes_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__Mindoo_draft_diff_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__Mindoo_drafts_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__Mindoo_edit_doc_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__Mindoo_file_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__Mindoo_file_range_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__Mindoo_files_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__Mindoo_follow_server_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__Mindoo_history_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__Mindoo_invite_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__Mindoo_is_approved_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__Mindoo_join_requests_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__Mindoo_label_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__Mindoo_open_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__Mindoo_open_file_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__Mindoo_pause_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__Mindoo_publish_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__Mindoo_query_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__Mindoo_remove_file_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__Mindoo_restore_doc_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__Mindoo_save_file_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__Mindoo_search_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__Mindoo_set_fields_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__Mindoo_set_search_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__Mindoo_start_direct_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__Mindoo_stop_direct_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__Mindoo_sync_now_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__Mindoo_text_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__Mindoo_undelete_doc_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__Mindoo_update_doc_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__Mindoo_view_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__Mindoo_waiting_devices_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__api__Mindoo_walk_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__api__Mindoo_watch_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__Mindoo_watch_query_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__api__Mindoo_watch_view_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__api__Mindoo_write_file_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__api__ViewWalk_ask_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__ask_to_join_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__api__enter_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__set_storage_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__waiting_code_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__Mindoo_add_own_device_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__Mindoo_aggregate_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__Mindoo_append_file_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__Mindoo_can_add_devices_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__Mindoo_change_doc_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__Mindoo_change_password_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__Mindoo_changes_since_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__Mindoo_commit_draft_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__Mindoo_create_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__Mindoo_create_doc_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__Mindoo_create_draft_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__Mindoo_databases_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__Mindoo_decide_device_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__Mindoo_decide_join_request_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__Mindoo_delete_database_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__Mindoo_delete_doc_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__Mindoo_delete_tenant_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__Mindoo_devices_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__Mindoo_discard_draft_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__Mindoo_doc_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__Mindoo_doc_after_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__Mindoo_draft_changes_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__Mindoo_draft_diff_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__Mindoo_drafts_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__Mindoo_edit_doc_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__Mindoo_file_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__Mindoo_file_range_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__Mindoo_files_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__Mindoo_follow_server_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__Mindoo_history_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__Mindoo_invite_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__Mindoo_is_approved_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__Mindoo_join_requests_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__Mindoo_label_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__Mindoo_open_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__Mindoo_open_file_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__Mindoo_own_devices_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__Mindoo_pause_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__Mindoo_publish_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__Mindoo_query_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__Mindoo_read_request_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__Mindoo_remove_file_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__Mindoo_remove_own_device_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__Mindoo_restore_doc_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__Mindoo_save_file_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__Mindoo_search_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__Mindoo_set_fields_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__Mindoo_set_search_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__Mindoo_start_direct_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__Mindoo_stop_direct_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__Mindoo_sync_now_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__api__Mindoo_text_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__api__Mindoo_undelete_doc_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__Mindoo_update_doc_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__api__Mindoo_view_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__Mindoo_waiting_devices_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__Mindoo_walk_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__Mindoo_watch_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__Mindoo_watch_query_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__Mindoo_watch_view_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__Mindoo_write_file_impl(port, ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__ViewWalk_ask_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__api__ask_to_join_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__api__enter_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__request_to_join_impl(port, ptr, rust_vec_len, data_len),
+        81 => wire__crate__api__set_storage_impl(port, ptr, rust_vec_len, data_len),
+        82 => wire__crate__api__waiting_code_impl(port, ptr, rust_vec_len, data_len),
+        83 => wire__crate__api__waiting_request_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3282,14 +3675,14 @@ fn pde_ffi_dispatcher_sync_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         2 => wire__crate__api__FileReader_size_impl(ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__Mindoo_cancel_sync_impl(ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__Mindoo_device_code_impl(ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__Mindoo_is_admin_impl(ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__Mindoo_is_direct_impl(ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__Mindoo_server_impl(ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__Mindoo_tenant_id_impl(ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__Mindoo_unfollow_impl(ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__has_tenant_impl(ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__Mindoo_cancel_sync_impl(ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__Mindoo_device_code_impl(ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__Mindoo_is_admin_impl(ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__Mindoo_is_direct_impl(ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__Mindoo_server_impl(ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__Mindoo_tenant_id_impl(ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__Mindoo_unfollow_impl(ptr, rust_vec_len, data_len),
+        79 => wire__crate__api__has_tenant_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3380,6 +3773,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::JoinRequest {
             self.device.into_into_dart().into_dart(),
             self.code.into_into_dart().into_dart(),
             self.is_proven.into_into_dart().into_dart(),
+            self.is_own_name.into_into_dart().into_dart(),
             self.problems.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -3388,6 +3782,18 @@ impl flutter_rust_bridge::IntoDart for crate::api::JoinRequest {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::JoinRequest {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::JoinRequest> for crate::api::JoinRequest {
     fn into_into_dart(self) -> crate::api::JoinRequest {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::LocalDatabase {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [self.name.into_into_dart().into_dart(), self.unsent.into_into_dart().into_dart()].into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::LocalDatabase {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::LocalDatabase> for crate::api::LocalDatabase {
+    fn into_into_dart(self) -> crate::api::LocalDatabase {
         self
     }
 }
@@ -3472,8 +3878,13 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::SyncProgress> for crate::api:
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::SyncResult {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [self.received.into_into_dart().into_dart(), self.sent.into_into_dart().into_dart(), self.cancelled.into_into_dart().into_dart()]
-            .into_dart()
+        [
+            self.received.into_into_dart().into_dart(),
+            self.sent.into_into_dart().into_dart(),
+            self.refused.into_into_dart().into_dart(),
+            self.cancelled.into_into_dart().into_dart(),
+        ]
+        .into_dart()
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::SyncResult {}
@@ -3634,6 +4045,7 @@ impl SseEncode for crate::api::JoinRequest {
         <String>::sse_encode(self.device, serializer);
         <String>::sse_encode(self.code, serializer);
         <bool>::sse_encode(self.is_proven, serializer);
+        <bool>::sse_encode(self.is_own_name, serializer);
         <Vec<String>>::sse_encode(self.problems, serializer);
     }
 }
@@ -3668,6 +4080,16 @@ impl SseEncode for Vec<crate::api::JoinRequest> {
     }
 }
 
+impl SseEncode for Vec<crate::api::LocalDatabase> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::LocalDatabase>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::OwnDevice> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3685,6 +4107,14 @@ impl SseEncode for Vec<u8> {
         for item in self {
             <u8>::sse_encode(item, serializer);
         }
+    }
+}
+
+impl SseEncode for crate::api::LocalDatabase {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.name, serializer);
+        <u32>::sse_encode(self.unsent, serializer);
     }
 }
 
@@ -3806,6 +4236,7 @@ impl SseEncode for crate::api::SyncResult {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <u32>::sse_encode(self.received, serializer);
         <u32>::sse_encode(self.sent, serializer);
+        <u32>::sse_encode(self.refused, serializer);
         <bool>::sse_encode(self.cancelled, serializer);
     }
 }

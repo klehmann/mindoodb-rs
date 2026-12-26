@@ -15,9 +15,12 @@ use crate::{validate, Store};
 use anyhow::{anyhow, bail, ensure, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) use crate::store::SharedStore;
+
+pub(crate) const GONE: &str = "the tenant was deleted from this device";
 
 /// For `directory` and `userdirectory`: the last entry and how often some were deleted.
 type Positions = [(i64, u64); 2];
@@ -42,6 +45,10 @@ pub struct Tenant {
     pub(crate) dir: Option<PathBuf>,
     pub(crate) places: Box<dyn Stores>,
     pub(crate) stores: Mutex<HashMap<(String, Kind), SharedStore>>,
+    /// Who listens to databases that were deleted here, for the case that they come back.
+    left: Mutex<HashMap<(String, Kind), Vec<crate::watch::Watcher>>>,
+    /// Everything of it was deleted from this device.
+    gone: AtomicBool,
     /// Without whitespace: the user's key and those of administrators who wrote here.
     signers: Mutex<HashSet<String>>,
     /// With what it was read from.
@@ -167,6 +174,8 @@ impl Tenant {
             keys: Mutex::new(keys),
             dir: at.dir,
             stores: Mutex::default(),
+            left: Mutex::default(),
+            gone: AtomicBool::default(),
             signers: Mutex::new([norm(&user.user_signing_key_pair.public_key)].into()),
             directory: Mutex::default(),
             directory_docs: Mutex::default(),
@@ -245,13 +254,20 @@ impl Tenant {
         if let Some(s) = stores.get(&key) {
             return Ok(s.clone());
         }
-        let store = Store::new(self.places.open(db_id, kind)?)?;
+        ensure!(!self.is_gone(), GONE);
+        let mut store = Store::new(self.places.open(db_id, kind)?)?;
+        self.left.lock().unwrap().remove(&key).into_iter().flatten().for_each(|w| store.watch(w));
         let store = Arc::new(Mutex::new(store));
         stores.insert(key, store.clone());
         Ok(store)
     }
-    /// All databases that are on this device.
+    /// All databases that are on this device. Not what drafts keep, which nobody else may get.
     pub fn db_ids(&self) -> Result<BTreeSet<String>> {
+        let mut dbs = self.all_db_ids()?;
+        dbs.retain(|id| validate::database_id(id).is_ok() && !crate::draft::is_of_draft(id));
+        Ok(dbs)
+    }
+    fn all_db_ids(&self) -> Result<BTreeSet<String>> {
         let mut dbs: BTreeSet<String> = self.stores.lock().unwrap().keys().map(|(db, _)| db.clone()).collect();
         dbs.extend(self.places.db_ids()?);
         Ok(dbs)
@@ -259,19 +275,11 @@ impl Tenant {
     /// Deletes everything of the tenant on this device, also its keys. Save the key bag
     /// afterwards; it may have the keys of other tenants.
     pub fn wipe(&self) -> Result<()> {
-        for db in self.db_ids()? {
+        for db in self.all_db_ids()? {
             for kind in [Kind::Docs, Kind::Attachments] {
                 self.store(&db, kind)?.lock().unwrap().clear()?;
             }
-            self.forget_all_past(&db)?;
-            self.wipe_docs(&db)?;
-            self.wipe_summaries(&db)?;
-            self.wipe_texts(&db)?;
-            self.wipe_timelines(&db)?;
-            self.activities.clear(&format!("{}/{db}", self.id))?;
-            if let Some(dir) = &self.dir {
-                crate::sqlite::delete(&dir.join(&db).join(crate::activity::FILE))?;
-            }
+            self.wipe_caches(&db)?;
         }
         self.summaries.lock().unwrap().clear();
         self.texts.lock().unwrap().clear();
@@ -283,6 +291,60 @@ impl Tenant {
         self.verdicts.lock().unwrap().clear();
         self.keys().delete_tenant(&self.id);
         Ok(())
+    }
+    /// What was made from the documents of a database.
+    fn wipe_caches(&self, db: &str) -> Result<()> {
+        self.forget_all_past(db)?;
+        self.wipe_docs(db)?;
+        self.wipe_summaries(db)?;
+        self.wipe_texts(db)?;
+        self.wipe_timelines(db)?;
+        self.activities.clear(&format!("{}/{db}", self.id))?;
+        self.dir.as_ref().map_or(Ok(()), |dir| crate::sqlite::delete(&dir.join(db).join(crate::activity::FILE)))
+    }
+    /// Deletes a database from this device, with what drafts changed in it. Others keep theirs, and
+    /// it can be fetched again. Nothing can be written with what is still open of it.
+    pub fn delete_db(&self, db_id: &str) -> Result<()> {
+        validate::database_id(db_id)?;
+        ensure!(db_id != DIRECTORY_DB && db_id != USER_DIRECTORY_DB, "the tenant does not work without its {db_id}");
+        for d in self.drafts()? {
+            if let Some(draft) = self.draft(&d.id)? {
+                draft.forget_db(db_id)?;
+            }
+        }
+        for kind in [Kind::Docs, Kind::Attachments] {
+            let store = self.store(db_id, kind)?;
+            let mut store = store.lock().unwrap();
+            store.closed = Some("the database was deleted from this device");
+            store.clear()?;
+            self.left.lock().unwrap().insert((db_id.into(), kind), store.take_watchers());
+        }
+        self.wipe_caches(db_id)?;
+        // Views may have rows of it.
+        self.wipe_views()?;
+        self.remove_stores(db_id)
+    }
+    /// The files of a database that nobody needs any more.
+    pub(crate) fn remove_stores(&self, id: &str) -> Result<()> {
+        // Until they are away, nobody opens it again.
+        let mut stores = self.stores.lock().unwrap();
+        self.close_in(&mut stores, id);
+        // Windows keeps files that somebody has open. They are empty.
+        let _ = self.places.remove(id);
+        if let Some(dir) = &self.dir {
+            let _ = crate::disk::delete_dir(&dir.join(id));
+        }
+        Ok(())
+    }
+    /// `wipe`, and nothing can be opened any more.
+    pub(crate) fn wipe_for_good(&self) -> Result<()> {
+        let all = self.all_db_ids()?;
+        self.wipe()?;
+        self.gone.store(true, Ordering::Relaxed);
+        all.iter().try_for_each(|db| self.remove_stores(db))
+    }
+    pub(crate) fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::Relaxed)
     }
     /// Wipes the tenant if an administrator asked this device to. False: nobody did.
     pub fn wipe_if_requested(&self) -> Result<bool> {
@@ -376,16 +438,18 @@ impl Tenant {
         self.close(&format!("{db_id}::ephemeral"))
     }
     fn close(&self, key: &str) -> bool {
+        self.close_in(&mut self.stores.lock().unwrap(), key)
+    }
+    fn close_in(&self, stores: &mut HashMap<(String, Kind), SharedStore>, key: &str) -> bool {
         self.doc_caches.lock().unwrap().remove(&key.strip_suffix("::ephemeral").map_or(key.to_string(), |id| format!("ephemeral:{id}")));
         self.activities.close(&format!("{}/{}", self.id, key.replace("::", "/")));
-        let mut stores = self.stores.lock().unwrap();
         let mut open = false;
         for kind in [Kind::Docs, Kind::Attachments] {
             if let Some(s) = stores.remove(&(key.to_string(), kind)) {
                 self.summaries.lock().unwrap().retain(|_, summary| !summary.is_of(&s));
                 self.texts.lock().unwrap().retain(|_, text| !text.is_of(&s));
                 self.timelines.lock().unwrap().retain(|_, t| !t.is_of(&s));
-                s.lock().unwrap().closed = Some("the database was closed");
+                s.lock().unwrap().closed.get_or_insert("the database was closed");
                 open = true;
             }
         }
