@@ -1491,6 +1491,10 @@ Anna and Ben change the same document without a connection. What happens afterwa
 | Date, bytes, number, yes/no | one of them wins | |
 | List, object | each entry for itself | |
 
+**Use `edit` to change something inside of an object, a list or a text.** The table is about that. `update` replaces whole fields: if Anna and
+Ben both give a new `cast`, a new list of `tags` or a new short title, one of the two versions is gone, without a word. It is right for a
+date, a number, yes or no, and for a value that belongs together.
+
 <!-- for swift,kotlin -->
 The type of the property says it:
 <!-- end -->
@@ -1517,7 +1521,7 @@ await films.create({'title': 'Sea', 'state': atomic('planned'), 'likes': counter
 await films.create({ title: 'Sea', state: atomic('planned'), likes: counter(), released: new Date() });
 ```
 
-`edit` changes several things at once, also inside of lists and texts. Either all of it is saved or nothing:
+`edit` says what changed, not how the result looks. It takes several changes at once, and either all of them are saved or none:
 
 ```swift
 try await films.edit(id) {
