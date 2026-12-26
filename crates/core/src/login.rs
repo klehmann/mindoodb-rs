@@ -327,6 +327,9 @@ impl Logins {
         if let Some(d) = tenant.device_by_signing_key(device)? {
             return Ok(Some(d.encryption_public_key));
         }
+        if let Some(key) = tenant.encryption_key_to_wipe(device)? {
+            return Ok(Some(key));
+        }
         if let Some((_, key)) = tenant.directory()?.delegated_admin(device) {
             return Ok(Some(key.into()));
         }

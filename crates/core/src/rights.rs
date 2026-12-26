@@ -330,4 +330,16 @@ impl Tenant {
         let asks = |v: &Value| strings(&v[WIPE]).iter().any(|k| norm(k) == key);
         Ok(self.directory()?.records.iter().find(|(_, v)| asks(v)).map(|(id, _)| id.clone()))
     }
+    /// The encryption key of a device that shall erase the tenant, to send it that document. It
+    /// may be revoked by now, or its person took the certificate back.
+    pub(crate) fn encryption_key_to_wipe(&self, pem: &str) -> Result<Option<String>> {
+        let (key, d) = (norm(pem), self.directory()?);
+        if self.wipe_doc(pem)?.is_none() {
+            return Ok(None);
+        }
+        let grants = d.records.iter().filter(|(_, v)| v["type"] == "grantaccess");
+        let listed = grants.flat_map(|(_, v)| devices(v)).map(|d| (d.signing_public_key, d.encryption_public_key));
+        let certified = d.certificates.iter().map(|c| (c.signing_public_key.clone(), c.encryption_public_key.clone()));
+        Ok(listed.chain(certified).find(|(s, e)| norm(s) == key && !e.is_empty()).map(|(_, e)| e))
+    }
 }

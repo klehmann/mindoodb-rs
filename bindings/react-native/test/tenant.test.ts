@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
+import * as core from '../src/core/node.ts';
 import { Tenant, type Device } from '../src/index.ts';
 import { cases, waysIn, type Assert } from './common.ts';
 
@@ -22,6 +23,22 @@ test('files by their path', async () => {
   await people.addFileFrom(ada, `${dir}/a copy`, { fileName: 'b.txt', mimeType: 'text/plain' });
   assert.deepEqual((await people.files(ada)).map((f) => f.size), [5, 5]);
   team.close();
+});
+
+test('following ends when the JavaScript is loaded again', async () => {
+  const t = await Tenant.create(join(dir, 'reload'), { label: 'x', name: 'Anna/Team', password: 'pw' });
+  await t.database('notes').create({ title: 'a' });
+  const before = await (t as any).core.changes('notes');
+  const next = before.next();
+  core.endAllChanges();
+  assert.equal(await next, false);
+  // Those of the new one go on.
+  const after = await (t as any).core.changes('notes');
+  const news = after.next();
+  await t.database('notes').create({ title: 'b' });
+  assert.equal(await news, true);
+  await after.stop();
+  t.close();
 });
 
 test('wrong password', async () => {

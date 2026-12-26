@@ -235,6 +235,9 @@ The four notes apps in `bindings` are built the same way:
   when a tenant is founded. The same text can go to an administrator, `read_request` and `decide_join_request`.
 - `app/local.rs`: which databases are here, and deleting one or the whole tenant from this device only. A place of the last push and the
   receipts say what the server does not have. A deleted database is marked in the store of `directory`, so that `sync` leaves it out.
+- **An administrator can have a tenant deleted from a device.** `App::sync` looks for that order before anything else and after `directory` came,
+  deletes everything, and fails with `Wiped`. The server gives such a device only the document with the order, also when it is revoked or its
+  person took the certificate back: `Tenant::encryption_key_to_wipe`.
 - An administrator can let a second device of a person in as well, but it has no keys at first: only a device of the person can give it
   the keys. `waiting_devices` lists it there with a code to compare, `decide_device` answers. Until then `is_approved` is false.
 - Servers answer an address only a few times in a minute when it asks for its tenants. `enter` takes that for "not yet".

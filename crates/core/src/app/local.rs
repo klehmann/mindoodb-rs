@@ -31,6 +31,16 @@ impl std::fmt::Display for OnlyHere {
 }
 impl std::error::Error for OnlyHere {}
 
+/// What `sync` fails with after an administrator asked this device to delete the tenant, and it did.
+#[derive(Debug)]
+pub struct Wiped;
+impl std::fmt::Display for Wiped {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("an administrator had the tenant deleted from this device")
+    }
+}
+impl std::error::Error for Wiped {}
+
 fn is_base(db: &str) -> bool {
     db == DIRECTORY_DB || db == USER_DIRECTORY_DB
 }
@@ -109,6 +119,19 @@ impl App {
                 ensure!(unsent == 0, OnlyHere(format!("database \"{db}\" has {unsent} changes that are not on the server")));
             }
         }
+        self.delete_all()
+    }
+    /// Does what an administrator ordered for this device, also with changes that nobody else has.
+    pub(super) fn wipe_if_requested(&self) -> Result<()> {
+        if self.tenant.is_gone() || self.tenant.wipe_doc(&self.tenant.who.signing_public_pem)?.is_none() {
+            return Ok(());
+        }
+        #[cfg(not(target_family = "wasm"))]
+        self.stop_direct();
+        self.delete_all()?;
+        Err(Wiped.into())
+    }
+    fn delete_all(&self) -> Result<()> {
         let account = self.account.lock().unwrap();
         // First: without it there is no tenant, also if this is interrupted.
         [ACCOUNT, KEYS, NEXT_KEYS, REQUEST].iter().try_for_each(|f| crate::disk::delete(&self.dir.join(f)))?;

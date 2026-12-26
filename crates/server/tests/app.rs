@@ -803,6 +803,24 @@ fn joining(dir: &std::path::Path, url: &str, boss: &str, boss_pass: &str) {
     add(&anna, "Later");
     assert!(last.sync(&["notes"]).is_err());
     all_have(&[&ben, &anna, &tablet], &["ben-2", "ben-3", "From the tablet", "Later", "Milk"]);
+
+    // An administrator has devices deleted: one that a person added, as in Haven, and one that
+    // its person took back before. What they did not send is lost.
+    let key = |a: &App, pass: &str| a.tenant().private_user(pass).unwrap().user_signing_key_pair.public_key;
+    let (admin, tablets, bens) = (anna.admin().unwrap(), key(&tablet, "tablet-pass"), key(&last, "pass"));
+    let keys = [tablets.as_str()];
+    let change = mindoodb_core::people::UserChange { revoke: &keys, wipe: Some(&keys), ..Default::default() };
+    anna.tenant().update_user(admin, "cn=Anna/o=Team", &change).unwrap();
+    anna.tenant().request_wipe(admin, "cn=Ben/o=Team", &[&bens]).unwrap();
+    anna.sync(&[]).unwrap();
+    for (app, n) in [(&tablet, "tablet"), (&last, "ben-3")] {
+        app.create_doc("notes", "{}").unwrap();
+        let e = app.sync(&["notes"]).unwrap_err();
+        assert!(e.is::<mindoodb_core::app::Wiped>(), "{n}: {e:#}");
+        assert!(!App::is_in(&at(n)) && std::fs::read_dir(at(n)).unwrap().next().is_none(), "{n}");
+        assert!(app.sync(&[]).is_err() && app.create_doc("notes", "{}").is_err());
+    }
+    all_have(&[&ben, &anna], &["ben-2", "ben-3", "From the tablet", "Later", "Milk"]);
 }
 #[test]
 fn all_ways_into_a_tenant() {

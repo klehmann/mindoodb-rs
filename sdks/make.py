@@ -98,7 +98,7 @@ def flutter(to):
 
 
 def react_native(to):
-    copy(B / 'react-native', to, 'MindooDB.podspec', 'android', 'example')
+    copy(B / 'react-native', to, 'MindooDB.podspec', 'android', 'example', 'expo-plugin.cjs')
     for part in ['dist', 'ios', 'android/src/main/jniLibs']:
         built(B / 'react-native' / part, to / part)
     package = json.loads((B / 'react-native/package.json').read_text())

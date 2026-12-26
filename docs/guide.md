@@ -184,7 +184,8 @@ because rules can apply to a whole organization, `*/o=Acme`. An app for families
 ## Now with a second person
 
 You need a [MindooDB server](https://github.com/klehmann/MindooDB). It passes on encrypted entries and cannot read them. Setting one up
-makes an identity file for its administrator, with a password.
+makes an identity file for its administrator, with a password. `publish` takes the content of that file as text, not its path. Keep both out of
+the apps that you give to others: whoever has them can put tenants on your server.
 
 **1. Anna, who founded the tenant, puts it on the server and makes a link.** She sends it as she likes, or shows it as a QR code. This one
 is for everybody. With `person`, such as `Ben Miller/Acme`, a link is only for that person.
@@ -208,6 +209,10 @@ final link = await team.invite();
 await team.publish('https://db.example.com', { file: identityFile, password: identityPassword });
 const link = await team.invite();
 ```
+
+`invite` returns the part of the link that belongs behind the `#`. Put the address of your app or website in front of it, for example
+`https://example.com/join#` and then the text: browsers do not send what is behind the `#` to the website. A QR code can hold the text alone.
+`askToJoin` takes both.
 
 **2. Ben asks to join.** His app makes his keys, which never leave his phone, and shows a short code.
 
@@ -345,7 +350,7 @@ const tablet = await Tenant.enter(directory, { password, server: 'https://db.exa
 
 The tablet can add the next device in turn. `ownDevices` lists those that were added like this, and one can be removed: from the next sync
 on it gets nothing any more, and what it has it keeps. If it was stolen, the administrator has to remove it, because it can add devices
-itself.
+itself, and can have the tenant deleted from it.
 
 ```swift
 for device in try await phone.ownDevices() where device.label == "Anna's iPad" { try await phone.remove(device) }
@@ -368,6 +373,10 @@ await phone.sync();
 for (const device of await phone.ownDevices()) if (device.label === "Anna's tablet") await phone.removeOwnDevice(device);
 await phone.sync();
 ```
+
+**When the administrator has a tenant deleted from a device**, for example in Haven with *Wipe tenant data on next connect*, the next `sync`
+there deletes it, with everything that was not sent yet, and fails. From then on `Tenant.exists` is false: close the tenant and start as on
+a new device. A device that never connects again keeps what it has.
 
 Everybody who was let in with one of these packages may do that, and so may whoever founded the tenant. An administrator with another
 program can let somebody in without this right. Then `canAddDevices` is false, and the device needs the administrator, as follows.
@@ -1905,7 +1914,7 @@ await team.deleteDatabase('films');
 
 - **Only this device forgets it.** The server and everybody else keep the database. To delete documents for everybody, use `delete`.
 - **Its files go too**, and what [drafts](#drafts) changed in it.
-- **It stays away.** `sync` leaves it out from then on, until you name it, as in `sync("films")`, or write to it.
+- **It stays away.** `sync` leaves it out from then on, until you name it there or write to it.
 - **Nothing is lost by accident.** With unsent changes it fails. Sync first, or say `unsentToo`. A change that the server refused in a
   sync no longer counts as unsent.
 - `directory` and `userdirectory`, which say who belongs to the tenant, cannot be deleted alone and are not in the list.

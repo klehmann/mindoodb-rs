@@ -5,7 +5,7 @@ use async_channel::{Receiver, Sender};
 use mindoodb_core::app::{self, App};
 use mindoodb_core::{live, store, watch};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 uniffi::setup_scaffolding!();
 
@@ -166,8 +166,26 @@ impl Tell {
 impl Changes {
     fn new(source: impl FnOnce(Tell) -> anyhow::Result<Source>) -> anyhow::Result<Arc<Self>> {
         let (tell, news) = async_channel::bounded(1);
-        Ok(Arc::new(Self { news, source: Mutex::new(Some(source(Tell(tell))?)) }))
+        let new = Arc::new(Self { news, source: Mutex::new(Some(source(Tell(tell))?)) });
+        let mut all = FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|c| c.strong_count() > 0);
+        all.push(Arc::downgrade(&new));
+        Ok(new)
     }
+    fn end(&self) {
+        self.news.close();
+        drop(self.source.lock().unwrap_or_else(|e| e.into_inner()).take());
+    }
+}
+static FOLLOWED: Mutex<Vec<Weak<Changes>>> = Mutex::new(vec![]);
+
+/// Ends all `Changes`. For the start of the JavaScript: when an app loads it again, this library
+/// stays, and with it threads and connections that nobody can stop any more.
+#[uniffi::export]
+pub fn end_all_changes() {
+    let all = std::mem::take(&mut *FOLLOWED.lock().unwrap_or_else(|e| e.into_inner()));
+    // Ending one can take a moment, and the app is starting.
+    std::thread::spawn(move || all.iter().filter_map(Weak::upgrade).for_each(|c| c.end()));
 }
 #[uniffi::export]
 impl Changes {

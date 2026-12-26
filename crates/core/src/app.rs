@@ -16,7 +16,7 @@ pub use direct::Device;
 pub use files::FileReader;
 #[cfg(not(target_family = "wasm"))]
 pub use files::FileWriter;
-pub use local::{LocalDatabase, OnlyHere};
+pub use local::{LocalDatabase, OnlyHere, Wiped};
 pub use team::JoinRequest;
 pub use walk::Walk;
 
@@ -556,6 +556,7 @@ impl App {
     }
     fn go_on(&self, run: &mut SyncRun, tell: &(dyn Fn(SyncProgress) + Sync), pause: &(dyn Fn() -> bool + Sync)) -> Result<()> {
         let _one = self.syncing.lock().unwrap();
+        self.wipe_if_requested()?;
         self.stop.store(false, Ordering::Relaxed);
         while !run.is_over() && !run.done.cancelled {
             let (i, id) = (run.step / STEPS, run.dbs[run.step / STEPS].clone());
@@ -573,6 +574,9 @@ impl App {
             }
             if run.step < (i + 1) * STEPS {
                 break;
+            }
+            if i == 0 {
+                self.wipe_if_requested()?;
             }
             if i == 1 {
                 self.unsettled.store(true, Ordering::Relaxed);
