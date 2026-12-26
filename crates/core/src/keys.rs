@@ -19,6 +19,9 @@ const PURPOSE: &str = "key-bag-encryption";
 #[derive(Clone)]
 pub struct WrappingKey([u8; 32]);
 impl WrappingKey {
+    pub(crate) fn of(key: [u8; 32]) -> Self {
+        Self(key)
+    }
     /// `user_key` is the user's encryption key; its salt goes in.
     pub fn derive(user_key: &EncryptedPrivateKey, password: &str) -> Result<Self> {
         let salt = [unb64(&user_key.salt)?, PURPOSE.into()].concat();

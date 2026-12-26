@@ -6,6 +6,7 @@ mod direct;
 mod draft;
 mod edit;
 mod files;
+mod host;
 mod local;
 mod others;
 mod show;
@@ -14,6 +15,7 @@ mod walk;
 #[cfg(not(target_family = "wasm"))]
 pub use direct::Device;
 pub use files::FileReader;
+pub use host::Part;
 #[cfg(not(target_family = "wasm"))]
 pub use files::FileWriter;
 pub use local::{LocalDatabase, OnlyHere, Wiped};
@@ -115,13 +117,15 @@ pub struct SyncRun {
     /// Of all databases, `STEPS` each, and how much of this one.
     step: usize,
     part: f64,
+    /// It ends there.
+    until: usize,
     closed: Option<anyhow::Error>,
     /// Of this step, if it stopped in between.
     known: Option<Known>,
 }
 impl SyncRun {
     fn is_over(&self) -> bool {
-        self.step >= self.dbs.len() * STEPS
+        self.step >= self.until
     }
     /// The next part is the last one, and does nothing any more.
     pub fn cancel(&mut self) {
@@ -149,6 +153,8 @@ pub struct App {
     dir: PathBuf,
     account: Mutex<Account>,
     admin: Option<Identity>,
+    /// The app keeps the keys, see `App::open_with`. Nothing of the account is in a file.
+    is_guest: bool,
     /// `KeyBag::cursor` of what is in the file.
     saved: Mutex<u64>,
     syncing: Mutex<()>,
@@ -221,6 +227,7 @@ impl App {
             dir: dir.into(),
             account: Mutex::new(account),
             admin,
+            is_guest: false,
             saved,
             syncing: Mutex::default(),
             stop: AtomicBool::default(),
@@ -315,6 +322,7 @@ impl App {
             dir: dir.into(),
             account: Mutex::new(account),
             admin,
+            is_guest: false,
             saved: Mutex::new(u64::MAX),
             syncing: Mutex::default(),
             stop: AtomicBool::default(),
@@ -376,6 +384,7 @@ impl App {
     /// The tenant may be open twice. Files with the old password among those with the new one could
     /// not be opened any more.
     fn check_password_is_ours(&self, account: &Account) -> Result<()> {
+        ensure!(!self.is_guest, "the app keeps the keys of this tenant");
         let there: Option<Account> = read(&self.dir.join(ACCOUNT))?;
         let salt = |a: &Account| a.user.user_encryption_key_pair.private_key.salt.clone();
         ensure!(there.is_none_or(|t| salt(&t) == salt(account)), "the password was changed elsewhere: open the tenant again");
@@ -384,6 +393,9 @@ impl App {
     fn save_keys(&self) -> Result<()> {
         let account = self.account.lock().unwrap();
         ensure!(!self.tenant.is_gone(), crate::tenant::GONE);
+        if self.is_guest {
+            return Ok(());
+        }
         let mut saved = self.saved.lock().unwrap();
         let (now, bytes) = {
             let keys = self.tenant.keys();
@@ -553,8 +565,9 @@ impl App {
         let mut rest = self.tenant.db_ids()?;
         rest.extend(asked.iter().cloned());
         rest.retain(|db| !first.contains(&db.as_str()) && db != JOIN_REQUESTS_DB);
-        let dbs = first.map(String::from).into_iter().chain(rest).collect();
-        Ok(SyncRun { to, dbs, asked, done: Synced::default(), bytes: 0, step: 0, part: 0., closed: None, known: None })
+        let dbs: Vec<String> = first.map(String::from).into_iter().chain(rest).collect();
+        let until = dbs.len() * STEPS;
+        Ok(SyncRun { to, dbs, asked, done: Synced::default(), bytes: 0, step: 0, part: 0., until, closed: None, known: None })
     }
     fn go_on(&self, run: &mut SyncRun, tell: &(dyn Fn(SyncProgress) + Sync), pause: &(dyn Fn() -> bool + Sync)) -> Result<()> {
         let _one = self.syncing.lock().unwrap();
@@ -679,6 +692,9 @@ impl App {
                 }
             }
             (run.step, run.part) = (run.step + 1, 0.);
+            if run.is_over() {
+                break;
+            }
         }
         Ok(())
     }

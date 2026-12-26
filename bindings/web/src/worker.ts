@@ -82,6 +82,7 @@ const without: Record<string, (...args: any[]) => unknown> = {
   waitingCode: (dir: string) => wasm.waiting_code(dir),
   createTenant: (dir: string, label: string, name: string, password: string) => opened(wasm.create_tenant(dir, label, name, password)),
   openTenant: (dir: string, password: string) => opened(wasm.open_tenant(dir, password)),
+  openWith: (dir: string, keys: string) => opened(wasm.open_with(dir, keys)),
   enter: (dir: string, password: string, server?: string) => opened(wasm.enter(dir, password, server)),
   unwatch(number: number) {
     watches.get(number)?.();
@@ -130,16 +131,22 @@ function run({ call, args, on }: Call): unknown {
 
 // ---- syncing
 
+/** One database with one server: 0 fetches documents, 1 sends them, 2 and 3 the same for files. */
+export interface OnePart {
+  url: string;
+  first: number;
+  last: number;
+}
 const turn = () => new Promise<void>((ok) => setTimeout(ok));
 /** One at a time, and `calls` in between. */
 let syncs: Promise<unknown> = Promise.resolve();
-function sync(on: number, dbs: string[], number: number): Promise<unknown> {
+function sync(on: number, dbs: string[], number: number, only?: OnePart): Promise<unknown> {
   const mine = { on, isCancelled: false };
   running.add(mine);
   const all = async () => {
     const app = apps.get(on);
     if (!app) throw new Error('This tenant is closed.');
-    await inTurn(() => app.start_sync(dbs));
+    await inTurn(() => (only ? app.start_sync_of(only.url, dbs[0]!, only.first, only.last) : app.start_sync(dbs)));
     for (;;) {
       // For calls that came meanwhile.
       await turn();
@@ -218,7 +225,7 @@ self.onmessage = async ({ data }: MessageEvent<Call>) => {
     let value: unknown;
     if (call === 'cancelSync') {
       for (const sync of running) if (sync.on === on) sync.isCancelled = true;
-    } else if (call === 'sync') value = await sync(on!, args[0] as string[], args[1] as number);
+    } else if (call === 'sync') value = await sync(on!, args[0] as string[], args[1] as number, args[2] as OnePart | undefined);
     else value = await inTurn(() => run(data));
     post({ id, value }, value instanceof ArrayBuffer ? [value] : []);
   } catch (e) {

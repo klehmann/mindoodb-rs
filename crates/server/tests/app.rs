@@ -1443,3 +1443,75 @@ fn another_password() {
     assert!(!file("keys.next").exists());
     assert_eq!(std::fs::read(file("keys.bag")).unwrap(), new_bag);
 }
+
+/// An app that has the keys itself, and moves the directories itself.
+#[test]
+fn keys_from_outside() {
+    use mindoodb_core::app::Part;
+    use mindoodb_core::crypto::{b64, unlock_key};
+    let dir = Dir::new("host");
+    let [srv, one, two] = ["server", "one", "two"].map(|n| dir.0.join(n));
+    let boss = PrivateUserId::create("cn=boss", "boss-pass").unwrap();
+    let (url, _running) = serve(&srv, &boss);
+    let anna = App::create(&one, "Our team", "cn=anna/o=team", "pw").unwrap();
+    anna.set_server(Some(&url)).unwrap();
+    let as_boss = ServerAdmin::new(&url, &boss.unlock("boss-pass").unwrap());
+    let admin = PrivateUserId { username: "cn=admin/o=team".into(), ..anna.admin_user().unwrap() }.to_public();
+    anna.tenant().publish_to_server(&as_boss, &admin, anna.admin()).unwrap();
+    let note = anna.create_doc("notes", &json!({ "title": "Milk" }).to_string()).unwrap();
+    anna.sync(&[]).unwrap();
+
+    let account: Value = serde_json::from_slice(&std::fs::read(one.join("account.json")).unwrap()).unwrap();
+    let user: PrivateUserId = serde_json::from_value(account["user"].clone()).unwrap();
+    let open = |pair: &mindoodb_core::user::KeyPair, purpose| json!({ "publicKey": pair.public_key, "private": b64(&unlock_key(&pair.private_key, "pw", purpose).unwrap()) });
+    let given = json!({
+        "tenant": anna.tenant().id(), "adminKey": anna.tenant().root_admin(), "username": user.username,
+        "signing": open(&user.user_signing_key_pair, "signing"), "encryption": open(&user.user_encryption_key_pair, "encryption"),
+        "userKey": open(user.user_key_pair.as_ref().unwrap(), "userkey"), "keys": anna.keys_since(0)["keys"],
+    });
+    let app = App::open_with(&two, &given.to_string()).unwrap();
+    let fetch = |app: &App, db: &str| {
+        for db in ["directory", "userdirectory"] {
+            let (there, here) = (anna.entry_ids(db, false).unwrap(), app.entry_ids(db, false).unwrap());
+            let new: Vec<_> = there.into_iter().filter(|id| !here.contains(id)).collect();
+            assert_eq!(app.take_entries(db, false, &anna.entries(db, false, &new).unwrap()).unwrap(), 0);
+        }
+        let of = |files, sending| Part { files, sending };
+        let done = app.sync_part(app.start_sync_of(&url, db, of(false, false), of(false, true)), &|_| (), &|| false).unwrap();
+        done.unwrap_or_else(|_| panic!("it stopped"))
+    };
+    assert_eq!(fetch(&app, "notes").received, 1);
+    assert_eq!(titles(&app), ["Milk"]);
+    let id = app.create_doc_with("notes", &json!({ "idPrefix": "note", "initialValues": { "title": "Tea" } }).to_string()).unwrap();
+    assert!(id.starts_with("note_"));
+    let state = app.doc_state("notes", &id).unwrap().unwrap();
+    assert_eq!((&state["data"]["title"], &state["deleted"], &state["isAwaitingWitness"]), (&json!("Tea"), &json!(false), &json!(true)));
+    app.delete_doc("notes", &note).unwrap();
+    let done = fetch(&app, "notes");
+    assert!(done.sent > 0 && done.refused == 0, "{done:?}");
+    assert_eq!(app.doc_state("notes", &id).unwrap().unwrap()["isWitnessed"], true);
+    anna.sync(&[]).unwrap();
+    assert_eq!(titles(&anna), ["Tea"]);
+    assert_eq!((app.doc_ids("notes", false).unwrap(), app.doc_ids("notes", true).unwrap()), (vec![id], vec![note.clone()]));
+    assert_eq!(app.doc_state("notes", &note).unwrap().unwrap()["deleted"], true);
+    // The summary knows them, too, except for its own setup document, which counts as well.
+    let db = app.tenant().open_db("notes").unwrap();
+    db.set_summary_setup(Some(&Default::default())).unwrap();
+    let more = app.create_doc("notes", r#"{"title":"Rice"}"#).unwrap();
+    app.query("notes", "{}").unwrap();
+    let all = app.doc_ids("notes", false).unwrap();
+    assert!(all.len() == 3 && all.contains(&more) && all == db.doc_ids(&[]).unwrap(), "{all:?}");
+    app.delete_doc("notes", &more).unwrap();
+    assert_eq!(app.doc_ids("notes", false).unwrap(), all.into_iter().filter(|i| *i != more).collect::<Vec<_>>());
+    assert!(app.doc_state("notes", "nothing").unwrap().is_none());
+
+    // Keys go both ways, and nothing of the account is on the disk.
+    anna.tenant().keys().create(anna.tenant().id(), "secret", None).unwrap();
+    let new: Vec<Value> = anna.keys_since(0)["keys"].as_array().unwrap().iter().filter(|k| k["id"] == "secret").cloned().collect();
+    let before = app.keys_since(0)["cursor"].as_u64().unwrap();
+    app.take_keys(&json!(new).to_string()).unwrap();
+    assert_eq!(app.keys_since(before)["keys"], json!(new));
+    assert!(!App::is_in(&two) && app.change_password("pw", "other").is_err());
+    drop(app);
+    assert_eq!(titles(&App::open_with(&two, &given.to_string()).unwrap()), ["Tea"]);
+}

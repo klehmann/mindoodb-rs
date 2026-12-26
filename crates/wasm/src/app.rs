@@ -2,7 +2,7 @@
 //! after the other, so a sync is done in parts, and other work gets its turn in between.
 use crate::err;
 use js_sys::{Array, Date, Function, Uint8Array, JSON};
-use mindoodb_core::app::{App, FileReader, SyncProgress, SyncRun, Walk};
+use mindoodb_core::app::{App, FileReader, Part, SyncProgress, SyncRun, Walk};
 use mindoodb_core::watch::Watch;
 use serde_json::json;
 use std::cell::RefCell;
@@ -58,6 +58,11 @@ pub fn create_tenant(dir: &str, label: &str, name: &str, password: &str) -> Js<W
 pub fn open_tenant(dir: &str, password: &str) -> Js<WebApp> {
     App::open(Path::new(dir), password).map(WebApp::of).map_err(err)
 }
+/// The app keeps the keys, see `App::open_with`.
+#[wasm_bindgen]
+pub fn open_with(dir: &str, keys: &str) -> Js<WebApp> {
+    App::open_with(Path::new(dir), keys).map(WebApp::of).map_err(err)
+}
 #[wasm_bindgen]
 pub fn enter(dir: &str, password: &str, server: Option<String>) -> Js<Option<WebApp>> {
     App::enter(Path::new(dir), password, server.as_deref()).map(|a| a.map(WebApp::of)).map_err(err)
@@ -102,6 +107,11 @@ impl Arg for Vec<String> {
         v.dyn_into::<Array>().ok()?.iter().map(|s| s.as_string()).collect()
     }
 }
+impl Arg for Vec<u8> {
+    fn of(v: JsValue) -> Option<Self> {
+        Some(v.dyn_into::<Uint8Array>().ok()?.to_vec())
+    }
+}
 impl Arg for BlobReader {
     fn of(v: JsValue) -> Option<Self> {
         Some(Self { blob: v.dyn_into().ok()?, at: 0., files: FileReaderSync::new().ok()? })
@@ -123,10 +133,15 @@ trait Out {
 macro_rules! out {
     ($($t:ty),*) => { $(impl Out for $t { fn js(self) -> JsValue { self.into() } })* };
 }
-out!(String, bool, WebWatch, WebFile, WebWalk);
+out!(String, bool, u32, WebWatch, WebFile, WebWalk);
 impl Out for () {
     fn js(self) -> JsValue {
         JsValue::UNDEFINED
+    }
+}
+impl Out for Vec<String> {
+    fn js(self) -> JsValue {
+        self.into_iter().map(JsValue::from).collect::<Array>().into()
     }
 }
 impl Out for Vec<u8> {
@@ -275,6 +290,17 @@ methods! {
     "decideDevice"(id: String, approve: bool) = |app| app.decide_device(&id, approve);
     "pause"() = |app| app.pause();
     "server"() = |app| anyhow::Ok(app.server());
+    // For `open_with`.
+    "takeKeys"(keys: String) = |app| app.take_keys(&keys);
+    "keysSince"(cursor: u64) = |app| anyhow::Ok(app.keys_since(cursor));
+    "entryMetas"(db: String, files: bool, doc: Option<String>) = |app| app.entry_metas(&db, files, doc.as_deref());
+    "entryIds"(db: String, files: bool) = |app| app.entry_ids(&db, files);
+    "entries"(db: String, files: bool, ids: Vec<String>) = |app| app.entries(&db, files, &ids);
+    "takeEntries"(db: String, files: bool, entries: Vec<u8>) = |app| app.take_entries(&db, files, &entries);
+    "changedDocs"(db: String, after: u64, limit: u32) = |app| app.changed_docs(&db, after, limit as usize);
+    "docIds"(db: String, deleted: bool) = |app| app.doc_ids(&db, deleted);
+    "docState"(db: String, id: String) = |app| app.doc_state(&db, &id);
+    "createDocWith"(db: String, options: String) = |app| app.create_doc_with(&db, &options);
     // The last argument is the number to report under.
     "changes"(db: String, number: u32) = |app| app.watch(&db, teller(number)).map(WebWatch);
     "queryChanges"(db: String, query: String, number: u32) = |app| app.watch_query(&db, &query, teller(number)).map(WebWatch);
@@ -295,6 +321,12 @@ impl WebApp {
         let dbs: Vec<&str> = dbs.iter().map(String::as_str).collect();
         self.sync.replace(Some(self.app.start_sync(&dbs).map_err(err)?));
         Ok(())
+    }
+    /// One database with one server. The parts are 0 for fetching documents, 1 for sending them, 2 and 3
+    /// the same for files.
+    pub fn start_sync_of(&self, url: &str, db: &str, first: u32, last: u32) {
+        let part = |n: u32| Part { files: n > 1, sending: n % 2 == 1 };
+        self.sync.replace(Some(self.app.start_sync_of(url, db, part(first), part(last))));
     }
     /// The batch that takes longer than this many milliseconds is the last one for now.
     pub fn sync_part(&self, budget: f64, cancel: bool) -> Js<JsValue> {

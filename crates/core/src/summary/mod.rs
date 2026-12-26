@@ -414,6 +414,27 @@ impl<'a> Summary<'a> {
     pub fn entries(&self) -> Result<Vec<SummaryEntry>> {
         self.shared.table().all(&Condition::all(vec![]), &Select { order: Some("doc_key, doc_id".into()), ..Default::default() })
     }
+    /// The ids of all documents that are not deleted, the oldest first. None if this summary
+    /// has not all of them, or would have to be made first, which takes longer than reading
+    /// the entries.
+    pub(crate) fn all_ids(&self) -> Result<Option<Vec<String>>> {
+        if self.is_empty()? || self.coverage() != Coverage::Full || !self.rules()?.config.id_prefixes.is_empty() {
+            return Ok(None);
+        }
+        if !self.update_with(&UpdateOptions::default())? {
+            return Ok(None);
+        }
+        let setup = self.db.find(SETUP_DOC)?.map(|d| (d.created_at, d.id));
+        let t = self.shared.table();
+        if t.db.query_row("SELECT EXISTS (SELECT 1 FROM missing)", [], |r| r.get(0))? {
+            return Ok(None);
+        }
+        let mut q = t.db.prepare_cached("SELECT created_at, doc_id FROM row")?;
+        let mut all: Vec<(i64, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        all.extend(setup);
+        all.sort();
+        Ok(Some(all.into_iter().map(|(_, id)| id).collect()))
+    }
     /// Rows until `f` returns false. It must not use this summary.
     pub fn select(&self, c: &Condition, s: &Select, f: impl FnMut(SummaryEntry) -> Result<bool>) -> Result<()> {
         self.shared.table().select(c, s, f)

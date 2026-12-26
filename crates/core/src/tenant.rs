@@ -157,7 +157,33 @@ impl Tenant {
             self_grant: open(&user.device_self_grant_key_pair, SELF_GRANT),
             ..Default::default()
         };
-        let who = user.unlock(password)?;
+        Self::unlocked(id, root_admin_pem, user, user.unlock(password)?, held, keys, at, listed)
+    }
+    /// For an app that keeps the keys itself, unlocked. `user` has only the public ones.
+    pub(crate) fn open_with(
+        id: &str,
+        root_admin_pem: &str,
+        user: &PrivateUserId,
+        who: Identity,
+        held: Held,
+        keys: KeyBag,
+        at: Location,
+    ) -> Result<Self> {
+        ensure!(keys.get(id, PUBLIC_INFOS_KEY).is_some(), "Missing required directory access key {PUBLIC_INFOS_KEY} of tenant {id}");
+        ensure!(norm(root_admin_pem) != norm(&who.signing_public_pem), "the user must not be the administration identity");
+        Self::unlocked(id, root_admin_pem, user, who, held, keys, at, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn unlocked(
+        id: &str,
+        root_admin_pem: &str,
+        user: &PrivateUserId,
+        who: Identity,
+        held: Held,
+        keys: KeyBag,
+        at: Location,
+        listed: Option<Arc<Directory>>,
+    ) -> Result<Self> {
         let places = at.stores(|| who.store_key(id))?;
         Ok(Self {
             places,

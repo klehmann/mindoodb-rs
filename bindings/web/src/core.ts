@@ -1,6 +1,6 @@
 // What the other bindings generate for their platform, for browsers: every call goes to a worker,
 // which is the only place where files can be used without waiting, see worker.ts.
-import type { Answer, Call, News } from './worker.ts';
+import type { Answer, Call, News, OnePart } from './worker.ts';
 
 export interface SyncProgress {
   /** Of all databases, from 0 to 1. */
@@ -132,6 +132,8 @@ export const createTenant = async (dir: string, label: string, name: string, pas
   new Mindoo(await ask<About>('createTenant', [dir, label, name, password]));
 export const openTenant = async (dir: string, password: string): Promise<Mindoo> =>
   new Mindoo(await ask<About>('openTenant', [dir, password]));
+/** For an app that keeps the keys itself, see `App::open_with` of the core. */
+export const openWith = async (dir: string, keys: string): Promise<Mindoo> => new Mindoo(await ask<About>('openWith', [dir, keys]));
 export async function enter(dir: string, password: string, server?: string): Promise<Mindoo | undefined> {
   const about = await ask<About | undefined>('enter', [dir, password, server]);
   return about && new Mindoo(about);
@@ -230,6 +232,21 @@ export class Mindoo {
     this.syncing.add(run);
     return run;
   }
+  syncOf(db: string, only: OnePart): SyncRun {
+    const run = new SyncRun(this.about.handle, [db], () => this.syncing.delete(run), only);
+    this.syncing.add(run);
+    return run;
+  }
+  takeKeys = (keys: string): Promise<void> => this.ask('takeKeys', keys);
+  keysSince = (cursor: number): Promise<any> => this.ask('keysSince', cursor);
+  entryMetas = (db: string, files: boolean, doc?: string): Promise<any[]> => this.ask('entryMetas', db, files, doc);
+  entryIds = (db: string, files: boolean): Promise<string[]> => this.ask('entryIds', db, files);
+  entries = (db: string, files: boolean, ids: string[]): Promise<ArrayBuffer> => this.ask('entries', db, files, ids);
+  takeEntries = (db: string, files: boolean, entries: Uint8Array): Promise<number> => this.ask('takeEntries', db, files, entries);
+  changedDocs = (db: string, after: number, limit: number): Promise<any> => this.ask('changedDocs', db, after, limit);
+  docIds = (db: string, deleted: boolean): Promise<string[]> => this.ask('docIds', db, deleted);
+  docState = (db: string, id: string): Promise<any> => this.ask('docState', db, id);
+  createDocWith = (db: string, options: string): Promise<string> => this.ask('createDocWith', db, options);
   cancelSync(): void {
     void this.ask('cancelSync');
   }
@@ -298,10 +315,10 @@ export class Changes {
 }
 
 export class SyncRun {
-  constructor(handle: number, dbs: string[], over: () => void) {
+  constructor(handle: number, dbs: string[], over: () => void, only?: OnePart) {
     const number = ++count;
     watchers.set(number, { progressed: (p) => this.steps.put(p) });
-    this.end = ask<SyncResult>('sync', [dbs, number], handle).finally(() => {
+    this.end = ask<SyncResult>('sync', [dbs, number, only], handle).finally(() => {
       watchers.delete(number);
       this.steps.end();
       over();

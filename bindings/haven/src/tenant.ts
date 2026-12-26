@@ -1,0 +1,139 @@
+// A tenant whose databases are the core's. The directories stay with the TypeScript variant for
+// now; the core gets their entries and the keys.
+import { BaseMindooTenantFactory as Original } from 'mindoodb/browser';
+import { openWith, type Mindoo } from '../../web/dist/web/src/core.js';
+import { noticing, RustDB } from './db.ts';
+import { bytesOf } from './keys.ts';
+import { pack, toBase64 } from './wire.ts';
+
+const DIRECTORIES = ['directory', 'userdirectory'];
+const servers = new WeakMap<object, string>();
+/** Its address, if the core can reach it. */
+export const serverOf = (store: object): string | undefined => servers.get(store);
+
+export class RustTenant {
+  private constructor(
+    readonly ts: any,
+    readonly open: Mindoo,
+    private openDB: (id: string, o?: unknown) => Promise<any>,
+  ) {}
+  static async of(ts: any, dir: string, keys: Record<string, unknown>, bag: any): Promise<RustTenant> {
+    const id = ts.getId();
+    const app = await openWith(dir, JSON.stringify({ ...keys, tenant: id, keys: await keysIn(bag, id) }));
+    const me = new RustTenant(ts, app, ts.openDB.bind(ts));
+    bag.onChanges?.(() => (me.keysChanged = true));
+    me.bag = bag;
+    return me;
+  }
+  private bag: any;
+  private keysChanged = false;
+  private stale = new Set(DIRECTORIES);
+  private feeding: Promise<void> = Promise.resolve();
+  private listening = false;
+  /** After the core knows what the directories say. */
+  ready(): Promise<Mindoo> {
+    if (this.stale.size || this.keysChanged) this.feeding = this.feeding.catch(() => {}).then(() => this.feed());
+    return this.feeding.then(() => this.open);
+  }
+  private async feed(): Promise<void> {
+    if (this.keysChanged) {
+      this.keysChanged = false;
+      await this.open.takeKeys(JSON.stringify(await keysIn(this.bag, this.ts.getId())));
+    }
+    for (const id of [...this.stale]) {
+      this.stale.delete(id);
+      const db = await this.openDB(id);
+      if (!this.listening) db.addChangeListener?.(() => this.stale.add(id));
+      const store = db.getStore();
+      const known = new Set(await this.open.entryIds(id, false));
+      const fresh = (await store.getAllIds()).filter((e: string) => !known.has(e));
+      for (let i = 0; i < fresh.length; i += 200) {
+        await this.open.takeEntries(id, false, pack(await store.getEntries(fresh.slice(i, i + 200))));
+      }
+    }
+    this.listening = true;
+  }
+  private dbs = new Map<string, RustDB>();
+  db(id: string): RustDB {
+    let db = this.dbs.get(id);
+    if (!db) this.dbs.set(id, (db = noticing(new RustDB(this, id))));
+    return db;
+  }
+  forget = (id: string) => this.dbs.delete(id);
+}
+
+async function keysIn(bag: any, tenant: string): Promise<unknown[]> {
+  const start = `doc:${tenant}:`;
+  const ids = new Set<string>((await bag.listKeys()).filter((k: string) => k.startsWith(start)).map((k: string) => k.slice(start.length)));
+  const of = async (id: string) =>
+    (await bag.getAllKeyVersions('doc', tenant, id)).map((v: any) => ({ id, key: toBase64(v.key), createdAt: v.createdAt }));
+  return (await Promise.all([...ids].map(of))).flat();
+}
+
+/** The same person on the same tenant has one place. */
+const open = new Map<string, Promise<RustTenant>>();
+/** The databases of a tenant that is open on this device. */
+export async function localDatabasesOf(tenant: string): Promise<string[]> {
+  const found = new Set<string>();
+  for (const [dir, t] of open) {
+    if (!dir.startsWith(`haven/${tenant}-`)) continue;
+    for (const db of await (await t).open.databases()) found.add(db.name);
+  }
+  return [...found];
+}
+async function digest(text: string): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(hash).slice(0, 8), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export class BaseMindooTenantFactory extends Original {
+  private isLocal: boolean;
+  constructor(...args: ConstructorParameters<typeof Original>) {
+    super(...args);
+    const name = (args[0] as object).constructor.name;
+    this.isLocal = !/Remote|InMemory/.test(name);
+  }
+  async openTenant(...args: any[]): Promise<any> {
+    const ts: any = await (Original.prototype.openTenant as any).apply(this, args);
+    const [id, adminKey, , user, , bag, options] = args;
+    const keys = options?.preDecryptedUserKeys;
+    const [signing, encryption] = [bytesOf(keys?.signingKey), bytesOf(keys?.encryptionKey)];
+    if (!this.isLocal || !signing || !encryption) return ts;
+    const pair = (publicKey: string, b: Uint8Array) => ({ publicKey, private: toBase64(b) });
+    const userKey = keys.userKeyPrivateBytes ?? keys.userKey;
+    const given = {
+      adminKey,
+      username: user.username,
+      signing: pair(user.userSigningKeyPair.publicKey, signing),
+      encryption: pair(user.userEncryptionKeyPair.publicKey, encryption),
+      userKey: userKey instanceof Uint8Array && user.userKeyPair ? pair(user.userKeyPair.publicKey, userKey) : undefined,
+    };
+    const dir = `haven/${id}-${await digest(given.signing.publicKey)}`;
+    const openDB = ts.openDB.bind(ts);
+    let rust = open.get(dir);
+    if (!rust) {
+      rust = RustTenant.of(ts, dir, given, bag);
+      open.set(dir, rust);
+      rust.catch((e) => {
+        open.delete(dir);
+        console.error('[core] the tenant could not be opened', e);
+      });
+    }
+    ts.openDB = async (db: string, o?: Record<string, unknown>) => {
+      const special = o && (o.timeTravelDate !== undefined || o.draftId || o.adminOnlyDb || o.ephemeral);
+      if (DIRECTORIES.includes(db) || special) return openDB(db, o);
+      const t = await rust!;
+      await t.ready();
+      return t.db(db);
+    };
+    const closeDB = ts.closeDB?.bind(ts);
+    ts.closeDB = async (db: string) => (DIRECTORIES.includes(db) ? closeDB?.(db) : (await rust!).forget(db));
+    const connect = ts.connectToServer.bind(ts);
+    ts.connectToServer = async (url: string, db: string, kind?: unknown, o?: Record<string, unknown>) => {
+      const store = await connect(url, db, kind, o);
+      if (/^https?:/.test(url) && !o?.authAs && !o?.irohTicket) servers.set(store, url);
+      return store;
+    };
+    return ts;
+  }
+}

@@ -142,6 +142,13 @@ impl Db<'_> {
         self.after_pull(kind)?;
         Ok(out)
     }
+    /// Takes entries that came another way, from somebody who checked them, as from a server.
+    pub fn take_entries(&self, kind: Kind, entries: Vec<Entry>) -> Result<Ack> {
+        let store = self.peer(kind)?;
+        let ack = WithoutPurged { to: &*store, purged: self.all_purged()? }.put(entries)?;
+        self.after_pull(kind)?;
+        Ok(ack)
+    }
     /// Why a device with this key gets nothing of the database from another device.
     pub fn refuses_device(&self, pem: &str) -> Result<Option<String>> {
         let t = self.tenant;
