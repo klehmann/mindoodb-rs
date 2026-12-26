@@ -7,6 +7,7 @@ use mindoodb_core::files::NewFile;
 use mindoodb_core::guest::*;
 use mindoodb_core::guests::*;
 use mindoodb_core::keys::PUBLIC_INFOS_KEY;
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::pin::{Cost, PinHash};
 use mindoodb_core::rights::Rule;
 use mindoodb_core::sealed::{DepositKey, Reader};
@@ -16,7 +17,6 @@ use mindoodb_core::{now_ms, HttpClient, Tenant};
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::sync::Mutex;
 
 #[path = "../../core/tests/common/mod.rs"]
 mod common;

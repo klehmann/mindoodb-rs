@@ -5,6 +5,7 @@
 use super::{Backend, Cursor, Page, ScanFilter, Sizes, Stats, Stores};
 use crate::entry::{Entry, EntryMeta};
 use crate::framing::{put_chunk, put_json, Reader};
+use crate::lock::Mutex;
 use crate::tenant::Kind;
 use crate::time::Until;
 use anyhow::{bail, Context, Result};
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Both sides must have the same. They are parts of one app.
 const VERSION: u32 = 1;

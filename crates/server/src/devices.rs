@@ -94,6 +94,7 @@ impl Index {
     pub fn new(dir: PathBuf, tenants: Tenants, keys: Keys, settings: Settings) -> Arc<Self> {
         Arc::new(Self { dir, tenants, keys, settings, state: Mutex::default(), done: Condvar::new() })
     }
+    #[track_caller]
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }

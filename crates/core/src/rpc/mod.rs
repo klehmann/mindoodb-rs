@@ -6,6 +6,7 @@
 //! sending. A server at an address like `iroh:endpoint…` works everywhere an `https` one
 //! does, once the program has said what connects (`use_endpoint`).
 use crate::crypto::{b64, unb64};
+use crate::lock::Mutex;
 use crate::log;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -13,7 +14,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
 
 mod http;
@@ -235,7 +236,7 @@ impl Line {
 }
 
 static ENDPOINT: RwLock<Option<Arc<dyn Endpoint>>> = RwLock::new(None);
-static LINES: LazyLock<Mutex<HashMap<String, Arc<Line>>>> = LazyLock::new(Default::default);
+static LINES: LazyLock<Mutex<HashMap<String, Arc<Line>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Connects this program to addresses with `iroh:`. None ends that.
 pub fn use_endpoint(endpoint: Option<Arc<dyn Endpoint>>) {
     *ENDPOINT.write().unwrap() = endpoint;

@@ -1,7 +1,8 @@
 use super::CacheStore;
 use crate::clock;
+use crate::lock::Mutex;
 use anyhow::Result;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Something with parts that a cache does not have yet.
 pub trait Cached: Send + Sync {

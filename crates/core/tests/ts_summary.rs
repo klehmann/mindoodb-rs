@@ -608,7 +608,8 @@ fn the_file_has_every_change() {
     let c = stored();
     let read = db.store().payloads_read();
     c.update().unwrap();
-    assert_eq!((all(&c), db.store().payloads_read()), (all(&a), read));
+    let rows = (all(&c), all(&a));
+    assert_eq!((rows.0, db.store().payloads_read()), (rows.1, read));
     assert_eq!((&get(&c, &ids[0])["subject"], get(&c, &ids[1])), (&json!("changed"), Value::Null));
     // A copy writes nothing.
     b.remove(&ids[5]).unwrap();

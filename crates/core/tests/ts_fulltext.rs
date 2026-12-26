@@ -9,6 +9,7 @@ use mindoodb_core::edit::RichTextPatch;
 use mindoodb_core::expr::{v, Expr};
 use mindoodb_core::files::{Extraction, ExtractionStatus, EXTRACTED_TEXT_MAX};
 use mindoodb_core::fulltext::{ExtractionConfig, FullText, TextConfig, TextExtractor, TextSearch, ATTACHMENTS};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::query::{query_across, without_sql, Aggregate, Query, QueryError, QueryOptions, QueryResult, SortBy, SortKey, Source};
 use mindoodb_core::summary::{Coverage, Progress, SummaryConfig, UpdateOptions};
 use mindoodb_core::view::{Column, Order, View, ViewSource};
@@ -16,7 +17,7 @@ use mindoodb_core::Tenant;
 use serde_json::{json, Map, Value};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 fn values(v: Value) -> Map<String, Value> {

@@ -261,6 +261,8 @@ same process. `interop/` runs both implementations against each other: same dire
 `core/tests/benches.rs` and `server/tests/benches.rs` measure with much data. They are ignored in normal runs; their first lines say how
 to start them.
 
+Locks come from `lock.rs`, not from `std`. In debug builds, so in all tests, they fail at once if a thread takes one twice, or if two are
+ever taken in different orders, which would end in a standstill sooner or later. `MINDOODB_LOCKS=<file>` writes all such places into a file instead.
 `clock::fix` sets the time for a test. `each.py` runs each test program by itself and shows where a hanging one waits.
 
 ## Differences to TypeScript, and why

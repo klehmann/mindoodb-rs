@@ -1,9 +1,9 @@
 //! Files of documents: whole, in parts, and as a stream in both directions.
 use super::App;
 use crate::files::AttachmentFile;
+use crate::lock::Mutex;
 use anyhow::Result;
 use std::io::Read;
-use std::sync::Mutex;
 
 #[cfg(not(target_family = "wasm"))]
 mod aside;

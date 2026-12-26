@@ -1,9 +1,10 @@
 //! Ported from AuthChallenge, NetworkSync (AuthenticationService), RemoteWipe
 //! (authentication) and ReadIssuedToken.
 use mindoodb_core::crypto::{challenge_bytes, random};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::login::{new_challenge, Denied, LegacySignatures, Logins, Token};
 use mindoodb_core::{clock, Identity, Tenant};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 mod common;
 use common::*;

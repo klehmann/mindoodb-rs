@@ -5,12 +5,13 @@ use anyhow::Result;
 use common::*;
 use mindoodb_core::cache::*;
 use mindoodb_core::db::Db;
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::summary::UpdateOptions;
 use mindoodb_core::Tenant;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Notes what is asked for and what is written.
 #[derive(Default)]

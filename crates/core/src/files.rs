@@ -5,6 +5,7 @@ use crate::db::Db;
 use crate::doc::Document;
 use crate::edit::Draft;
 use crate::entry::{AttachmentRef, Entry, EntryMeta};
+use crate::lock::Mutex;
 use crate::store::MissingDependency;
 use crate::tenant::{Kind, SharedStore};
 use crate::trust::{Directory, DIRECTORY_DB};
@@ -17,7 +18,7 @@ use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub const CHUNK_BYTES: usize = 256 * 1024;
 /// How much encrypted data waits in memory for one write.
@@ -122,7 +123,7 @@ impl<'a> Files<'a> {
     /// For chunks that go to a server instead of a database here.
     pub fn in_memory(keys: &'a KeyRing, who: &'a Identity, doc_id: &str, key_id: &str) -> Result<Self> {
         Ok(Self {
-            store: Arc::new(std::sync::Mutex::new(Store::in_memory()?)),
+            store: Arc::new(crate::lock::Mutex::new(Store::in_memory()?)),
             keys,
             who,
             doc_id: doc_id.into(),

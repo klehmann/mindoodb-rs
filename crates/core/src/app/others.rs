@@ -1,7 +1,8 @@
 //! Which tenants are open in this process, for views that show databases of several.
+use crate::lock::Mutex;
 use crate::tenant::Tenant;
 use anyhow::{ensure, Context, Result};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 static OPEN: Mutex<Vec<Weak<Tenant>>> = Mutex::new(vec![]);
 

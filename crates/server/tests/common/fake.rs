@@ -1,9 +1,10 @@
 //! A server that answers what a test wants, and remembers what it was asked.
 #![allow(dead_code)]
+use mindoodb_core::lock::Mutex;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Debug)]

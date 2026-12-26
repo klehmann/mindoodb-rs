@@ -2,6 +2,7 @@
 //! arrived. `Store` knows the rules; where the entries lie is the business of a [`Backend`].
 use crate::bloom::{Bloom, BloomSummary};
 use crate::entry::{Entry, EntryMeta};
+use crate::lock::{Mutex, MutexGuard};
 use crate::plan::{plan, Plan};
 use crate::time::Until;
 use crate::watch::Watcher;
@@ -10,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 mod backend;
 #[cfg(not(target_family = "wasm"))]

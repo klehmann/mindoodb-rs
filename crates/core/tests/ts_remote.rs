@@ -2,13 +2,14 @@
 //! `RpcContentAddressedStore.test.ts`, `RpcStoreTenantIntegration.test.ts` and `StoreMigration.test.ts`.
 use anyhow::Result;
 use mindoodb_core::entry::Entry;
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::sqlite::Key;
 use mindoodb_core::store::{Host, Link, MemoryStores, MovedStores, RemoteStores, SqliteStores, Store, Stores};
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::{path, Tenant};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 
 mod common;
 use common::*;

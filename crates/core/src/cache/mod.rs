@@ -15,9 +15,9 @@ pub use flush::{Cached, Flusher};
 pub use sqlite::SqliteCache;
 
 use crate::crypto::{aes_open, aes_seal, derive_key, random, PBKDF2_ITERATIONS};
+use crate::lock::Mutex;
 use anyhow::{ensure, Result};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 pub trait CacheStore: Send + Sync {
     fn get(&self, kind: &str, id: &str) -> Result<Option<Vec<u8>>>;

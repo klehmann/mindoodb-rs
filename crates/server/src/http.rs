@@ -24,6 +24,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use mindoodb_core::crypto::{aes_seal, b64, random, rsa_wrap, seal_for, unb64};
 use mindoodb_core::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
+use mindoodb_core::lock::{Mutex, MutexGuard};
 use mindoodb_core::log;
 use mindoodb_core::login::{Denied, Token};
 use mindoodb_core::rights::JOIN_REQUESTS_DB;
@@ -35,7 +36,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
@@ -170,6 +171,7 @@ pub(crate) type R<T> = Result<T, Fail>;
 pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
     tokio::task::spawn_blocking(f).await.map_err(|e| anyhow::anyhow!("worker: {e}"))?
 }
+#[track_caller]
 fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
     store.lock().unwrap()
 }

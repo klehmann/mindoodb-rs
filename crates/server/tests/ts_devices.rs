@@ -5,13 +5,14 @@ use mdb_server::{http, hub::Hub};
 use mindoodb_core::crypto::challenge_bytes;
 use mindoodb_core::join::{discover, Approval, Delivery, NewTenant};
 use mindoodb_core::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::login::{Denied, LegacySignatures};
 use mindoodb_core::person::State;
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{HttpClient, Identity, Tenant};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[path = "../../core/tests/common/mod.rs"]

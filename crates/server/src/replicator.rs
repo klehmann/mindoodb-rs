@@ -7,6 +7,7 @@ use crate::peers::{in_order, redact, Direction, Files, Settings, Trouble};
 use anyhow::{Context, Result};
 use mindoodb_core::bloom::Bloom;
 use mindoodb_core::live::{Event, StoreChange};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::log;
 use mindoodb_core::now_ms;
 use mindoodb_core::sync::ServerLink;
@@ -16,7 +17,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, Weak};
+use std::sync::{Arc, Condvar, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 /// Many changes in a row become one run.
@@ -194,7 +195,7 @@ impl State {
 pub struct Replicator {
     pub name: String,
     cluster: Weak<Cluster>,
-    state: Mutex<State>,
+    state: std::sync::Mutex<State>,
     wake: Condvar,
     /// One run at a time.
     busy: Mutex<()>,
@@ -240,9 +241,17 @@ impl Replicator {
             hears: false,
         };
         let (places, cancel) = Default::default();
-        Self { name: peer.info.name, cluster, state: Mutex::new(state), wake: Condvar::new(), busy: Mutex::default(), places, cancel }
+        Self {
+            name: peer.info.name,
+            cluster,
+            state: std::sync::Mutex::new(state),
+            wake: Condvar::new(),
+            busy: Mutex::default(),
+            places,
+            cancel,
+        }
     }
-    fn state(&self) -> MutexGuard<'_, State> {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 

@@ -5,13 +5,14 @@ use mindoodb_core::db::NewDoc;
 use mindoodb_core::framing::{Message, GET_FORMAT, PUT_FORMAT};
 use mindoodb_core::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::live::{Event, Listen, News, StoreChange, Subscription};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::sync::CompactionStatus;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::transfer::{AccessDenied, Class, InvalidToken, Peer, RateLimited, Rejected, SignInRefused, TooLarge};
 use mindoodb_core::{clock, now_ms, Entry, HttpClient, Identity};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 #[path = "../../core/tests/common/mod.rs"]

@@ -166,6 +166,7 @@ impl Drop for Busy<'_> {
 }
 
 impl DocCache {
+    #[track_caller]
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
     }
@@ -268,6 +269,7 @@ impl DocCache {
     // ---- the store
 
     /// Asks once, so that a new device need not look for each document.
+    #[track_caller]
     fn records(&self, tenant: &Tenant) -> MutexGuard<'_, State> {
         let mut s = self.state();
         if s.records.is_none() {

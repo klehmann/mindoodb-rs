@@ -1,12 +1,13 @@
 //! People with several devices each, and what they sync.
 #![allow(dead_code)]
 use crate::common::*;
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::people::UserChange;
 use mindoodb_core::person::State;
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::Tenant;
 use std::rc::Rc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 pub const UD: &str = "userdirectory";
 

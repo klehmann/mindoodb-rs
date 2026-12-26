@@ -15,6 +15,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use mindoodb_core::bloom::{Bloom, BloomSummary};
 use mindoodb_core::crypto::unb64;
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::login::{same_key, signed_by, Challenges, Denied, LegacySignatures, Secret};
 use mindoodb_core::now_ms;
 use mindoodb_core::rights::USER_DIRECTORY_DB;
@@ -24,7 +25,7 @@ use mindoodb_core::trust::DIRECTORY_DB;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 const CHALLENGE_MS: i64 = 5 * 60_000;

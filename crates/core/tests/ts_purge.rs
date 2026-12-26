@@ -2,6 +2,7 @@
 //! DocHistoryPurgeLocal and DocHistoryPurgeAdminApi.
 use mindoodb_core::copy::{CopyOptions, Target};
 use mindoodb_core::db::Db;
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::purge::PurgeRequest;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::transfer::{Class, Options, Outcome};
@@ -9,7 +10,6 @@ use mindoodb_core::{now_ms, EntryMeta, Store, Tenant};
 use serde_json::json;
 use std::collections::HashSet;
 use std::io::Read;
-use std::sync::Mutex;
 
 mod common;
 use common::*;

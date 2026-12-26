@@ -11,6 +11,7 @@ use crate::clock;
 use crate::crypto::{sha256_hex, Identity};
 use crate::db::{Db, NewDoc};
 use crate::doc::{is_state, Document, Sifted};
+use crate::lock::Mutex;
 use crate::login::same_key;
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::trust::{Directory, Reason, DIRECTORY_DB, HEAD};
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// The rules do not let the user write this. Find out with `Error::downcast_ref`.
 #[derive(Clone, Debug, PartialEq)]

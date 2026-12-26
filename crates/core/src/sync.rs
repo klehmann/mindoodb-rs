@@ -9,6 +9,7 @@ use crate::framing::{put_chunk, put_json, size, Reader, GET_FORMAT, PUT_FORMAT};
 use crate::gate::{Gate, Paused};
 use crate::guest::GuestRefused;
 use crate::invitations::escape;
+use crate::lock::Mutex;
 use crate::login::Token;
 #[cfg(not(target_family = "wasm"))]
 use crate::rpc::{Locator, MAX_FRAME};
@@ -21,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 const ATTEMPTS: u32 = 3;
@@ -70,15 +71,14 @@ struct Shared {
 }
 impl Shared {
     fn new(server: &str) -> Arc<Self> {
-        let (token, limit, capabilities) = Default::default();
-        Arc::new(Self { gate: Gate::of(server), token, limit, capabilities })
+        Arc::new(Self { gate: Gate::of(server), token: Mutex::default(), limit: OnceLock::new(), capabilities: Mutex::default() })
     }
     fn of(server: &str, key: String) -> Arc<Self> {
-        static ALL: LazyLock<Mutex<HashMap<String, Arc<Shared>>>> = LazyLock::new(Default::default);
+        static ALL: LazyLock<Mutex<HashMap<String, Arc<Shared>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
         let mut all = ALL.lock().unwrap();
         if !all.contains_key(&key) {
-            // Nobody needs these any more.
-            all.retain(|_, s| Arc::strong_count(s) > 1 || s.token.lock().unwrap().as_ref().is_some_and(|t| t.1 > now()));
+            // Nobody needs these any more. Only those in use may be signing in, which takes a while.
+            all.retain(|_, s| Arc::strong_count(s) > 1 || s.token.try_lock().is_ok_and(|t| t.as_ref().is_some_and(|t| t.1 > now())));
         }
         all.entry(key).or_insert_with(|| Self::new(server)).clone()
     }

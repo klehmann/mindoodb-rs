@@ -5,6 +5,7 @@ mod common;
 use common::*;
 use mindoodb_core::cache::DocCacheConfig;
 use mindoodb_core::db::Db;
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::query::Query;
 use mindoodb_core::summary::UpdateOptions;
 use mindoodb_core::tenant::Kind;
@@ -14,7 +15,6 @@ use mindoodb_core::Tenant;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-use std::sync::Mutex;
 
 /// The changed documents and the place of each.
 fn feed(db: &Db, after: i64) -> Vec<(String, i64)> {

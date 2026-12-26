@@ -1,10 +1,10 @@
 use super::CacheStore;
 use crate::disk;
+use crate::lock::{Mutex, MutexGuard};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
 
 const FORMAT: i32 = 1;
 /// Values that are read at once.
@@ -43,6 +43,7 @@ impl SqliteCache {
         )?;
         Ok(Self(Mutex::new(db), lock))
     }
+    #[track_caller]
     fn db(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap()
     }

@@ -11,6 +11,7 @@ use mindoodb_core::crypto::{b64, rsa_wrap, sha256_hex, Witness};
 use mindoodb_core::guests::{deposit_prefix, Limits, TicketMode};
 use mindoodb_core::join::Delivery;
 use mindoodb_core::keys::{Version, PUBLIC_INFOS_KEY};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::login::{same_key, Denied, Logins, Token};
 use mindoodb_core::personal::{asked_to_purge, refuse_purge, Access, Deposit, Mode};
 use mindoodb_core::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
@@ -21,7 +22,7 @@ use mindoodb_core::trust::{Directory, DIRECTORY_DB, HEAD};
 use mindoodb_core::{now_ms, Entry, EntryMeta, Store, Tenant};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Why a whole request is refused.
 #[derive(Debug)]

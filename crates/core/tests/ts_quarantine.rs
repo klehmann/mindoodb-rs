@@ -6,6 +6,7 @@ use mindoodb_core::crypto::fingerprint;
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::doc::Document;
 use mindoodb_core::guard::Quarantined;
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::quarantine::*;
 use mindoodb_core::rights::USER_DIRECTORY_DB;
 use mindoodb_core::store::Cursor;
@@ -15,7 +16,7 @@ use mindoodb_core::{Entry, EntryMeta, Identity, Store, Tenant};
 use serde_json::json;
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 mod common;
 use common::*;

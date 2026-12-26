@@ -4,9 +4,10 @@
 //! Whoever listens in the network learns that there is an endpoint with this id, and no more.
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
+use mindoodb_core::lock::Mutex;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[cfg(target_vendor = "apple")]
 mod apple;

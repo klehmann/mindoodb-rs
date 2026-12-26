@@ -2,6 +2,7 @@
 //! down in the user directory where it can be reached; that has to come around once, by a
 //! server. What a device may see and write is the same as with one, see `from_device`.
 use super::{App, Other, SyncProgress, Synced};
+use crate::lock::Mutex;
 use crate::rights::USER_DIRECTORY_DB;
 use crate::rpc::{answer_for_store, listen, Call, Endpoint, Handler, Line, Listening, Refused, Reply, STORE_METHODS};
 use crate::tenant::Kind;
@@ -10,7 +11,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Streams at a time, of all devices and of one.
 const AT_ONCE: (usize, usize) = (64, 16);

@@ -4,12 +4,12 @@ use crate::host::{Host, Op};
 use crate::http::{Fail, R};
 use axum::http::StatusCode;
 use mindoodb_core::admissions::{is_call_channel, is_live_channel, LOBBY};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::login::Token;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::{now_ms, validate};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 const MAX_DBS: usize = 8;
 const MAX_CHANNELS: usize = 16;

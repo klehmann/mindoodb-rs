@@ -6,6 +6,7 @@
 //! in it at once. A commit moves the entries into the live stores as they are.
 use crate::db::Db;
 use crate::doc::{is_state, Gone};
+use crate::lock::MutexGuard;
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::store::SharedStore;
 use crate::tenant::{Kind, Tenant};
@@ -16,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
-use std::sync::MutexGuard;
 
 /// Configures the indexes of a database for everyone.
 pub(crate) const SETUP_DOC: &str = "dbsetup";

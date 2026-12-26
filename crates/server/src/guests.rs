@@ -142,6 +142,7 @@ impl Desk {
         });
         Self { file: Some(file), data: Mutex::new(data.unwrap_or_default()), ..Default::default() }
     }
+    #[track_caller]
     fn data(&self) -> MutexGuard<'_, Data> {
         self.data.lock().unwrap_or_else(|e| e.into_inner())
     }

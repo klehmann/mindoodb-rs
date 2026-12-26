@@ -9,13 +9,13 @@ use mindoodb_core::copy::OriginStatus;
 use mindoodb_core::crypto::{b64, unb64, unlock_key};
 use mindoodb_core::edit::{DocumentUpdate, Path};
 use mindoodb_core::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::trust::DIRECTORY_DB;
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{attribution::Attribution, doc::Document, doc::Snapshots, HttpClient, Identity, KeyRing, Store, Tenant};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::time::Instant;
 
 mod identity;

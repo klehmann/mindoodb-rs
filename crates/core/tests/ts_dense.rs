@@ -7,6 +7,7 @@ use common::*;
 use mindoodb_core::bloom::{Bloom, BloomSummary};
 use mindoodb_core::db::Db;
 use mindoodb_core::doc::Snapshots;
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::plan::plan;
 use mindoodb_core::store::{Cursor, ScanFilter};
 use mindoodb_core::tenant::Kind;
@@ -15,7 +16,7 @@ use mindoodb_core::{Entry, EntryMeta, Store, Tenant};
 use serde_json::json;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 fn entry(doc: &str, id: &str, deps: &[&str], kind: &str) -> Entry {
     let data = vec![10, 20, 30, id.len() as u8];

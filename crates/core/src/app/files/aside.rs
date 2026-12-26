@@ -1,11 +1,12 @@
 //! Files by their path, and those that come piece by piece, which needs a thread.
 use super::App;
+use crate::lock::Mutex;
 use anyhow::{anyhow, bail, Context, Result};
 use std::fs::File;
 use std::io::{self, Cursor, Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread::{Builder, JoinHandle};
 
 /// Takes a file piece by piece. It belongs to the document after `finish`; without that nothing

@@ -58,7 +58,7 @@ impl Gate {
     }
     /// The one for the server of this address, the same for all its tenants.
     pub fn of(url: &str) -> Arc<Self> {
-        static ALL: LazyLock<Mutex<HashMap<String, Arc<Gate>>>> = LazyLock::new(Default::default);
+        static ALL: LazyLock<Mutex<HashMap<String, Arc<Gate>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
         ALL.lock().unwrap().entry(origin(url).unwrap_or_else(|| url.into())).or_default().clone()
     }
 

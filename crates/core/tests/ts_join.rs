@@ -300,7 +300,8 @@ fn a_new_tenant() {
 fn one_key_bag_for_two_tenants() {
     let u = full(1, ALICE);
     let a = create_with("tenant-a", &u, u.new_key_bag(PW).unwrap()).unwrap();
-    let b = create_with("tenant-b", &u, a.keys().clone()).unwrap();
+    let bag = a.keys().clone();
+    let b = create_with("tenant-b", &u, bag).unwrap();
     let saved = b.keys().save().unwrap();
     let wrapping = mindoodb_core::keys::WrappingKey::derive(&u.user_encryption_key_pair.private_key, PW).unwrap();
     let back = KeyBag::load(wrapping, &saved).unwrap();

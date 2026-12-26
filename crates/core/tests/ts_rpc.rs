@@ -1,6 +1,7 @@
 //! Direct connections between two devices, within one process. Ported from
 //! IrohPeerSyncGuards, IrohNetworkTransport, IrohRpcArrayArgs and IrohMultiStream.
 use anyhow::{anyhow, Result};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::rpc::loopback::Loopback;
 use mindoodb_core::rpc::*;
 use mindoodb_core::tenant::Kind;
@@ -9,7 +10,7 @@ use mindoodb_core::{Entry, Store};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 mod common;
@@ -36,7 +37,7 @@ fn entries() -> Vec<Entry> {
 fn store_of(entries: &[Entry]) -> Arc<Mutex<Store>> {
     let mut s = Store::in_memory().unwrap();
     s.put(entries).unwrap();
-    Arc::new(s.into())
+    Arc::new(Mutex::new(s))
 }
 fn ids(s: &Mutex<Store>) -> Vec<String> {
     s.lock().unwrap().all_ids().unwrap()

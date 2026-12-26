@@ -1,10 +1,10 @@
 //! Small blocking facade that the Swift, Dart and browser probes share.
 use crate::crypto::unb64;
+use crate::lock::Mutex;
 use crate::trust::{Directory, Trust, DIRECTORY_DB};
 use crate::{doc::Document, HttpClient, Identity, KeyRing, Store};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::sync::Mutex;
 
 pub struct Session {
     who: Identity,

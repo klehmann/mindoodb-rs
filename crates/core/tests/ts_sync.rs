@@ -5,6 +5,7 @@ use mindoodb_core::bloom::BloomSummary;
 use mindoodb_core::crypto::Witness;
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::doc::Document;
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::store::Cursor;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::transfer::{phases, place_key, sync, Ack, Class, Head, Options, Outcome, Peer, Phase, Places, Progress, Rejected, Scan};
@@ -12,7 +13,7 @@ use mindoodb_core::{Entry, EntryMeta, Identity, Store, Tenant};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 mod common;

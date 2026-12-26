@@ -25,6 +25,7 @@ pub(crate) use scores::Scores;
 use crate::db::Db;
 use crate::doc::Document;
 use crate::draft::SETUP_DOC;
+use crate::lock::{Mutex, MutexGuard};
 use crate::parallel;
 use crate::query::QueryError;
 use crate::store::SharedStore;
@@ -35,7 +36,7 @@ use crate::value::{clip, utf16_len};
 use anyhow::Result;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 /// In the directory of the database.
 pub(crate) const FILE: &str = "fulltext.cache";
@@ -210,6 +211,7 @@ impl<'a> Db<'a> {
 }
 
 impl<'a> FullText<'a> {
+    #[track_caller]
     fn index(&self) -> MutexGuard<'_, Index> {
         self.shared.index.lock().unwrap()
     }

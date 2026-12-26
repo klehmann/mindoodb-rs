@@ -90,7 +90,7 @@ struct Inner {
     connections: AtomicUsize,
     streams: AtomicUsize,
 }
-static ALL: LazyLock<Mutex<HashMap<String, Weak<Inner>>>> = LazyLock::new(Default::default);
+static ALL: LazyLock<Mutex<HashMap<String, Weak<Inner>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn base32(b: &[u8]) -> String {
     let (mut out, mut bits, mut have) = (String::new(), 0u32, 0);

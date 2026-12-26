@@ -8,13 +8,14 @@ use crate::db::Db;
 use crate::draft::DraftNotAllowed;
 use crate::entry::{Entry, EntryMeta};
 use crate::from_device::Checked;
+use crate::lock::Mutex;
 use crate::store::{Cursor, ScanFilter, Store};
 use crate::tenant::Kind;
 use anyhow::{bail, ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread::{Scope, ScopedJoinHandle};
 
 pub const PURGE_REQUEST_PREFIX: &str = "purgereq_";
@@ -171,7 +172,7 @@ pub trait Peer: Sync {
     }
 }
 
-fn open(store: &Mutex<Store>) -> Result<std::sync::MutexGuard<'_, Store>> {
+fn open(store: &Mutex<Store>) -> Result<crate::lock::MutexGuard<'_, Store>> {
     let s = store.lock().unwrap();
     if s.is_draft() {
         return Err(DraftNotAllowed("Syncing").into());

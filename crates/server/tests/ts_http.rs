@@ -8,12 +8,13 @@ use mindoodb_core::crypto::{aes_open, b64, challenge_bytes, unb64};
 use mindoodb_core::doc::Document;
 use mindoodb_core::framing::{Message, GET_FORMAT, PUT_FORMAT};
 use mindoodb_core::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::{Entry, HttpClient, Identity, Store, Tenant};
 use serde_json::{json, Value};
 use std::future::IntoFuture;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use tokio::runtime::Runtime;
 use tower::ServiceExt;
 

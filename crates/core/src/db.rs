@@ -7,6 +7,7 @@ use crate::draft::DraftNotAllowed;
 use crate::edit::{DocumentUpdate, Draft};
 use crate::files::{Files, NewFile};
 use crate::guard::Court;
+use crate::lock::MutexGuard;
 use crate::sealed::{self, Block, Reader};
 use crate::store::Purged;
 use crate::tenant::{SharedStore, Tenant};
@@ -16,7 +17,7 @@ use crate::{ids, plan, value, Entry, EntryMeta, KeyRing, Store};
 use anyhow::{bail, ensure, Result};
 use automerge::ChangeHash;
 use serde_json::{json, Map, Value};
-use std::sync::{Arc, MutexGuard};
+use std::sync::Arc;
 
 /// Clones see the same data.
 #[derive(Clone)]
@@ -168,6 +169,7 @@ impl Db<'_> {
         Until { before: self.until.map_or(after, |u| u.before.min(after)), basis: self.time_basis() }
     }
     /// The store, for syncing. Holds a lock.
+    #[track_caller]
     pub fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap()
     }

@@ -3,13 +3,14 @@
 //! `view::Merged`.
 use super::show::{open_view, row, Row};
 use super::App;
+use crate::lock::Mutex;
 use crate::tenant::Tenant;
 use crate::view::{Entry, EntryId, Marks, Merged, Navigator, Read, View, VIEW};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]

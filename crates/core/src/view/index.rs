@@ -3,13 +3,14 @@
 //! many entries are below it and their totals, so reading a page touches only the page.
 use super::rows::{Layout, ViewRow};
 use crate::crypto::sha256_hex;
+use crate::lock::Mutex;
 use crate::sqlite;
 use anyhow::{Context as _, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Raise it when the tables change: older files are thrown away.
 const VERSION: i64 = 2;

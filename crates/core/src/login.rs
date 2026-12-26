@@ -1,6 +1,7 @@
 //! Login of devices at a server: challenge, signature, token
 //! (reference: `AuthenticationService.ts`). How guests sign in is up to the server.
 use crate::crypto::{challenge_bytes, random, verify_ed25519};
+use crate::lock::Mutex;
 use crate::people::DeviceKeys;
 use crate::trust::norm;
 use crate::{clock, ids, now_ms, Tenant};
@@ -9,7 +10,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD as URL64, Engine};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 /// A delegated administrator has no name, only this and the key.
 const ADMIN_KEY_USER: &str = "$adminkey:";

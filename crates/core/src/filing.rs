@@ -7,6 +7,7 @@ use crate::crypto::hex;
 use crate::db::{Db, NewDoc};
 use crate::doc::{Document, Gone};
 use crate::edit::Draft;
+use crate::lock::{Mutex, MutexGuard};
 use crate::summary::sql::Condition;
 use crate::summary::{Position, Select, Summary, SummaryConfig, SummaryEntry};
 use crate::{ids, plan, value, EntryMeta, Tenant};
@@ -14,7 +15,7 @@ use anyhow::{anyhow, bail, ensure, Result};
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 const FILED: &str = "$filing";
 const FOLDER: &str = "$folder";
@@ -327,6 +328,7 @@ impl<'a> Filing<'a> {
     pub fn db(&self) -> &Db<'a> {
         &self.db
     }
+    #[track_caller]
     pub(crate) fn index(&self) -> MutexGuard<'_, Index> {
         self.index.lock().unwrap()
     }

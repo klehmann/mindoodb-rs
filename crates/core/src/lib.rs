@@ -49,6 +49,7 @@ pub mod keys;
 mod late;
 pub mod live;
 pub mod load;
+pub mod lock;
 pub mod log;
 pub mod login;
 mod merge;

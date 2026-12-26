@@ -4,6 +4,7 @@ use crate::crypto::{unlock_key, verify_ed25519, Identity, KeyRing};
 use crate::db::Db;
 use crate::guests::Guests;
 use crate::keys::{KeyBag, PUBLIC_INFOS_KEY};
+use crate::lock::{Mutex, MutexGuard};
 use crate::person::{Half, Held};
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::sealed::SealedCache;
@@ -16,7 +17,7 @@ use anyhow::{anyhow, bail, ensure, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 pub(crate) use crate::store::SharedStore;
 
@@ -182,7 +183,7 @@ impl Tenant {
             summaries: Mutex::default(),
             timelines: Mutex::default(),
             texts: Mutex::default(),
-            doc_caches: Mutex::default(),
+            doc_caches: std::sync::Mutex::default(),
             doc_cache_config: Mutex::default(),
             cache_store: Mutex::default(),
             activities: Default::default(),
@@ -202,9 +203,11 @@ impl Tenant {
         &self.user
     }
     /// The bag, for adding and removing keys. Holds a lock.
+    #[track_caller]
     pub fn keys(&self) -> MutexGuard<'_, KeyBag> {
         self.keys.lock().unwrap()
     }
+    #[track_caller]
     pub(crate) fn held(&self) -> MutexGuard<'_, Held> {
         self.held.lock().unwrap()
     }

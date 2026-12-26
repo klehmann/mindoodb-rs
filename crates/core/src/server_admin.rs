@@ -4,13 +4,13 @@ use crate::clock::now;
 use crate::crypto::{b64, challenge_bytes, seal_for, Identity};
 use crate::invitations::escape;
 use crate::keys::PUBLIC_INFOS_KEY;
+use crate::lock::Mutex;
 use crate::login::same_key;
 use crate::transport::Transport;
 use crate::user::PublicUserId;
 use crate::Tenant;
 use anyhow::{anyhow, ensure, Context, Result};
 use serde_json::{json, Map, Value};
-use std::sync::Mutex;
 
 /// Tokens last an hour.
 const TOKEN_MS: i64 = 55 * 60_000;

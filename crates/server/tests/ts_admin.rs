@@ -201,7 +201,7 @@ fn old_signatures_can_be_switched_off_everywhere() {
 // ts: AuthChallenge › never signs a challenge it does not recognise
 #[test]
 fn a_client_signs_only_challenges() {
-    use std::sync::Mutex;
+    use mindoodb_core::lock::Mutex;
     let m: mindoodb_core::EntryMeta = {
         let bag = bag();
         mindoodb_core::doc::Document::create(&bag.ring(T), &key(&people().me), &[]).unwrap().1.meta

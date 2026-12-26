@@ -8,11 +8,12 @@ use mindoodb_core::guest_link::*;
 use mindoodb_core::guests::{CreatedTicket, NewTicket, TicketMode};
 use mindoodb_core::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::live::*;
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::pin::Cost;
 use mindoodb_core::sealed::{Reader, ReaderOptions};
 use mindoodb_core::{now_ms, HttpClient, Identity};
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[path = "../../core/tests/common/mod.rs"]

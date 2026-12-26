@@ -6,9 +6,9 @@ use automerge::{AutoCommit, ObjId, ObjType, ReadDoc, ScalarValue, ROOT};
 use common::*;
 use mindoodb_core::db::NewDoc;
 use mindoodb_core::load::*;
+use mindoodb_core::lock::{Mutex, MutexGuard};
 use mindoodb_core::value;
 use serde_json::json;
-use std::sync::{Mutex, MutexGuard};
 
 /// The limit is one for the whole process.
 fn alone() -> (MutexGuard<'static, ()>, NoBudget) {

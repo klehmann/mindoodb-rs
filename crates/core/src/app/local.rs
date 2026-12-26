@@ -135,14 +135,15 @@ impl App {
         let account = self.account.lock().unwrap();
         // First: without it there is no tenant, also if this is interrupted.
         [ACCOUNT, KEYS, NEXT_KEYS, REQUEST].iter().try_for_each(|f| crate::disk::delete(&self.dir.join(f)))?;
-        drop::<std::sync::MutexGuard<Account>>(account);
+        drop::<crate::lock::MutexGuard<Account>>(account);
         self.tenant.wipe_for_good()?;
         // An app may have files of its own beside it.
         let _ = crate::disk::delete_dir(&self.dir.join("data"));
         crate::disk::delete(&self.dir.join(STORAGE))
     }
     /// Ends the one that is running, and no other one starts.
-    fn without_sync(&self) -> std::sync::MutexGuard<'_, ()> {
+    #[track_caller]
+    fn without_sync(&self) -> crate::lock::MutexGuard<'_, ()> {
         loop {
             self.stop.store(true, Ordering::Relaxed);
             if let Ok(one) = self.syncing.try_lock() {

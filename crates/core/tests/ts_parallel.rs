@@ -5,11 +5,11 @@ use common::*;
 use mindoodb_core::cache::DocCacheConfig;
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::fulltext::{TextConfig, TextSearch};
+use mindoodb_core::lock::{Mutex, MutexGuard};
 use mindoodb_core::parallel::{set_threads, threads};
 use mindoodb_core::summary::SummaryEntry;
 use mindoodb_core::{value, Tenant};
 use serde_json::json;
-use std::sync::{Mutex, MutexGuard};
 
 /// The number of threads counts for the whole process.
 fn alone() -> MutexGuard<'static, ()> {

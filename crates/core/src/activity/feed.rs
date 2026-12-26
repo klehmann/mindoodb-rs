@@ -1,6 +1,7 @@
 //! Where the events are: SQLite tables, encrypted on disk or in memory (reference:
 //! `SqliteActivityTable.ts`, `MemoryActivityTable.ts`).
 use super::rules::{Fields, Role};
+use crate::lock::{Mutex, MutexGuard};
 use crate::sqlite::{self, Kept};
 use crate::store::Cursor;
 use anyhow::Result;
@@ -8,7 +9,6 @@ use rusqlite::types::Value as Sql;
 use rusqlite::{params, params_from_iter, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, MutexGuard};
 
 /// What one person did to one thing without a longer break, or one business event.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -301,6 +301,7 @@ impl Kept<State> {
 #[derive(Default)]
 pub struct Activities(Mutex<BTreeMap<String, Table>>);
 impl Activities {
+    #[track_caller]
     pub(super) fn feeds(&self) -> MutexGuard<'_, BTreeMap<String, Table>> {
         self.0.lock().unwrap()
     }

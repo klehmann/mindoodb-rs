@@ -8,13 +8,14 @@ use mdb_server::{http, hub::Hub};
 use mindoodb_core::crypto::{b64, challenge_bytes};
 use mindoodb_core::join::{discover, Approval, Delivery, NewTenant};
 use mindoodb_core::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::server_admin::{AdminRefused, ServerAdmin};
 use mindoodb_core::transfer::Class;
 use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{HttpClient, Identity, Tenant};
 use serde_json::{json, Value};
 use std::io::Read;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tower::ServiceExt;
 
 #[path = "../../core/tests/common/mod.rs"]

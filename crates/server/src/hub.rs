@@ -8,6 +8,7 @@ use crate::purges::Purges;
 use anyhow::{bail, ensure, Context, Result};
 use mindoodb_core::crypto::{sha256_hex, Witness};
 use mindoodb_core::keys::{KeyBag, WrappingKey, PUBLIC_INFOS_KEY};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::log;
 use mindoodb_core::login::{admin_key_user, same_key, Known, LegacySignatures, Logins};
 use mindoodb_core::store::{FileStores, MemoryStores, MixedStores, SqliteStores, Stores};
@@ -18,7 +19,7 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 /// What a server tells about itself, and how it remembers others.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

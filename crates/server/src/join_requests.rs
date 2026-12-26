@@ -21,6 +21,7 @@ use mindoodb_core::doc::Gone;
 use mindoodb_core::invitations::{is_invitation_id, new_request_id, Invitation, LinkKind};
 use mindoodb_core::join_inbox::{is_signed, summary_bytes, withdrawal_bytes, PublicInvitation, Submission, REQUEST_FORM};
 use mindoodb_core::keys::PUBLIC_INFOS_KEY;
+use mindoodb_core::lock::{Mutex, MutexGuard};
 use mindoodb_core::log;
 use mindoodb_core::login::same_key;
 use mindoodb_core::rights::JOIN_REQUESTS_DB;
@@ -30,7 +31,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 24 * 60 * MINUTE;
@@ -143,6 +144,7 @@ impl Inbox {
         inbox.count(&inbox.data());
         inbox
     }
+    #[track_caller]
     fn data(&self) -> MutexGuard<'_, Data> {
         self.data.lock().unwrap_or_else(|e| e.into_inner())
     }

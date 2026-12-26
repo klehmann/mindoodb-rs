@@ -26,6 +26,7 @@ use crate::invitations::InvitationLink;
 use crate::join::{discover, JoinResponse, NewTenant};
 use crate::join_inbox::{verification_code, Admit, Admitted};
 use crate::keys::{KeyBag, WrappingKey};
+use crate::lock::Mutex;
 use crate::person::State;
 use crate::query::Query;
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
@@ -45,7 +46,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::sync::Mutex;
 
 const ACCOUNT: &str = "account.json";
 const KEYS: &str = "keys.bag";

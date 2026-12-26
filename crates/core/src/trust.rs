@@ -15,6 +15,7 @@ use crate::certificates::{self, Certificate};
 use crate::crypto::{sha256_hex, KeyRing};
 use crate::entry::EntryMeta;
 use crate::guests::Guests;
+use crate::lock::Mutex;
 use crate::people::devices;
 use crate::rights::JOIN_REQUESTS_DB;
 use crate::shares::AllShares;
@@ -24,7 +25,7 @@ use automerge::{AutoCommit, AutoSerde};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub const DIRECTORY_DB: &str = "directory";
 /// "Now" as a decision time: the newest known directory state.

@@ -1,3 +1,4 @@
+use crate::lock::Mutex;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -10,7 +11,6 @@ use rsa::{Oaep, PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
 
 pub fn b64(b: &[u8]) -> String {
     STANDARD.encode(b)

@@ -6,6 +6,7 @@ use crate::bloom::BloomSummary;
 use crate::crypto::{b64, unb64};
 use crate::dense;
 use crate::entry::{Entry, EntryMeta};
+use crate::lock::Mutex;
 use crate::store::{Cursor, ScanFilter, Store};
 use crate::tenant::Kind;
 use crate::transfer::{Ack, Head, Peer, Scan};
@@ -13,7 +14,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// What may be asked of a store. Nothing that deletes.
 pub const STORE_METHODS: [&str; 15] = [

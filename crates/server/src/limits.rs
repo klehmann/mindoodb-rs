@@ -1,13 +1,13 @@
 //! Requests per time and client addresses (reference: `rateLimits.ts`,
 //! `SystemIpAllowlist.ts` and the packages express-rate-limit and proxy-addr).
 use anyhow::{bail, Context, Result};
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::log;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::net::{IpAddr, Ipv6Addr};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Room in the global limit for requests that no other limit counts.

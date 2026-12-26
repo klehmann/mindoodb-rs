@@ -16,6 +16,7 @@ mod table;
 use crate::clock;
 use crate::db::Db;
 use crate::draft::DraftNotAllowed;
+use crate::lock::{Mutex, MutexGuard};
 use crate::parallel;
 use crate::query::{canonical, fail};
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
@@ -35,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use table::{Access, Index, State};
 
 pub(crate) const FILE: &str = "history.cache";
@@ -316,6 +317,7 @@ impl<'a> Db<'a> {
 }
 
 impl HistoryIndex<'_> {
+    #[track_caller]
     fn index(&self) -> MutexGuard<'_, Index> {
         self.shared.index.lock().unwrap()
     }
@@ -547,7 +549,9 @@ impl HistoryIndex<'_> {
             let gaps = if index.removals == Some(s.removals()) { None } else { s.gaps()? };
             (s.epoch.clone(), s.removals(), gaps)
         };
-        let keys = format!("{} {}", db.tenant.keys().cursor(), db.tenant.key_state()?);
+        // Not in one line: the lock of `keys` would last until its end, and `key_state` needs it, too.
+        let cursor = db.tenant.keys().cursor();
+        let keys = format!("{cursor} {}", db.tenant.key_state()?);
         let directory = db.tenant.directory()?;
         let access = directory.is_enforced().then(|| (directory.serial, directory.admins_now()));
         let state = &index.table.state;

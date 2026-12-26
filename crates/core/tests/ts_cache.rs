@@ -5,8 +5,9 @@ use anyhow::{bail, Result};
 use common::*;
 use mindoodb_core::cache::*;
 use mindoodb_core::clock;
+use mindoodb_core::lock::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 
 const PASSWORD: &str = "test-password-123";
 

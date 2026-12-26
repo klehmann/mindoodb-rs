@@ -2,12 +2,13 @@
 //! a run that breaks off.
 use anyhow::{ensure, Result};
 use mindoodb_core::db::NewDoc;
+use mindoodb_core::lock::Mutex;
 use mindoodb_core::query::Query;
 use mindoodb_core::store::{Host, Link, MemoryStores, RemoteStores};
 use mindoodb_core::Tenant;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 mod common;
 use common::*;

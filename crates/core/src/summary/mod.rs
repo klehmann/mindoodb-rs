@@ -21,6 +21,7 @@ use crate::collate::Collation;
 use crate::db::Db;
 use crate::doc::{Document, Gone};
 pub(crate) use crate::draft::SETUP_DOC;
+use crate::lock::{Mutex, MutexGuard};
 use crate::parallel;
 use crate::query::related::Kept;
 use crate::store::SharedStore;
@@ -30,7 +31,7 @@ use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 /// In the directory of the database.
 pub(crate) const FILE: &str = "summary.cache";
@@ -253,6 +254,7 @@ impl Shared {
     pub(crate) fn is_of(&self, store: &SharedStore) -> bool {
         Arc::ptr_eq(&self.store, store)
     }
+    #[track_caller]
     fn table(&self) -> MutexGuard<'_, Table> {
         self.table.lock().unwrap()
     }
@@ -384,6 +386,7 @@ impl<'a> Summary<'a> {
     // ---- reading
 
     /// Several reads of the same state. Nobody can update it meanwhile.
+    #[track_caller]
     pub(crate) fn read(&self) -> MutexGuard<'_, Table> {
         self.shared.table()
     }
@@ -391,6 +394,7 @@ impl<'a> Summary<'a> {
     pub(crate) fn copied_at(&self) -> Option<Position> {
         self.shared.table().copied_at.clone()
     }
+    #[track_caller]
     pub(crate) fn figures_kept(&self) -> MutexGuard<'_, Kept> {
         self.shared.figures.lock().unwrap()
     }
@@ -665,14 +669,18 @@ impl<'a> Summary<'a> {
     }
     /// The feed does not say when entries were removed, or when keys came and went.
     fn compare_with_store(&self) -> Result<()> {
+        // The table is locked before the store, never the other way around.
+        let known = self.shared.table().removals;
         let (epoch, removals, gaps, is_draft) = {
             let s = self.db.store();
             // Counting takes a moment, so only if something may have been removed.
-            let gaps = if self.shared.table().removals == Some(s.removals()) { None } else { s.gaps()? };
+            let gaps = if known == Some(s.removals()) { None } else { s.gaps()? };
             (s.epoch.clone(), s.removals(), gaps.filter(|_| self.db.until.is_none()), s.is_draft())
         };
         let budget = load::budget();
-        let keys = format!("{} {} {budget:?}", self.db.tenant.keys().cursor(), self.db.tenant.key_state()?);
+        // Not in one line: the lock of `keys` would last until its end, and `key_state` needs it, too.
+        let cursor = self.db.tenant.keys().cursor();
+        let keys = format!("{cursor} {} {budget:?}", self.db.tenant.key_state()?);
         self.shared.table().write(|t| self.compare(t, epoch, (removals, gaps), is_draft, keys))
     }
     fn compare(&self, t: &mut Table, epoch: String, (removals, gaps): (u64, Option<i64>), is_draft: bool, keys: String) -> Result<()> {

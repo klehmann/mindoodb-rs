@@ -8,6 +8,7 @@ use crate::doc::Document;
 use crate::guard::Quarantined;
 use crate::ids::parse_chunk_id;
 use crate::keys::DEFAULT_KEY;
+use crate::lock::Mutex;
 use crate::rights::USER_DIRECTORY_DB;
 use crate::store::Store;
 use crate::transfer::{Class, Peer, Rejected};
@@ -17,7 +18,6 @@ use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
 
 const PREFIX: &str = "qtn_";
 /// Enough to find the entries again; an entry near the root takes all others with it.
