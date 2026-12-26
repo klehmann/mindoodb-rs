@@ -3,6 +3,7 @@
 //! `docs/adhoc-queries.md`). It follows the feed of the database and is brought up to
 //! date by whoever reads it.
 mod config;
+mod elsewhere;
 pub mod extract;
 pub mod sql;
 mod table;
@@ -10,6 +11,7 @@ mod table;
 mod tests;
 
 pub use config::{is_indexable, SummaryConfig};
+pub use elsewhere::{read_packet, Ahead};
 pub use table::{Position, Select, SummaryChanges, SummaryEntry};
 
 pub(crate) use config::prefixes;
@@ -490,16 +492,20 @@ impl<'a> Summary<'a> {
     }
     /// Returns whether it is complete. `progress` must not update the same summary.
     pub fn update_with(&self, o: &UpdateOptions) -> Result<bool> {
+        self.update_some(o, None)
+    }
+    /// At most so many documents. What was done stays.
+    fn update_some(&self, o: &UpdateOptions, most: Option<usize>) -> Result<bool> {
         let _one = self.shared.updating.lock().unwrap();
         self.replace_damaged()?;
-        let done = self.follow(o);
+        let done = self.follow(o, most);
         if done.is_err() && self.replace_damaged()? {
-            return self.follow(o);
+            return self.follow(o, most);
         }
         done
     }
-    fn follow(&self, o: &UpdateOptions) -> Result<bool> {
-        let mut progress = Count::default();
+    fn follow(&self, o: &UpdateOptions, most: Option<usize>) -> Result<bool> {
+        let mut progress = Count { most, ..Default::default() };
         loop {
             let now = self.db.settle()?;
             let rules = self.rules()?;
@@ -603,7 +609,8 @@ impl<'a> Summary<'a> {
     fn work_from(&self, rules: &Rules, from: i64, o: &UpdateOptions, count: &mut Count, mark: Option<Mark>) -> Result<Step> {
         let mut from = Some(from);
         while let Some(at) = from {
-            let (work, next) = self.db.store().changed_part(at, self.db.until, PART)?;
+            let part = count.most.map_or(PART, |most| (2 * most).clamp(100, PART));
+            let (work, next) = self.db.store().changed_part(at, self.db.until, part)?;
             if next.is_some() && o.progress.is_some() && count.total == 0 {
                 // How many there are in all is only known at the end.
                 let s = self.db.store();
@@ -621,6 +628,8 @@ impl<'a> Summary<'a> {
     fn work(&self, rules: &Rules, work: &[(String, i64)], o: &UpdateOptions, count: &mut Count, mark: Option<Mark>) -> Result<Step> {
         let origin = self.db.origin();
         let total = count.total.max(count.done + work.len());
+        let left = count.most.map_or(usize::MAX, |most| most.saturating_sub(count.done));
+        let (work, is_all) = (&work[..work.len().min(left)], work.len() <= left);
         let mut read = vec![];
         for batch in work.chunks(o.batch.max(1)) {
             self.db.read_ahead(&batch.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
@@ -645,7 +654,11 @@ impl<'a> Summary<'a> {
                 return Ok(Step::Stopped);
             }
         }
-        Ok(if self.write_down(rules, read, mark)? { Step::Done } else { Step::Changed })
+        Ok(match self.write_down(rules, read, mark)? {
+            true if is_all => Step::Done,
+            true => Step::Stopped,
+            false => Step::Changed,
+        })
     }
     /// False: the rules are other ones by now.
     fn write_down(&self, rules: &Rules, read: Vec<(&str, i64, Found)>, mark: Option<Mark>) -> Result<bool> {
@@ -790,6 +803,8 @@ struct Count {
     done: usize,
     /// As far as it is known.
     total: usize,
+    /// It stops after so many.
+    most: Option<usize>,
 }
 
 /// The places of documents in the store, for whoever asks in the order of their ids.

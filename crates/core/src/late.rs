@@ -3,7 +3,8 @@
 //! documents are different although nothing new arrived, so the feed has to name them
 //! again (reference: `reconcileAuthorTrust`).
 use crate::db::Db;
-use crate::trust::DIRECTORY_DB;
+use crate::store::{ScanFilter, Store};
+use crate::trust::{Directory, DIRECTORY_DB};
 use anyhow::Result;
 use std::collections::HashMap;
 
@@ -32,6 +33,9 @@ impl Db<'_> {
         let mut waited: HashMap<String, Vec<String>> = HashMap::new();
         for (key, ids) in store.metas_starting(WAITING)? {
             waited.insert(key[WAITING.len()..].into(), serde_json::from_str(&ids)?);
+        }
+        if place == 0 && waited.is_empty() {
+            return self.settle_first(&mut store, &directory);
         }
         let mut docs: Vec<String> = store.changed_docs(place, None)?.into_iter().map(|(id, _)| id).collect();
         let many = docs.len() >= MANY;
@@ -66,6 +70,34 @@ impl Db<'_> {
             store.set_meta(LOOKED, &now.to_string())?;
         }
         let now = store.max_order();
+        store.settled = Some((now, directory.serial));
+        Ok(now)
+    }
+    /// The same if nothing was looked at before: one entry after the other as they are stored, which is much quicker
+    /// than one document after the other.
+    fn settle_first(&self, store: &mut Store, directory: &Directory) -> Result<i64> {
+        let judge = self.judge(directory);
+        let mut waits: HashMap<String, Vec<String>> = HashMap::new();
+        let mut at = None;
+        loop {
+            let page = store.scan_filtered(at.as_ref(), MANY, &ScanFilter::default())?;
+            for m in page.entries.iter().filter(|m| crate::doc::is_state(m)) {
+                if judge(m)?.is_some() {
+                    waits.entry(m.doc_id.clone()).or_default().push(m.id.clone());
+                }
+            }
+            if !page.more {
+                break;
+            }
+            at = page.next;
+        }
+        for (doc, waits) in &waits {
+            store.set_meta(&format!("{WAITING}{doc}"), &serde_json::to_string(waits)?)?;
+        }
+        let now = store.max_order();
+        if !waits.is_empty() || now >= MANY as i64 {
+            store.set_meta(LOOKED, &now.to_string())?;
+        }
         store.settled = Some((now, directory.serial));
         Ok(now)
     }

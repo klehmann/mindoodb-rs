@@ -362,10 +362,23 @@ impl HttpClient {
         })
     }
     /// One operation of the protocol, with its fields.
-    pub fn sync(&self, op: &str, mut body: Value) -> Result<Value> {
+    pub fn sync(&self, op: &str, body: Value) -> Result<Value> {
+        self.post(&self.path(op), &self.named(body))
+    }
+    fn path(&self, op: &str) -> String {
+        format!("sync/{}/{op}", self.kind.name())
+    }
+    fn named(&self, mut body: Value) -> Value {
         body["tenantId"] = json!(self.tenant);
         body["dbId"] = json!(self.db);
-        self.post(&format!("sync/{}/{op}", self.kind.name()), &body)
+        body
+    }
+    /// The same request later gets its answer from this one. Nothing happens if it cannot be asked now.
+    #[cfg(target_family = "wasm")]
+    fn ahead(&self, op: &str, body: Value) {
+        let (Ok(token), Ok(_pass)) = (self.token(None), self.shared.gate.enter()) else { return };
+        let url = format!("{}/{}", self.base, self.path(op));
+        crate::transport::ahead(url, &format!("Bearer {token}"), self.named(body).to_string());
     }
 
     /// Everything but the entries with these ids.
@@ -513,9 +526,8 @@ impl HttpClient {
 
     /// Entries with their ids, IVs and payloads, as far as the server has and shows them.
     fn fetch(&self, ids: &[&str], payload_only: bool, each: &mut dyn FnMut(Value, Vec<u8>) -> Result<()>) -> Result<()> {
-        let body = json!({ "tenantId": self.tenant, "dbId": self.db, "ids": ids, "payloadOnly": payload_only });
-        let path = format!("sync/{}/getEntriesBinary", self.kind.name());
-        let raw = match self.send(&path, "application/json", &serde_json::to_vec(&body)?) {
+        let body = self.named(json!({ "ids": ids, "payloadOnly": payload_only }));
+        let raw = match self.send(&self.path("getEntriesBinary"), "application/json", &serde_json::to_vec(&body)?) {
             // Direct connections carry only so much at a time.
             Err(e) if e.is::<TooLarge>() && ids.len() > 1 => {
                 let (a, b) = ids.split_at(ids.len() / 2);
@@ -568,7 +580,19 @@ impl Peer for HttpClient {
         Ok(serde_json::from_value(self.sync("getStoreHead", json!({}))?["head"].take())?)
     }
     fn scan(&self, cursor: Option<&Cursor>, limit: usize) -> Result<Scan> {
-        Ok(serde_json::from_value(self.sync("scanEntriesSince", json!({ "cursor": cursor, "limit": limit }))?)?)
+        let page: Scan = serde_json::from_value(self.sync("scanEntriesSince", json!({ "cursor": cursor, "limit": limit }))?)?;
+        #[cfg(target_family = "wasm")]
+        page.entries.iter().for_each(|m| m.check_soon(&self.db));
+        Ok(page)
+    }
+    #[cfg(target_family = "wasm")]
+    fn scan_ahead(&self, cursor: Option<&Cursor>, limit: usize) {
+        self.ahead("scanEntriesSince", json!({ "cursor": cursor, "limit": limit }));
+    }
+    #[cfg(target_family = "wasm")]
+    fn get_ahead(&self, metas: &[EntryMeta]) {
+        let ids: Vec<&str> = metas.iter().map(|m| m.id.as_str()).collect();
+        self.ahead("getEntriesBinary", json!({ "ids": ids, "payloadOnly": true }));
     }
     fn bloom(&self) -> Result<BloomSummary> {
         Ok(serde_json::from_value(self.sync("getIdBloomSummary", json!({}))?["summary"].take())?)

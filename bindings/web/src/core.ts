@@ -1,6 +1,6 @@
 // What the other bindings generate for their platform, for browsers: every call goes to a worker,
 // which is the only place where files can be used without waiting, see worker.ts.
-import type { Answer, Call, News, OnePart } from './worker.ts';
+import type { Answer, Call, Crew, News, OnePart } from './worker.ts';
 
 export interface SyncProgress {
   /** Of all databases, from 0 to 1. */
@@ -68,6 +68,25 @@ let count = 0;
 const waiting = new Map<number, { done: (value: any) => void; failed: (e: Error) => void }>();
 const watchers = new Map<number, Watcher>();
 
+/** Only this side can start them in every browser, and bundlers find them here. */
+let helpers: Worker[] = [];
+function hire(core: Worker, many: number): void {
+  helpers.forEach((h) => h.terminate());
+  helpers = Array.from({ length: many }, () => {
+    const helper = new Worker(new URL('./helper.js', import.meta.url), { type: 'module', name: 'mindoodb-helper' });
+    // Then the core does it alone.
+    helper.onerror = (e) => (e.preventDefault(), core.postMessage({ crew: [] } satisfies Crew));
+    return helper;
+  });
+  if (!many) return;
+  const crew = helpers.map((helper) => {
+    const { port1, port2 } = new MessageChannel();
+    helper.postMessage(undefined, [port1]);
+    return port2;
+  });
+  core.postMessage({ crew } satisfies Crew, crew);
+}
+
 function start(): Worker {
   // Bundlers know this form.
   const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module', name: 'mindoodb' });
@@ -77,7 +96,8 @@ function start(): Worker {
     waiting.clear();
   };
   w.onerror = (e) => end(new Error(e.message || 'The worker of MindooDB could not be started.'));
-  w.onmessage = ({ data }: MessageEvent<Answer | News>) => {
+  w.onmessage = ({ data }: MessageEvent<Answer | News | { hire: number }>) => {
+    if ('hire' in data) return hire(w, data.hire);
     if ('watch' in data) {
       const watcher = watchers.get(data.watch);
       if (watcher && 'changed' in watcher) watcher.changed();

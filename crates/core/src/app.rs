@@ -464,6 +464,13 @@ impl App {
             Query::from_json(&serde_json::from_str(query).context("the query is no JSON")?, &|name| self.db(&draft::beside(db, name)))?;
         Ok(serde_json::to_string(&self.db(db)?.query(&query)?)?)
     }
+    /// For browsers, see `summary/elsewhere.rs`: documents a query needs, to be read by other workers.
+    pub fn ahead(&self, db: &str, after: Option<i64>) -> Result<Option<crate::summary::Ahead>> {
+        self.db(db)?.summary()?.ahead(after)
+    }
+    pub fn take_in(&self, db: &str, ahead: crate::summary::Ahead, answer: &[u8]) -> Result<()> {
+        self.db(db)?.summary()?.take_in(ahead, answer)
+    }
     /// The documents that changed after a place, each once and as it is now, to keep something
     /// else up to date: `{ "docs": [{ "docId", "deleted", "at", "fields" }], "next", "more" }`.
     /// `next` is the place to go on from, now if there is `more`, otherwise some day. It is only
@@ -671,7 +678,11 @@ impl App {
                     // Not before something is done that the next part need not do again: finding out what
                     // the other side has may already take longer than one part should.
                     let is_further = p.transferred > 0 || p.page > 1;
-                    if is_further && p.phase != Phase::Complete && !self.stop.load(Ordering::Relaxed) && pause() {
+                    #[cfg(target_family = "wasm")]
+                    let waits = crate::transport::is_waiting();
+                    #[cfg(not(target_family = "wasm"))]
+                    let waits = false;
+                    if p.phase != Phase::Complete && !self.stop.load(Ordering::Relaxed) && (waits || is_further && pause()) {
                         paused.store(true, Ordering::Relaxed);
                         self.stop.store(true, Ordering::Relaxed);
                     }

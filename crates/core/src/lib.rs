@@ -90,6 +90,8 @@ pub mod time;
 pub mod timeline;
 pub mod transfer;
 mod transport;
+#[cfg(target_family = "wasm")]
+pub use transport::{answer, forget_answers, is_waiting};
 pub mod trust;
 pub mod uri;
 pub mod user;

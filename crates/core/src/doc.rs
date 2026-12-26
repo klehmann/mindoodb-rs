@@ -115,10 +115,10 @@ impl Document {
     }
 
     /// The state that these entries of the document make up.
-    pub(crate) fn load_from(store: &dyn Contents, keys: &KeyRing, doc_id: &str, sifted: Sifted) -> Result<Self> {
+    pub(crate) fn load_from(store: &dyn Contents, keys: &dyn Opens, doc_id: &str, sifted: Sifted) -> Result<Self> {
         Self::load_known(store, keys, doc_id, sifted).map(|(doc, _)| doc)
     }
-    pub(crate) fn load_known(store: &dyn Contents, keys: &KeyRing, doc_id: &str, sifted: Sifted) -> Result<(Self, Known)> {
+    pub(crate) fn load_known(store: &dyn Contents, keys: &dyn Opens, doc_id: &str, sifted: Sifted) -> Result<(Self, Known)> {
         let Sifted { mut metas, mut refused, seen, strict } = sifted;
         let (am, snapshot, load) = loop {
             let mut load = Load::default();
@@ -143,7 +143,7 @@ impl Document {
                 }
                 // Once one is out, the rest is only looked at to find all of them.
                 if forged.is_empty() {
-                    steps.add(doc_id, &keys.decrypt(&e.meta.decryption_key_id, &e.data)?)?;
+                    steps.add(doc_id, &keys.open(&e.meta.decryption_key_id, &e.data)?)?;
                 }
                 Ok(())
             })?;
@@ -595,6 +595,15 @@ fn snapshot_heads(m: &EntryMeta) -> Vec<String> {
     let heads = m.extra.get("snapshotHeadHashes").and_then(Value::as_array);
     heads.into_iter().flatten().filter_map(|h| h.as_str().map(String::from)).collect()
 }
+/// What makes the content of entries readable.
+pub(crate) trait Opens {
+    fn open(&self, key_id: &str, data: &[u8]) -> Result<Vec<u8>>;
+}
+impl Opens for KeyRing {
+    fn open(&self, key_id: &str, data: &[u8]) -> Result<Vec<u8>> {
+        self.decrypt(key_id, data)
+    }
+}
 /// The entries of one document that count, by time.
 pub(crate) struct Sifted {
     pub metas: Vec<EntryMeta>,
@@ -620,7 +629,7 @@ impl Sifted {
 /// Fails only if it is too large.
 fn from_snapshot(
     store: &dyn Contents,
-    keys: &KeyRing,
+    keys: &dyn Opens,
     id: &str,
     metas: &[EntryMeta],
     apply: &[String],
@@ -633,7 +642,7 @@ fn from_snapshot(
         Ok(())
     });
     let Some(e) = read.ok().and(found) else { return Ok(None) };
-    let Ok(plain) = keys.decrypt(&e.meta.decryption_key_id, &e.data) else { return Ok(None) };
+    let Ok(plain) = keys.open(&e.meta.decryption_key_id, &e.data) else { return Ok(None) };
     load.snapshot(&plain);
     load.check(&e.meta.doc_id)?;
     let am = AutoCommit::load(&plain).ok().filter(|am| stands_for(am.clone(), &e.meta, metas, apply, strict));

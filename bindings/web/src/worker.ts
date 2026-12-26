@@ -2,6 +2,7 @@
 // A request to the server is waited for here: until it is answered, nothing else happens.
 import init, * as wasm from '../wasm/mindoodb_wasm.js';
 import type { SyncProgress } from './core.ts';
+import type { FromHelper, ToHelper } from './helper.ts';
 
 export interface Call {
   id: number;
@@ -16,6 +17,10 @@ export interface Answer {
   error?: string;
   /** There is no going on after this. */
   isBroken?: boolean;
+}
+/** Lines to the helpers that `hire` asked for. None after one of them broke. */
+export interface Crew {
+  crew: MessagePort[];
 }
 export interface News {
   watch: number;
@@ -32,7 +37,7 @@ const MORE = 128;
 /** For another tab, or this page before it was loaded again, to let go of the files. */
 const PATIENCE = 5000;
 
-const post = (message: Answer | News, transfer: Transferable[] = []) =>
+const post = (message: Answer | News | { hire: number }, transfer: Transferable[] = []) =>
   (self as unknown as { postMessage(m: unknown, t: Transferable[]): void }).postMessage(message, transfer);
 
 const apps = new Map<number, wasm.WebApp>();
@@ -54,7 +59,8 @@ async function start(): Promise<void> {
       .request(DIRECTORY, { signal: AbortSignal.timeout(PATIENCE) }, () => (ok(), new Promise(() => {})))
       .catch(isBusy);
   });
-  await init();
+  code = (await init(), (init as unknown as { __wbindgen_wasm_module?: WebAssembly.Module }).__wbindgen_wasm_module);
+  wasm.check_ahead(HELPERS > 0);
   wasm.listen(
     (watch: number) => post({ watch }),
     (progress: SyncProgress) => post({ watch: progressOf, progress }),
@@ -66,6 +72,8 @@ async function start(): Promise<void> {
   await wasm.use_opfs(DIRECTORY);
 }
 let started: Promise<void> | undefined;
+/** Compiled, for the helpers. */
+let code: WebAssembly.Module | undefined;
 
 function opened(app: wasm.WebApp | undefined) {
   if (!app) return undefined;
@@ -148,12 +156,15 @@ function sync(on: number, dbs: string[], number: number, only?: OnePart): Promis
     if (!app) throw new Error('This tenant is closed.');
     await inTurn(() => (only ? app.start_sync_of(only.url, dbs[0]!, only.first, only.last) : app.start_sync(dbs)));
     for (;;) {
-      // For calls that came meanwhile.
+      // For calls that came meanwhile, and for answers of the server.
       await turn();
+      if (apps.has(on)) await app.sync_waits();
       const result = await inTurn(() => {
         if (!apps.has(on)) throw new Error('This tenant was closed.');
         progressOf = number;
-        return app.sync_part(PART, mine.isCancelled);
+        const result = app.sync_part(PART, mine.isCancelled);
+        if (HELPERS > 0) checkAhead();
+        return result;
       });
       if (result) return result;
     }
@@ -219,10 +230,110 @@ function inTurn<T>(work: () => T): Promise<T> {
   return next;
 }
 
-self.onmessage = async ({ data }: MessageEvent<Call>) => {
+// ---- helpers
+
+/** Calls that need the fields of all documents of the database they name first. */
+const READS = ['query', 'aggregate', 'view', 'walk', 'queryChanges', 'viewChanges'];
+const HELPERS = Math.min(4, (navigator.hardwareConcurrency || 2) - 1);
+/** They need memory, so they go after so many milliseconds without work. */
+const IDLE = 10_000;
+let crew: Promise<MessagePort[]> | undefined;
+let arrived: ((ports: MessagePort[]) => void) | undefined;
+let asked = 0;
+let hands = 0;
+let leaving: ReturnType<typeof setTimeout> | undefined;
+/** Whoever waits for a packet. */
+const packets = new Map<number, (answer?: Uint8Array) => void>();
+
+function hired({ crew: ports }: Crew): void {
+  if (!ports.length) {
+    // One broke. Nobody is asked again.
+    crew = Promise.resolve([]);
+    packets.forEach((done) => done());
+    packets.clear();
+  }
+  for (const port of ports) {
+    port.onmessage = ({ data }: MessageEvent<FromHelper>) => {
+      packets.get(data.id)?.(data.answer);
+      packets.delete(data.id);
+    };
+    port.postMessage({ module: code } satisfies ToHelper);
+  }
+  arrived?.(ports);
+}
+/** What a helper makes of it, or nothing. */
+async function handOver(packet: Uint8Array, isChecks = false): Promise<Uint8Array | undefined> {
+  crew ??= new Promise((ok) => ((arrived = ok), post({ hire: HELPERS })));
+  const ports = await crew;
+  if (!ports.length) return undefined;
+  const id = ++asked;
+  return new Promise((ok) => {
+    packets.set(id, ok);
+    ports[id % ports.length]!.postMessage({ id, packet, isChecks } satisfies ToHelper, [packet.buffer]);
+  });
+}
+const preparing = new Map<string, Promise<void>>();
+/** The first query of a large database, or the one after a large sync, reads documents. Helpers do most of that. */
+function prepare(on: number, db: string): Promise<void> {
+  const name = `${on} ${db}`;
+  let work = preparing.get(name);
+  if (!work) preparing.set(name, (work = readAhead(on, db).finally(() => preparing.delete(name))));
+  return work;
+}
+async function readAhead(on: number, db: string): Promise<void> {
+  const under: { part: wasm.WebAhead; answer: Promise<Uint8Array | undefined> }[] = [];
+  hands++;
+  try {
+    for (let after: number | undefined, more = true; more || under.length; ) {
+      if (more) {
+        const part = await inTurn(() => apps.get(on)?.ahead(db, after));
+        if (!part) more = false;
+        else {
+          under.push({ part, answer: handOver(part.packet()) });
+          after = part.next;
+          more = after !== undefined;
+        }
+      }
+      if (!under.length || (more && under.length < 2 * HELPERS)) continue;
+      const { part, answer } = under[0]!;
+      const found = await answer;
+      under.shift();
+      await inTurn(() => (apps.has(on) ? apps.get(on)!.take_in(db, part, found) : part.free()));
+    }
+  } catch {
+    // Whatever it is, the call itself runs into it, too.
+    under.forEach(({ part }) => part.free());
+  }
+  release();
+}
+function release(): void {
+  clearTimeout(leaving);
+  if (--hands) return;
+  leaving = setTimeout(async () => {
+    if (hands || !(await crew)?.length) return;
+    crew = undefined;
+    post({ hire: 0 });
+  }, IDLE);
+}
+/** So many signatures at a time. For fewer nobody is asked. */
+const CHECKS = 250;
+/** The sync goes on meanwhile. What has no answer when it is needed, the core checks itself. */
+function checkAhead(): void {
+  for (let checks = wasm.to_check(CHECKS); checks; checks = wasm.to_check(CHECKS)) {
+    const mine = checks;
+    hands++;
+    void handOver(mine.packet(), true)
+      .then((answer) => inTurn(() => (answer ? mine.checked(answer) : mine.free())))
+      .finally(release);
+  }
+}
+
+self.onmessage = async ({ data }: MessageEvent<Call | Crew>) => {
+  if ('crew' in data) return hired(data);
   const { id, call, args, on } = data;
   try {
     let value: unknown;
+    if (HELPERS > 0 && on !== undefined && READS.includes(call)) await prepare(on, args[0] as string);
     if (call === 'cancelSync') {
       for (const sync of running) if (sync.on === on) sync.isCancelled = true;
     } else if (call === 'sync') value = await sync(on!, args[0] as string[], args[1] as number, args[2] as OnePart | undefined);

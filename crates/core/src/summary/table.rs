@@ -48,7 +48,7 @@ pub struct SummaryEntry {
     pub seq: i64,
 }
 /// What a document gives.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Found {
     Row {
         fields: Map<String, Value>,

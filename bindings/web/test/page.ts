@@ -64,6 +64,32 @@ test('files of the browser', async (dir) => {
   team.close();
 });
 
+// Many documents are read by helpers, see worker.ts.
+for (const isBroken of [false, true]) {
+  test(`a first query with ${isBroken ? 'broken' : 'working'} helpers`, async (dir) => {
+    const names: string[] = [];
+    const Usual = globalThis.Worker;
+    globalThis.Worker = class extends Usual {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        names.push(options?.name ?? '');
+        super(isBroken && options?.name === 'mindoodb-helper' ? '/nowhere.js' : url, options);
+      }
+    };
+    const team = await Tenant.create(dir, { label: 'Our team', name: 'anna/team', password: 'secret' });
+    const notes = team.database<{ n: number; half: number; title: string }>('notes');
+    await Promise.all(Array.from({ length: 900 }, (_, n) => notes.create({ n, half: n / 7, title: `Müller ${n} 😀` })));
+    assert.equal(names.length, 1);
+    // Other calls get their turn meanwhile.
+    const [found, id] = await Promise.all([notes.query({ sort: 'n' }), notes.create({ n: 1000, half: 0, title: 'later' })]);
+    assert.ok(found.length >= 900);
+    assert.deepEqual(found.slice(0, 900).map((d) => [d.fields.n, d.fields.half, d.fields.title]), Array.from({ length: 900 }, (_, n) => [n, n / 7, `Müller ${n} 😀`]));
+    assert.ok(names.length > 1 && names.slice(1).every((n) => n === 'mindoodb-helper'), names.join());
+    assert.equal((await notes.document(id))?.title, 'later');
+    assert.equal((await notes.query()).length, 901);
+    team.close();
+  });
+}
+
 // The server lets everyone in who asks with this link.
 test('joining and syncing', async (dir) => {
   const link = new URLSearchParams(location.search).get('link')!;

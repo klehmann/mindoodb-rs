@@ -166,6 +166,12 @@ unsafe extern "C" fn cipher(
     }
     std::ptr::copy(from, to, n as usize);
     let (page, key, iv) = (from_raw_parts_mut(to, n as usize), bytes(key, key_n), bytes(iv, 16));
+    #[cfg(target_family = "wasm")]
+    if encrypt != 0 {
+        let (Ok(key), Ok(iv)) = (key.try_into(), iv.try_into()) else { return ERROR };
+        super::aes_table::Aes::new(key).encrypt(iv, page);
+        return OK;
+    }
     let done = if encrypt != 0 {
         cbc::Encryptor::<aes::Aes256>::new_from_slices(key, iv).is_ok_and(|c| c.encrypt_padded::<NoPadding>(page, n as usize).is_ok())
     } else {

@@ -1,6 +1,6 @@
 //! Store entry metadata and the canonical byte layouts that are signed
 //! (reference: `crypto/EntrySignature.ts`, `crypto/WitnessReceipt.ts`).
-use crate::crypto::{b64, sha256_hex, unb64, verify_ed25519};
+use crate::crypto::{b64, sha256_hex, unb64, verify_ed25519, Checked};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -207,7 +207,7 @@ impl EntryMeta {
         };
         // The same receipts are asked about whenever a document is read or listed.
         let message = self.witness_bytes(db_id, at, by);
-        let known = crate::crypto::Checked::of(&[by.as_bytes(), &message, sig.as_bytes()]);
+        let known = Checked::of(&[by.as_bytes(), &message, sig.as_bytes()]);
         if known.is_there() {
             return true;
         }
@@ -216,6 +216,17 @@ impl EntryMeta {
             known.keep();
         }
         is_ok
+    }
+
+    /// Its signatures are asked for soon: that of the author when its content is there, that of the server when it is judged.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn check_soon(&self, db_id: &str) {
+        if let (Some(sig), Ok(message)) = (&self.metadata_signature, self.signing_bytes()) {
+            crate::crypto::soon(&self.created_by_public_key, message, sig);
+        }
+        if let (Some(at), Some(by), Some(sig)) = (self.received_at, &self.received_by_public_key, &self.received_date_signature) {
+            crate::crypto::soon(by, self.witness_bytes(db_id, at, by), sig);
+        }
     }
 
     pub fn receipt_scheme(&self) -> Option<&str> {
@@ -241,7 +252,13 @@ impl Entry {
         if sha256_hex(&self.data) != self.meta.content_hash {
             bail!("content hash mismatch: {}", self.meta.id);
         }
+        let by = &self.meta.created_by_public_key;
         let ok = match &self.meta.metadata_signature {
+            // Another worker may have checked it, see `check_soon`.
+            Some(sig) if cfg!(target_family = "wasm") => {
+                let message = self.meta.signing_bytes()?;
+                Checked::of(&[by.as_bytes(), &message, sig.as_bytes()]).take() || verify_ed25519(by, &message, &unb64(sig)?)?
+            }
             Some(sig) => verify_ed25519(&self.meta.created_by_public_key, &self.meta.signing_bytes()?, &unb64(sig)?)?,
             None => verify_ed25519(&self.meta.created_by_public_key, &self.data, &unb64(&self.meta.signature)?)?,
         };

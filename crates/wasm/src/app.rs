@@ -217,6 +217,51 @@ fn teller(number: u32) -> impl Fn() + Send + Sync + 'static {
     move || CHANGED.with(|f| _ = f.borrow().call1(&JsValue::NULL, &number.into()))
 }
 /// Methods by the names that the other bindings generate for theirs.
+#[wasm_bindgen]
+pub struct WebAhead {
+    #[wasm_bindgen(readonly)]
+    pub next: Option<f64>,
+    ahead: mindoodb_core::summary::Ahead,
+}
+#[wasm_bindgen]
+impl WebAhead {
+    /// Once.
+    pub fn packet(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.ahead.packet)
+    }
+}
+/// Signatures that the sync needs soon.
+#[wasm_bindgen]
+pub struct WebChecks(mindoodb_core::crypto::ToCheck);
+#[wasm_bindgen]
+impl WebChecks {
+    /// Once.
+    pub fn packet(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0.packet)
+    }
+    pub fn checked(self, answer: &[u8]) {
+        self.0.checked(answer);
+    }
+}
+/// Whether there are other workers for `to_check`.
+#[wasm_bindgen]
+pub fn check_ahead(is_on: bool) {
+    mindoodb_core::crypto::check_ahead(is_on);
+}
+#[wasm_bindgen]
+pub fn to_check(most: u32) -> Option<WebChecks> {
+    mindoodb_core::crypto::to_check(most as usize).map(WebChecks)
+}
+#[wasm_bindgen]
+pub fn check_packet(packet: &[u8]) -> Js<Vec<u8>> {
+    mindoodb_core::crypto::check_packet(packet).map_err(err)
+}
+/// Needs no tenant and no files.
+#[wasm_bindgen]
+pub fn read_packet(packet: &[u8]) -> Js<Vec<u8>> {
+    mindoodb_core::summary::read_packet(packet).map_err(err)
+}
+
 macro_rules! methods {
     ($($call:literal($($arg:ident: $type:ty),*) = |$app:ident| $work:expr;)*) => {
         fn run(app: &App, name: &str, args: &Array) -> anyhow::Result<JsValue> {
@@ -317,6 +362,16 @@ impl WebApp {
     pub fn call(&self, name: &str, args: &Array) -> Js<JsValue> {
         run(&self.app, name, args).map_err(err)
     }
+    /// Documents that a query of this database will need, for `read_packet` in other workers. `after` is `next` of the one
+    /// before. Nothing if there are too few.
+    pub fn ahead(&self, db: &str, after: Option<f64>) -> Js<Option<WebAhead>> {
+        let ahead = self.app.ahead(db, after.map(|n| n as i64)).map_err(err)?;
+        Ok(ahead.map(|a| WebAhead { next: a.next.map(|n| n as f64), ahead: a }))
+    }
+    /// In their order. Without an answer they are read here.
+    pub fn take_in(&self, db: &str, ahead: WebAhead, answer: Option<Vec<u8>>) -> Js<()> {
+        self.app.take_in(db, ahead.ahead, &answer.unwrap_or_default()).map_err(err)
+    }
     /// What does not change: `[id, whether it is an administrator's, code of this device]`
     pub fn about(&self) -> Array {
         Array::of3(&self.app.tenant().id().into(), &self.app.admin().is_some().into(), &self.app.device_code().into())
@@ -324,6 +379,7 @@ impl WebApp {
     /// Then `sync_part` until it returns something.
     pub fn start_sync(&self, dbs: Vec<String>) -> Js<()> {
         let dbs: Vec<&str> = dbs.iter().map(String::as_str).collect();
+        mindoodb_core::forget_answers();
         self.sync.replace(Some(self.app.start_sync(&dbs).map_err(err)?));
         Ok(())
     }
@@ -331,7 +387,12 @@ impl WebApp {
     /// the same for files.
     pub fn start_sync_of(&self, url: &str, db: &str, first: u32, last: u32) {
         let part = |n: u32| Part { files: n > 1, sending: n % 2 == 1 };
+        mindoodb_core::forget_answers();
         self.sync.replace(Some(self.app.start_sync_of(url, db, part(first), part(last))));
+    }
+    /// Between two parts: is there when it makes sense to go on, because the server answered.
+    pub fn sync_waits(&self) -> Option<js_sys::Promise> {
+        mindoodb_core::is_waiting().then(mindoodb_core::answer)
     }
     /// The batch that takes longer than this many milliseconds is the last one for now.
     pub fn sync_part(&self, budget: f64, cancel: bool) -> Js<JsValue> {

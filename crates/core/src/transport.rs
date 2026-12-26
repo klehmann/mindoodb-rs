@@ -171,6 +171,9 @@ impl Transport {
         self.request(method, url, &headers, body)
     }
     fn request(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<Answer> {
+        if let Some(answer) = body.and_then(|b| ahead::take(url, b)) {
+            return Ok(answer);
+        }
         use web_sys::{XmlHttpRequest, XmlHttpRequestResponseType::Arraybuffer};
         let run = || {
             let x = XmlHttpRequest::new()?;
@@ -184,6 +187,103 @@ impl Transport {
         run().map_err(|e: wasm_bindgen::JsValue| anyhow::anyhow!("request failed: {e:?}"))
     }
 }
+
+/// Requests whose answers are needed soon. While this worker computes, the browser fetches them; the answers get in as
+/// soon as the worker waits for something, which it does between the parts of a sync.
+#[cfg(target_family = "wasm")]
+mod ahead {
+    use super::Answer;
+    use js_sys::{Promise, Uint8Array};
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::{future_to_promise, JsFuture};
+    use web_sys::{Headers, Request, RequestInit, Response, WorkerGlobalScope};
+
+    /// Each may be as large as a batch. More are not asked for.
+    const MOST: usize = 4;
+    /// How often to wait without an answer being used. After that something is wrong, and requests go the usual way.
+    const PATIENCE: u32 = 3;
+
+    enum Asked {
+        Waits(Promise),
+        Here(Answer),
+    }
+    type Key = (String, Vec<u8>);
+    thread_local! {
+        static ALL: RefCell<HashMap<Key, Asked>> = RefCell::default();
+        static WAITED: Cell<u32> = const { Cell::new(0) };
+        /// The one that was asked for last, also if that was not for the first time.
+        static NEXT: RefCell<Option<Key>> = const { RefCell::new(None) };
+    }
+
+    async fn fetch(request: Request) -> Result<Answer, JsValue> {
+        let scope: WorkerGlobalScope = js_sys::global().dyn_into()?;
+        let r: Response = JsFuture::from(scope.fetch_with_request(&request)).await?.dyn_into()?;
+        let retry_after = r.headers().get("retry-after")?;
+        let body = Uint8Array::new(&JsFuture::from(r.array_buffer()?).await?).to_vec();
+        Ok(Answer { status: r.status(), body, retry_after })
+    }
+    pub fn ahead(url: String, auth: &str, body: String) {
+        let key = (url, body.into_bytes());
+        NEXT.set(Some(key.clone()));
+        if ALL.with_borrow(|all| all.len() >= MOST || all.contains_key(&key)) {
+            return;
+        }
+        let request = || {
+            let (headers, init) = (Headers::new()?, RequestInit::new());
+            headers.set("content-type", "application/json")?;
+            headers.set("authorization", auth)?;
+            init.set_method("POST");
+            init.set_headers(&headers);
+            init.set_body(&Uint8Array::from(&key.1[..]));
+            Request::new_with_str_and_init(&key.0, &init)
+        };
+        let Ok(request) = request() else { return };
+        let of = key.clone();
+        let done = future_to_promise(async move {
+            let answer = fetch(request).await;
+            ALL.with_borrow_mut(|all| {
+                // Nobody may want it any more. After an error it is asked for again.
+                if all.remove(&of).is_some() {
+                    _ = answer.map(|a| all.insert(of, Asked::Here(a)));
+                }
+            });
+            Ok(JsValue::UNDEFINED)
+        });
+        ALL.with_borrow_mut(|all| all.insert(key, Asked::Waits(done)));
+    }
+    /// One that is still on its way is not waited for.
+    pub fn take(url: &str, body: &[u8]) -> Option<Answer> {
+        match ALL.with_borrow_mut(|all| all.remove(&(url.into(), body.into())))? {
+            Asked::Here(a) => {
+                WAITED.set(0);
+                Some(a)
+            }
+            Asked::Waits(_) => None,
+        }
+    }
+    fn next() -> Option<Promise> {
+        let next = NEXT.with_borrow(Clone::clone)?;
+        ALL.with_borrow(|all| if let Some(Asked::Waits(p)) = all.get(&next) { Some(p.clone()) } else { None })
+    }
+    /// Whether it makes sense to wait for `answer` before going on.
+    pub fn is_waiting() -> bool {
+        WAITED.get() < PATIENCE && next().is_some()
+    }
+    /// Is there as soon as the answer is that was asked for last.
+    pub fn answer() -> Promise {
+        WAITED.set(WAITED.get() + 1);
+        next().unwrap_or_else(|| Promise::resolve(&JsValue::UNDEFINED))
+    }
+    pub fn forget() {
+        ALL.with_borrow_mut(HashMap::clear);
+        NEXT.set(None);
+        WAITED.set(0);
+    }
+}
+#[cfg(target_family = "wasm")]
+pub use ahead::{ahead, answer, forget as forget_answers, is_waiting};
 
 #[cfg(test)]
 mod tests {

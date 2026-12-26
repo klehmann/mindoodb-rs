@@ -85,7 +85,7 @@ pub struct Head {
     pub max_receipt_order: i64,
     pub entry_count: Option<i64>,
 }
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scan {
     pub entries: Vec<EntryMeta>,
@@ -156,6 +156,10 @@ pub trait Peer: Sync {
     fn scan(&self, cursor: Option<&Cursor>, limit: usize) -> Result<Scan>;
     fn bloom(&self) -> Result<BloomSummary>;
     fn has(&self, ids: &[String]) -> Result<HashSet<String>>;
+    /// Asks for what `scan` and `get` need soon, without waiting for it. For a browser, where nothing else can. What was
+    /// asked for last is what a sync in parts waits for.
+    fn scan_ahead(&self, _cursor: Option<&Cursor>, _limit: usize) {}
+    fn get_ahead(&self, _metas: &[EntryMeta]) {}
     fn get(&self, metas: &[EntryMeta]) -> Result<Vec<Entry>>;
     fn put(&self, entries: Vec<Entry>) -> Result<Ack>;
     /// The ids of the entries that make up the present state of all documents.
@@ -358,9 +362,12 @@ pub struct Options<'a> {
     /// which then need not ask again.
     pub known: Option<&'a Mutex<Option<Known>>>,
 }
-/// Which entries the target has, as far as one sync found out.
+/// Which entries the target has, as far as one sync found out, and what the source said last.
 pub struct Known {
     epoch: String,
+    from: Head,
+    /// The page that the next part goes on with.
+    page: Option<Scan>,
     /// It had nothing.
     empty: bool,
     bloom: Option<Bloom>,
@@ -390,6 +397,8 @@ impl Default for Options<'_> {
         }
     }
 }
+/// Batches that a browser asks for at the same time, the one that is needed next among them.
+const AHEAD: usize = 2;
 /// Learning about a new device takes a run or two; this many mean that it never comes.
 pub const HOLD_ATTEMPTS: u32 = 20;
 
@@ -408,6 +417,7 @@ pub struct Outcome {
 
 /// Runs beside the caller, or right away where there are no threads.
 enum Job<'s, T> {
+    Later(Box<dyn FnOnce() -> T + 's>),
     Running(ScopedJoinHandle<'s, T>),
     Done(T),
 }
@@ -423,6 +433,7 @@ impl<'s, T: Send + 's> Job<'s, T> {
         match self {
             Self::Running(h) => h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
             Self::Done(t) => t,
+            Self::Later(f) => f(),
         }
     }
 }
@@ -500,7 +511,8 @@ impl Run<'_> {
     /// True if the source was replaced meanwhile.
     fn run(mut self, everything: bool) -> Result<(Outcome, bool)> {
         // An empty source needs no question to the other side.
-        let from = self.source.head()?;
+        let before = self.o.known.and_then(|k| k.lock().unwrap().as_ref().map(|k| k.from.clone()));
+        let from = before.map_or_else(|| self.source.head(), Ok)?;
         self.total = from.entry_count;
         self.report(Phase::Preparing, 0, None);
         if from.max_receipt_order == 0 {
@@ -528,8 +540,12 @@ impl Run<'_> {
         held: Option<(String, u32)>,
     ) -> Result<bool> {
         let limit = self.o.page.max(1);
-        let look = |at: Option<Cursor>| Job::start(s, move || self.source.scan(at.as_ref(), limit));
-        let mut next = Some(look(cursor.clone()));
+        let look = |at: Option<Cursor>| {
+            if cfg!(target_family = "wasm") {
+                return Job::Later(Box::new(move || self.source.scan(at.as_ref(), limit)));
+            }
+            Job::start(s, move || self.source.scan(at.as_ref(), limit))
+        };
         let known = self.o.known.and_then(|k| k.lock().unwrap().take()).filter(|k| k.epoch == to.epoch);
         let mut known = match known {
             Some(known) => known,
@@ -539,9 +555,10 @@ impl Run<'_> {
                 let offered = from.max_receipt_order - cursor.as_ref().map_or(0, |c| c.receipt_order);
                 let pays = to.epoch != DROP_ONLY && to.entry_count.is_none_or(|n| offered * HAS_BYTES > n * BLOOM_BYTES);
                 let bloom = if empty || !pays { None } else { Some(Bloom::from_summary(self.target.bloom()?)?) };
-                Known { epoch: to.epoch.clone(), empty, bloom, sent: HashSet::new() }
+                Known { epoch: to.epoch.clone(), from: from.clone(), page: None, empty, bloom, sent: HashSet::new() }
             }
         };
+        let mut next = Some(known.page.take().map_or_else(|| look(cursor.clone()), |page| Job::Later(Box::new(|| Ok(page)))));
         // Set as soon as the place stays in front of a refused entry.
         let mut hold: Option<(Option<Cursor>, (String, u32))> = None;
         let mut after: Option<Job<Result<()>>> = None;
@@ -554,8 +571,24 @@ impl Run<'_> {
             let place = Place { source_epoch: from.epoch.clone(), target_epoch: to.epoch.clone(), cursor, hold };
             self.places.set_place(self.key, Some(&place))
         };
+        let stop = |mut known: Known, cursor, page: Option<Scan>, hold: &_| {
+            self.out.lock().unwrap().cancelled = true;
+            save(cursor, hold)?;
+            if let Some(k) = self.o.known {
+                known.sent.extend(self.sent.lock().unwrap().drain());
+                known.page = page;
+                *k.lock().unwrap() = Some(known);
+            }
+            anyhow::Ok(())
+        };
         while let Some(job) = next.take() {
+            // The next page may be on its way.
+            if page > 0 && self.cancelled() {
+                stop(known, cursor, None, &hold)?;
+                return after.map_or(Ok(()), Job::wait).map(|()| false);
+            }
             let mut found = job.wait()?;
+            let again = self.o.known.map(|_| found.clone());
             page += 1;
             if found.epoch.as_ref().is_some_and(|e| *e != from.epoch) {
                 after.map_or(Ok(()), Job::wait)?;
@@ -567,6 +600,9 @@ impl Run<'_> {
             found.entries.retain(|m| m.receipt_order.is_none_or(|o| o <= from.max_receipt_order));
             let entries = found.entries;
             if entries.len() == all && found.has_more && !self.cancelled() {
+                if cfg!(target_family = "wasm") {
+                    self.source.scan_ahead(found.next_cursor.as_ref(), limit);
+                }
                 next = Some(look(found.next_cursor.clone()));
             }
             self.out.lock().unwrap().scanned += entries.len();
@@ -609,12 +645,7 @@ impl Run<'_> {
             drop(out);
             if self.cancelled() {
                 // This page may be incomplete.
-                self.out.lock().unwrap().cancelled = true;
-                save(cursor, &hold)?;
-                if let Some(k) = self.o.known {
-                    known.sent.extend(self.sent.lock().unwrap().drain());
-                    *k.lock().unwrap() = Some(known);
-                }
+                stop(known, cursor, again, &hold)?;
                 return after.map_or(Ok(()), Job::wait).map(|()| false);
             }
             cursor = end;
@@ -622,6 +653,9 @@ impl Run<'_> {
                 // One at a time, so that a slow one slows down the transfer.
                 after.take().map_or(Ok(()), Job::wait)?;
                 after = Some(Job::start(s, f));
+            }
+            if cfg!(target_family = "wasm") && next.is_some() {
+                self.source.scan_ahead(cursor.as_ref(), limit);
             }
             self.report(Phase::Transferring, page, None);
         }
@@ -653,7 +687,14 @@ impl Run<'_> {
             while !self.cancelled() && failed.lock().unwrap().is_none() {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(batch) = batches.get(i) else { return };
+                if cfg!(target_family = "wasm") {
+                    // The one that is needed now comes last.
+                    batches[i..].iter().take(AHEAD).rev().for_each(|b| self.source.get_ahead(b));
+                }
                 self.report(Phase::Transferring, page, Some((i + 1, batches.len())));
+                if self.cancelled() {
+                    return;
+                }
                 match self.batch(batch) {
                     Ok(r) => rejected.lock().unwrap().extend(r),
                     Err(e) => _ = failed.lock().unwrap().get_or_insert(e),

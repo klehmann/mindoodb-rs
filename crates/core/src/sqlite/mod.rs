@@ -6,7 +6,8 @@ pub(crate) use kept::{Kept, State};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(test, target_family = "wasm"))]
+mod aes_table;
 #[allow(unsafe_op_in_unsafe_fn)]
 mod cipher;
 mod kept;
@@ -52,7 +53,6 @@ impl std::error::Error for NotReadable {}
 /// A file that is not encrypted yet is encrypted first.
 pub fn open(path: &Path, key: Option<&Key>) -> Result<Connection> {
     // Keeps the linker from leaving it out: only C code calls it.
-    #[cfg(not(target_family = "wasm"))]
     std::hint::black_box(cipher::mindoodb_cipher_setup as *const ());
     // Nothing in a browser was ever without a key.
     if let Some(key) = key.filter(|_| cfg!(not(target_family = "wasm"))) {

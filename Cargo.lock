@@ -2693,6 +2693,7 @@ dependencies = [
  "base64 0.22.1",
  "blake2",
  "cbc",
+ "curve25519-dalek",
  "ed25519-dalek",
  "getrandom 0.4.4",
  "hmac",
@@ -2711,6 +2712,7 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 
