@@ -365,6 +365,7 @@ fn html_fields() {
 }
 
 /// Compared with looking at every single one, also after many were removed and replaced.
+// ts: VectorSearch › finds nearly all that an exact comparison finds among many vectors
 #[test]
 fn nearest_vectors() {
     let mut n = 88172645463325252u64;

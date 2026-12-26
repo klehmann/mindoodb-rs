@@ -4,6 +4,10 @@
 //! The setup document says which fields. The index is an encrypted SQLite file next to the
 //! summary, and brought up to date when someone asks. For the
 //! fields it tracks it gives the same answers as opening the database at a time of the past.
+//!
+//! With access control only what the rules accept is in here, judged as of its own time like
+//! in a document. When the directory changes, the documents that this can affect are read again.
+mod access;
 mod buckets;
 mod build;
 mod config;
@@ -19,7 +23,8 @@ use crate::sqlite::Kept;
 use crate::summary::{is_storage, Places};
 use crate::tenant::SharedStore;
 use crate::time::{TimeBasis, Until};
-use crate::trust::DIRECTORY_DB;
+use crate::trust::{Directory, DIRECTORY_DB, HEAD};
+use access::Checkpoints;
 use anyhow::{bail, Result};
 pub use buckets::{buckets, Bucket};
 use build::{Outcome, Values};
@@ -31,7 +36,7 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use table::{Index, State};
+use table::{Access, Index, State};
 
 pub(crate) const FILE: &str = "history.cache";
 /// So many changes of the store are looked at at once.
@@ -275,7 +280,7 @@ impl<'a> Db<'a> {
         mut fields: impl Iterator<Item = &'f String>,
         filter: Option<&crate::expr::Expr>,
     ) -> Result<Option<HistoryIndex<'a>>> {
-        if !self.has_history_index() || self.draft.is_some() || self.tenant.directory()?.is_enforced() {
+        if !self.has_history_index() || self.draft.is_some() {
             return Ok(None);
         }
         if !self.history_setup().ok().flatten().is_some_and(|c| c.enabled && c.time_basis == basis) {
@@ -329,9 +334,6 @@ impl HistoryIndex<'_> {
     }
     /// Reads the documents that changed since the last time.
     pub fn update_with(&self, o: &HistoryUpdate) -> Result<HistoryStatus> {
-        if self.db.tenant.directory()?.is_enforced() {
-            bail!("The history index is not available for databases with access control lists yet.");
-        }
         let _one = self.shared.updating.lock().unwrap();
         self.follow(o).inspect_err(|e| {
             self.set_status(|s| (s.state, s.last_error) = (HistoryState::Error, Some(e.to_string())));
@@ -448,17 +450,47 @@ impl HistoryIndex<'_> {
     }
     /// Reads these documents.
     fn take_in(&self, batch: &[Work], config: &Resolved) -> Result<()> {
-        let built = parallel::map(batch, |w| match build::build(&self.db, &w.id, config) {
-            Err(e) if is_storage(&e) => Err(e),
-            // It will not get better by trying again.
-            built => Ok(built.unwrap_or(Outcome::Unreadable)),
+        let db = &self.db;
+        // A later one shows as a change at the next update.
+        let directory = db.tenant.directory()?;
+        let enforced = self.index().table.state.access.is_some();
+        // The clock that receipts are held against.
+        let now = crate::now_ms();
+        let built = parallel::map(batch, |w| {
+            let metas = if enforced { db.metas(&db.store(), &w.id) } else { db.valid_metas(&w.id) };
+            let mut signers = BTreeSet::new();
+            let mut is_early = false;
+            let built = metas.and_then(|metas| {
+                if enforced {
+                    signers.extend(metas.iter().map(|m| m.created_by_public_key.clone()));
+                    // A receipt from the future is refused only until then.
+                    is_early = metas.iter().any(|m| m.received_at.is_some_and(|at| at > now));
+                }
+                build::build(db, &w.id, metas, config, enforced)
+            });
+            match built {
+                Err(e) if is_storage(&e) => Err(e),
+                // It will not get better by trying again.
+                built => Ok((built.unwrap_or(Outcome::Unreadable), signers, is_early)),
+            }
         });
+        let built = built.into_iter().collect::<Result<Vec<_>>>()?;
+        let mut new = vec![];
+        for key in built.iter().flat_map(|(_, signers, _)| signers).collect::<BTreeSet<_>>() {
+            if !self.index().table.has_signer(key)? {
+                new.push(key.clone());
+            }
+        }
+        let sums = if new.is_empty() { vec![] } else { db.tenant.signers(&directory, &new) };
         self.index().write(|t| {
-            for (w, outcome) in batch.iter().zip(built) {
-                let outcome = outcome?;
+            new.iter().zip(&sums).try_for_each(|(key, sum)| t.put_signer(key, sum))?;
+            for (w, (outcome, _, is_early)) in batch.iter().zip(built) {
                 // Somebody may have purged it meanwhile.
                 let is_there = self.db.store().doc_place(&w.id)?.is_some();
                 t.put(&w.id, w.place, if is_there { outcome } else { Outcome::Nothing })?;
+                if is_early && is_there {
+                    t.set_dirty(&w.id)?;
+                }
             }
             Ok(())
         })
@@ -516,8 +548,16 @@ impl HistoryIndex<'_> {
             (s.epoch.clone(), s.removals(), gaps)
         };
         let keys = format!("{} {}", db.tenant.keys().cursor(), db.tenant.key_state()?);
-        if index.table.state.config != *config || index.table.state.epoch != epoch {
-            index.reset(State { config: config.clone(), epoch, ..State::default() })?;
+        let directory = db.tenant.directory()?;
+        let access = directory.is_enforced().then(|| (directory.serial, directory.admins_now()));
+        let state = &index.table.state;
+        if state.config != *config || state.epoch != epoch || state.access.is_some() != access.is_some() {
+            let access = access.is_some().then(Access::default);
+            index.reset(State { config: config.clone(), epoch, access, ..State::default() })?;
+        }
+        if access.is_some() && index.directory != access {
+            self.rules_changed(&mut index, &directory)?;
+            index.directory = access;
         }
         let state = &index.table.state;
         let has_all = state.cursor == 0 || index.removals == Some(removals) || (gaps.is_some() && state.gaps == gaps);
@@ -555,6 +595,48 @@ impl HistoryIndex<'_> {
             index.keys = Some(keys);
         }
         Ok(())
+    }
+    /// Finds the documents that this directory can judge differently than the last one.
+    fn rules_changed(&self, index: &mut Index, directory: &Directory) -> Result<()> {
+        let db = &self.db;
+        let inputs = directory.verdict_inputs(&db.id);
+        let access = Access { rules: Checkpoints::of(&inputs), metadata_signature_since: directory.metadata_signature_since() };
+        let state = &index.table.state;
+        let old = state.access.clone().unwrap_or_default();
+        let from = match old.metadata_signature_since == access.metadata_signature_since {
+            true => old.rules.changed_from(&inputs),
+            false => Some(i64::MIN),
+        };
+        let trusted = state.config.basis == TimeBasis::Trusted;
+        let (keys, sums): (Vec<String>, Vec<String>) = index.table.signers()?.into_iter().unzip();
+        let mut others = HashMap::new();
+        for ((key, old), sum) in keys.iter().zip(&sums).zip(db.tenant.signers(directory, &keys)) {
+            if *old != sum {
+                others.insert(key.as_str(), sum);
+            }
+        }
+        index.write(|t| {
+            // Without signers nothing was read yet.
+            if !keys.is_empty() && (from.is_some() || !others.is_empty()) {
+                let mut cursor = None;
+                loop {
+                    let (metas, next) = db.store().scan(cursor.as_ref(), PART)?;
+                    if metas.is_empty() {
+                        break;
+                    }
+                    for m in metas.iter().filter(|m| m.is_replay() && !(trusted && m.is_provisional())) {
+                        let at = m.trusted_time(HEAD);
+                        if from.is_some_and(|from| at >= from) || others.contains_key(m.created_by_public_key.as_str()) {
+                            t.set_dirty(&m.doc_id)?;
+                        }
+                    }
+                    cursor = next;
+                }
+            }
+            others.iter().try_for_each(|(key, sum)| t.put_signer(key, sum))?;
+            t.state.access = Some(access);
+            Ok(())
+        })
     }
     /// Takes a document out until it changes, or all are looked at again.
     pub fn remove(&self, doc_id: &str) -> Result<()> {

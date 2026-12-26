@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Uses what make.py made like a developer would: a new project takes the package out of a git repository
+# by its version, runs the first steps of the README, and the example app is built.
+#   sdks/try.sh swift|android|flutter|react-native|web …
+# Needs Xcode; ANDROID_HOME and JAVA_HOME; flutter; for the web PLAYWRIGHT_DIR, a directory with Playwright.
+set -euo pipefail
+cd "$(dirname "$0")/.."; W=$PWD; T=$W/build/try
+VERSION=$(sed -n "s/^VERSION = '\(.*\)'/\1/p" sdks/make.py)
+
+swift_() {
+  mkdir -p app/Sources/app; cd app
+  cat > Package.swift <<X
+// swift-tools-version: 6.0
+import PackageDescription
+let package = Package(name: "app", platforms: [.macOS(.v14)], dependencies: [.package(url: "file://$R", exact: "$VERSION")],
+    targets: [.executableTarget(name: "app", dependencies: [.product(name: "MindooDB", package: "${R##*/}")])])
+X
+  cat > Sources/app/main.swift <<'X'
+import Foundation
+import MindooDB
+let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+let team = try await Tenant.create(at: directory, label: "Our shopping", name: "Anna Smith/Acme", password: "secret")
+let list = team["shopping"]
+try await list.create(["title": "Milk", "done": false])
+for try await items in list.observe(sortBy: ["title"]) { print("found", items.count, items[0].fields["title"]?.string ?? ""); break }
+try FileManager.default.removeItem(at: directory)
+X
+  swift run -q | tee /dev/stderr | grep -q '^found 1 Milk$'
+  xcodebuild -quiet -project "$R/Example/Notes.xcodeproj" -scheme Notes -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath ios build
+  xcodebuild -quiet -project "$R/Example/Notes.xcodeproj" -scheme Notes -configuration Release -destination 'generic/platform=iOS' -derivedDataPath ios CODE_SIGNING_ALLOWED=NO build
+  du -sh ios/Build/Products/*/Notes.app
+}
+android_() {
+  cd "$R/example"; ./gradlew -q assembleRelease
+  ls -l app/build/outputs/apk/release/*.apk
+}
+flutter_() {
+  mkdir -p app/bin; cd app
+  printf 'name: app\nenvironment:\n  sdk: ^3.10.0\ndependencies:\n  mindoodb:\n    git:\n      url: file://%s\n      ref: %s\n' "$R" "$VERSION" > pubspec.yaml
+  cat > bin/app.dart <<'X'
+import 'dart:io';
+import 'package:mindoodb/mindoodb.dart';
+void main() async {
+  await Tenant.load();
+  final directory = await Directory.systemTemp.createTemp();
+  final team = await Tenant.create('${directory.path}/team', label: 'Our shopping', name: 'Anna Smith/Acme', password: 'secret');
+  final list = team['shopping'];
+  await list.create({'title': 'Milk', 'done': false});
+  final items = await list.observe(sortBy: const [Sort.ascending('title')]).first;
+  print('found ${items.length} ${items.first['title']}');
+  await directory.delete(recursive: true);
+  exit(0);
+}
+X
+  dart pub get > /dev/null; dart run bin/app.dart | tee /dev/stderr | grep -q 'found 1 Milk$'
+  cd "$R/example"; flutter pub get > /dev/null; flutter analyze --no-pub
+  flutter build apk --release --target-platform android-arm64; flutter build ios --release --no-codesign; flutter build macos --release
+}
+react_native_() {
+  # The example of the package, in a directory of its own.
+  cp -R "$R/example" app; cd app
+  npm pkg set "dependencies.mindoodb-react-native=git+file://$R#$VERSION"; rm -f package-lock.json
+  npm install --no-audit --no-fund; npm run check
+  (cd android && ./gradlew -q assembleRelease -PreactNativeArchitectures=arm64-v8a && ls -l app/build/outputs/apk/release/*.apk)
+  (cd ios && pod install --silent && xcodebuild -quiet -workspace MindooNotes.xcworkspace -scheme MindooNotes -configuration Release \
+    -destination 'generic/platform=iOS Simulator' -derivedDataPath build build && du -sh build/Build/Products/*/MindooNotes.app)
+}
+web_() {
+  cp -R "$R/example" app; cd app
+  npm pkg set "dependencies.mindoodb-web=git+file://$R#$VERSION"; npm install --no-audit --no-fund; npm run build
+  node "$W/sdks/try-web.cjs" "$PWD"
+}
+
+for sdk in "$@"; do
+  R=$T/$sdk/mindoodb-sdk-$sdk; rm -rf "${T:?}/$sdk"; mkdir -p "$T/$sdk"
+  cp -R "$W/build/sdks/mindoodb-sdk-$sdk" "$R"
+  (cd "$R"; git init -q; git add -A; git -c user.name=try -c user.email=try@localhost commit -qm "$VERSION"; git tag "$VERSION")
+  cd "$T/$sdk"; "${sdk//-/_}_" > "$T/$sdk.log" 2>&1 && echo "$sdk: fine" || { echo "$sdk: FAILED, see $T/$sdk.log"; failed=1; }
+  cd "$W"
+done
+exit ${failed:-0}

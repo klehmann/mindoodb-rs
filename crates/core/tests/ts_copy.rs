@@ -30,6 +30,7 @@ const NONE: CopyOptions = CopyOptions {
     without_provenance: false,
     without_attachments: false,
     at: None,
+    basis: mindoodb_core::time::TimeBasis::Author,
     signer: None,
     progress: None,
     cancel: None,

@@ -17,6 +17,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -313,6 +316,28 @@ class TenantTest {
             sites.enableQueries("at.y", "at.x", indexes = listOf(listOf("lat", "lng")))
             assertEquals(listOf("Tower"), titles(Geo.around(52.52, 13.405, radius = 1000.0)))
             assertEquals(listOf("Lagoon"), titles(Geo.within(south = -20.0, west = 170.0, north = 0.0, east = -170.0).fields("at.y", "at.x")))
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test fun documentsThatBelongTogether() = runBlocking {
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        try {
+            val team = Tenant.create(File(dir, "t"), "Our team", "anna/team", "secret")
+            val invoices = team["invoices"]
+            val acme = team["customers"].create(fieldsOf("name" to "Acme"))
+            val invoice = invoices.create(fieldsOf("total" to 120, "customer" to acme))
+            invoices.create(fieldsOf("invoice" to invoice, "amount" to 80))
+            val found = invoices.query<JsonObject>(field("total") gt 100, more = obj("""{
+                "include": { "customer": { "db": "customers", "cardinality": "one", "localKey": "customer" },
+                    "lines": { "cardinality": "many", "filter": "v.eq(v.field('invoice'), v.parentDocId())" } },
+                "related": { "sum": { "filter": "v.eq(v.field('invoice'), v.parentDocId())", "totals": { "open": { "op": "sum", "field": "amount" } } } }
+            }""")).single()
+            assertEquals("Acme", found.includes!!["customer"]!!.jsonObject["fields"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+            assertEquals(1, found.includes!!["lines"]!!.jsonArray.size)
+            assertEquals(80, found.related!!["sum"]!!.jsonObject["totals"]!!.jsonObject["open"]!!.jsonPrimitive.int)
         } finally {
             dir.deleteRecursively()
         }

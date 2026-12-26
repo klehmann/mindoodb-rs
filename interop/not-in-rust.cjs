@@ -4,7 +4,7 @@ module.exports = [
   ["CloudflareJoinRequests", 1, "Runs the scenario of JoinRequestInboxServer in a Cloudflare Worker. Rust runs it against its own server."],
   ["CloudflarePeerReplication", 1, "Node and a Cloudflare Worker replicate. Rust has the tests of ServerPeerSync, and `interop/` runs its server with the Node server."],
   ["CloudflareWorker", 2, "The routes and objects of a Cloudflare Worker."],
-  ["SqlRpc", 4, "SQLite behind a worker or another process, message by message. Rust calls SQLite directly."],
+  ["SqlRpc", 5, "SQLite behind a worker or another process, message by message. Rust calls SQLite directly."],
   ["SqlViewMixedLevelsRpc", 3, "The protocol between a view and SQLite in a worker, and its older versions."],
   ["SqlViewNavigator", 5, "Reading views through a worker in few round trips, and repairing views that an older version wrote that way."],
   ["WasmSqliteDriver", 1, "The JavaScript driver of SQLite's WebAssembly build. In a browser Rust brings its own SQLite."],
@@ -26,5 +26,8 @@ module.exports = [
   ["DirectoryStateNode", 1, "The text form in which the state of the directory is cached. Rust reads the directory's entries."],
   ["DirectoryTimeTravelIndex", 2, "Missing and outdated files of that cache."],
   ["TenantCacheKeyGuard", 1, "A tenant that was opened without a key for its cache. In Rust the key always comes from the user's keys."],
+  ["HistoryIndexAccessControl", 1, "An index that waits for a verdict which another part has not given yet. In Rust the index asks for it itself."],
+  ["GroupMembershipAtTrustedTime", 2, "Databases cached by a version that judged by the members of today. There was no such version in Rust."],
+  ["RefusedDeletionLists", 2, "Lists that an older version cached wrongly, and a shortcut for whom to ask about deletions. Rust never cached such lists, and sifts all entries by the rules before it lists anything."],
   ["ServerWitnessStamping", 1, "A server without a key to confirm receipts. The Rust server always has one."],
 ];

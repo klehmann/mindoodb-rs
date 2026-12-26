@@ -1,5 +1,6 @@
 //! Where the versions are: SQLite tables, encrypted on disk or in memory (reference:
 //! `history/HistoryTable.ts`).
+use super::access::Checkpoints;
 use super::build::Outcome;
 use super::config::Resolved;
 use super::{Run, Timeline, Version};
@@ -25,14 +26,22 @@ pub(super) struct State {
     pub covered_until: Option<i64>,
     /// Of the store when it was last compared with it, see `Backend::gaps`.
     pub gaps: Option<i64>,
+    /// The rules that decided what counts. None: everything did.
+    pub access: Option<Access>,
     pub docs: usize,
     pub versions: usize,
     pub spans: usize,
 }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Access {
+    pub rules: Checkpoints,
+    pub metadata_signature_since: Option<i64>,
+}
 impl sqlite::State for State {
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
     /// `ended` is when the first version or run ended that did, `changed` when the last
     /// version began. `dirty` is to be read again, whatever its place, `missing` has no key.
+    /// `signer`, with access control: everyone who wrote in the documents, see `Tenant::signers`.
     const SCHEMA: &'static str = "
 CREATE TABLE doc (
   doc_id TEXT NOT NULL UNIQUE, place INTEGER NOT NULL, versions INTEGER NOT NULL, spans INTEGER NOT NULL,
@@ -46,27 +55,30 @@ CREATE INDEX run_doc ON run(doc_id);
 CREATE TABLE missing (doc_id TEXT PRIMARY KEY NOT NULL, place INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE dirty (doc_id TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
 CREATE TABLE name (id INTEGER PRIMARY KEY, text TEXT NOT NULL UNIQUE);
+CREATE TABLE signer (key TEXT PRIMARY KEY NOT NULL, sum TEXT NOT NULL) WITHOUT ROWID;
 ";
 }
-const EMPTY: &str = "DELETE FROM doc; DELETE FROM run; DELETE FROM missing; DELETE FROM dirty; DELETE FROM name;";
+const EMPTY: &str = "DELETE FROM doc; DELETE FROM run; DELETE FROM missing; DELETE FROM dirty; DELETE FROM name; DELETE FROM signer;";
 
 pub(super) struct Index {
     pub table: Kept<State>,
     /// Keys and removals when it was last compared with the store. New after a start.
     pub keys: Option<String>,
     pub removals: Option<u64>,
+    /// The same for the directory: which one, and the administrators then.
+    pub directory: Option<(u64, Vec<String>)>,
     names: RefCell<HashMap<u32, String>>,
 }
 impl Index {
     pub fn new(table: Kept<State>) -> Self {
-        Self { table, keys: None, removals: None, names: RefCell::default() }
+        Self { table, keys: None, removals: None, directory: None, names: RefCell::default() }
     }
     pub fn write<T>(&mut self, f: impl FnOnce(&mut Kept<State>) -> Result<T>) -> Result<T> {
         self.table.write(f).inspect_err(|_| self.names.borrow_mut().clear())
     }
     pub fn reset(&mut self, state: State) -> Result<()> {
         self.names.borrow_mut().clear();
-        (self.keys, self.removals) = (None, None);
+        (self.keys, self.removals, self.directory) = (None, None, None);
         self.write(|t| {
             t.db.execute_batch(EMPTY)?;
             t.state = state;
@@ -262,6 +274,18 @@ impl Kept<State> {
         let mut q = self.db.prepare_cached(&format!("SELECT doc_id FROM {table} WHERE doc_id>? ORDER BY doc_id LIMIT 1000"))?;
         let rows = q.query_map([last], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+    pub(super) fn signers(&self) -> Result<Vec<(String, String)>> {
+        let mut q = self.db.prepare_cached("SELECT key, sum FROM signer")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+    pub(super) fn has_signer(&self, key: &str) -> Result<bool> {
+        Ok(self.db.prepare_cached("SELECT 1 FROM signer WHERE key=?")?.exists([key])?)
+    }
+    pub(super) fn put_signer(&self, key: &str, sum: &str) -> Result<()> {
+        self.db.prepare_cached("INSERT OR REPLACE INTO signer VALUES (?,?)")?.execute([key, sum])?;
+        Ok(())
     }
     pub(super) fn is_dirty(&self, id: &str) -> Result<bool> {
         Ok(self.db.prepare_cached("SELECT 1 FROM dirty WHERE doc_id=?")?.exists([id])?)

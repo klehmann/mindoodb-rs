@@ -17,3 +17,4 @@ cp "target/release/$L" "$H/src/node/"
 cd "$H"; npm run -s build
 case $what in all | ios) "$ubrn" build jsi2 ios --release --config ubrn.config.yaml ;; esac
 case $what in all | android) "$ubrn" build jsi2 android --release --config ubrn.config.yaml ;; esac
+python3 "$W/sdks/no_paths.py" $(find ios android/src/main/jniLibs -name mindoodb_rn -type f -o -name '*.so' -o -name '*.a' 2>/dev/null)

@@ -10,7 +10,7 @@
 //! Guests have no grant; what they may leave counts by their ticket (`guests`).
 //! In `joinrequests` also the server counts that takes them (`is_join_server`).
 //! WHAT an author may do is decided by `access`; `judge` does not ask it yet.
-use crate::access::{group_name, is_rule_type, Rules};
+use crate::access::{decisive, group_name, is_rule_type, is_write_rule, Rules};
 use crate::certificates::{self, Certificate};
 use crate::crypto::{sha256_hex, KeyRing};
 use crate::entry::EntryMeta;
@@ -85,6 +85,9 @@ pub(crate) struct Revision {
     pub data: Option<Value>,
 }
 
+/// Hashes of the members, by the name of the group.
+pub(crate) type Members = BTreeMap<String, BTreeSet<String>>;
+
 /// PEM without whitespace, the form in which keys are compared.
 pub(crate) fn norm(pem: &str) -> String {
     pem.split_whitespace().collect()
@@ -134,6 +137,7 @@ pub struct Directory {
     /// When the rules changed, and what they were from each time on.
     epochs: Vec<i64>,
     by_epoch: Mutex<HashMap<usize, Arc<Rules>>>,
+    groups_by_epoch: Mutex<HashMap<usize, Arc<Members>>>,
     /// Another one each time the directory is read.
     pub(crate) serial: u64,
     /// Current user grants, groups and settings by document id, oldest first.
@@ -352,6 +356,61 @@ impl Directory {
             out.entry(group_name(name)).or_default().extend(members.map(String::from));
         }
         out
+    }
+    /// The same, without putting them together each time.
+    pub(crate) fn groups_for(&self, at: i64) -> Arc<Members> {
+        let epoch = self.epochs.partition_point(|e| *e <= at);
+        self.groups_by_epoch.lock().unwrap().entry(epoch).or_insert_with(|| Arc::new(self.groups_at(at))).clone()
+    }
+    /// Everything that verdicts about the entries of a database read as of the time of the
+    /// entry, by the time from which it counts, in no order. What they read as of now is in
+    /// `Tenant::signers`.
+    pub(crate) fn verdict_inputs(&self, db: &str) -> Vec<(i64, String)> {
+        let mut out = vec![];
+        for (id, revs) in &self.acl {
+            let of = id.strip_prefix(DB_POLICY).and_then(unescape);
+            if id == DEFAULT_POLICY || of.as_deref() == Some(db) {
+                out.extend(revs.iter().map(|r| (r.at, format!("{id} {:?}", r.data.as_ref().map(decisive)))));
+            } else if of.is_none() {
+                // Of interest as long as it is about this database, and when that ends.
+                let mut before = None;
+                for r in revs.iter() {
+                    let rule = r.data.as_ref().filter(|v| is_write_rule(v, db)).map(Value::to_string);
+                    if rule != before {
+                        out.push((r.at, format!("{id} {rule:?}")));
+                    }
+                    before = rule;
+                }
+            }
+        }
+        for revs in &self.groups {
+            let of = |r: &Revision| r.data.as_ref().filter(|v| is_group(v)).map(|v| format!("{} {}", v["groupName"], v["members_hashes"]));
+            let name = revs.iter().find_map(of);
+            out.extend(revs.iter().map(|r| (r.at, format!("group {name:?} {:?}", of(r)))));
+        }
+        for (key, revs) in &self.admins {
+            out.extend(revs.iter().map(|r| (r.at, format!("admin {key} {:?}", r.data.as_ref().map(Value::to_string)))));
+        }
+        let mut spans = |what: &str, key: &str, from: i64, to: i64| {
+            out.extend([(from, format!("{what} {key}")), (to, format!("{what} {key} ends"))]);
+        };
+        for (what, all) in [("granted", &self.grants), ("certified", &self.certified), ("witness", &self.witnesses)] {
+            all.iter().for_each(|(key, list)| list.iter().for_each(|(from, to)| spans(what, key, *from, *to)));
+        }
+        for (key, list) in &self.owners {
+            list.iter().for_each(|(from, to, hash)| spans(hash, key, *from, *to));
+        }
+        out
+    }
+    /// The administrators whose appointment covers this moment.
+    pub(crate) fn admins_now(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.admins.keys().filter(|k| self.is_admin_at(k, HEAD)).cloned().collect();
+        all.sort();
+        all
+    }
+    /// Every user a device ever belonged to, as hashes.
+    pub(crate) fn owners_of(&self, key: &str) -> impl Iterator<Item = &str> {
+        self.owners.get(key).into_iter().flatten().map(|(_, _, hash)| hash.as_str())
     }
     /// What the directory said at `at`.
     pub fn state_at(&self, at: i64) -> State {

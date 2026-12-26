@@ -498,7 +498,6 @@ impl Db<'_> {
         self.write_as(&self.tenant.who, doc, None, f)
     }
     /// The same made to the document as it was at `base`, and merged with what came after it.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn edit_since(
         &self,
         doc: &mut Document,
@@ -730,7 +729,7 @@ impl Db<'_> {
     }
 }
 
-fn none_if_gone(r: Result<Document>) -> Result<Option<Document>> {
+pub(crate) fn none_if_gone(r: Result<Document>) -> Result<Option<Document>> {
     match r {
         Err(e) if matches!(e.downcast_ref(), Some(Gone::NotFound(_))) => Ok(None),
         r => r.map(Some),

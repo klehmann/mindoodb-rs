@@ -310,7 +310,10 @@ impl Past {
         self.put(id, at, grant(user, keys));
     }
     fn group(&mut self, id: &str, at: i64, members: &[&str]) {
-        self.put(id, at, json!({ "form": "group", "type": "group", "groupName": "Team", "members_hashes": members }));
+        self.named_group("Team", id, at, members);
+    }
+    fn named_group(&mut self, name: &str, id: &str, at: i64, members: &[&str]) {
+        self.put(id, at, json!({ "form": "group", "type": "group", "groupName": name, "members_hashes": members }));
     }
     fn witness(&mut self, id: &str, at: i64, key: &str) {
         self.put(id, at, json!({ "form": "accesscontrol", "type": "trustedwitness", "witnessPublicKey": key }));
@@ -402,6 +405,19 @@ fn groups_as_they_were() {
     let d = p.read();
     let team = |at| d.state_at(at).groups.remove("team");
     assert_eq!([99, 150, 250, 350, HEAD].map(team), [None, Some(names(&["x"])), Some(names(&["x", "y"])), Some(names(&["x"])), None]);
+}
+
+// ts: DirectoryStateNode › moves a document's members to the new name when it is renamed
+#[test]
+fn a_group_gets_another_name() {
+    let mut p = Past::new();
+    p.group("gdoc1", 100, &["x"]);
+    p.group("gdoc2", 150, &["y"]);
+    p.named_group("crew", "gdoc1", 200, &["x"]);
+    let d = p.read();
+    let group = |name: &str, at| d.state_at(at).groups.remove(name);
+    assert_eq!([group("team", HEAD), group("crew", HEAD)], [Some(names(&["y"])), Some(names(&["x"]))]);
+    assert_eq!([group("team", 150), group("crew", 150)], [Some(names(&["x", "y"])), None]);
 }
 
 /// Membership counts from when to when it lasted, also for what is judged later.

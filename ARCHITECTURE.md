@@ -152,6 +152,11 @@ what to hand out, receipts. `http.rs` translates requests; `direct.rs` sends the
 Iroh. `replicator.rs` keeps tenants in step with other servers and is a client of theirs. A tenant that nobody used for a while is
 closed, which gives back its memory.
 
+The **history index** (`timeline`) knows only what the rules accept. `timeline/access.rs` notes for each document which verdict its entries
+got. When the directory changes, `Directory::verdict_inputs` says from which time on something about this database is different, and only
+documents with entries from then on are judged again. Groups count with their members at the time of the entry (`Directory::groups_for`);
+what somebody may do now, a push or a guest's access, goes by the members of today.
+
 ## Native apps
 
 `core::app::App` is the small interface for them: a directory, a password, documents and queries as JSON, `sync`. It covers a tenant from
@@ -195,12 +200,24 @@ sync goes through the same steps as with a server (`Other::Server`, `Other::Devi
 the system does it (`dns_sd.h`), because an app may not send multicast itself; elsewhere `mdns-sd` does. On Android `android.rs` gets
 the Java VM of the process, for the multicast lock and the name servers, so an app has nothing to hand over.
 
-Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs`, `crates/dart/src/api.rs` and `crates/rn/src/lib.rs`, and to the four `Database` or
+Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs`, `crates/dart/src/api.rs`, `crates/rn/src/lib.rs` and `crates/wasm/src/app.rs`, and to the four `Database` or
 `Tenant` classes. Each package has a test that goes through all of it.
 
 The library gets into an app as an xcframework, as an AAR with one `.so` per processor, and for Flutter by `hook/build.dart`, which
 picks the file for the platform out of `native/`. For React Native it is a library that `@ubjs/react-native` opens; the same TypeScript
 runs in Node with `@ubjs/node`, which is how the tests run.
+
+**Browsers** (`bindings/web`). The TypeScript of React Native again, with another `#core`:
+
+- `src/core.ts` has what is generated elsewhere. Each call is a message to a worker, because only there files can be used without
+  waiting. `src/worker.ts` answers one after the other, with `crates/wasm/src/app.rs` around `App`.
+- There is no second thread. So a sync runs in parts (`App::start_sync`, `App::sync_part`) of about 100 ms, and what the app asks
+  meanwhile comes in between. Only a single request to the server cannot be interrupted.
+- News of the server come through a `fetch` that stays open. `App::news_address` has the address with a token.
+- `core::disk` replaces small files such as `account.json` as a whole. In a browser each is a tiny SQLite file, because OPFS
+  cannot rename.
+- A lock of the browser keeps a second tab out, with an error it can show. It gets in as soon as the first is closed.
+- Files come and go as `Blob`, which a browser may keep on disk. There are no paths and no direct connections.
 
 The four notes apps in `bindings` are built the same way:
 
@@ -213,9 +230,16 @@ The four notes apps in `bindings` are built the same way:
 
 SQLite and SQLCipher are part of the library, compiled in; the app does not link the SQLite of the system.
 
+**What developers get** are five private repositories, `mindoodb-sdk-swift`, `-android`, `-flutter`, `-react-native` and `-web`. Nobody
+works there: `sdks/make.py` puts them together from `bindings`, with the built library, a guide and an example that uses the package like
+any app. `docs/guide.md` is one text for all of them with the code of every language; `sdks/guide.py` leaves in what is for one. Apple's
+library is a dynamic framework, because the static one has 250 MB for each processor and GitHub takes no file above 100 MB.
+`sdks/no_paths.py` takes the home directory of whoever built them out of the libraries.
+
 ## Tests
 
-Tests for a browser are in `crates/wasm/src/checks.rs` and run there. Unit tests are next to the code, all others in `crates/*/tests`. `ts_*.rs` are ports: the comment `// ts: <File> › <title>` names the
+Tests for a browser are in `crates/wasm/src/checks.rs` and `bindings/web/test`, and run there. Those of the TypeScript interface are in
+`bindings/react-native/test/common.ts`, for Node and browsers. Unit tests are next to the code, all others in `crates/*/tests`. `ts_*.rs` are ports: the comment `// ts: <File> › <title>` names the
 original, and `PARITY.md` counts them. `tests/common/crew.rs` has people with keys and a tenant, `server/tests/common/net.rs` a server in the
 same process. `interop/` runs both implementations against each other: same directory, same server, same scenarios.
 

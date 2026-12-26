@@ -14,7 +14,9 @@ class Doc {
     : id = r['docId'] as String,
       fields = r['fields'] as Json,
       nearness = (r['nearness'] as num?)?.toDouble(),
-      distance = (r['distance'] as num?)?.toDouble();
+      distance = (r['distance'] as num?)?.toDouble(),
+      includes = r['includes'] as Json?,
+      related = r['related'] as Json?;
   final String id;
   final Json fields;
 
@@ -23,6 +25,12 @@ class Doc {
 
   /// For [Geo.around]: meters to the point.
   final double? distance;
+
+  /// The documents of `include`, by the names there: a row, `null` or a list of rows, each with `docId` and `fields`.
+  final Json? includes;
+
+  /// The numbers of `related`, by the names there.
+  final Json? related;
   dynamic operator [](String field) => fields[field];
 }
 
@@ -211,8 +219,8 @@ class Database {
   /// ```dart
   /// final films = await db.query(where: field('likes') > 10, sortBy: [Sort.descending('likes')], limit: 20);
   /// ```
-  /// [text] searches for words, [near] for vectors; see [enableSearch]. [geo] finds places. [more] is for what else
-  /// `queryDocuments` of the TypeScript variant takes, such as `include` and `related`.
+  /// [text] searches for words, [near] for vectors; see [enableSearch]. [geo] finds places. [more] is for the
+  /// rest that queries of MindooDB can do, such as `include` and `related`.
   Future<List<Doc>> query({
     Filter? where,
     List<Sort> sortBy = const [],

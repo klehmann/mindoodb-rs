@@ -76,6 +76,14 @@ pub(crate) struct Refused {
     cause: Option<String>,
 }
 
+/// See `Court::over_time`. By the numbers of the entries.
+pub(crate) enum Counting {
+    /// These, too.
+    More(Vec<usize>),
+    /// Some do not count any more. These are all that do.
+    Instead(Vec<usize>),
+}
+
 /// Judges the entries of one database. Remembers people for as long as it lives.
 pub(crate) struct Court<'d> {
     db: &'d Db<'d>,
@@ -200,6 +208,71 @@ impl<'d> Court<'d> {
             db.tenant.verdicts.lock().unwrap().insert(slot, (from, out.clone()));
         }
         Ok(out)
+    }
+    /// Which entries make up a document in the course of time. `metas` are its changes in
+    /// the order in which they became visible, `ends` numbers of them: for each it tells
+    /// which count while there are only so many. In the order in which they apply.
+    ///
+    /// An entry is judged after those that were received before it. As long as entries
+    /// become visible in that order, one pass has the verdicts for all times. By the clocks
+    /// of the authors one can show up that belongs in between; then those that are visible
+    /// are judged again.
+    pub fn over_time(&mut self, keys: &KeyRing, metas: &[EntryMeta], ends: &[usize], mut f: impl FnMut(usize, Counting)) -> Result<()> {
+        let time = |m: &EntryMeta| m.received_at.unwrap_or(m.created_at);
+        let place: HashMap<&str, usize> = metas.iter().enumerate().map(|(i, m)| (m.id.as_str(), i)).collect();
+        let order: Vec<usize> = plan::causal_by(metas.to_vec(), time).iter().map(|m| place[m.id.as_str()]).collect();
+        let mut rank = vec![0; metas.len()];
+        order.iter().enumerate().for_each(|(at, i)| rank[*i] = at);
+        let mut refused = |some: &[EntryMeta]| -> Result<HashSet<usize>> {
+            let mut some = some.to_vec();
+            some.sort_by(|a, b| a.replay_order().cmp(&b.replay_order()));
+            let fixed = self.forbidden(&some)?;
+            Ok(self.by_rules(Some(keys), &some, &fixed)?.iter().map(|r| place[r.id.as_str()]).collect())
+        };
+        let all = refused(metas)?;
+        // Holds back what builds on something that does not count or is not there yet.
+        let take = |counts: &mut HashSet<usize>, waiting: &mut Vec<usize>, refused: &HashSet<usize>| -> Vec<usize> {
+            waiting.sort_by_key(|i| rank[*i]);
+            let mut taken = vec![];
+            waiting.retain(|i| {
+                let known = |d: &String| place.get(d.as_str()).is_some_and(|d| counts.contains(d));
+                let counted = !refused.contains(i) && metas[*i].dependency_ids.iter().all(known);
+                if counted {
+                    counts.insert(*i);
+                    taken.push(*i);
+                }
+                !counted
+            });
+            taken
+        };
+        let (mut counts, mut waiting, mut last) = (HashSet::new(), vec![], 0);
+        let (mut highest, mut goes_on) = (0, true);
+        for &end in ends {
+            highest = rank[last..end].iter().fold(highest, |h, r| h.max(r + 1));
+            let in_order = highest == end;
+            if in_order && goes_on {
+                waiting.extend(last..end);
+                f(end, Counting::More(take(&mut counts, &mut waiting, &all)));
+            } else {
+                let mut now = HashSet::new();
+                let again = if in_order { None } else { Some(refused(&metas[..end])?) };
+                let mut left: Vec<usize> = (0..end).collect();
+                let mut taken = take(&mut now, &mut left, again.as_ref().unwrap_or(&all));
+                f(
+                    end,
+                    match counts.is_subset(&now) {
+                        true => {
+                            taken.retain(|i| !counts.contains(i));
+                            Counting::More(taken)
+                        }
+                        false => Counting::Instead(taken),
+                    },
+                );
+                (counts, waiting) = (now, left);
+            }
+            (goes_on, last) = (in_order, end);
+        }
+        Ok(())
     }
     fn try_one(&mut self, t: &mut Trial, m: &EntryMeta) -> Result<Option<(Reason, String)>> {
         let (db, directory) = (self.db, self.directory.clone());

@@ -1,0 +1,46 @@
+# MindooDB for Swift
+
+@COMMON@
+
+## Add it to an app
+
+iOS 17 or macOS 14, Xcode 16 or later.
+
+- **In Xcode:** File › Add Package Dependencies, `@URL@`, exact version `@VERSION@`. Xcode has to be signed in to a GitHub
+  account that may see this repository (Settings › Accounts).
+- **In a `Package.swift`:**
+
+```swift
+.package(url: "@URL@", exact: "@VERSION@")     // and in the target: .product(name: "MindooDB", package: "@REPO@")
+```
+
+## First steps
+
+```swift
+import MindooDB
+
+let directory = URL.applicationSupportDirectory.appending(path: "team")
+let team = Tenant.exists(at: directory)
+    ? try await Tenant.open(at: directory, password: password)
+    : try await Tenant.create(at: directory, label: "Our shopping", name: "Anna Smith/Acme", password: password)
+
+let list = team["shopping"]
+try await list.create(["title": "Milk", "done": false])
+for try await items in list.observe(sortBy: ["title"]) { print(items.count) }   // now and after every change
+```
+
+**[The guide](GUIDE.md)** goes on from here: a list in SwiftUI, a second person, sync, search, views, files, drafts.
+
+## The example
+
+`Example/Notes.xcodeproj` is a small notes app in SwiftUI: it makes a tenant, or joins one with an invitation, syncs, and approves other
+devices of the same person. The password is in the keychain. Open the project and run it.
+
+`swift test` runs the tests of this package on a Mac.
+
+## Good to know
+
+- The library adds about 22 MB to an app on the device, about 10 MB to its download.
+- Everything is `async` and does its work on other threads.
+- To find other devices without a server, an app needs two entries in its Info.plist, see
+  [the guide](GUIDE.md#without-a-server-from-device-to-device).

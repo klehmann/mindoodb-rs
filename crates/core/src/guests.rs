@@ -315,6 +315,10 @@ impl Guests {
     pub fn ticket_of(&self, key: &str) -> Option<&TicketInfo> {
         self.by_key.get(&norm(key)).map(|i| &self.tickets[*i])
     }
+    /// All there is about the guest with this key.
+    pub fn about(&self, key: &str) -> String {
+        format!("{:?} {:?}", self.ticket_of(key), self.admissions.of(key))
+    }
     /// Whether a guest was allowed to write an entry.
     pub fn wrote(&self, m: &EntryMeta, db: &str) -> bool {
         match self.ticket_of(&m.created_by_public_key) {
@@ -407,9 +411,10 @@ pub fn policy_limits(policy: &Value) -> (i64, i64) {
 }
 
 impl Tenant {
-    /// A member, who could read the database then. Administrators are no members.
+    /// A member, who could read the database then, as somebody who is in the groups of today.
+    /// Administrators are no members.
     pub(crate) fn could_read(&self, d: &Directory, pem: &str, db: &str, at: i64) -> bool {
-        let read = || d.rules_for(at).decide("doc_read", db, &self.who_in(d, pem, at, false), Content::Unknown);
+        let read = || d.rules_for(at).decide("doc_read", db, &self.who_today(d, pem, at), Content::Unknown);
         d.user_hash_at(pem, at).is_some() && read().allowed
     }
     /// Whose database a ticket is about.
@@ -425,7 +430,7 @@ impl Tenant {
         }
         let Some(owner) = Owner::of(db, &d.more_prefixes()) else { return false };
         if owner.is_team() {
-            return d.team_group(&owner.id).is_some_and(|g| self.who_in(d, pem, at, false).groups.contains(&g));
+            return d.team_group(&owner.id).is_some_and(|g| self.who_today(d, pem, at).groups.contains(&g));
         }
         let hash = d.grant(&owner.id).and_then(|g| g["username_hash"].as_str());
         hash.is_some() && d.user_hash_at(pem, at) == hash

@@ -1,25 +1,12 @@
-# Draft: the page "MindooDB for iOS, Android, Flutter and React Native"
+# Guide
 
-A draft for `/get-started/mobile`, kept here until the project is public. Prices, names of packages and download addresses are
-not decided; places that depend on that are marked with ⟨…⟩.
-
----
-
-## An encrypted database your users share. In your native app.
-
-MindooDB keeps your app's data on the device, encrypted, and syncs it between people and devices. It works without a connection. The
-server in between never sees the content. Swift, Kotlin, Dart and TypeScript get the same functions, and a document written on an iPhone opens on
-Android and in the browser.
-
-- **Works offline.** Every read and write goes to the device. There is no loading spinner to design.
-- **Merges by itself.** Two people change the same document on a plane; both changes are there after landing.
-- **Encrypted from end to end.** On the device, on the way and on the server. Keys stay with your users.
-- **A real database.** Queries with joins, full-text search, categorized views with totals, the history of each document, files of any size.
-- **Small.** 1 million documents in ⟨204⟩ MB of memory at the most. No JavaScript engine inside.
+<!-- One text for all SDKs. `sdks/make.py` makes the guide of each out of it: it keeps code in the language of that SDK, the
+columns of tables with the name of that language, and what is between `for` and `end`. On a website it can be one page with tabs.
+Places with ⟨…⟩ are not decided yet. -->
 
 ## A shared list in five minutes
 
-Three steps: add the package, create a tenant, show a query.
+Add the package as the README says, create a tenant, show a query.
 
 > **Five words you need**
 >
@@ -29,9 +16,8 @@ Three steps: add the package, create a tenant, show a query.
 > - The **administrator** founded the tenant and lets others in. The app that calls `Tenant.create` is the first one.
 > - A **sync** exchanges what is new with a server. Until then everything stays on the device, and nothing waits for it.
 
-### Swift
-
-Xcode › File › Add Package Dependencies › ⟨address⟩. iOS 17, macOS 14.
+<!-- for swift -->
+### SwiftUI
 
 ```swift
 import MindooDB
@@ -74,19 +60,10 @@ let team = Tenant.exists(at: directory)
     : try await Tenant.create(at: directory, label: "Our shopping", name: "Anna Smith/Acme", password: password)
 Shopping(list: team["shopping"])
 ```
+<!-- end -->
 
-The *label* is what people read; only members can. The *id* of the tenant, `team.id`, is made by the SDK and is unique, so two teams may
-have the same label. The *name* is the person with their organization, short as here or as `cn=Anna Smith/o=Acme`. It cannot be left out,
-because rules can apply to a whole organization, `*/o=Acme`. An app for families can put its own word there.
-
-### Kotlin
-
-```kotlin
-// build.gradle.kts, with the repository ⟨address⟩
-dependencies { implementation("de.mindoo:mindoodb:⟨version⟩") }
-```
-
-Android 8 or later, with the plugin for `kotlinx.serialization`.
+<!-- for kotlin -->
+### Jetpack Compose
 
 ```kotlin
 @Serializable data class Item(val title: String, val done: Boolean = false)
@@ -111,12 +88,9 @@ val list = team["shopping"]
 }
 ```
 
+<!-- end -->
+<!-- for dart -->
 ### Flutter
-
-```yaml
-dependencies:
-  mindoodb: ⟨version⟩
-```
 
 ```dart
 await Tenant.load();
@@ -137,13 +111,9 @@ StreamBuilder(
 );
 ```
 
+<!-- end -->
+<!-- for react-native -->
 ### React Native
-
-```sh
-npm install mindoodb-react-native @ubjs/react-native
-```
-
-React Native ⟨0.77⟩ or later (tested with 0.89), iOS 17, Android 8. It contains native code, so with Expo it needs a development build, not Expo Go.
 
 ```tsx
 import { newPassword, Tenant, type Database } from 'mindoodb-react-native';
@@ -168,16 +138,53 @@ function Shopping({ list }: { list: Database<Item> }) {
 }
 ```
 
-`useQuery` draws the list again after every change, by whomever. All work is done on other threads, so scrolling stays smooth. What
-follows is written for Swift, Kotlin and Dart; the names in TypeScript are those of Dart.
+<!-- end -->
+<!-- for web -->
+### In a browser
 
+The same calls and hooks as for React Native, with another import. Any framework works; `useQuery` is for React.
+
+```tsx
+import { keepData, Tenant, type Database } from 'mindoodb-web';
+import { useQuery } from 'mindoodb-web/react';
+
+const team = (await Tenant.exists('/team'))
+  ? await Tenant.open('/team', { password })
+  : await Tenant.create('/team', { label: 'Our shopping', name: 'Anna Smith/Acme', password });
+
+// Without React
+const stop = team.database<Item>('shopping').observe({ sortBy: [{ field: 'title' }] }, (rows) => show(rows));
+```
+
+The data is in the browser's private files, encrypted, and there without a connection. `/team` is a name in there, no path on the disk.
+Everything runs in a worker, so the page stays smooth. Some things are different from an app:
+
+- **One tab at a time.** In a second one `Tenant.open` fails after five seconds with a message you can show. It works as soon as the
+  first one is closed.
+- **The password.** A browser has no keychain. Ask for it, or let a passkey protect it.
+- **Browsers clean up.** They may delete the data of pages that were not used for long. `keepData()` asks to keep it; what was synced
+  comes back in any case.
+- **Files** are `Blob`s: `addFile(id, input.files[0], …)` takes one of any size, `fileAsBlob()` gives you one for a picture or a video.
+- **No direct connections** to other devices. The server has to allow the address of your page (`MINDOODB_CORS_ORIGIN`).
+<!-- end -->
+<!-- for react-native,web -->
+
+`useQuery` draws the list again after every change, by whomever. All work is done on other threads, so scrolling stays smooth.
+<!-- end -->
+
+The *label* is what people read; only members can. The *id* of the tenant, `team.id`, is made by the SDK and is unique, so two teams may
+have the same label. The *name* is the person with their organization, short as here or as `cn=Anna Smith/o=Acme`. It cannot be left out,
+because rules can apply to a whole organization, `*/o=Acme`. An app for families can put its own word there.
+
+<!-- for swift,kotlin,dart,react-native -->
 > **Which password?** Make a random one at the first start and keep it in the keychain or keystore. Nobody has to type it. The example
-> apps do it this way.
+> app does it this way.
+<!-- end -->
 
 ## Now with a second person
 
-You need a server. It passes on encrypted entries and cannot read them. On your computer, for trying it out: ⟨one command⟩. On the
-internet: `install.sh`, which sets up Docker, a certificate, backups and updates.
+You need a [MindooDB server](https://github.com/klehmann/MindooDB). It passes on encrypted entries and cannot read them. Setting one up
+makes an identity file for its administrator, with a password.
 
 **1. Anna, who founded the tenant, puts it on the server and makes a link.** She sends it as she likes, or shows it as a QR code.
 
@@ -186,10 +193,37 @@ try await team.publish(to: url, user: identityFile, password: identityPassword)
 let link = try await team.invite()
 ```
 
+```kotlin
+team.publish("https://db.example.com", identityFile, identityPassword)
+val link = team.invite()
+```
+
+```dart
+await team.publish('https://db.example.com', user: identityFile, password: identityPassword);
+final link = await team.invite();
+```
+
+```ts
+await team.publish('https://db.example.com', { file: identityFile, password: identityPassword });
+const link = await team.invite();
+```
+
 **2. Ben asks to join.** His app makes his keys, which never leave his phone, and shows a short code.
 
 ```swift
 let code = try await Tenant.askToJoin(at: directory, link: link, name: "Ben Miller/Acme", password: password, device: "Ben's iPhone")
+```
+
+```kotlin
+val code = Tenant.askToJoin(directory, link, "Ben Miller/Acme", password, "Ben's phone")
+```
+
+```dart
+final code = await Tenant.askToJoin(directory, link: link, name: 'Ben Miller/Acme', password: password, device: "Ben's phone");
+```
+
+```ts
+const code = await Tenant.askToJoin(directory, { link, name: 'Ben Miller/Acme', password, device: "Ben's phone" });
 ```
 
 **3. Anna compares the code with Ben, by phone or across the table, and lets him in.** Then she knows that it is really him, and not
@@ -202,10 +236,45 @@ for request in try await team.joinRequests() {
 }
 ```
 
+```kotlin
+for (request in team.joinRequests()) {
+    println("${request.name} ${request.device} ${request.code}")
+    team.decide(request, accept = true)
+}
+```
+
+```dart
+for (final request in await team.joinRequests()) {
+  print('${request.name} ${request.device} ${request.code}');
+  await team.decideRequest(request, accept: true);
+}
+```
+
+```ts
+for (const request of await team.joinRequests()) {
+  console.log(request.name, request.device, request.code);
+  await team.decideRequest(request, true);
+}
+```
+
 **4. Ben gets in.** `enter` returns nothing until Anna has decided, so ask again every five seconds while he waits, and when he opens the app.
 
 ```swift
 if let team = try await Tenant.enter(at: directory, password: password) { try await team.sync("shopping") }
+```
+
+```kotlin
+Tenant.enter(directory, password)?.sync("shopping")
+```
+
+```dart
+final team = await Tenant.enter(directory, password: password);
+await team?.sync(['shopping']);
+```
+
+```ts
+const team = await Tenant.enter(directory, { password });
+await team?.sync(['shopping']);
 ```
 
 ### A second device of your own
@@ -225,9 +294,43 @@ for device in try await phone.waitingDevices() where userConfirmed(device.label,
 try await phone.sync()   // and then on the tablet
 ```
 
+```kotlin
+// On the tablet, after `enter`: what was encrypted for Anna cannot be read yet.
+if (!tablet.isApproved()) show(tablet.deviceCode)
+
+// On the phone:
+phone.sync()
+for (device in phone.waitingDevices()) if (userConfirmed(device.label, device.code)) phone.decide(device, approve = true)
+phone.sync()   // and then on the tablet
+```
+
+```dart
+// On the tablet, after `enter`: what was encrypted for Anna cannot be read yet.
+if (!await tablet.isApproved()) show(tablet.deviceCode);
+
+// On the phone:
+await phone.sync();
+for (final device in await phone.waitingDevices()) {
+  if (await userConfirmed(device.label, device.code)) await phone.decideDevice(device, approve: true);
+}
+await phone.sync(); // and then on the tablet
+```
+
+```ts
+// On the tablet, after `enter`: what was encrypted for Anna cannot be read yet.
+if (!(await tablet.isApproved())) show(tablet.deviceCode);
+
+// On the phone:
+await phone.sync();
+for (const device of await phone.waitingDevices()) {
+  if (await userConfirmed(device.label, device.code)) await phone.decideDevice(device, true);
+}
+await phone.sync(); // and then on the tablet
+```
+
 ### Sync, and how far it is
 
-Call `sync` when the app starts, when it comes to the front, and when `serverChanges` says that there is something new. The first sync of
+Call `sync` when the app starts, when it comes to the front, and when the server says that there is something new. The first sync of
 a new device can take a while, so show it. Documents come before files, and what has arrived is on the screen at once, because `observe`
 sees it.
 
@@ -256,9 +359,18 @@ const result = await team.sync(['shopping'], (progress) => setBar(progress.fract
 const stop = team.onServerChange(() => team.sync());
 ```
 
-To stop it, cancel the task in Swift or the coroutine in Kotlin; in Dart and TypeScript call `team.cancelSync()`. If the connection breaks or the app is
-closed, nothing is lost: the next sync goes on from there.
+<!-- for swift -->
+To stop it, cancel the task.
+<!-- end -->
+<!-- for kotlin -->
+To stop it, cancel the coroutine.
+<!-- end -->
+<!-- for dart,react-native,web -->
+To stop it, call `team.cancelSync()`.
+<!-- end -->
+If the connection breaks or the app is closed, nothing is lost: the next sync goes on from there.
 
+<!-- for swift,kotlin,dart,react-native -->
 ### Without a server, from device to device
 
 Devices of a tenant can also sync with each other: in the same Wi-Fi without any internet, and over the internet by a direct
@@ -291,36 +403,29 @@ for (const device of (await team.devices()).filter((d) => d.isNearby)) await tea
 
 The rules of the tenant hold here too: a device only hands out what the other person may read, and only takes what they may write.
 By default, name servers and relays of n0 help devices to find each other over the internet; they see which ones, but no content.
-With `network` nothing leaves the network. The other device must have the app open: phones stop apps in the background.
+With the reach `network` nothing leaves the network. The other device must have the app open: phones stop apps in the background.
 
+<!-- for swift,dart,react-native -->
 - **iOS** asks the user for access to the local network. Put `_mindoodb._udp` below `NSBonjourServices` into the Info.plist, and the
   reason into `NSLocalNetworkUsageDescription`.
+<!-- end -->
+<!-- for kotlin,dart,react-native -->
 - **Android** needs nothing up to API level 36. An app for level 37 has to
   [ask for `ACCESS_LOCAL_NETWORK`](https://developer.android.com/privacy-and-security/local-network-permission).
-
-### The same calls in all three
-
-| | Swift | Kotlin | Dart |
-|---|---|---|---|
-| Put the tenant on the server | `publish(to: url, user: file, password: p)` | `publish(url, file, p)` | `publish(url, user: file, password: p)` |
-| Make an invitation | `invite()` | `invite()` | `invite()` |
-| Ask to join | `Tenant.askToJoin(at:link:name:password:device:)` | `Tenant.askToJoin(…)` | `Tenant.askToJoin(…)` |
-| Let people in | `joinRequests()`, `decide(r, accept: true)` | the same | `joinRequests()`, `decideRequest(r, accept: true)` |
-| Get in | `Tenant.enter(at:password:)` | `Tenant.enter(…)` | `Tenant.enter(…)` |
-| Approve an own device | `waitingDevices()`, `decide(d, approve: true)` | the same | `waitingDevices()`, `decideDevice(d, approve: true)` |
+<!-- end -->
+<!-- end -->
 
 ## What else is in it
 
-| I want to … | |
-|---|---|
-| find words | `enableSearch(in: ["title", "text"])`, then `search("invoice")` |
-| find what means the same | see [Near in meaning](#near-in-meaning) |
-| try out changes before anybody sees them | see [Drafts](#drafts) |
-| show documents below categories, with totals | `view(design, page:)`; it also scrolls through a million rows |
-| join documents | `related` and `include` in a query, as in the TypeScript SDK |
-| keep something else up to date, such as Spotlight or a server of yours | `changedDocuments(since:)`, see [What changed since](#what-changed-since) |
-| see who changed what, and go back | `history(of:)`, `document(_:after:)`, `restore(_:to:)` |
-| attach photos and videos | see the next section |
+| I want to … | Swift | Kotlin | Dart | TypeScript |
+|---|---|---|---|---|
+| read one document | `document(id, as: Item.self)` | `document<Item>(id)` | `document(id)` | `document(id)` |
+| delete one, and get it back | `delete(id)`, `undelete(id)` | `delete(id)`, `undelete(id)` | `delete(id)`, `undelete(id)` | `delete(id)`, `undelete(id)` |
+| count, add up, find the smallest | `aggregate(query)` | `aggregate(query)` | `aggregate(query)` | `aggregate(query)` |
+
+And in the sections below: [find words](#words), [find what means the same](#near-in-meaning), [find places](#near-on-the-map),
+[categories with totals](#categories-and-totals), [join documents](#documents-that-belong-together),
+[the history of a document](#history), [try out changes](#drafts), [attach files](#files-that-travel-with-your-documents).
 
 ### Which documents
 
@@ -345,11 +450,105 @@ const films = await db.query({
 });
 ```
 
-Fields inside of others, such as `address.city`, are named once at each start, and so are indexes, which make queries fast in databases with
-very many documents: `enableQueries(in: ["address.city"], indexes: [["state", "date"]])`.
+`observe` takes the same and goes on after every change.
 
-`observe` takes the same and goes on after every change. For everything else, `query` also takes the JSON of the TypeScript SDK, so its
-reference counts here too.
+Fields inside of others, such as `address.city`, are named once at each start, and so are indexes, which make queries fast in databases with
+very many documents:
+
+```swift
+try await db.enableQueries(in: ["address.city"], indexes: [["state", "date"]])
+```
+
+```kotlin
+db.enableQueries("address.city", indexes = listOf(listOf("state", "date")))
+```
+
+```dart
+await db.enableQueries(['address.city'], [['state', 'date']]);
+```
+
+```ts
+await db.enableQueriesIn({ fields: ['address.city'], indexes: [['state', 'date']] });
+```
+
+Whatever else [the queries of MindooDB](https://github.com/klehmann/MindooDB/blob/main/docs/adhoc-queries.md) can do, `query` takes as JSON.
+
+### Words
+
+A search index stays on the device and follows every change. Name the fields at each start. Beginnings of words are found too.
+
+```swift
+try await db.enableSearch(in: ["title", "text"])
+let hits = try await db.search("invoice")                                   // ids, the best first
+let open = try await db.query(where: .field("open") == true, sortBy: [.relevance], text: "invoice")
+```
+
+```kotlin
+db.enableSearch("title", "text")
+val hits = db.search("invoice")                                             // ids, the best first
+val open = db.query<Item>(field("open") eq true, listOf(Sort.relevance), text = "invoice")
+```
+
+```dart
+await db.enableSearch(['title', 'text']);
+final hits = await db.search('invoice'); // ids, the best first
+final open = await db.query(where: field('open').equals(true), sortBy: [Sort.relevance], text: 'invoice');
+```
+
+```ts
+await db.enableSearch('title', 'text');
+const hits = await db.search('invoice'); // ids, the best first
+const open = await db.query({ filter: eq(field('open'), true), text: 'invoice', sortBy: [{ special: 'textScore' }] });
+```
+
+### Categories and totals
+
+A view sorts documents below categories and adds up. It shows a page at a time, also of a million documents. `toggled` has the categories
+somebody opened.
+
+```swift
+let byCountry = ViewDesign(["columns": [
+    ["name": "country", "isCategory": true, "sorting": "ascending"],
+    ["name": "name", "sorting": "ascending"],
+    ["name": "age", "totalMode": "sum"],
+]])
+let closed = try await people.view(byCountry)                               // France, Spain, with totals["age"]
+let open = try await people.view(byCountry, page: ViewPage(toggled: [closed.rows[1].entry]))
+```
+
+```kotlin
+val byCountry = Json.decodeFromString<JsonObject>("""{ "columns": [
+    { "name": "country", "isCategory": true, "sorting": "ascending" },
+    { "name": "name", "sorting": "ascending" },
+    { "name": "age", "totalMode": "sum" }
+] }""")
+val closed = people.view(byCountry)                                         // France, Spain, with totals["age"]
+val open = people.view(byCountry, ViewPage(toggled = setOf(closed.rows[1].entry)))
+```
+
+```dart
+const byCountry = {
+  'columns': [
+    {'name': 'country', 'isCategory': true, 'sorting': 'ascending'},
+    {'name': 'name', 'sorting': 'ascending'},
+    {'name': 'age', 'totalMode': 'sum'},
+  ],
+};
+final closed = await people.view(byCountry); // France, Spain, with totals['age']
+final open = await people.view(byCountry, page: ViewPage(toggled: {closed.rows[1].entry}));
+```
+
+```ts
+const byCountry = {
+  columns: [
+    { name: 'country', isCategory: true, sorting: 'ascending' },
+    { name: 'name', sorting: 'ascending' },
+    { name: 'age', totalMode: 'sum' },
+  ],
+};
+const closed = await people.view(byCountry); // France, Spain, with totals.age
+const open = await people.view(byCountry, { toggled: [closed.rows[1].entry] });
+```
 
 ### Lists that follow
 
@@ -432,7 +631,80 @@ const near = await db.query({ filter: eq(field('open'), true), geo: { around: { 
 const onMap = await db.query({ geo: { within: { south: 52.4, west: 13.2, north: 52.6, east: 13.6 } } });
 ```
 
-For tens of thousands of places, `enableQueries(indexes: [["lat", "lng"]])` at each start keeps this fast.
+For tens of thousands of places, name an index of `lat` and `lng` at each start, as [above](#which-documents). Then this stays fast.
+
+### Documents that belong together
+
+An invoice has the id of its customer, and its lines have the id of the invoice. One query brings all of it, also from other databases
+of the tenant, and `observe` follows changes in all of them.
+
+```swift
+let found = try await team["invoices"].query(where: .field("type") == "invoice", more: ["include": [
+    "customer": ["db": "customers", "cardinality": "one", "localKey": "customer"],
+    "lines": ["cardinality": "many", "filter": "v.eq(v.field('invoice'), v.parentDocId())"],
+]])
+print(found[0].includes?["customer"]?["fields"]?["name"]?.string ?? "")
+```
+
+```kotlin
+val found = team["invoices"].query<Invoice>(field("type") eq "invoice", more = fieldsOf("include" to mapOf(
+    "customer" to mapOf("db" to "customers", "cardinality" to "one", "localKey" to "customer"),
+    "lines" to mapOf("cardinality" to "many", "filter" to "v.eq(v.field('invoice'), v.parentDocId())"),
+)))
+println(found[0].includes!!["customer"])   // with docId and fields
+```
+
+```dart
+final found = await team['invoices'].query(where: field('type').equals('invoice'), more: {
+  'include': {
+    'customer': {'db': 'customers', 'cardinality': 'one', 'localKey': 'customer'},
+    'lines': {'cardinality': 'many', 'filter': "v.eq(v.field('invoice'), v.parentDocId())"},
+  },
+});
+print(found[0].includes!['customer']['fields']['name']);
+```
+
+```ts
+const found = await team.database('invoices').query({
+  filter: eq(field('type'), 'invoice'),
+  include: {
+    customer: { db: 'customers', cardinality: 'one', localKey: 'customer' },
+    lines: { cardinality: 'many', filter: "v.eq(v.field('invoice'), v.parentDocId())" },
+  },
+});
+console.log(found[0].includes?.customer.fields.name);
+```
+
+`related` counts and adds up such documents without bringing them, and can ask for those that have none; see
+[the queries of MindooDB](https://github.com/klehmann/MindooDB/blob/main/docs/adhoc-queries.md#questions-about-relations-the-related-clause).
+
+### History
+
+Every change is kept, with who made it and when. Going back is a new change, so nothing is lost by it.
+
+```swift
+let changes = try await db.history(of: id).changes                          // the newest first
+let before = try await db.document(id, after: changes[1], as: Item.self)
+try await db.restore(id, to: changes[1])
+```
+
+```kotlin
+val changes = db.history(id).changes                                        // the newest first
+val before = db.documentAfter<Item>(id, changes[1])
+db.restore(id, changes[1])
+```
+
+```dart
+final changes = (await db.history(id)).changes; // the newest first
+final before = await db.documentAfter(id, changes[1]);
+await db.restore(id, changes[1]);
+```
+
+```ts
+const { changes } = await db.history(id); // the newest first
+const before = await db.documentAfter(id, changes[1]);
+await db.restore(id, changes[1]);
+```
 
 ### What changed since
 
@@ -450,8 +722,40 @@ while true {
 }
 ```
 
-The other languages have `changedDocuments` as well. A place is only good for the database on this device. `changes` tells when it is
-time to look again.
+```kotlin
+var place = settings.getString("place", null)                               // null the first time: all documents
+do {
+    val changed = db.changedDocuments<Film>(place)
+    for (film in changed.docs) if (film.deleted) remove(film.docId) else save(film.docId, film.fields!!)
+    place = changed.next
+    settings.edit().putString("place", place).apply()
+} while (changed.more)
+```
+
+```dart
+var place = settings.getString('place'); // null the first time: all documents
+for (var more = true; more;) {
+  final changed = await db.changedDocuments(since: place);
+  for (final film in changed.docs) {
+    film.deleted ? remove(film.id) : save(film.id, film.fields!);
+  }
+  await settings.setString('place', place = changed.next);
+  more = changed.more;
+}
+```
+
+```ts
+let place = settings.getItem('place') ?? undefined; // nothing the first time: all documents
+for (let more = true; more; ) {
+  const changed = await db.changedDocuments({ since: place });
+  for (const film of changed.docs) film.deleted ? remove(film.id) : save(film.id, film.fields);
+  settings.setItem('place', (place = changed.next));
+  more = changed.more;
+}
+```
+
+A place is only good for the database on this device. And there is a call that tells when it is
+time to look again: `changes`, in TypeScript `onChange`.
 
 ### Drafts
 
@@ -499,7 +803,9 @@ Anna and Ben change the same document without a connection. What happens afterwa
 | Date, bytes, number, yes/no | one of them wins | |
 | List, object | each entry for itself | |
 
-In Swift and Kotlin the type of the property says it:
+<!-- for swift,kotlin -->
+The type of the property says it:
+<!-- end -->
 
 ```swift
 struct Film: Codable, Sendable {
@@ -519,7 +825,9 @@ struct Film: Codable, Sendable {
 await films.create({'title': 'Sea', 'state': atomic('planned'), 'likes': counter(), 'released': DateTime.now()});
 ```
 
-TypeScript has the same `atomic` and `counter`, and takes a `Date`.
+```ts
+await films.create({ title: 'Sea', state: atomic('planned'), likes: counter(), released: new Date() });
+```
 
 `edit` changes several things at once, also inside of lists and texts. Either all of it is saved or nothing:
 
@@ -554,20 +862,35 @@ let seen = try await films.text("notes", of: id)!            // .string, or .spa
 try await films.edit(id, since: seen) { $0.write(newText, to: "notes") }
 ```
 
+```kotlin
+val seen = films.text(id, "notes")!!                         // .text, or .spans with formatting
+films.edit(id, since = seen) { write("notes", newText) }
+```
+
+```dart
+final seen = (await films.text(id, 'notes'))!; // .text, or .spans with formatting
+await films.edit(id, (film) => film.write('notes', newText), since: seen);
+```
+
+```ts
+const seen = await films.text(id, 'notes'); // .text, or .spans with formatting
+await films.edit(id, (film) => film.write('notes', newText), seen);
+```
+
 ## Files that travel with your documents
 
 A photo, a recording or a PDF belongs to a document. It is encrypted like the document, works offline, and `sync()` brings it to the
 other devices, too. There is no second storage to run, and no links that expire. A file can have any size: it is written and read in
 pieces, and only a few MB of it are in memory.
 
-| | Swift | Kotlin | Dart |
-|---|---|---|---|
-| Add a file from disk | `addFile(to: doc, from: url, mimeType:)` | `addFile(doc, file, mimeType)` | `addFileFrom(doc, path, …)` |
-| Add what comes piece by piece | `addFile(to: doc, from: pieces, …)` | `addFile(doc, pieces, …)` | `addFileStream(doc, pieces, …)` |
-| Add more at the end | `append(to: id, of: doc, from:)` | `appendToFile(doc, id, pieces)` | `appendToFile(doc, id, pieces)` |
-| Read all of it | `data(of: id, in: doc)` | `readFile(doc, id)` | `readFile(doc, id)` |
-| Read here and there | `open(id, of: doc).read(at:count:)` | `openFile(doc, id).read(start, count)` | `openFile(doc, id).read(start, count)` |
-| Read piece by piece | `open(id, of: doc).pieces()` | `openFile(doc, id).pieces()` | `openFile(doc, id).pieces()` |
+| | Swift | Kotlin | Dart | TypeScript |
+|---|---|---|---|---|
+| Add a file from disk | `addFile(to: doc, from: url, mimeType:)` | `addFile(doc, file, mimeType)` | `addFileFrom(doc, path, …)` | `addFileFrom(doc, path, …)`, `addFile(doc, blob, …)` |
+| Add what comes piece by piece | `addFile(to: doc, from: pieces, …)` | `addFile(doc, pieces, …)` | `addFileStream(doc, pieces, …)` | `addFileStream(doc, pieces, …)` |
+| Add more at the end | `append(to: id, of: doc, from:)` | `appendToFile(doc, id, pieces)` | `appendToFile(doc, id, pieces)` | `appendToFile(doc, id, pieces)` |
+| Read all of it | `data(of: id, in: doc)` | `readFile(doc, id)` | `readFile(doc, id)` | `readFile(doc, id)` |
+| Read here and there | `open(id, of: doc).read(at:count:)` | `openFile(doc, id).read(start, count)` | `openFile(doc, id).read(start, count)` | `(await openFile(doc, id)).read(start, count)` |
+| Read piece by piece | `open(id, of: doc).pieces()` | `openFile(doc, id).pieces()` | `openFile(doc, id).pieces()` | `(await openFile(doc, id)).pieces()` |
 
 Bytes in the middle of a file cannot be replaced. Add the new version and remove the old one; the history of the document still has both.
 
@@ -595,6 +918,20 @@ FutureBuilder(future: photo, // once, in initState: trips.readFile(trip, id)
   builder: (context, image) => image.hasData ? Image.memory(image.data!) : const CircularProgressIndicator());
 ```
 
+<!-- for react-native -->
+```ts
+const id = await trips.addFileFrom(trip, picked.uri, { fileName: 'tram.jpg', mimeType: 'image/jpeg' });
+await trips.saveFile(trip, id, `${cache}/tram.jpg`); // for <Image source={{ uri: `file://${cache}/tram.jpg` }} />
+```
+<!-- end -->
+<!-- for web -->
+```ts
+const id = await trips.addFile(trip, input.files[0], { fileName: 'tram.jpg', mimeType: 'image/jpeg' });
+const [photo] = await trips.files(trip);
+img.src = URL.createObjectURL(await fileAsBlob(trips, trip, photo));
+```
+<!-- end -->
+
 ### A download, straight into the database
 
 It never lies unencrypted on the disk. If the connection breaks, nothing of the file stays.
@@ -613,9 +950,22 @@ final response = await http.Client().send(http.Request('GET', url));
 await trips.addFileStream(trip, response.stream, fileName: 'map.pdf', mimeType: 'application/pdf');
 ```
 
+<!-- for web -->
+```ts
+const { body } = await fetch(url);
+await trips.addFileStream(trip, body!, { fileName: 'map.pdf', mimeType: 'application/pdf' });
+```
+<!-- end -->
+<!-- for react-native -->
+React Native has no streams of its own for `fetch`. `addFileStream` takes any async iterator of `Uint8Array`s, for example of a library that
+downloads in pieces.
+<!-- end -->
+
 ### A video that can be wound forward
 
+<!-- for swift,kotlin -->
 The player asks for the bytes it needs, and only their pieces are decrypted. Nothing is unpacked to a temporary file.
+<!-- end -->
 
 ```swift
 import AVFoundation
@@ -675,23 +1025,37 @@ class Film(private val file: ReadableFile) : MediaDataSource() {
 val player = MediaPlayer().apply { setDataSource(Film(trips.openFile(trip, id))); setOnPreparedListener { it.start() }; prepareAsync() }
 ```
 
-In Flutter, players take a path or an address. Save the file with `saveFile(trip, id, path)`, or let a small `HttpServer` on the device
+<!-- for dart -->
+Players take a path or an address. Save the file with `saveFile(trip, id, path)`, or let a small `HttpServer` on the device
 answer range requests with `read(start, count)`.
+<!-- end -->
+<!-- for react-native -->
+Players take a path or an address. Save the file with `saveFile(trip, id, path)` and delete it afterwards; it is not encrypted there.
+<!-- end -->
+<!-- for web -->
+`fileAsBlob(trips, trip, file)` makes a `Blob`, and `URL.createObjectURL` an address for `<video>`, which can then go to any place in it.
+<!-- end -->
 
 ### A recording that grows
+
+```swift
+let id = try await trips.addFile(to: trip, Data(), name: "track.gpx", mimeType: "application/gpx+xml")
+try await trips.append(to: id, of: trip, from: AsyncStream { $0.yield(points); $0.finish() })   // points is a Data
+```
+
+```kotlin
+val id = trips.addFile(trip, ByteArray(0), "application/gpx+xml", "track.gpx")
+trips.appendToFile(trip, id, flowOf(points.encodeToByteArray()))
+```
 
 ```dart
 final id = await trips.addFile(trip, Uint8List(0), fileName: 'track.gpx', mimeType: 'application/gpx+xml');
 await trips.appendToFile(trip, id, Stream.value(utf8.encode(points)));
 ```
 
+```ts
+const id = await trips.addFile(trip, new Uint8Array(), { fileName: 'track.gpx', mimeType: 'application/gpx+xml' });
+await trips.appendToFile(trip, id, [new TextEncoder().encode(points)]);
+```
+
 Each `append` is a change of the document, so collect a few seconds of it and not every line.
-
-## Licence
-
-⟨Not decided. Proposal: trying and developing is free; an app that is released needs a licence, which includes updates for 12 months.⟩
-
-## Four complete apps
-
-The same notes app with invitations, a second device and sync: `bindings/ios`, `bindings/android`, `bindings/dart/example`,
-`bindings/react-native/example`.

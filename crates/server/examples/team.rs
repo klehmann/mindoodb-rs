@@ -45,7 +45,10 @@ fn main() -> Result<()> {
         std::fs::write(&config, json!({ "capabilities": { "ALL:/system/*": [who] } }).to_string())?;
     }
     let boss: PrivateUserId = serde_json::from_slice(&std::fs::read(srv.join("boss.json"))?)?;
-    let server = Arc::new(http::Server::new(Hub::open(&srv, PW)?, http::Options { config_file: Some(config), ..Default::default() })?);
+    // Web pages for trying that have another address than the server.
+    let origins = http::origins(std::env::var("MINDOODB_CORS_ORIGIN").ok().as_deref());
+    let options = http::Options { config_file: Some(config), origins, ..Default::default() };
+    let server = Arc::new(http::Server::new(Hub::open(&srv, PW)?, options)?);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let listener = rt.block_on(tokio::net::TcpListener::bind(&address)).with_context(|| format!("cannot listen on {address}"))?;
     let routes = http::router(server);

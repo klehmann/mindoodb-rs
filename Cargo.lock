@@ -2743,6 +2743,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
+ "js-sys",
  "mindoodb-core",
  "rsqlite-vfs",
  "serde_json",
@@ -2750,6 +2751,7 @@ dependencies = [
  "sqlite-wasm-vfs",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

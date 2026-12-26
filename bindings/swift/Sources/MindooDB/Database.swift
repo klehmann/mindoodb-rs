@@ -8,6 +8,10 @@ public struct Doc<Fields: Decodable>: Decodable, Identifiable {
     public let nearness: Double?
     /// In a query for `Geo.around`: meters to the point.
     public let distance: Double?
+    /// The documents of `include`, by the names there: a row, `nil` or a list of rows, each with `docId` and `fields`.
+    public let includes: [String: JSON]?
+    /// The numbers of `related`, by the names there.
+    public let related: [String: JSON]?
     public var id: String { docId }
 }
 extension Doc: Sendable where Fields: Sendable {}

@@ -94,26 +94,27 @@ public struct Geo: Sendable {
 }
 
 extension Database {
-    private func query(_ filter: Filter?, _ sort: [Sort], _ text: String?, _ near: Near?, _ geo: Geo?, _ limit: Int?, _ offset: Int) -> JSON {
+    private func query(_ filter: Filter?, _ sort: [Sort], _ text: String?, _ near: Near?, _ geo: Geo?, _ limit: Int?, _ offset: Int, _ more: [String: JSON]) -> JSON {
         var q: [String: JSON] = ["sortBy": .array(sort.map(\.json)), "offset": .number(Double(offset))]
         q["filter"] = filter?.json
         q["text"] = text.map { ["query": .string($0)] }
         q["near"] = near?.json
         q["geo"] = geo?.json
         q["limit"] = limit.map { .number(Double($0)) }
-        return .object(q)
+        return .object(q.merging(more) { $1 })
     }
     /// ```swift
     /// let films = try await db.query(where: .field("likes") > 10, sortBy: [.descending("likes")], limit: 20, as: Film.self)
     /// ```
-    /// `text` searches for words, `near` for vectors; see `enableSearch`. `geo` finds places.
+    /// `text` searches for words, `near` for vectors; see `enableSearch`. `geo` finds places. `more` is for the rest that queries
+    /// of MindooDB can do, such as `include` and `related`.
     public func query<T: Decodable>(where filter: Filter? = nil, sortBy sort: [Sort] = [], text: String? = nil, near: Near? = nil, geo: Geo? = nil, limit: Int? = nil,
-                                    offset: Int = 0, as type: T.Type = JSON.self) async throws -> [Doc<T>] {
-        try await query(query(filter, sort, text, near, geo, limit, offset), as: type)
+                                    offset: Int = 0, more: [String: JSON] = [:], as type: T.Type = JSON.self) async throws -> [Doc<T>] {
+        try await query(query(filter, sort, text, near, geo, limit, offset, more), as: type)
     }
     /// The result now and after every change, for a list on the screen.
     public func observe<T: Decodable & Sendable>(where filter: Filter? = nil, sortBy sort: [Sort] = [], text: String? = nil, near: Near? = nil, geo: Geo? = nil, limit: Int? = nil,
-                                                 offset: Int = 0, as type: T.Type = JSON.self) -> AsyncThrowingStream<[Doc<T>], Error> {
-        observe(query(filter, sort, text, near, geo, limit, offset), as: type)
+                                                 offset: Int = 0, more: [String: JSON] = [:], as type: T.Type = JSON.self) -> AsyncThrowingStream<[Doc<T>], Error> {
+        observe(query(filter, sort, text, near, geo, limit, offset, more), as: type)
     }
 }

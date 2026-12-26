@@ -7,14 +7,15 @@
 //! - *Replay* writes every change again in the name of whoever copies. Each new entry
 //!   names the one it came from, with its author's signature (`Origin`).
 use crate::crypto::{sha256_hex, unb64, verify_ed25519};
-use crate::db::Db;
-use crate::doc::{is_state, Document};
+use crate::db::{none_if_gone, Db};
+use crate::doc::{is_state, Document, Gone};
 use crate::draft::DraftNotAllowed;
 use crate::edit::{differences, Draft};
 use crate::entry::provenance_source_bytes;
 use crate::files::{Attachment, Extraction, Files};
 use crate::keys::DEFAULT_KEY;
 use crate::tenant::SharedStore;
+use crate::time::{TimeBasis, Until};
 use crate::trust::{norm, DIRECTORY_DB, HEAD};
 use crate::{access::Content, clock, ids, path, plan, Entry, EntryMeta, Identity};
 use anyhow::{bail, ensure, Context, Result};
@@ -58,6 +59,10 @@ pub struct CopyOptions<'a> {
     pub without_attachments: bool,
     /// A flat copy of an earlier state.
     pub at: Option<i64>,
+    /// Whose clock `at` means. `Author`: what the devices say they wrote until then, that
+    /// moment included, so an author can backdate an entry into the copy. `Trusted`: what a
+    /// server had received before then and the access rules accept, like `open_db_by`.
+    pub basis: TimeBasis,
     /// Someone else than the target tenant's user.
     pub signer: Option<&'a Identity>,
     pub progress: Option<&'a dyn Fn(&Progress)>,
@@ -704,7 +709,15 @@ impl Job<'_> {
         report.phase(Phase::Planning);
         let source = match self.o.at {
             Some(at) => {
-                let doc = self.from.get_at(self.source_id, at)?.filter(|d| !d.deleted);
+                let doc = match self.o.basis {
+                    TimeBasis::Author => self.from.get_at(self.source_id, at)?.filter(|d| !d.deleted),
+                    TimeBasis::Trusted => {
+                        let until = Until { before: at, basis: TimeBasis::Trusted };
+                        let doc = none_if_gone(self.from.load(self.source_id, Some(until)))?;
+                        ensure!(doc.as_ref().is_none_or(|d| !d.deleted), Gone::Deleted(self.source_id.into()));
+                        doc
+                    }
+                };
                 doc.with_context(|| format!("Document {} did not exist at timestamp {at}", self.source_id))?
             }
             None => self.from.get(self.source_id)?,
@@ -770,6 +783,7 @@ impl Job<'_> {
             });
             if let Some(at) = self.o.at {
                 from["sourceAtTimestamp"] = json!(at);
+                from["sourceTimeBasis"] = json!(self.o.basis);
             }
             d.set("_provenance", from)?;
         }

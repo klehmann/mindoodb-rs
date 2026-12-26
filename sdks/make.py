@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Puts together the packages that developers get, each as the content of a repository of its own:
+library, sources, guide and example. The build.sh of each binding must have run for all platforms.
+
+    python3 sdks/make.py [swift|android|flutter|react-native|web …]    into build/sdks/mindoodb-sdk-…
+
+sdks/try.sh uses them like a developer would, and sdks/push.sh puts them on GitHub."""
+import gzip, json, re, shutil, subprocess, sys
+from pathlib import Path
+
+from guide import guide
+
+ROOT = Path(__file__).resolve().parent.parent
+B = ROOT / 'bindings'
+VERSION = '0.0.1'
+OWNER = 'klehmann'
+PLATFORM = {
+    'swift': 'iOS and macOS', 'android': 'Android', 'flutter': 'Flutter and Dart', 'react-native': 'React Native', 'web': 'browsers',
+}
+LANGUAGE = {'android': 'kotlin', 'flutter': 'dart'}
+# GitHub takes no larger files.
+LARGEST = 100_000_000
+
+
+def copy(source, to, *names):
+    """What git knows of `names`, so nothing that was built or belongs to somebody's machine."""
+    known = subprocess.run(['git', 'ls-files', '-co', '--exclude-standard', '-z', '--', *names], cwd=source, capture_output=True, text=True, check=True)
+    files = [f for f in known.stdout.split('\0') if f]
+    assert files, f'nothing in {source}: {names}'
+    for f in files:
+        if (source / f).exists():
+            (to / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / f, to / f)
+
+
+def built(source, to):
+    """What build.sh made, which git does not know."""
+    assert source.exists(), f'{source} is missing: run build.sh first'
+    ignore = shutil.ignore_patterns('.DS_Store')
+    shutil.copytree(source, to, symlinks=True, ignore=ignore, dirs_exist_ok=True) if source.is_dir() else shutil.copy2(source, to)
+
+
+def edit(path, *changes):
+    text = path.read_text()
+    for old, new in changes:
+        assert old in text, f'{path}: {old}'
+        text = text.replace(old, new)
+    path.write_text(text)
+
+
+def megabytes(path):
+    return f'{path.stat().st_size / 1e6:.0f}'
+
+
+def swift(to):
+    copy(B / 'swift', to, 'Package.swift', 'Sources', 'Tests')
+    built(B / 'swift/Sources/MindooDB/Core.swift', to / 'Sources/MindooDB/Core.swift')
+    built(B / 'swift/MindooDBCore.xcframework', to / 'MindooDBCore.xcframework')
+    slices = [p.name for p in (to / 'MindooDBCore.xcframework').iterdir() if p.is_dir()]
+    assert len(slices) == 3, f'only {slices}'
+    edit(to / 'Package.swift', ('// `build.sh` makes MindooDBCore.xcframework and Sources/MindooDB/Core.swift.\n', ''))
+    copy(B / 'ios', to / 'Example', 'Info.plist', 'Notes', 'Notes.xcodeproj')
+    edit(to / 'Example/Notes.xcodeproj/project.pbxproj', ('relativePath = ../swift;', 'relativePath = ..;'))
+    (to / '.gitignore').write_text('.build/\n.swiftpm/\nxcuserdata/\n.DS_Store\n')
+    return {}
+
+
+def android(to):
+    built(ROOT / 'build/maven', to / 'maven')
+    package = to / f'maven/de/mindoo/mindoodb/{VERSION}'
+    copy(B / 'android', to / 'example', 'app', 'gradle', 'gradlew', 'gradle.properties', 'build.gradle.kts', 'settings.gradle.kts')
+    edit(to / 'example/settings.gradle.kts', ('include(":app", ":mindoodb")', 'include(":app")'),
+         ('mavenCentral() } }\nrootProject', 'mavenCentral(); maven(uri("../maven")) } }\nrootProject'))
+    edit(to / 'example/build.gradle.kts', ('    id("com.android.library") version "8.13.1" apply false\n', ''))
+    edit(to / 'example/app/build.gradle.kts', ('project(":mindoodb")', f'"de.mindoo:mindoodb:{VERSION}"'))
+    (to / '.gitignore').write_text('.gradle/\n.kotlin/\nexample/**/build/\nlocal.properties\n.idea/\n.DS_Store\n')
+    listing = subprocess.run(['unzip', '-l', str(package / f'mindoodb-{VERSION}.aar')], capture_output=True, text=True, check=True).stdout
+    sizes = [int(s) for s in re.findall(r'(\d+) .*libmindoodb_ffi\.so', listing)]
+    assert len(sizes) == 3, listing
+    return {'SIZE': f'{min(sizes) / 1e6:.0f} to {max(sizes) / 1e6:.0f}'}
+
+
+def flutter(to):
+    copy(B / 'dart', to, 'pubspec.yaml', 'lib', 'hook', 'test', 'example')
+    built(B / 'dart/native', to / 'native')
+    assert len(list((to / 'native').iterdir())) == 8
+    (to / 'example/README.md').write_text('A small notes app with MindooDB: `flutter run`. See the README of the package.\n')
+    (to / '.gitignore').write_text('.dart_tool/\nbuild/\npubspec.lock\n!example/pubspec.lock\n.flutter-plugins*\n.DS_Store\n')
+    return {'SIZE': megabytes(to / 'native/ios_arm64/libmindoodb_dart.dylib')}
+
+
+def react_native(to):
+    copy(B / 'react-native', to, 'MindooDB.podspec', 'android', 'example')
+    for part in ['dist', 'ios', 'android/src/main/jniLibs']:
+        built(B / 'react-native' / part, to / part)
+    package = json.loads((B / 'react-native/package.json').read_text())
+    ubjs = package['peerDependencies']['@ubjs/react-native']
+    # What only a build needs.
+    del package['scripts'], package['devDependencies']
+    package['imports']['#core'] = package['imports']['#core']['default']
+    package['version'] = VERSION
+    (to / 'package.json').write_text(json.dumps(package, indent=2) + '\n')
+    (to / '.gitignore').write_text('node_modules/\nPods/\nexample/ios/build/\nexample/android/.gradle/\nexample/android/**/build/\n.DS_Store\n')
+    return {'SIZE': megabytes(to / 'ios/mindoodb_rn.xcframework/ios-arm64/mindoodb_rn.framework/mindoodb_rn'), 'UBJS': ubjs}
+
+
+def web(to):
+    for part in ['web/src', 'web/wasm', 'react-native/src']:
+        built(B / 'web/dist' / part, to / 'dist' / part)
+    package = json.loads((B / 'web/package.json').read_text()) | {'version': VERSION}
+    (to / 'package.json').write_text(json.dumps(package, indent=2) + '\n')
+    copy(ROOT / 'sdks/web-example', to / 'example', '.')
+    (to / '.gitignore').write_text('node_modules/\n.DS_Store\n')
+    wasm = (to / 'dist/web/wasm/mindoodb_wasm_bg.wasm').read_bytes()
+    return {'SIZE': f'{len(gzip.compress(wasm)) / 1e6:.1f}'}
+
+
+MAKE = {'swift': swift, 'android': android, 'flutter': flutter, 'react-native': react_native, 'web': web}
+
+
+def make(sdk):
+    repo = f'mindoodb-sdk-{sdk}'
+    to = ROOT / 'build/sdks' / repo
+    shutil.rmtree(to, ignore_errors=True)
+    to.mkdir(parents=True)
+    values = MAKE[sdk](to) | {'PLATFORM': PLATFORM[sdk], 'VERSION': VERSION, 'REPO': repo, 'URL': f'https://github.com/{OWNER}/{repo}'}
+    readme = (ROOT / f'sdks/readme/{sdk}.md').read_text().replace('@COMMON@', (ROOT / 'sdks/readme/common.md').read_text().strip())
+    for name, value in values.items():
+        readme = readme.replace(f'@{name}@', value)
+    assert not (left := re.findall(r'@[A-Z]+@', readme)), left
+    (to / 'README.md').write_text(readme)
+    (to / 'GUIDE.md').write_text(guide(LANGUAGE.get(sdk, sdk), (ROOT / 'docs/guide.md').read_text()))
+    files = [p for p in to.rglob('*') if p.is_file() and not p.is_symlink()]
+    for p in files:
+        assert p.stat().st_size < LARGEST, f'{p} is too large for GitHub'
+        # Nothing about the machine it was made on.
+        if p.stat().st_size < 1_000_000 and str(Path.home()).encode() in p.read_bytes():
+            raise AssertionError(f'{p} names {Path.home()}')
+    print(f'{repo}: {len(files)} files, {sum(p.stat().st_size for p in files) / 1e6:.0f} MB')
+
+
+for sdk in sys.argv[1:] or MAKE:
+    make(sdk)

@@ -305,6 +305,14 @@ impl HttpClient {
         })
     }
 
+    /// See `App::news_address`. `refused`: a token that is no longer good.
+    pub fn news_address(&self, refused: Option<&str>) -> Result<Option<(String, String)>> {
+        if !self.capabilities()?.supports_change_events {
+            return Ok(None);
+        }
+        let url = format!("{}/sync/{}/events?dbId={}", self.base, self.kind.name(), escape(&self.db));
+        Ok(Some((url, self.token(refused)?)))
+    }
     fn get_json(&self, path: &str) -> Result<Value> {
         let url = format!("{}/{path}", self.base);
         self.signed_in(|t| {

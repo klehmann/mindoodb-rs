@@ -4,18 +4,15 @@
 #[cfg(not(target_family = "wasm"))]
 mod direct;
 mod draft;
-#[cfg(not(target_family = "wasm"))]
 mod edit;
 mod files;
-#[cfg(not(target_family = "wasm"))]
 mod show;
-#[cfg(not(target_family = "wasm"))]
 mod team;
 #[cfg(not(target_family = "wasm"))]
 pub use direct::Device;
+pub use files::FileReader;
 #[cfg(not(target_family = "wasm"))]
-pub use files::{FileReader, FileWriter};
-#[cfg(not(target_family = "wasm"))]
+pub use files::FileWriter;
 pub use team::JoinRequest;
 
 use crate::crypto::Identity;
@@ -42,7 +39,9 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::Arc;
+use std::sync::Mutex;
 
 const ACCOUNT: &str = "account.json";
 const KEYS: &str = "keys.bag";
@@ -92,14 +91,28 @@ pub struct SyncProgress {
     pub entries: usize,
     pub bytes: usize,
 }
-/// One `sync` that is running.
-struct Run<'a> {
+/// A `sync` that can stop and go on, see `App::sync_part`.
+pub struct SyncRun {
     to: Other,
-    tell: &'a (dyn Fn(SyncProgress) + Sync),
+    /// The directories first: who may do what.
+    dbs: Vec<String>,
+    /// Those that somebody named.
+    asked: Vec<String>,
     done: Synced,
     bytes: usize,
+    /// Of all databases, `STEPS` each, and how much of this one.
     step: usize,
-    steps: usize,
+    part: f64,
+    closed: Option<anyhow::Error>,
+}
+impl SyncRun {
+    fn is_over(&self) -> bool {
+        self.step >= self.dbs.len() * STEPS
+    }
+    /// The next part is the last one, and does nothing any more.
+    pub fn cancel(&mut self) {
+        self.done.cancelled = true;
+    }
 }
 /// With whom.
 enum Other {
@@ -137,7 +150,7 @@ pub struct App {
 impl App {
     /// Whether there is a tenant in this directory.
     pub fn is_in(dir: &Path) -> bool {
-        dir.join(ACCOUNT).exists()
+        crate::disk::exists(&dir.join(ACCOUNT))
     }
     /// How the entries will be kept in this directory, before there is a tenant in it. The keys
     /// and what is derived from documents are encrypted in any case.
@@ -146,7 +159,7 @@ impl App {
             return Ok(());
         }
         ensure!(!Self::is_in(dir), "the tenant in {} is kept in another way already", dir.display());
-        write(&dir.join(STORAGE), &serde_json::to_vec(&storage)?)
+        crate::disk::replace(&dir.join(STORAGE), &serde_json::to_vec(&storage)?)
     }
     pub fn storage(dir: &Path) -> Result<Storage> {
         Ok(read(&dir.join(STORAGE))?.unwrap_or_default())
@@ -180,7 +193,7 @@ impl App {
         let account: Account = read(&dir.join(ACCOUNT))?.with_context(|| format!("there is no tenant in {}", dir.display()))?;
         let user = &account.user;
         let wrapping = WrappingKey::derive(&user.user_encryption_key_pair.private_key, password)?;
-        let keys = KeyBag::load(wrapping, &std::fs::read(dir.join(KEYS))?)?;
+        let keys = KeyBag::load(wrapping, &crate::disk::read(&dir.join(KEYS))?.context("the keys are gone")?)?;
         let tenant = Tenant::open(&account.tenant, &account.admin_key, user, password, keys, Self::location(dir)?)?;
         let admin = account.admin.as_ref().map(|a| a.unlock(password)).transpose()?;
         let saved = Mutex::new(tenant.keys().cursor());
@@ -208,7 +221,7 @@ impl App {
         user.ensure_user_key(password)?;
         let sent = link.send(&user.unlock(password)?, &user.join_request(Some(device)), None)?;
         let waiting = Waiting { user, server: link.server_url, tenant: link.tenant_id, code: sent.code.clone() };
-        write(&dir.join(REQUEST), &serde_json::to_vec(&waiting)?)?;
+        crate::disk::replace(&dir.join(REQUEST), &serde_json::to_vec(&waiting)?)?;
         Ok(sent.code)
     }
     /// The code of a request that is still waiting.
@@ -250,7 +263,7 @@ impl App {
             known: Mutex::default(),
         };
         app.save_keys()?;
-        write(&dir.join(ACCOUNT), &json)?;
+        crate::disk::replace(&dir.join(ACCOUNT), &json)?;
         Ok(app)
     }
     fn save_keys(&self) -> Result<()> {
@@ -260,7 +273,7 @@ impl App {
             (keys.cursor(), keys.save()?)
         };
         if now != *saved {
-            write(&self.dir.join(KEYS), &bytes)?;
+            crate::disk::replace(&self.dir.join(KEYS), &bytes)?;
             *saved = now;
         }
         Ok(())
@@ -287,7 +300,7 @@ impl App {
     pub fn set_server(&self, url: Option<&str>) -> Result<()> {
         let mut account = self.account.lock().unwrap();
         account.server = url.map(Into::into);
-        write(&self.dir.join(ACCOUNT), &serde_json::to_vec(&*account)?)
+        crate::disk::replace(&self.dir.join(ACCOUNT), &serde_json::to_vec(&*account)?)
     }
 
     // ---- documents
@@ -385,37 +398,63 @@ impl App {
         self.run_sync(Other::Server(self.server().context("no server is set")?), dbs, tell)
     }
     fn run_sync(&self, to: Other, dbs: &[&str], tell: &(dyn Fn(SyncProgress) + Sync)) -> Result<Synced> {
+        let mut run = self.start(to, dbs)?;
+        self.go_on(&mut run, tell, &|| false)?;
+        self.result(run)
+    }
+    /// For a program that has nothing but this thread and other work for it: a `sync` to be done in
+    /// parts, by `sync_part`.
+    pub fn start_sync(&self, dbs: &[&str]) -> Result<SyncRun> {
+        self.start(Other::Server(self.server().context("no server is set")?), dbs)
+    }
+    /// Goes on until `pause` says so after a batch. The result comes once at the end, also if it was
+    /// cancelled in between.
+    pub fn sync_part(
+        &self,
+        mut run: SyncRun,
+        tell: &(dyn Fn(SyncProgress) + Sync),
+        pause: &(dyn Fn() -> bool + Sync),
+    ) -> Result<std::result::Result<Synced, SyncRun>> {
+        self.go_on(&mut run, tell, pause)?;
+        if run.is_over() || run.done.cancelled {
+            return self.result(run).map(Ok);
+        }
+        Ok(Err(run))
+    }
+    fn start(&self, to: Other, asked: &[&str]) -> Result<SyncRun> {
+        let asked: Vec<String> = asked.iter().map(|d| d.to_string()).collect();
+        let first = [DIRECTORY_DB, USER_DIRECTORY_DB];
+        let mut rest = self.tenant.db_ids()?;
+        rest.extend(asked.iter().cloned());
+        rest.retain(|db| !first.contains(&db.as_str()) && db != JOIN_REQUESTS_DB);
+        let dbs = first.map(String::from).into_iter().chain(rest).collect();
+        Ok(SyncRun { to, dbs, asked, done: Synced::default(), bytes: 0, step: 0, part: 0., closed: None })
+    }
+    fn go_on(&self, run: &mut SyncRun, tell: &(dyn Fn(SyncProgress) + Sync), pause: &(dyn Fn() -> bool + Sync)) -> Result<()> {
         let _one = self.syncing.lock().unwrap();
         self.stop.store(false, Ordering::Relaxed);
-        let t = &self.tenant;
-        // Who may do what comes first.
-        let first = [DIRECTORY_DB, USER_DIRECTORY_DB];
-        let mut rest = t.db_ids()?;
-        rest.extend(dbs.iter().map(|d| d.to_string()));
-        rest.retain(|db| !first.contains(&db.as_str()) && db != JOIN_REQUESTS_DB);
-        let steps = (first.len() + rest.len()) * STEPS;
-        let mut run = Run { to, tell, done: Synced::default(), bytes: 0, step: 0, steps };
-        for db in first {
-            self.sync_db(db, &mut run)?;
-        }
-        if !run.done.cancelled {
-            self.unsettled.store(true, Ordering::Relaxed);
-            self.settle_if_needed()?;
-        }
-        let mut closed = None;
-        for db in &rest {
-            let step = run.step;
-            match self.sync_db(db, &mut run) {
+        while !run.is_over() && !run.done.cancelled {
+            let (i, id) = (run.step / STEPS, run.dbs[run.step / STEPS].clone());
+            match self.sync_db(&id, run, tell, pause) {
                 // One that is closed to this person does not keep the others from syncing.
-                Err(e) if e.is::<AccessDenied>() => {
-                    run.step = step + STEPS;
-                    closed = closed.or(dbs.contains(&db.as_str()).then_some(e));
+                Err(e) if i > 1 && e.is::<AccessDenied>() => {
+                    (run.step, run.part) = ((i + 1) * STEPS, 0.);
+                    run.closed = run.closed.take().or(run.asked.contains(&id).then_some(e));
                 }
                 done => done?,
             }
+            if run.step < (i + 1) * STEPS {
+                break;
+            }
+            if i == 1 {
+                self.unsettled.store(true, Ordering::Relaxed);
+                self.settle_if_needed()?;
+            }
         }
-        self.settle_if_needed()?;
-        closed.map_or(Ok(run.done), Err)
+        self.settle_if_needed()
+    }
+    fn result(&self, run: SyncRun) -> Result<Synced> {
+        run.closed.map_or(Ok(run.done), Err)
     }
     /// After something new came for the directories: takes over keys and gives out the own ones.
     fn settle_if_needed(&self) -> Result<()> {
@@ -431,7 +470,8 @@ impl App {
     pub fn cancel_sync(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
-    fn sync_db(&self, id: &str, run: &mut Run) -> Result<()> {
+    /// Its steps that are not done yet. Not all of them are after it was stopped.
+    fn sync_db(&self, id: &str, run: &mut SyncRun, tell: &(dyn Fn(SyncProgress) + Sync), pause: &(dyn Fn() -> bool + Sync)) -> Result<()> {
         let db = self.db(id)?;
         let is_directory = id == DIRECTORY_DB || id == USER_DIRECTORY_DB;
         let (docs, files): (Box<dyn Peer>, Box<dyn Peer>) = match &run.to {
@@ -449,7 +489,7 @@ impl App {
                 match docs.head() {
                     // It does not have this one.
                     Err(e) if !is_directory && e.is::<crate::rpc::Refused>() => {
-                        run.step += STEPS;
+                        run.step = (run.step / STEPS + 1) * STEPS;
                         return Ok(());
                     }
                     head => head?,
@@ -461,14 +501,13 @@ impl App {
         let is_device = matches!(run.to, Other::Device(_));
         #[cfg(target_family = "wasm")]
         let is_device = false;
-        for (is_file, sending) in [(false, false), (false, true), (true, false), (true, true)] {
-            run.done.cancelled |= self.stop.load(Ordering::Relaxed);
+        for (is_file, sending) in [(false, false), (false, true), (true, false), (true, true)].into_iter().skip(run.step % STEPS) {
             // Only administrators may write to the directory of a server. A device sees for itself.
             let is_needed = if is_file { !is_directory } else { !sending || id != DIRECTORY_DB || is_device || self.admin.is_some() };
-            if is_needed && !run.done.cancelled {
-                let (tell, step, steps) = (run.tell, run.step as f64, run.steps as f64);
+            if is_needed {
+                let (step, steps) = (run.step as f64, (run.dbs.len() * STEPS) as f64);
                 let (entries, bytes) = (run.done.received + run.done.sent, run.bytes);
-                let furthest = Mutex::new(0f64);
+                let (furthest, paused) = (Mutex::new(run.part), AtomicBool::default());
                 let progress = |p: &Progress| {
                     let part = p.total.filter(|t| *t > 0).map_or(0., |t| (p.scanned as f64 / t as f64).min(1.));
                     let part = if p.phase == Phase::Complete { 1. } else { part };
@@ -482,6 +521,10 @@ impl App {
                         entries: entries + p.transferred,
                         bytes: bytes + p.bytes,
                     });
+                    if p.phase != Phase::Complete && !self.stop.load(Ordering::Relaxed) && pause() {
+                        paused.store(true, Ordering::Relaxed);
+                        self.stop.store(true, Ordering::Relaxed);
+                    }
                 };
                 let o = Options { progress: Some(&progress), cancel: Some(&self.stop), ..Default::default() };
                 let peer = &**if is_file { &files } else { &docs };
@@ -490,9 +533,14 @@ impl App {
                 *count += done.transferred;
                 run.bytes += done.payload_bytes;
                 run.done.refused += if sending { done.rejected.len() } else { 0 };
-                run.done.cancelled |= done.cancelled;
+                if done.cancelled || self.stop.load(Ordering::Relaxed) {
+                    let is_done = !done.cancelled;
+                    (run.step, run.part) = if is_done { (run.step + 1, 0.) } else { (run.step, *furthest.lock().unwrap()) };
+                    run.done.cancelled = !paused.load(Ordering::Relaxed) && !(is_done && run.is_over());
+                    return Ok(());
+                }
             }
-            run.step += 1;
+            (run.step, run.part) = (run.step + 1, 0.);
         }
         Ok(())
     }
@@ -562,12 +610,6 @@ fn object(json: &str) -> Result<Map<String, Value>> {
     serde_json::from_str(json).context("the fields must be a JSON object")
 }
 fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    match std::fs::read(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        bytes => Ok(Some(serde_json::from_slice(&bytes?).with_context(|| format!("{} is damaged", path.display()))?)),
-    }
-}
-/// The old or the new content, never half of it.
-fn write(path: &Path, bytes: &[u8]) -> Result<()> {
-    crate::summary::replace_file(path, bytes)
+    let parse = |bytes: Vec<u8>| serde_json::from_slice(&bytes).with_context(|| format!("{} is damaged", path.display()));
+    crate::disk::read(path)?.map(parse).transpose()
 }

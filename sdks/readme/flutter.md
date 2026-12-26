@@ -1,0 +1,52 @@
+# MindooDB for Flutter
+
+@COMMON@
+
+## Add it to an app
+
+Flutter 3.38 (Dart 3.10) or later; iOS 17, Android 8 (API level 26), macOS 14. In the `pubspec.yaml`:
+
+```yaml
+dependencies:
+  mindoodb:
+    git:
+      url: @URL@
+      ref: @VERSION@
+```
+
+`flutter pub get` needs a git that may read this repository. The library for each platform is in the package and gets into the app by
+itself. In the Xcode project set the deployment target to iOS 17 or macOS 14, and in `android/app/build.gradle.kts` `minSdk = 26`.
+
+## First steps
+
+```dart
+import 'package:mindoodb/mindoodb.dart';
+
+await Tenant.load();
+final directory = '${(await getApplicationSupportDirectory()).path}/team'; // of the package path_provider
+final team = Tenant.exists(directory)
+    ? await Tenant.open(directory, password: password)
+    : await Tenant.create(directory, label: 'Our shopping', name: 'Anna Smith/Acme', password: password);
+
+final list = team['shopping'];
+await list.create({'title': 'Milk', 'done': false});
+list.observe(sortBy: const [Sort.ascending('title')]).listen((items) => print(items.length)); // now and after every change
+```
+
+**[The guide](GUIDE.md)** goes on from here: a list of widgets, a second person, sync, search, views, files, drafts.
+
+## The example
+
+`example` is a small notes app: it makes a tenant, or joins one with an invitation, syncs, and approves other devices of the same person.
+The password is in the keychain or keystore.
+
+```sh
+cd example && flutter run
+```
+
+## Good to know
+
+- The library adds about @SIZE@ MB to an app for a phone.
+- Everything runs on other threads, so scrolling stays smooth. There are no isolates to manage.
+- It works in programs in Dart without Flutter as well, on a Mac.
+- There is no build for Windows, Linux and the web yet.

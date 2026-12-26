@@ -25,7 +25,7 @@ which this spike does not change.
 | `bindings/react-native` | npm package `mindoodb-react-native` for iOS and Android |
 | `bindings/ios`, `bindings/android/app`, `bindings/dart/example`, `bindings/react-native/example` | the same small notes app with each of the four |
 | `docs` | drafts for the website |
-| `crates/wasm`, `bindings/web` | a tenant in the browser with its tests, run in Chromium and WebKit |
+| `crates/wasm`, `bindings/web` | npm package `mindoodb-web` for browsers, with tests that run in Chromium and WebKit |
 | `interop` | seed, compatibility check, memory measurement |
 
 ## Not covered
@@ -66,6 +66,15 @@ The packages for apps:
 cd bindings/dart/example && flutter test integration_test -d DEVICE
 ./bindings/react-native/build.sh test && (cd bindings/react-native && npm test)   # in Node; without "test" also for iOS and Android
 cd bindings/react-native/example && npm install && (cd ios && pod install) && npm run ios
+```
+
+The five repositories that developers get, `mindoodb-sdk-swift`, `-android`, `-flutter`, `-react-native` and `-web`, all private:
+
+```sh
+# after the build.sh of each, without arguments
+python3 sdks/make.py                   # into build/sdks; the texts are in sdks/readme and docs/guide.md
+PLAYWRIGHT_DIR=... sdks/try.sh swift android flutter react-native web    # uses each like a developer would
+sdks/push.sh swift android flutter react-native web                       # with VERSION of make.py as the tag
 ```
 
 `MINDOODB_DIR=DIR interop/invitations.sh` runs the TypeScript scenario for invitations against the Rust server.
@@ -355,13 +364,15 @@ Two gaps in the format's rules, found while comparing (access control on, entry 
 
 ## Browser
 
-The same core runs as WebAssembly in a dedicated worker, with SQLite on OPFS and synchronous requests. Not
-solved yet: several tabs at once (the OPFS pool allows one connection). A tenant gets a directory as elsewhere, for example `/notes`, and
+The same core runs as WebAssembly in a dedicated worker, with SQLite on OPFS and synchronous requests. One tab
+at a time (the OPFS pool allows one connection); a second one gets an error that says so. A tenant gets a directory as elsewhere, for example `/notes`, and
 its files are encrypted with SQLCipher: stores, summary, full text, views, history and activity. After a start they are read, not built
 again. Other places than on a disk: large payloads are in the store itself, and drafts and copies are in memory.
 
 `core::disk` is what the core needs of a file system, and `crates/wasm/src/stores.rs` gives it the browser's private one. `node bindings/web/check.cjs` runs the
 tests of `crates/wasm/src/checks.rs` in Chromium and WebKit, each in its own worker, with a server of this repository.
+`bindings/web/build.sh` makes the npm package, and `node bindings/web/test/run.cjs` tests it: the tests of React Native and some that only a
+browser can have.
 Opening a file cannot wait there, so free files are created beforehand: `use_opfs` leaves room for 128, `reserve_opfs`
 for more. Caches stay in memory when only 32 are left, so that stores still find a place.
 

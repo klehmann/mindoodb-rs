@@ -1,0 +1,18 @@
+{
+  "extends": "../react-native/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "allowImportingTsExtensions": false,
+    "rewriteRelativeImportExtensions": true,
+    "erasableSyntaxOnly": false,
+    "customConditions": [],
+    "types": [],
+    "lib": ["esnext", "dom", "dom.iterable", "dom.asynciterable"],
+    "paths": { "#core": ["./src/core.ts"] },
+    "rootDir": "..",
+    "outDir": "dist"
+  },
+  "include": ["src", "test"],
+  "exclude": []
+}

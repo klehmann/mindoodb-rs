@@ -144,8 +144,10 @@ extension Database {
     ///     $0.append("blue", to: "tags")
     /// }
     /// ```
-    /// `since` is the text that was on the screen: what others wrote in the meantime stays.
-    public func edit(_ id: String, since: EditableText? = nil, _ change: (inout Edits) throws -> Void) async throws {
+    /// `since` is the text that was on the screen: what others wrote in the meantime stays. `change` runs at
+    /// once, where the call is, so on the main actor it may read what is on the screen.
+    public func edit(_ id: String, since: EditableText? = nil, isolation: isolated (any Actor)? = #isolation,
+                     _ change: (inout Edits) throws -> Void) async throws {
         var edits = Edits()
         try change(&edits)
         if let failure = edits.failure { throw failure }

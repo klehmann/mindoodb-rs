@@ -27,4 +27,5 @@ for p in $all; do
   mkdir -p "$N/${p%%=*}"; cp "target/${p#*=}/release/$file" "$N/${p%%=*}/"
   case $p in android*) ;; *) strip -x "$N/${p%%=*}/$file" ;; esac
 done
+python3 sdks/no_paths.py $N/*/*
 ls -l $N/*

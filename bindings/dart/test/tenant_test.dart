@@ -281,4 +281,35 @@ void main() {
     final map = Geo.within(south: -20, west: 170, north: 0, east: -170).fields('at.y', 'at.x');
     expect(titles(await sites.query(geo: map)), ['Lagoon']);
   });
+
+  test('documents that belong together', () async {
+    final dir = await Directory.systemTemp.createTemp('mindoodb');
+    addTearDown(() => dir.delete(recursive: true));
+    final team = await Tenant.create('${dir.path}/t', label: 'Our team', name: 'anna/team', password: 'secret');
+    final invoices = team['invoices'];
+    final acme = await team['customers'].create({'name': 'Acme'});
+    final invoice = await invoices.create({'total': 120, 'customer': acme});
+    await invoices.create({'invoice': invoice, 'amount': 80});
+    const lines = "v.eq(v.field('invoice'), v.parentDocId())";
+    final found = await invoices.query(
+      where: field('total') > 100,
+      more: {
+        'include': {
+          'customer': {'db': 'customers', 'cardinality': 'one', 'localKey': 'customer'},
+          'lines': {'cardinality': 'many', 'filter': lines},
+        },
+        'related': {
+          'sum': {
+            'filter': lines,
+            'totals': {
+              'open': {'op': 'sum', 'field': 'amount'},
+            },
+          },
+        },
+      },
+    );
+    expect(found.single.includes!['customer']['fields']['name'], 'Acme');
+    expect(found.single.includes!['lines'][0]['fields']['amount'], 80);
+    expect(found.single.related!['sum']['totals']['open'], 80);
+  });
 }

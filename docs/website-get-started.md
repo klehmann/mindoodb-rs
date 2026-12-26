@@ -12,7 +12,7 @@ project is not public.
    a group shares; a *database* is a part of it; the *administrator* lets people in. The directory and the KeyBag wait for
    *How It Works*.
 4. **React Native is the only way to a phone.** Two cards instead of one: *React Native*, and *Swift, Kotlin & Flutter* with its own
-   page (`mobile-sdks.md`). One sentence for choosing: an app that is already React Native stays there; a native or Flutter app takes
+   page (`guide.md`). One sentence for choosing: an app that is already React Native stays there; a native or Flutter app takes
    the mobile SDK, which needs no JavaScript.
 5. **"Four runtimes" is in the text in several places** and would be wrong with the next one. Say "every runtime".
 6. **No complete example.** Link one repository for each platform with the same notes app, and show a short recording of two phones.

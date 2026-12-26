@@ -194,6 +194,16 @@ fn is_about(rule: &Value, db: &str, prefixes: bool) -> bool {
     let of = rule["dbid"].as_str().unwrap_or("*");
     of == "*" || of == db || prefixes && of.len() > 1 && of.strip_suffix('*').is_some_and(|p| db.starts_with(p))
 }
+/// Whether it says who may write in this database.
+pub(crate) fn is_write_rule(rule: &Value, db: &str) -> bool {
+    let op = rule["type"].as_str().unwrap_or_default();
+    op.starts_with("doc_") && is_about(rule, db, true)
+}
+/// The part of a policy that decides about writing.
+pub(crate) fn decisive(policy: &Value) -> String {
+    let keys = ["disableAllAccessChecksAndPolicies", "denyDocCreate", "denyDocChange", "denyDocDelete", "denyDocUndelete"];
+    keys.map(|k| policy[k].to_string()).join(" ")
+}
 fn baseline(allowed: bool, op: &str) -> Decision {
     decision(allowed, format!("{} by baseline policy for {op}", if allowed { "allowed" } else { "denied" }))
 }
@@ -244,7 +254,9 @@ fn passes(clause: &Value, op: &str, before: Option<&Value>, after: Option<&Value
     };
     let list = || -> Vec<Value> {
         match value.as_str() {
-            Some("${user.usernames}") => who.usernames.iter().cloned().map(Into::into).collect(),
+            // Of a person whose name is known here, also the groups.
+            Some("${user.usernames}") if who.usernames.is_empty() => vec![],
+            Some("${user.usernames}") => who.usernames.iter().chain(&who.groups).cloned().map(Into::into).collect(),
             Some("${user.groups}") => who.groups.iter().cloned().map(Into::into).collect(),
             _ => value.as_array().cloned().unwrap_or_else(|| one.clone().into_iter().collect()),
         }

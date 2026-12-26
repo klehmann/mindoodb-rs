@@ -800,16 +800,6 @@ pub(crate) fn file(db: &Db, name: &str) -> Option<std::path::PathBuf> {
         Some(u) => db.keep_past.then(|| dir.join(PAST).join(format!("{}.cache", u.before))),
     }
 }
-#[cfg(not(target_family = "wasm"))]
-pub(crate) fn replace_file(path: &std::path::Path, data: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let new = path.with_extension("new");
-    std::fs::write(&new, data)?;
-    Ok(std::fs::rename(new, path)?)
-}
-
 impl Tenant {
     /// How texts are ordered in queries and views on this device.
     pub fn collation(&self) -> Collation {

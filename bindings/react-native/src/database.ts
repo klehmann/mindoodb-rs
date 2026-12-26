@@ -1,4 +1,4 @@
-import type * as core from '#core';
+import * as core from '#core';
 import { follow, type Stop } from './follow.ts';
 import { encodeQuery, type Query } from './query.ts';
 import { Edits, encodeValues, type EditableText, type Fields, type Place } from './values.ts';
@@ -11,6 +11,10 @@ export interface Doc<T = Fields> {
   nearness?: number;
   /** For a query with `geo.around`: meters to the point. */
   distance?: number;
+  /** The documents of `include`, by the names there: one, null or a list, each with `docId` and `fields`. */
+  includes?: Record<string, any>;
+  /** The numbers of `related`, by the names there. */
+  related?: Record<string, any>;
 }
 export interface Hit {
   id: string;
@@ -180,11 +184,13 @@ export class Database<T extends object = Fields> {
    */
   async query(query: Query = {}): Promise<Doc<T>[]> {
     const { rows } = JSON.parse(await this.core.query(this.name, encodeQuery(query)));
-    return rows.map(({ docId, fields, nearness, distance }: any) => ({
+    return rows.map(({ docId, fields, nearness, distance, includes, related }: any) => ({
       id: docId,
       fields,
       ...(nearness === undefined ? {} : { nearness }),
       ...(distance === undefined ? {} : { distance }),
+      ...(includes === undefined ? {} : { includes }),
+      ...(related === undefined ? {} : { related }),
     }));
   }
   /**
@@ -288,8 +294,11 @@ export class Database<T extends object = Fields> {
   addFileFrom(id: string, path: string, { fileName, mimeType }: FileName): Promise<string> {
     return this.core.addFileFrom(this.name, id, fileName, mimeType, toPath(path));
   }
-  addFile(id: string, content: Uint8Array, { fileName, mimeType }: FileName): Promise<string> {
-    return this.core.addFile(this.name, id, fileName, mimeType, buffer(content));
+  /** In a browser also a `File` of any size. */
+  async addFile(id: string, content: Uint8Array | Blob, { fileName, mimeType }: FileName): Promise<string> {
+    const isBlob = !(content instanceof Uint8Array);
+    const data = isBlob ? (core.takesBlobs ? (content as unknown as ArrayBuffer) : await content.arrayBuffer()) : buffer(content);
+    return this.core.addFile(this.name, id, fileName, mimeType, data);
   }
   async readFile(id: string, file: string): Promise<Uint8Array> {
     return bytes(await this.core.file(this.name, id, file));

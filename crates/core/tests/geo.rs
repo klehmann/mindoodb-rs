@@ -79,6 +79,8 @@ fn ids(db: &Db, q: Query) -> Vec<String> {
     db.query(&q).unwrap().rows.into_iter().map(|r| r.doc_id).collect()
 }
 
+// ts: GeoSearch › knows how far places are from each other
+// ts: GeoSearch › takes boxes across the 180th meridian in both ways to write them
 #[test]
 fn distances_and_boxes() {
     let paris = Point { lat: 48.856613, lng: 2.352222 };
@@ -98,6 +100,8 @@ fn distances_and_boxes() {
     assert!(GeoBox { south: BERLIN.lat, north: BERLIN.lat, west: BERLIN.lng, east: BERLIN.lng }.contains(BERLIN));
 }
 
+// ts: GeoSearch › finds what is in a circle, the nearest first
+// ts: GeoSearch › combines with filters, id prefixes, boxes, other fields and a full scan
 #[test]
 fn finds_places() {
     for indexed in [true, false] {
@@ -153,6 +157,7 @@ fn finds_places() {
     }
 }
 
+// ts: GeoSearch › works with words, vectors, drafts and across databases
 #[test]
 fn places_with_words_vectors_drafts_and_databases() {
     let t = tenant();
@@ -184,6 +189,7 @@ fn places_with_words_vectors_drafts_and_databases() {
     assert_eq!(all, expected(BERLIN, 8000.0, |_| true));
 }
 
+// ts: GeoSearch › leaves out what is no place, and refuses clauses without sense
 #[test]
 fn refuses_places_without_sense() {
     let t = tenant();

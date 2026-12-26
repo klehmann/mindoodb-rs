@@ -43,6 +43,10 @@ pub(crate) async fn reserve(files: usize) -> Result<()> {
     let pool = POOL.with(|p| p.borrow().clone()).context("use_opfs was not called")?;
     pool.ensure_capacity(pool.len().map_err(told)? + files).await.map_err(told)
 }
+pub(crate) fn free() -> Result<usize> {
+    let pool = POOL.with(|p| p.borrow().clone()).context("use_opfs was not called")?;
+    Files(pool).free()
+}
 /// All files of the pool.
 #[cfg(feature = "checks")]
 pub(crate) fn names() -> Result<Vec<String>> {

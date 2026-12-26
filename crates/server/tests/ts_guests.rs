@@ -643,6 +643,24 @@ fn shared_folders() {
     assert_eq!(name(), "Lena Hoffmann");
 }
 
+/// Whose tickets count goes by the groups of today, not by those of when they were made.
+#[test]
+fn tickets_of_a_former_member() {
+    let s = Setup::plain();
+    let host = &s.net.host;
+    host.set_policy(admin(), None, &[("guestTickets", json!("members")), ("disableAllAccessChecksAndPolicies", json!(false))]).unwrap();
+    host.set_policy(admin(), Some(FOLDERS), &[("denyDocRead", json!(true))]).unwrap();
+    host.set_rule(admin(), &Rule { id: "crew", op: "doc_read", db: FOLDERS, groups: &["crew"], ..Default::default() }).unwrap();
+    host.add_to_group(admin(), "crew", &[&s.karsten.name]).unwrap();
+    s.net.tell(&[&s.karsten, &s.jane]);
+    let t = issue(&s.karsten, ticket(TicketMode::Deposit, FOLDERS)).unwrap();
+    let key = t.private_key.as_ref().unwrap();
+    s.sign_in(key, PIN).unwrap();
+    host.remove_from_group(admin(), "crew", &[&s.karsten.name]).unwrap();
+    s.net.tell(&[&s.karsten, &s.jane]);
+    assert!(s.sign_in(key, PIN).is_err());
+}
+
 // ts: GuestTicketsHttp › shared ticket databases: only who reads them issues tickets, and only with guest tickets on
 #[test]
 fn shared_folders_switched_off() {

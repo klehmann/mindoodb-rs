@@ -3,22 +3,35 @@
 # interface. Then `swift test` here, or add this directory to an app as a local package.
 #   ./build.sh mac    only for this Mac, which is enough for `swift test`
 set -euo pipefail
-cd "$(dirname "$0")/../.."; H=bindings/swift; O=build/swift; L=libmindoodb_ffi.a
+cd "$(dirname "$0")/../.."; H=bindings/swift; O=build/swift; N=mindoodb_ffiFFI
 export IPHONEOS_DEPLOYMENT_TARGET=17.0 MACOSX_DEPLOYMENT_TARGET=14.0
 sets=("aarch64-apple-darwin x86_64-apple-darwin" "aarch64-apple-ios" "aarch64-apple-ios-sim x86_64-apple-ios")
 [ "${1:-}" != mac ] || sets=(aarch64-apple-darwin)
-rm -rf $O $H/MindooDBCore.xcframework; mkdir -p $O/headers
+rm -rf $O $H/MindooDBCore.xcframework; mkdir -p $O
 # All in one call, which compiles them side by side.
 cargo build --release -p mindoodb-ffi --lib $(printf -- '--target %s ' ${sets[*]})
-libs=()
-for set in "${sets[@]}"; do
-  parts=()
-  for t in $set; do parts+=("target/$t/release/$L"); done
-  to=$O/${set%% *}; mkdir -p "$to"
-  lipo -create "${parts[@]}" -output "$to/$L"
-  libs+=(-library "$to/$L" -headers $O/headers)
-done
 cargo run -q --release -p mindoodb-ffi --bin uniffi-bindgen -- generate --library target/aarch64-apple-darwin/release/libmindoodb_ffi.dylib --language swift --no-format --out-dir $O
-cp $O/mindoodb_ffiFFI.h $O/headers/; cp $O/mindoodb_ffiFFI.modulemap $O/headers/module.modulemap
 cp $O/mindoodb_ffi.swift $H/Sources/MindooDB/Core.swift
-xcodebuild -create-xcframework "${libs[@]}" -output $H/MindooDBCore.xcframework
+# Dynamic frameworks: the static library has 250 MB for each processor, of which an app needs a tenth.
+frameworks=()
+for set in "${sets[@]}"; do
+  F=$O/${set%% *}/$N.framework; id=@rpath/$N.framework/$N; at=$F; info=$F/Info.plist; minimum="MinimumOSVersion string 17.0"
+  case $set in
+    *darwin*) # On a Mac a framework has versions.
+      at=$F/Versions/A; id=@rpath/$N.framework/Versions/A/$N; info=$at/Resources/Info.plist; minimum="LSMinimumSystemVersion string 14.0"
+      mkdir -p $at/Resources; ln -s A $F/Versions/Current
+      for part in $N Headers Modules Resources; do ln -s Versions/Current/$part $F/$part; done ;;
+  esac
+  mkdir -p $at/Headers $at/Modules
+  parts=(); for t in $set; do parts+=("target/$t/release/libmindoodb_ffi.dylib"); done
+  lipo -create "${parts[@]}" -output $at/$N
+  strip -x $at/$N; install_name_tool -id $id $at/$N
+  cp $O/$N.h $at/Headers/
+  printf 'framework module %s {\n    header "%s.h"\n    export *\n}\n' $N $N > $at/Modules/module.modulemap
+  for line in "CFBundleIdentifier string de.mindoo.mindoodb.core" "CFBundleName string $N" "CFBundleExecutable string $N" \
+    "CFBundlePackageType string FMWK" "CFBundleInfoDictionaryVersion string 6.0" "CFBundleShortVersionString string 0.0.1" \
+    "CFBundleVersion string 1" "$minimum"; do /usr/libexec/PlistBuddy -c "Add :$line" $info > /dev/null; done
+  python3 sdks/no_paths.py $at/$N; codesign --force --sign - $F
+  frameworks+=(-framework $F)
+done
+xcodebuild -create-xcframework "${frameworks[@]}" -output $H/MindooDBCore.xcframework

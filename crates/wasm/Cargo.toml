@@ -16,6 +16,8 @@ checks = ["dep:console_error_panic_hook"]
 mindoodb-core.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Blob", "FileReaderSync"] }
 sqlite-wasm-vfs = { version = "0.3", features = ["sahpool"] }
 rsqlite-vfs = "0.2"
 sqlite-wasm-rs = { version = "0.7", default-features = false, features = ["wasm-bindgen"] }

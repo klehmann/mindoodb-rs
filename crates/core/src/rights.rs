@@ -11,7 +11,7 @@ use crate::trust::{escape, norm, Directory, DIRECTORY_DB, HEAD, WITNESS};
 use crate::{now_ms, policy, Entry, Identity, Tenant};
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Personal keys of the members, written by themselves.
 pub const USER_DIRECTORY_DB: &str = "userdirectory";
@@ -211,8 +211,15 @@ impl Tenant {
     }
     /// The same for a directory that is just being read.
     pub(crate) fn who_in(&self, d: &Directory, pem: &str, at: i64, is_author: bool) -> Who {
+        self.who_with(d, pem, at, at, is_author)
+    }
+    /// For what somebody may do now because of something from `at`: with the groups of today.
+    pub(crate) fn who_today(&self, d: &Directory, pem: &str, at: i64) -> Who {
+        self.who_with(d, pem, at, HEAD, false)
+    }
+    fn who_with(&self, d: &Directory, pem: &str, at: i64, groups_at: i64, is_author: bool) -> Who {
         let mut who = self.person(d, pem, at);
-        self.add_groups_in(d, &mut who, at);
+        self.add_groups_in(d, &mut who, groups_at);
         who.hashes.insert(EVERYONE.into());
         who.hashes.extend(d.is_admin_at(pem, at).then(|| ADMIN.to_string()));
         who.hashes.extend(is_author.then(|| AUTHOR.to_string()));
@@ -224,7 +231,7 @@ impl Tenant {
         Ok(())
     }
     fn add_groups_in(&self, d: &Directory, who: &mut Who, at: i64) {
-        let groups = d.groups_at(at);
+        let groups = d.groups_for(at);
         // Groups can be members of groups.
         while let Some((name, _)) =
             groups.iter().find(|(name, members)| !who.groups.contains(name) && members.iter().any(|m| who.hashes.contains(m)))
@@ -257,6 +264,36 @@ impl Tenant {
             who.username = name;
         }
         who
+    }
+
+    /// What verdicts read about signers whatever the time of the entry: their names, and what
+    /// guests may do. As checksums; another one means that any entry of theirs may be judged
+    /// differently.
+    pub(crate) fn signers(&self, d: &Directory, keys: &[String]) -> Vec<String> {
+        let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_owner: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, (_, v)) in d.records.iter().enumerate().filter(|(_, (_, v))| v["type"] == "grantaccess") {
+            for device in devices(v) {
+                by_key.entry(norm(&device.signing_public_key)).or_default().push(i);
+            }
+            if let Some(hash) = v["username_hash"].as_str() {
+                by_owner.entry(hash).or_default().push(i);
+            }
+        }
+        let of = |pem: &String| {
+            let key = norm(pem);
+            let mut grants: BTreeSet<usize> = by_key.get(&key).into_iter().flatten().copied().collect();
+            grants.extend(d.owners_of(&key).filter_map(|hash| by_owner.get(hash)).flatten());
+            let of_grant = |i: usize| {
+                let (id, v) = &d.records[i];
+                let holds = devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key);
+                let name = v["user_details_encrypted"].as_str().and_then(|s| self.unseal(s));
+                format!("{id} {holds} {} {} {name:?}\n", v["username_hash"], v["identity_hashes"])
+            };
+            let grants: String = grants.into_iter().map(of_grant).collect();
+            sha256_hex(format!("{grants}{}{}", d.guests.about(pem), d.is_admin_at(pem, HEAD)).as_bytes())
+        };
+        keys.iter().map(of).collect()
     }
 
     /// Whether an entry that arrives now may be stored. `created` is the author of

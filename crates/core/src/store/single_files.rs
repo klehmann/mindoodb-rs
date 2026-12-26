@@ -101,7 +101,7 @@ pub(super) fn open(dir: &Path) -> Result<Box<dyn Backend>> {
 /// `open` opens the SQLite store in this directory. If something fails, the files are as before.
 pub(super) fn move_into(dir: &Path, open: impl FnOnce() -> Result<SqliteBackend>) -> Result<SqliteBackend> {
     let state_file = dir.join(STATE);
-    let save = |state: &State| crate::summary::replace_file(&state_file, &serde_json::to_vec(state)?);
+    let save = |state: &State| crate::disk::replace(&state_file, &serde_json::to_vec(state)?);
     let mut state: State = read(&state_file).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
     state.attempts += 1;
     if state.checkpoint.is_none() {
@@ -118,7 +118,7 @@ pub(super) fn move_into(dir: &Path, open: impl FnOnce() -> Result<SqliteBackend>
         copied.with_context(|| format!("moving the store of single files in {} into SQLite; nothing was changed", dir.display()))?;
     // From here on the directory belongs to SQLite.
     let marker = json!({ "backend": "sqlite", "migratedFrom": "file", "entries": n, "migratedAt": crate::now_ms() });
-    crate::summary::replace_file(&dir.join(MARKER), marker.to_string().as_bytes())?;
+    crate::disk::replace(&dir.join(MARKER), marker.to_string().as_bytes())?;
     crate::disk::delete(&state_file)?;
     put_away(dir)?;
     crate::log!(Info, "moved {n} entries in {} into SQLite, the old files are in {OLD}", dir.display());

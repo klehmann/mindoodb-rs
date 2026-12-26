@@ -285,3 +285,22 @@ private let invitation = ProcessInfo.processInfo.environment["MINDOODB_LINK"]
     let map = Geo.within(south: -20, west: 170, north: 0, east: -170).fields(lat: "at.y", lng: "at.x")
     #expect(titles(try await sites.query(geo: map)) == ["Lagoon"])
 }
+
+@Test func documentsThatBelongTogether() async throws {
+    let dir = directory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let team = try await Tenant.create(at: dir, label: "Our team", name: "anna/team", password: "secret")
+    let invoices = team["invoices"]
+    let acme = try await team["customers"].create(["name": "Acme"])
+    let invoice = try await invoices.create(["total": 120, "customer": .string(acme)])
+    try await invoices.create(["invoice": .string(invoice), "amount": 80])
+    let related: [String: JSON] = [
+        "include": ["customer": ["db": "customers", "cardinality": "one", "localKey": "customer"],
+                    "lines": ["cardinality": "many", "filter": "v.eq(v.field('invoice'), v.parentDocId())"]],
+        "related": ["sum": ["filter": "v.eq(v.field('invoice'), v.parentDocId())", "totals": ["open": ["op": "sum", "field": "amount"]]]],
+    ]
+    let found = try await invoices.query(where: .field("total") > 100, more: related)
+    #expect(found.first?.includes?["customer"]?["fields"]?["name"]?.string == "Acme")
+    #expect(found.first?.includes?["lines"]?[0]?["fields"]?["amount"]?.number == 80)
+    #expect(found.first?.related?["sum"]?["totals"]?["open"]?.number == 80)
+}

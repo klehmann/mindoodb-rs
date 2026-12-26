@@ -64,7 +64,7 @@ impl CacheStore for DirCache {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        crate::summary::replace_file(&path, value)
+        crate::disk::replace(&path, value)
     }
     fn delete(&self, kind: &str, id: &str) -> Result<()> {
         if_there(std::fs::remove_file(self.path(kind, id))).map(|_| ())

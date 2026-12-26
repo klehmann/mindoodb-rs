@@ -42,6 +42,17 @@ mod here {
     pub fn has_room() -> Result<bool> {
         Ok(true)
     }
+    /// All of a small file.
+    pub fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+        if_there(std::fs::read(path).map(Some))
+    }
+    /// The old or the new content, never half of it.
+    pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
+        path.parent().map_or(Ok(()), make_dir)?;
+        let new = path.with_extension("new");
+        std::fs::write(&new, data)?;
+        Ok(std::fs::rename(new, path)?)
+    }
     /// As long as it is there, nobody else gets it, also no other program.
     pub struct Lock(#[allow(dead_code)] std::fs::File);
     pub fn lock(path: &Path) -> Result<Option<Lock>> {
@@ -114,6 +125,24 @@ mod here {
     pub fn has_room() -> Result<bool> {
         Ok(pool(|p| p.free())? > FOR_STORES)
     }
+    /// The pool only has room for databases, so a small file is one with a single value.
+    fn small(path: &Path) -> Result<rusqlite::Connection> {
+        make_dir(path)?;
+        let db = rusqlite::Connection::open(path)?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS file(id INTEGER PRIMARY KEY CHECK(id=1), content BLOB NOT NULL)")?;
+        Ok(db)
+    }
+    pub fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+        use rusqlite::OptionalExtension;
+        if !exists(path) {
+            return Ok(None);
+        }
+        Ok(small(path)?.query_row("SELECT content FROM file", [], |r| r.get(0)).optional()?)
+    }
+    pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
+        small(path)?.execute("INSERT OR REPLACE INTO file VALUES(1, ?)", [data])?;
+        Ok(())
+    }
     /// The pool does not keep two connections apart.
     pub struct Lock(String);
     impl Drop for Lock {
@@ -126,6 +155,6 @@ mod here {
         Ok(LOCKED.with(|l| l.borrow_mut().insert(name.clone())).then(|| Lock(name)))
     }
 }
-pub(crate) use here::{delete, delete_dir, exists, has_dir, has_room, lock, make_dir, names, Lock};
+pub(crate) use here::{delete, delete_dir, exists, has_dir, has_room, lock, make_dir, names, read, replace, Lock};
 #[cfg(target_family = "wasm")]
 pub use here::{use_pool, Pool};

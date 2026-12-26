@@ -4,6 +4,7 @@
 use mindoodb_core::session::Session;
 use wasm_bindgen::prelude::*;
 
+pub mod app;
 #[cfg(feature = "checks")]
 mod checks;
 pub mod stores;
@@ -22,6 +23,12 @@ pub async fn use_opfs(directory: String) -> Result<(), JsError> {
 #[wasm_bindgen]
 pub async fn reserve_opfs(files: usize) -> Result<(), JsError> {
     stores::reserve(files).await.map_err(err)
+}
+
+/// How many new files there is room for.
+#[wasm_bindgen]
+pub fn free_opfs() -> Result<usize, JsError> {
+    stores::free().map_err(err)
 }
 
 /// The most memory that reading one document may need. A browser gives a worker 4 GB, and

@@ -1,0 +1,287 @@
+//! `core::app` for the browser, for `bindings/web/src/worker.ts`. This thread does everything one
+//! after the other, so a sync is done in parts, and other work gets its turn in between.
+use crate::err;
+use js_sys::{Array, Date, Function, Uint8Array, JSON};
+use mindoodb_core::app::{App, FileReader, SyncProgress, SyncRun};
+use mindoodb_core::watch::Watch;
+use serde_json::json;
+use std::cell::RefCell;
+use std::io::{self, Read};
+use std::path::Path;
+use std::sync::Arc;
+use wasm_bindgen::prelude::*;
+use web_sys::{Blob, FileReaderSync};
+
+type Js<T> = Result<T, JsError>;
+
+thread_local! {
+    static CHANGED: RefCell<Function> = RefCell::default();
+    static PROGRESS: RefCell<Function> = RefCell::default();
+}
+/// `changed` is called with the number of a watch, during a write: it may only take a note. The same
+/// goes for `progress`, which gets JSON.
+#[wasm_bindgen]
+pub fn listen(changed: Function, progress: Function) {
+    CHANGED.with(|f| f.replace(changed));
+    PROGRESS.with(|f| f.replace(progress));
+}
+
+#[wasm_bindgen]
+pub fn new_password() -> String {
+    mindoodb_core::crypto::random::<32>().iter().map(|b| format!("{b:02x}")).collect()
+}
+#[wasm_bindgen]
+pub fn has_tenant(dir: &str) -> bool {
+    App::is_in(Path::new(dir))
+}
+#[wasm_bindgen]
+pub fn ask_to_join(dir: &str, link: &str, name: &str, password: &str, device: &str) -> Js<String> {
+    App::ask_to_join(Path::new(dir), link, name, password, device).map_err(err)
+}
+#[wasm_bindgen]
+pub fn waiting_code(dir: &str) -> Js<Option<String>> {
+    App::waiting(Path::new(dir)).map_err(err)
+}
+#[wasm_bindgen]
+pub fn create_tenant(dir: &str, label: &str, name: &str, password: &str) -> Js<WebApp> {
+    App::create(Path::new(dir), label, name, password).map(WebApp::of).map_err(err)
+}
+#[wasm_bindgen]
+pub fn open_tenant(dir: &str, password: &str) -> Js<WebApp> {
+    App::open(Path::new(dir), password).map(WebApp::of).map_err(err)
+}
+#[wasm_bindgen]
+pub fn enter(dir: &str, password: &str) -> Js<Option<WebApp>> {
+    App::enter(Path::new(dir), password).map(|a| a.map(WebApp::of)).map_err(err)
+}
+
+/// What came from JavaScript.
+trait Arg: Sized {
+    fn of(v: JsValue) -> Option<Self>;
+}
+impl Arg for String {
+    fn of(v: JsValue) -> Option<Self> {
+        v.as_string()
+    }
+}
+impl Arg for bool {
+    fn of(v: JsValue) -> Option<Self> {
+        v.as_bool()
+    }
+}
+impl Arg for u32 {
+    fn of(v: JsValue) -> Option<Self> {
+        v.as_f64().map(|n| n as u32)
+    }
+}
+impl Arg for u64 {
+    fn of(v: JsValue) -> Option<Self> {
+        v.as_f64().map(|n| n as u64)
+    }
+}
+impl Arg for Vec<String> {
+    fn of(v: JsValue) -> Option<Self> {
+        v.dyn_into::<Array>().ok()?.iter().map(|s| s.as_string()).collect()
+    }
+}
+impl Arg for BlobReader {
+    fn of(v: JsValue) -> Option<Self> {
+        Some(Self { blob: v.dyn_into().ok()?, at: 0., files: FileReaderSync::new().ok()? })
+    }
+}
+impl<T: Arg> Arg for Option<T> {
+    fn of(v: JsValue) -> Option<Self> {
+        if v.is_undefined() || v.is_null() {
+            Some(None)
+        } else {
+            T::of(v).map(Some)
+        }
+    }
+}
+/// What goes there.
+trait Out {
+    fn js(self) -> JsValue;
+}
+macro_rules! out {
+    ($($t:ty),*) => { $(impl Out for $t { fn js(self) -> JsValue { self.into() } })* };
+}
+out!(String, bool, WebWatch, WebFile);
+impl Out for () {
+    fn js(self) -> JsValue {
+        JsValue::UNDEFINED
+    }
+}
+impl Out for Vec<u8> {
+    fn js(self) -> JsValue {
+        Uint8Array::from(&self[..]).buffer().into()
+    }
+}
+impl<T: Out> Out for Option<T> {
+    fn js(self) -> JsValue {
+        self.map_or(JsValue::UNDEFINED, Out::js)
+    }
+}
+impl Out for serde_json::Value {
+    fn js(self) -> JsValue {
+        JSON::parse(&self.to_string()).unwrap_or_default()
+    }
+}
+
+/// A file of the browser, which stays where it is. Only a worker can read it without waiting.
+struct BlobReader {
+    blob: Blob,
+    at: f64,
+    files: FileReaderSync,
+}
+impl Read for BlobReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let end = (self.at + buf.len() as f64).min(self.blob.size());
+        let part = self.blob.slice_with_f64_and_f64(self.at, end);
+        let bytes = part.and_then(|p| self.files.read_as_array_buffer(&p));
+        let bytes = Uint8Array::new(&bytes.map_err(|e| io::Error::other(format!("the file cannot be read: {e:?}")))?.into());
+        let n = bytes.length() as usize;
+        bytes.copy_to(&mut buf[..n]);
+        self.at += n as f64;
+        Ok(n)
+    }
+}
+
+/// Reports changes under its number until it is freed.
+#[wasm_bindgen]
+pub struct WebWatch(#[allow(dead_code)] Watch);
+#[wasm_bindgen]
+pub struct WebFile(FileReader);
+#[wasm_bindgen]
+impl WebFile {
+    pub fn size(&self) -> f64 {
+        self.0.size() as f64
+    }
+    pub fn read(&self, start: f64, length: f64) -> Js<Uint8Array> {
+        self.0.read(start as u64, length as u64).map(|b| Uint8Array::from(&b[..])).map_err(err)
+    }
+}
+
+#[wasm_bindgen]
+pub struct WebApp {
+    app: Arc<App>,
+    sync: RefCell<Option<SyncRun>>,
+}
+impl WebApp {
+    fn of(app: App) -> Self {
+        Self { app: Arc::new(app), sync: RefCell::default() }
+    }
+}
+fn teller(number: u32) -> impl Fn() + Send + Sync + 'static {
+    move || CHANGED.with(|f| _ = f.borrow().call1(&JsValue::NULL, &number.into()))
+}
+/// Methods by the names that the other bindings generate for theirs.
+macro_rules! methods {
+    ($($call:literal($($arg:ident: $type:ty),*) = |$app:ident| $work:expr;)*) => {
+        fn run(app: &App, name: &str, args: &Array) -> anyhow::Result<JsValue> {
+            let mut args = args.iter();
+            match name {
+                $($call => {
+                    $(let $arg = <$type as Arg>::of(args.next().unwrap_or_default())
+                        .ok_or_else(|| anyhow::anyhow!(concat!($call, ": the value for ", stringify!($arg), " does not fit")))?;)*
+                    let $app = app;
+                    Ok(Out::js($work?))
+                })*
+                _ => anyhow::bail!("browsers cannot do this: {name}"),
+            }
+        }
+    };
+}
+methods! {
+    "label"() = |app| app.label();
+    "createDoc"(db: String, fields: String) = |app| app.create_doc(&db, &fields);
+    "doc"(db: String, id: String) = |app| app.doc(&db, &id);
+    "updateDoc"(db: String, id: String, fields: String) = |app| app.update_doc(&db, &id, &fields);
+    "changeDoc"(db: String, id: String, update: String) = |app| app.change_doc(&db, &id, &update);
+    "editDoc"(db: String, id: String, steps: String, since: Option<String>) = |app| app.edit_doc(&db, &id, &steps, since.as_deref());
+    "text"(db: String, id: String, field: String) = |app| app.text(&db, &id, &field);
+    "deleteDoc"(db: String, id: String) = |app| app.delete_doc(&db, &id);
+    "undeleteDoc"(db: String, id: String) = |app| app.undelete_doc(&db, &id);
+    "createDraft"(label: Option<String>) = |app| app.create_draft(label.as_deref());
+    "drafts"() = |app| app.drafts();
+    "draftChanges"(draft: String, db: Option<String>) = |app| app.draft_changes(&draft, db.as_deref());
+    "draftDiff"(draft: String, db: String, id: String) = |app| app.draft_diff(&draft, &db, &id);
+    "commitDraft"(draft: String, db: Option<String>, docs: Option<Vec<String>>) =
+        |app| app.commit_draft(&draft, db.as_deref(), docs.as_deref());
+    "discardDraft"(draft: String, db: Option<String>, docs: Option<Vec<String>>) =
+        |app| app.discard_draft(&draft, db.as_deref(), docs.as_deref());
+    "query"(db: String, query: String) = |app| app.query(&db, &query);
+    "changesSince"(db: String, after: Option<String>, limit: u32) = |app| app.changes_since(&db, after.as_deref(), limit as usize);
+    "aggregate"(db: String, query: String) = |app| app.aggregate(&db, &query);
+    "view"(db: String, design: String, page: String) = |app| app.view(&db, &design, &page);
+    "setFields"(db: String, config: String) = |app| app.set_fields(&db, &config);
+    "setSearch"(db: String, config: String) = |app| app.set_search(&db, &config);
+    "search"(db: String, words: String, limit: u32) = |app| app.search(&db, &words, limit as usize);
+    "history"(db: String, id: String, from: u32, limit: u32) = |app| app.history(&db, &id, from as usize, limit as usize);
+    "docAfter"(db: String, id: String, change: String) = |app| app.doc_after(&db, &id, &change);
+    "restoreDoc"(db: String, id: String, change: String) = |app| app.restore_doc(&db, &id, &change);
+    "files"(db: String, id: String) = |app| app.files(&db, &id);
+    "addFile"(db: String, id: String, name: String, mime_type: String, from: BlobReader) =
+        |app| app.attach(&db, &id, &name, &mime_type, from);
+    "appendFile"(db: String, id: String, file: String, from: BlobReader) = |app| app.append(&db, &id, &file, from);
+    "file"(db: String, id: String, file: String) = |app| app.file(&db, &id, &file);
+    "fileRange"(db: String, id: String, file: String, start: u64, end: u64) = |app| app.file_range(&db, &id, &file, start, end);
+    "openFile"(db: String, id: String, file: String) = |app| app.open_file(&db, &id, &file).map(WebFile);
+    "removeFile"(db: String, id: String, file: String) = |app| app.remove_file(&db, &id, &file);
+    "publish"(url: String, user: Option<String>, password: Option<String>) =
+        |app| app.publish(&url, user.as_deref().map(|u| (u, password.as_deref().unwrap_or_default())));
+    "invite"(label: Option<String>, days: u32) = |app| app.invite(label.as_deref(), days);
+    "joinRequests"() = |app| app.join_requests().map(|all| all.into_iter().map(|r| json!({
+        "id": r.id, "name": r.name, "device": r.device, "code": r.code, "isProven": r.is_proven, "problems": r.problems,
+    })).collect::<serde_json::Value>());
+    "decideJoinRequest"(id: String, accept: bool) = |app| app.decide_join_request(&id, accept);
+    "isApproved"() = |app| app.is_approved();
+    "waitingDevices"() = |app| app.waiting_devices().map(|all| {
+        all.into_iter().map(|d| json!({ "id": d.id, "label": d.label, "code": d.code })).collect::<serde_json::Value>()
+    });
+    "decideDevice"(id: String, approve: bool) = |app| app.decide_device(&id, approve);
+    "pause"() = |app| app.pause();
+    "server"() = |app| anyhow::Ok(app.server());
+    // The last argument is the number to report under.
+    "changes"(db: String, number: u32) = |app| app.watch(&db, teller(number)).map(WebWatch);
+    "queryChanges"(db: String, query: String, number: u32) = |app| app.watch_query(&db, &query, teller(number)).map(WebWatch);
+    "viewChanges"(db: String, design: String, number: u32) = |app| app.watch_view(&db, &design, teller(number)).map(WebWatch);
+    "newsAddress"(refused: Option<String>) = |app| app.news_address(refused.as_deref()).map(|a| json!(a));
+}
+#[wasm_bindgen]
+impl WebApp {
+    pub fn call(&self, name: &str, args: &Array) -> Js<JsValue> {
+        run(&self.app, name, args).map_err(err)
+    }
+    /// What does not change: `[id, whether it is an administrator's, code of this device]`
+    pub fn about(&self) -> Array {
+        Array::of3(&self.app.tenant().id().into(), &self.app.admin().is_some().into(), &self.app.device_code().into())
+    }
+    /// Then `sync_part` until it returns something.
+    pub fn start_sync(&self, dbs: Vec<String>) -> Js<()> {
+        let dbs: Vec<&str> = dbs.iter().map(String::as_str).collect();
+        self.sync.replace(Some(self.app.start_sync(&dbs).map_err(err)?));
+        Ok(())
+    }
+    /// The batch that takes longer than this many milliseconds is the last one for now.
+    pub fn sync_part(&self, budget: f64, cancel: bool) -> Js<JsValue> {
+        let mut run = self.sync.take().ok_or_else(|| err("there is no sync"))?;
+        if cancel {
+            run.cancel();
+        }
+        let end = Date::now() + budget;
+        let part = self.app.sync_part(run, &progressed, &|| Date::now() > end).map_err(err)?;
+        Ok(match part {
+            Ok(s) => json!({ "received": s.received, "sent": s.sent, "cancelled": s.cancelled }).js(),
+            Err(run) => {
+                self.sync.replace(Some(run));
+                JsValue::UNDEFINED
+            }
+        })
+    }
+}
+fn progressed(p: SyncProgress) {
+    let step = json!({
+        "fraction": p.fraction, "database": p.db, "isFiles": p.files, "isSending": p.sending, "entries": p.entries, "bytes": p.bytes,
+    });
+    PROGRESS.with(|f| _ = f.borrow().call1(&JsValue::NULL, &step.js()));
+}

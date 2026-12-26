@@ -4,7 +4,6 @@ pub mod access;
 pub mod activity;
 pub mod admins;
 pub mod admissions;
-#[cfg(not(target_family = "wasm"))]
 pub mod app;
 pub mod archive;
 pub mod attribution;

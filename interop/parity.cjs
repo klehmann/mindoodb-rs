@@ -20,7 +20,7 @@ const AREAS = [
   ["5 sync and transport", /Sync|HttpTransport|AuthChallenge|Rpc|Network|RequestScheduler|Epoch|Peer|Iroh|ChunkedPull|Layered|UrlSafety|LiveChannel|TimestampProxy|SingleFlight|TokenExpiry|add-to-network|Changefeed|Reactive/],
   ["6 sealed documents, recovery, purge, wipe", /Sealed|Recovery|Purge|RemoteWipe|PaperRescue|Rescue|MultiDevice/],
   ["7 cache, materialization, history", /Cache|Materializ|History|TimeTravel|Activity|IterateChanges|LargeScale/],
-  ["8 queries, views, full text", /Query|View|virtual-view|Sql|Summary|Fulltext|FullText|Expression|Aggregate|Collation|Filing|QueryAcross/],
+  ["8 queries, views, full text", /Query|View|virtual-view|Sql|Summary|Fulltext|FullText|Expression|Aggregate|Collation|Filing|QueryAcross|VectorSearch|GeoSearch/],
   ["9 server, join, guests, media", /Server|Join|Guest|Deposit|Mail|Cors|Gateway|Endpoint|Domain|Ip|Shard|MindooURI|PersonalDelegation|Delivery/],
 ];
 const areaOf = (f) => (AREAS.find(([, re]) => re.test(f)) ?? ["other"])[0];

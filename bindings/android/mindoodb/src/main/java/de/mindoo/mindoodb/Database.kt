@@ -23,9 +23,13 @@ import uniffi.mindoodb_ffi.Mindoo
 
 /**
  * A document in the result of a query. [nearness], for [Near]: 1 has the same direction, 0 has nothing to
- * do with it. [distance], for [Geo.around]: meters to the point.
+ * do with it. [distance], for [Geo.around]: meters to the point. [includes] has the documents of `include`, by the
+ * names there: a row, null or a list of rows, each with `docId` and `fields`. [related] has the numbers of `related`.
  */
-@Serializable data class Doc<T>(val docId: String, val fields: T, val nearness: Double? = null, val distance: Double? = null)
+@Serializable data class Doc<T>(
+    val docId: String, val fields: T, val nearness: Double? = null, val distance: Double? = null,
+    val includes: JsonObject? = null, val related: JsonObject? = null,
+)
 @Serializable @PublishedApi internal data class Rows<T>(val rows: List<Doc<T>>)
 @Serializable data class Hit(val docId: String, val score: Double)
 /** [fields] are null if it was deleted, or if its key is not here. [at] is in milliseconds. */

@@ -3,6 +3,7 @@
 use super::App;
 use crate::invitations::{LinkKind, NewInvitation};
 use crate::join_inbox::{Admit, Decision, Match, Received};
+#[cfg(not(target_family = "wasm"))]
 use crate::live::{Listen, News, Subscription};
 use crate::server_admin::ServerAdmin;
 use crate::sync::HttpClient;
@@ -85,6 +86,7 @@ impl App {
     }
     /// Calls `f` when there is something new on the server, and when the connection is back, from
     /// a thread of its own. Then it is time for `sync`. Ends with the subscription.
+    #[cfg(not(target_family = "wasm"))]
     pub fn follow_server(&self, mut f: impl FnMut() + Send + 'static) -> Result<Subscription> {
         let server = self.server().context("no server is set")?;
         let client = HttpClient::connect(&server, self.tenant.id(), DIRECTORY_DB, &self.tenant.who);
@@ -93,5 +95,12 @@ impl App {
                 f();
             }
         }))
+    }
+    /// Where the server tells what is new, and the token to ask with, which is good for a while. For a
+    /// program that listens in its own way. `refused` is a token the server did not take. None if it
+    /// cannot tell.
+    pub fn news_address(&self, refused: Option<&str>) -> Result<Option<(String, String)>> {
+        let server = self.server().context("no server is set")?;
+        HttpClient::connect(&server, self.tenant.id(), DIRECTORY_DB, &self.tenant.who).news_address(refused)
     }
 }

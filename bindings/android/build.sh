@@ -20,5 +20,6 @@ done
 # All in one call, which compiles them side by side.
 cargo build --release -p mindoodb-ffi --lib $(for p in $all; do echo --target "${p#*=}"; done)
 for p in $all; do mkdir -p "$H/jniLibs/${p%%=*}"; cp "target/${p#*=}/release/libmindoodb_ffi.so" "$H/jniLibs/${p%%=*}/"; done
+python3 sdks/no_paths.py $H/jniLibs/*/*.so
 cd bindings/android; ./gradlew -q :mindoodb:publish assembleRelease
 find ../../build/maven -name '*.aar' -exec ls -l {} +; ls -l app/build/outputs/apk/release/*.apk

@@ -76,7 +76,7 @@ export interface Query {
   geo?: Geo;
   limit?: number;
   offset?: number;
-  /** What else `queryDocuments` of mindoodb takes, such as `include` and `related`. */
+  /** What else queries of MindooDB can do, such as `include` and `related`. */
   [more: string]: unknown;
 }
 export const encodeQuery = ({ text, near, ...query }: Query): string =>
