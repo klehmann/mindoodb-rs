@@ -55,6 +55,7 @@ pub mod login;
 mod merge;
 pub mod names;
 pub mod parallel;
+pub mod past;
 pub mod payloads;
 pub mod peer_devices;
 pub mod people;

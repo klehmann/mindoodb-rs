@@ -37,7 +37,7 @@ impl Window {
     /// may lie before `at`: nothing changes for what was accepted or refused already.
     /// `previous` is the window up to then. If the key was active the window goes on,
     /// otherwise a new one begins.
-    fn read(doc: &Value, at: i64, previous: Option<Self>) -> Option<Self> {
+    pub(crate) fn read(doc: &Value, at: i64, previous: Option<Self>) -> Option<Self> {
         if !is_acl(doc, KIND) || text(doc, "signingPublicKey").is_none() {
             return None;
         }

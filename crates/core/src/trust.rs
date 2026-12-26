@@ -33,8 +33,8 @@ pub const HEAD: i64 = i64::MAX;
 const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 pub(crate) const ADMIN_KEY: &str = "acl_adminkey_";
 pub(crate) const WITNESS: &str = "acl_trustedwitness_";
-const DEFAULT_POLICY: &str = "acl_defaultpolicy";
-const DB_POLICY: &str = "acl_dbpolicy_";
+pub(crate) const DEFAULT_POLICY: &str = "acl_defaultpolicy";
+pub(crate) const DB_POLICY: &str = "acl_dbpolicy_";
 
 /// Why an entry does not count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -149,6 +149,8 @@ pub struct Directory {
     pub(crate) invitations: Vec<(String, Value)>,
     /// All versions of the documents about groups.
     groups: Vec<States>,
+    /// All versions of what is not in `acl`, with the times of servers: grants, groups, witnesses and administrators.
+    other_versions: Vec<(String, States)>,
     /// Documents left out for lack of a key.
     pub unreadable: Vec<String>,
     /// Directory entries that were ignored.
@@ -209,6 +211,7 @@ impl Directory {
                 // The document id is derived from the key it speaks for.
                 if let Some(k) = key.filter(|k| *id == admin_doc_id(k)) {
                     d.unstamped_admins.extend(unstamped.then(|| k.clone()));
+                    d.other_versions.push((id.clone(), doc.states(store, keys, &mine, |m| m.trusted_time(HEAD))?));
                     d.admins.insert(k, revs);
                 }
             } else {
@@ -220,7 +223,9 @@ impl Directory {
                 let found = revs.iter().filter_map(|r| r.data.as_ref()).filter(|v| is_acl(v, "trustedwitness"));
                 d.witness_pems.extend(found.filter_map(|v| text(v, "witnessPublicKey")).map(String::from));
                 add_spans(&mut stamped_by, &revs, named);
-                add_spans(&mut d.witnesses, &doc.states(store, keys, &mine, |m| m.trusted_time(HEAD))?, named);
+                let revs = doc.states(store, keys, &mine, |m| m.trusted_time(HEAD))?;
+                add_spans(&mut d.witnesses, &revs, named);
+                d.other_versions.push((id.clone(), revs));
             }
         }
         for (id, doc) in other {
@@ -263,6 +268,9 @@ impl Directory {
             if let Some(v) = revs.last().and_then(|r| r.data.as_ref()).filter(|_| id.starts_with(crate::invitations::PREFIX)) {
                 d.invitations.push((id.clone(), v.clone()));
                 continue;
+            }
+            if !id.starts_with("acl_") {
+                d.other_versions.push((id.clone(), revs.clone()));
             }
             if !id.starts_with("acl_") && revs.iter().any(|r| r.data.as_ref().is_some_and(is_group)) {
                 d.epochs.extend(revs.iter().map(|r| r.at));
@@ -330,6 +338,10 @@ impl Directory {
         self.is_witness_at(pem, HEAD) || self.invitations.iter().any(|(_, v)| named(v))
     }
 
+    /// Every version of every document about people, groups and rights, by the id of the document.
+    pub(crate) fn versions(&self) -> impl Iterator<Item = (&str, &States)> {
+        self.acl.iter().chain(&self.other_versions).map(|(id, revs)| (id.as_str(), revs))
+    }
     /// Policies and rules as they were at `at`.
     pub fn rules_at(&self, at: i64) -> Rules {
         let mut out = Rules::default();
@@ -651,7 +663,7 @@ pub(crate) fn escape(name: &str) -> String {
     name.bytes().map(one).collect()
 }
 /// `_xx` stands for a byte that document ids cannot contain.
-fn unescape(id: &str) -> Option<String> {
+pub(crate) fn unescape(id: &str) -> Option<String> {
     let mut parts = id.split('_');
     let mut out = parts.next()?.as_bytes().to_vec();
     for p in parts {
@@ -664,7 +676,7 @@ fn unescape(id: &str) -> Option<String> {
 pub(crate) fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v[key].as_str().filter(|s| !s.trim().is_empty())
 }
-fn is_group(v: &Value) -> bool {
+pub(crate) fn is_group(v: &Value) -> bool {
     v["form"] == "group" && v["type"] == "group"
 }
 pub(crate) fn is_acl(v: &Value, kind: &str) -> bool {

@@ -1,20 +1,22 @@
 //! The directory for a client that has its own idea of it, such as Haven: the calls and answers of
 //! `MindooTenantDirectory` in the TypeScript variant, as JSON. Apps use `admin.rs` instead.
 use super::App;
-use crate::access::Decision;
+use crate::access::{Content, Decision};
 use crate::admins::{AdminKey, NewAdmin, Status};
 use crate::admissions::{AdmissionInfo, GuestRight, NewAdmission, NewChat};
 use crate::audience::{self, Audience, SyncSetup};
+use crate::certificates::Certificate;
 use crate::crypto::{unlock_key, EncryptedPrivateKey, Identity};
 use crate::distribution::{Distribution, KeyVersion, Recipient, Share};
 use crate::guests::{NewTicket, PinKind, TicketInfo, TicketMode};
 use crate::people::{Device, UserChange};
 use crate::person::SelfGrant;
-use crate::personal::PersonalRights;
+use crate::personal::{Access, Mode, PersonalRights};
 use crate::pin::Cost;
+use crate::policy::read_policy;
 use crate::purge::PurgeRequest;
-use crate::rights::{Rule, StoredRule};
-use crate::trust::HEAD;
+use crate::rights::{Rule, StoredRule, USER_DIRECTORY_DB};
+use crate::trust::{DIRECTORY_DB, HEAD};
 use crate::user::{PublicUserId, SIGNING};
 use crate::Tenant;
 use anyhow::{Context, Result};
@@ -59,6 +61,30 @@ struct Revoke {
     signing_keys: Vec<String>,
     encryption_keys: Vec<String>,
     request_data_wipe: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewUser {
+    user_id: Value,
+    #[serde(default)]
+    user_details: Value,
+    #[serde(default)]
+    label: Value,
+    #[serde(default)]
+    options: Value,
+}
+/// Who wants to do what.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Asked {
+    #[serde(default)]
+    op: String,
+    dbid: String,
+    signing_key: String,
+    #[serde(default)]
+    trusted_time: i64,
+    #[serde(default)]
+    is_author: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -293,6 +319,25 @@ fn device(d: &Device) -> Value {
 fn decision(d: Decision) -> Value {
     some(json!({ "allowed": d.allowed, "reason": d.reason, "matchedRuleId": d.rule, "tier": if d.by_fields { "tier2" } else { "tier1" } }))
 }
+fn access(a: &Access) -> Value {
+    let mut v = json!({ "mode": if a.reads() { "read" } else { "none" }, "reason": a.reason });
+    match &a.mode {
+        Mode::None | Mode::Read => {}
+        Mode::WriteOnly(all) if all.is_empty() => v["readOnly"] = json!(true),
+        Mode::WriteOnly(all) => v["writeDocIdPrefixes"] = json!(all),
+        Mode::WriteExcept(all) => v["denyWriteDocIdPrefixes"] = json!(all),
+        Mode::Deposit(d) => {
+            (v["mode"], v["maxRecipients"]) = (json!("deposit"), json!(d.max_recipients));
+            if !d.doc_ids.is_empty() {
+                v["docIdPrefixes"] = json!(d.doc_ids);
+            }
+            if let Some(l) = d.limits {
+                v["internalMail"] = json!({ "maxBytesPerMail": l.bytes, "maxMailsPerHour": l.per_hour });
+            }
+        }
+    }
+    v
+}
 fn version(v: &KeyVersion) -> Value {
     json!({ "createdAt": v.created_at, "fingerprint": v.fingerprint })
 }
@@ -350,7 +395,8 @@ fn answer(t: &Tenant, call: &str, args: &[Value], admin: Option<&Identity>) -> R
     let text = |i: usize| arg::<String>(args, i);
     let maybe = |i: usize| arg::<Option<Value>>(args, i);
     // Whoever asks about now took the time a moment ago. What no server has seen yet shall count then.
-    let time = |i: usize| arg::<i64>(args, i).map(|at| if at > crate::now_ms() - 2_000 { HEAD } else { at });
+    let at = |at: i64| if at > crate::now_ms() - 2_000 { HEAD } else { at };
+    let time = |i: usize| arg::<i64>(args, i).map(at);
     let signer = || admin.context("this needs the key of an administrator");
     let done = |_: ()| Value::Null;
     let hashes = |names: &[String]| -> Vec<String> { names.iter().map(|n| t.name_hash(n)).collect() };
@@ -397,6 +443,35 @@ fn answer(t: &Tenant, call: &str, args: &[Value], admin: Option<&Identity>) -> R
                 t.request_wipe(admin, &name, &keys)?;
             }
             Value::Null
+        }
+        "registerUsers" => {
+            let all: Vec<NewUser> = arg(args, 0)?;
+            for u in all {
+                answer(t, "registerUser", &[u.user_id, u.user_details, u.label, u.options], admin)?;
+            }
+            Value::Null
+        }
+        "removeUserKeys" => {
+            let how = json!({ "signingKeys": arg::<Vec<String>>(args, 1)?, "encryptionKeys": arg::<Vec<String>>(args, 2)? });
+            if how["signingKeys"] == json!([]) && how["encryptionKeys"] == json!([]) {
+                return Ok(Some(Value::Null));
+            }
+            return answer(t, "revokeUser", &[json!(text(0)?), how], admin);
+        }
+        "isUserRevoked" => json!(t.profile(&text(0)?)?.active.is_empty()),
+        "listCertifiedDevices" => {
+            let (d, hash) = (t.directory()?, text(0)?);
+            let mut seen = std::collections::HashSet::new();
+            let his = d.certificates.iter().filter(|c| c.username_hash == hash && d.user_hash_at(&c.signing_public_key, HEAD) == Some(&hash));
+            let now = his.filter(|c| c.withdrawn_at.is_none() && d.is_certified_at(&c.signing_public_key, HEAD));
+            now.filter(|c| seen.insert(&c.signing_public_key)).map(|c| c.record.clone()).collect()
+        }
+        "listDeviceCertificates" => {
+            let known = |at: i64| if at == HEAD { crate::now_ms() } else { at };
+            let one = |c: &Certificate| {
+                some(json!({ "certificate": c.record, "issuedAt": known(c.issued_at), "deletedAt": c.withdrawn_at.map(known) }))
+            };
+            t.device_certificates()?.iter().map(one).collect()
         }
         "addUserKeys" => {
             let all: Vec<Value> = arg(args, 1)?;
@@ -506,6 +581,32 @@ fn answer(t: &Tenant, call: &str, args: &[Value], admin: Option<&Identity>) -> R
             done(t.set_rule(signer()?, &rule)?)
         }
         "deleteRule" => done(t.delete_rule(signer()?, &text(0)?)?),
+        "evaluateAccessForSigningKey" => {
+            let a: Asked = arg(args, 0)?;
+            let (d, at) = (t.directory()?, at(a.trusted_time));
+            let mut who = t.who_today(&d, &a.signing_key, at);
+            who.hashes.extend((a.is_author || a.op == "doc_create").then(|| crate::access::AUTHOR.to_string()));
+            decision(d.rules_for(at).decide(&a.op, &a.dbid, &who, Content::Unknown))
+        }
+        "evaluateDbAccessModeForSigningKey" => {
+            let a: Asked = arg(args, 0)?;
+            if t.ticket_of(&a.signing_key)?.is_some() {
+                return Ok(None);
+            }
+            access(&t.db_access(&a.signing_key, &a.dbid)?)
+        }
+        "getDatabaseCreationPolicy" => {
+            let policy = t.directory()?.rules_for(HEAD).default.as_ref().map(read_policy).unwrap_or_default();
+            let limited = policy["databaseCreationPolicy"] == "directory-restricted";
+            let all = if limited { policy["allowedDbIds"].as_array().cloned().unwrap_or_default() } else { vec![] };
+            json!({ "mode": if limited { "directory-restricted" } else { "open" }, "allowedDbIds": all })
+        }
+        "isDatabaseAllowed" => {
+            let (d, db) = (t.directory()?, text(0)?);
+            let key = maybe(1)?.and_then(|o| o["signingKey"].as_str().map(String::from));
+            let is_directory = db == DIRECTORY_DB || db == USER_DIRECTORY_DB;
+            json!(is_directory || d.rules_for(HEAD).is_listed(&db) || key.is_some_and(|k| d.is_admin_at(&k, HEAD)))
+        }
         "isAccessControlActive" => json!(t.directory()?.is_enforced()),
         "canDo" => decision(t.can_do(&text(0)?, &text(1)?, maybe(2)?.as_ref())?),
         "wasAllowedAt" => {
@@ -541,6 +642,36 @@ fn answer(t: &Tenant, call: &str, args: &[Value], admin: Option<&Identity>) -> R
             done(t.add_admin_key(signer()?, &new)?)
         }
 
+        "setAdminKeyValidity" => {
+            let (key, v, admin) = (text(0)?, arg::<Map<String, Value>>(args, 1)?, signer()?);
+            let time = |k: &str| v.get(k).and_then(Value::as_f64).map(|t| t as i64);
+            match v.get("validUntil") {
+                Some(Value::Null) => t.resume_admin_key(admin, &key)?,
+                Some(_) => time("validUntil").map_or(Ok(()), |at| t.end_admin_key(admin, &key, at))?,
+                None => {}
+            }
+            match v.get("validFrom") {
+                Some(Value::Null) => t.start_admin_key(admin, &key, None)?,
+                Some(_) => time("validFrom").map_or(Ok(()), |at| t.start_admin_key(admin, &key, Some(at)))?,
+                None => {}
+            }
+            Value::Null
+        }
+        // Not a call of the other variant: `directory.ts` makes the nodes of the history from it.
+        "past" => {
+            let d = t.directory()?;
+            let steps = (arg::<Option<u64>>(args, 0)? != Some(d.serial)).then(|| d.past());
+            json!({ "serial": d.serial, "steps": steps })
+        }
+        // These two are about documents there, so here they give the id and take the fields.
+        "getTenantSettings" => json!(t.settings_doc(None)?),
+        "getDBSettings" => json!(t.settings_doc(Some(&text(0)?))?),
+        "changeTenantSettings" => {
+            done(t.edit_settings(signer()?, None, &fields(&arg(args, 0)?), &refs(&arg::<Vec<String>>(args, 1)?))?)
+        }
+        "changeDBSettings" => {
+            done(t.edit_settings(signer()?, Some(&text(0)?), &fields(&arg(args, 1)?), &refs(&arg::<Vec<String>>(args, 2)?))?)
+        }
         "getTrustedWitnessKeysAt" => json!(t.directory()?.witness_keys_at(time(0)?)),
         "getDeviceSelfGrant" => {
             let all = t.grants(&text(0)?)?;

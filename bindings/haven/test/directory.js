@@ -1,13 +1,16 @@
 // Every call of the directory that the core answers, before and after changes, next to the usual variant's answer.
 async ({ server, admin, password }) => {
-  const s = await import("/src/lib/mindoodb/session.ts"), done = [], failed = [];
+  const s = await import("/src/lib/mindoodb/session.ts"), done = [], failed = [], times = [];
   const c = () => globalThis.mindoodbCompared;
   // Differences that are meant to be: another order, the time an administrator begins as long as no server has said it, and
   // that the usual variant still names the person of a revoked device until the page is loaded again.
-  const gone = [], real = () => c().differences.filter(({ name, args, core, usual }) => {
+  const accepted = new Set(), gone = [], real = () => c().differences.filter(({ name, args, core, usual }) => {
     if (name === "getGroups") return JSON.stringify([...core].sort()) !== JSON.stringify([...usual].sort());
     if (name === "listAdminKeys") { const cut = (a) => JSON.stringify(a.map(({ validFrom, revisionTime, ...x }) => x)); return cut(core) !== cut(usual); }
     if (/GuestTicket|GuestAdmission/.test(name)) { const cut = (v) => JSON.stringify(Array.isArray(v) ? v.toSorted((a, b) => (a.docId < b.docId ? -1 : 1)) : v, (k, x) => (["createdAtTrusted", "validSince"].includes(k) ? undefined : x)); return cut(core) !== cut(usual); }
+    // The core also says why somebody may read. What no server has seen yet is at about now, for each variant in its own way.
+    if (name === "evaluateDbAccessModeForSigningKey") { const cut = ({ reason, ...x }) => JSON.stringify(x); return cut(core) !== cut(usual); }
+    if (/^getDirectoryState/.test(name)) { const cut = (all) => JSON.stringify(all, (k, x) => (["at", "validFrom", "revisionTime"].includes(k) && !accepted.has(x) ? "pending" : x)); return cut(core) !== cut(usual); }
     return !(name === "getUserBySigningPublicKey" && core === null && gone.includes(args[0]));
   });
   try {
@@ -15,7 +18,7 @@ async ({ server, admin, password }) => {
       const { wrappingKey, ...keys } = await s.decryptIdentityCryptoKeys(user, pass);
       return { sessionToken: crypto.randomUUID(), ...keys, keyBag: await s.loadIdentityKeyBag(user, wrappingKey, bag) };
     };
-    const [ada, boss, eva, ben] = await Promise.all([["cn=ada/o=test", "ada-pass"], ["cn=admin/o=test", "boss-pass"], ["cn=eva/ou=lab/o=test", "p"], ["cn=ben/o=test", "p"]].map((x) => s.createUserIdentity(...x)));
+    const [ada, boss, eva, ben, fay] = await Promise.all([["cn=ada/o=test", "ada-pass"], ["cn=admin/o=test", "boss-pass"], ["cn=eva/ou=lab/o=test", "p"], ["cn=ben/o=test", "p"], ["cn=fay/o=test", "p"]].map((x) => s.createUserIdentity(...x)));
     const session = await open(ada, "ada-pass"), connection = { id: "c", name: "c", serverUrl: server, identityId: "ada" };
     const { tenantAccess: access } = await s.createAndPublishTenantWithLiveBag({
       connection, systemAdminIdentity: admin, systemAdminPassword: password, tenantId: `t${crypto.randomUUID().slice(0, 8)}`,
@@ -27,7 +30,15 @@ async ({ server, admin, password }) => {
     const pub = (u) => ({ username: u.username, userSigningPublicKey: u.userSigningKeyPair.publicKey, userEncryptionPublicKey: u.userEncryptionKeyPair.publicKey });
     const people = [ada, boss, eva, ben].map((u) => u.username), signing = (u) => u.userSigningKeyPair.publicKey;
     const attempt = async (what, f) => { try { return await f(); } catch (e) { failed.push(`${what}: ${String(e?.message ?? e).slice(0, 300)}`); } };
-    const look = async (when) => {
+    // Most changes get a time of the server, the last ones stay without.
+    const publish = async () => {
+      const db = await tenant.openDB("directory"), remote = await tenant.connectToServer(server, "directory");
+      await db.pushChangesTo(remote); await db.pullChangesFrom(remote);
+      const store = db.getStore();
+      for (const id of await store.getAllIds()) { const at = (await store.getEntryMetadata(id)).receivedAt; if (at) accepted.add(at); }
+    };
+    const look = async (when, isPublished = true) => {
+      if (isPublished) await attempt("publish", publish);
       const before = real().length;
       const each = (names, name, ...rest) => Promise.all(names.map((n) => attempt(name, () => dir[name](n, ...rest))));
       for (const n of ["getUserGrantOverview", "getUserSigningKeyUniverse", "getUserEncryptionPublicKeys", "getUsernameHash", "getUsernameHashCandidates", "getUserNamesList", "getManagedKeyIds", "getAppDistributionsForCurrentUser", "getSyncSetupForCurrentUser"]) await each(people, n);
@@ -44,6 +55,15 @@ async ({ server, admin, password }) => {
         }
       }
       await each(["default", "$publicinfos", "team"], "getKeyVersionManifest");
+      for (const n of ["getDirectoryStateHead", "getTenantSettings", "getDatabaseCreationPolicy", "listDeviceCertificates"]) await attempt(n, () => dir[n]());
+      times.push(Date.now()); await each(times, "getDirectoryStateAt");
+      await each(["main", "crm", "none"], "getDBSettings"); await each(["main", "crm", "directory", "none"], "isDatabaseAllowed"); await each(["none"], "isDatabaseAllowed", { signingKey: signing(boss) });
+      await each(people, "isUserRevoked");
+      for (const p of people) await attempt("listCertifiedDevices", async () => dir.listCertifiedDevices(await dir.getUsernameHash(p)));
+      for (const u of [ada, boss, eva, ben]) for (const dbid of ["main", "crm", "directory", "joinrequests"]) {
+        await attempt("mode", () => dir.evaluateDbAccessModeForSigningKey({ dbid, signingKey: signing(u) }));
+        for (const op of ["doc_create", "doc_change", "doc_delete", "doc_read", "doc_deposit"]) for (const trustedTime of [Date.now(), Number.MAX_SAFE_INTEGER, times[0]]) await attempt("evaluate", () => dir.evaluateAccessForSigningKey({ op, dbid, signingKey: signing(u), trustedTime, isAuthor: dbid === "crm" }));
+      }
       done.push(`${when}: ${real().length - before} differences`);
     };
     await look("at first");
@@ -63,7 +83,19 @@ async ({ server, admin, password }) => {
       await dir.createAccessRule({ ruleId: "r2", type: "doc_delete", action: "allow", users_hashes: ["$author"] }, ...key);
       await dir.createAccessRule({ ruleId: "r3", type: "doc_create", dbid: "crm", action: "deny", usernames: [ben.username] }, ...key);
     });
-    await look("rights");
+    await attempt("settings", async () => {
+      await dir.changeTenantSettings((d) => { d.getData().color = "red"; d.getData().list = [1, { a: 2 }]; }, ...key);
+      await dir.changeDBSettings("crm", (d) => { d.getData().label = "Customers"; d.getData().form = "wrong"; }, ...key);
+    });
+    await look("rights", false);
+    await attempt("settings again", async () => {
+      await dir.changeTenantSettings((d) => { delete d.getData().color; d.getData().list.push(3); }, ...key);
+      await dir.changeDBSettings("crm", (d) => { d.getData().label = "Clients"; }, ...key); await dir.changeDBSettings("main", () => {}, ...key);
+      const now = (await dir.getTenantSettings()).getData(); if ("color" in now || now.list.length !== 3) throw new Error(JSON.stringify(now));
+      await dir.setDefaultAccessPolicy({ denyDocDelete: true, databaseCreationPolicy: "directory-restricted", allowedDbIds: ["crm"] }, ...key);
+    });
+    await look("only some databases");
+    await attempt("open again", () => dir.setDefaultAccessPolicy({ databaseCreationPolicy: "open", denyDocDelete: true }, ...key));
     await attempt("rule", () => dir.deleteRule("r3", ...key));
     await attempt("app", () => dir.publishAppDistribution({ v: 1, appId: "notes", version: "1", title: "Notes", appData: { url: "https://x.example" }, preparedByPublicKey: signing(ada), pushtoUsernames: [ada.username], pushtoGroups: ["All"], pullfromUsernames: [], pullfromGroups: ["Lab"] }, ...key));
     await attempt("sync setup", () => dir.publishSyncSetupPolicy({ v: 1, policyId: "p", mode: "permanent", title: "Main", comment: "for all", databaseIds: ["main", "crm"], preparedByPublicKey: signing(ada), pushtoUsernames: [], pushtoGroups: ["All"], pullfromUsernames: [], pullfromGroups: [] }, ...key));
@@ -71,6 +103,13 @@ async ({ server, admin, password }) => {
     await attempt("witness", () => dir.addTrustedWitness({ witnessPublicKey: signing(eva), serverUrl: "https://w.example" }, ...key));
     await attempt("administrator", () => dir.addAdminKey({ signingPublicKey: signing(ben), encryptionPublicKey: ben.userEncryptionKeyPair.publicKey, name: ben.username, label: "Ben" }, ...key));
     await look("apps, databases, purge and administrators");
+    await attempt("validity", async () => {
+      await dir.setAdminKeyValidity(signing(ben), { validUntil: Date.now() + 3600_000 }, ...key); await publish();
+      await dir.setAdminKeyValidity(signing(ben), { validUntil: null }, ...key);
+      await dir.registerUsers([{ userId: pub(fay), label: "Phone", userDetails: { email: "fay@example.org" } }], ...key);
+      await dir.removeUserKeys(fay.username, [signing(fay)], [], ...key);
+    });
+    await look("several people", false);
     await attempt("grant", async () => {
       await dir.setKeyPairLabel(eva.username, signing(eva), "Tablet", ...key);
       await dir.updateUserGrant(eva.username, { details: { email: "e@example.org" }, wipeSigningKeys: [signing(eva)] }, ...key);
@@ -103,8 +142,16 @@ async ({ server, admin, password }) => {
       await dir.setGuestTicketPin(left.ticketId, "0815", { pinHint: "new" }); await dir.extendGuestAdmission(let_in.admissionId, soon + 1000); await all();
       await dir.revokeGuestTicket(left.ticketId); await dir.revokeGuestAdmission(let_in.admissionId); await dir.setDeviceSelfGrant(eva.username, null, ...key); await all();
     });
-    await look("guests");
+    // The usual variant only looks for receipts again once something else has changed.
+    await attempt("last change", async () => { await publish(); await dir.addUsersToGroup("Lab", [ada.username], ...key); });
+    await look("guests", false);
     const calls = [...c().calls.values()].reduce((a, b) => a + b, 0), differences = real();
-    return { done, calls, kinds: c().calls.size, failed, differences: differences.slice(0, 25), error: differences.length || failed.length ? `${differences.length} differences, ${failed.length} failed` : undefined };
+    // Only the values that differ, because the answers can be long.
+    const short = (v) => (JSON.stringify(v) ?? "nothing").replace(/-----BEGIN PUBLIC KEY-----([^-]*)-----END PUBLIC KEY-----/g, (_, k) => `KEY${k.slice(-20)}`).slice(0, 300);
+    const parts = (a, b, at = "") => a && b && typeof a === "object" && typeof b === "object" && Array.isArray(a) === Array.isArray(b)
+      ? [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((k) => parts(a[k], b[k], `${at}.${short(k)}`))
+      : JSON.stringify(a) === JSON.stringify(b) ? [] : [`${at} core ${short(a)} | usual ${short(b)}`];
+    const nodes = []; for (let n = await dir.getDirectoryStateHead(); n; n = n.prev) nodes.push(n.trustedTimeUpperBound);
+    return { done, accepted: accepted.size, times: new Set(nodes).size, nodes: nodes.length, calls, kinds: c().calls.size, failed, differences: differences.slice(0, 25).map((d) => [d.name, short(d.args), ...parts(d.core, d.usual).slice(0, 12)]), error: differences.length || failed.length ? `${differences.length} differences, ${failed.length} failed` : undefined };
   } catch (e) { return { done, failed, error: String(e?.stack ?? e) }; }
 }

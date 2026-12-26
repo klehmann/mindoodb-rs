@@ -217,7 +217,8 @@ module with the same names, over the core in a browser. What the core does not d
 - `tenant.ts` opens databases of the core and hands entries back and forth, so both sides know the same. That includes receipts that come
   later for entries that are there already (`App::waiting_ids`, `App::take_receipts`).
 - `directory.ts` sends the calls about people, groups, rights, keys and guests to `App::directory` (`app/directory.rs`), which knows the
-  names and the JSON of `MindooTenantDirectory`.
+  names and the JSON of `MindooTenantDirectory`. The history of people, groups and rights comes as steps (`past.rs`), each with one thing and
+  what it is from then on; the layer makes the nodes of them that Haven goes through.
 - `views.ts` has views and navigators over `app/walk.rs`. Marks are kept in JavaScript, because there they are set without waiting, and
   sent before the next step. Views with functions or filing stay with the original.
 - The tests in `bindings/haven/test` ask both variants the same and compare the answers.

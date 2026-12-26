@@ -33,6 +33,8 @@ pub struct Certificate {
     /// When it was accepted. [`HEAD`] as long as no server has confirmed that.
     pub issued_at: i64,
     pub withdrawn_at: Option<i64>,
+    /// The whole record, as it was signed.
+    pub record: Value,
 }
 
 fn message(v: &Value) -> Vec<u8> {
@@ -66,6 +68,7 @@ impl Certificate {
             self_grant_key: text("selfGrantPublicKey")?,
             issued_at: HEAD,
             withdrawn_at: None,
+            record: v.clone(),
         };
         let signature = crate::crypto::unb64(v["signature"].as_str()?).ok()?;
         verify_ed25519(&c.self_grant_key, &message(v), &signature).unwrap_or(false).then_some(c)

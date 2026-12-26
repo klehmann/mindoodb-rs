@@ -19,6 +19,14 @@ pub struct Administrator {
 }
 
 impl Tenant {
+    /// The document with the settings of the tenant, or of a database.
+    pub(crate) fn settings_doc(&self, db_id: Option<&str>) -> Result<Option<String>> {
+        let found = match db_id {
+            Some(id) => self.setting(|v| v["form"] == "dbsettings" && v["dbid"] == id)?,
+            None => self.setting(|v| v["form"] == "tenantsettings")?,
+        };
+        Ok(found.map(|(id, _)| id))
+    }
     fn setting(&self, is_it: impl Fn(&Value) -> bool) -> Result<Option<(String, Value)>> {
         Ok(self.directory()?.records.iter().rev().find(|(_, v)| is_it(v)).cloned())
     }
@@ -29,26 +37,36 @@ impl Tenant {
         Ok(self.setting(|v| v["form"] == "dbsettings" && v["dbid"] == db_id)?.map(|(_, v)| v))
     }
     pub fn change_settings(&self, admin: &Identity, fields: &[(&str, Value)]) -> Result<()> {
-        let old = self.setting(|v| v["form"] == "tenantsettings")?;
-        self.write_setting(admin, old, fields, &[("form", json!("tenantsettings"))])
+        self.edit_settings(admin, None, fields, &[])
+    }
+    /// `None`: those of the tenant.
+    pub fn edit_settings(&self, admin: &Identity, db_id: Option<&str>, fields: &[(&str, Value)], remove: &[&str]) -> Result<()> {
+        let old = self.settings_doc(db_id)?;
+        match db_id {
+            Some(id) => self.write_setting(admin, old, fields, &[("form", json!("dbsettings")), ("dbid", json!(id))], remove),
+            None => self.write_setting(admin, old, fields, &[("form", json!("tenantsettings"))], remove),
+        }
     }
     pub fn change_db_settings(&self, admin: &Identity, db_id: &str, fields: &[(&str, Value)]) -> Result<()> {
-        let old = self.setting(|v| v["form"] == "dbsettings" && v["dbid"] == db_id)?;
-        self.write_setting(admin, old, fields, &[("form", json!("dbsettings")), ("dbid", json!(db_id))])
+        self.edit_settings(admin, Some(db_id), fields, &[])
     }
     /// `fixed` wins over a field of the same name.
     fn write_setting(
         &self,
         admin: &Identity,
-        old: Option<(String, Value)>,
+        old: Option<String>,
         fields: &[(&str, Value)],
         fixed: &[(&str, Value)],
+        remove: &[&str],
     ) -> Result<()> {
         let free = fields.iter().filter(|(k, _)| fixed.iter().all(|(f, _)| f != k));
         let all: Vec<_> = free.chain(fixed).cloned().collect();
         let db = self.open_db(DIRECTORY_DB)?;
         match old {
-            Some((id, _)) => db.change_as(admin, &mut db.get(&id)?, &all),
+            Some(id) => {
+                let remove: Vec<&str> = remove.iter().filter(|k| fixed.iter().all(|(f, _)| f != *k)).copied().collect();
+                db.edit_as(admin, &mut db.get(&id)?, &all, &remove)
+            }
             // Not readable for servers, as in the TypeScript version.
             None => db.create_as(admin, None, DEFAULT_KEY, &all).map(|_| ()),
         }

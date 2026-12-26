@@ -361,3 +361,65 @@ pub fn read_media(v: &Value) -> Option<Value> {
 pub fn read_events(v: &Value) -> Option<Value> {
     read(v, |k, v| text(v).filter(|_| EVENTS.contains(&k)))
 }
+
+/// The usable parts of a policy. What a field cannot mean is left out.
+pub fn read_policy(v: &Value) -> Value {
+    let one_of = |v: &Value, all: &[&str]| v.as_str().filter(|s| all.contains(s)).map(|s| json!(s));
+    let number = |v: &Value| v.is_number().then(|| v.clone());
+    let positive = |v: &Value| v.as_f64().filter(|n| *n > 0.0 && n.fract() == 0.0).map(|n| json!(n as i64));
+    let mut out = read(v, |k, v| match k {
+        "disableAllAccessChecksAndPolicies"
+        | "denyDocCreate"
+        | "denyDocChange"
+        | "denyDocDelete"
+        | "denyDocUndelete"
+        | "denyDocSnapshot"
+        | "denyDocRead" => flag(v),
+        "docReadScope" => one_of(v, &["own", "all"]),
+        "defaultCreateKeyId" => v.is_string().then(|| v.clone()),
+        "databaseCreationPolicy" => one_of(v, &["directory-restricted", "open"]),
+        "allowedDbIds" => only_texts(v),
+        "personalDatabasePrefixes" => Some(v.as_array()?.iter().filter(|p| p.as_str().is_some_and(is_database_prefix)).cloned().collect()),
+        "requireMetadataSignatureSince" | "requireUserKeyGenerationSignatureSince" | "freeBusyWeeksAhead" => number(v),
+        "llm" => read_llm(v),
+        "media" => read_media(v),
+        "events" => read_events(v),
+        "internalMail" | "freeBusy" | "mailDelegation" | "guestTickets" => one_of(v, &["off", "members", "rules"]),
+        "guestMeetings" | "guestChats" => one_of(v, &["off", "members"]),
+        "internalMailLimits" => read(v, |k, v| positive(v).filter(|_| ["maxBytesPerMail", "maxMailsPerHour"].contains(&k))),
+        "guestTicketLimits" => read(v, |k, v| positive(v).filter(|_| ["maxLifetimeMs", "maxBytes"].contains(&k))),
+        "calendarShareMax" => one_of(v, &["busy", "business", "all"]),
+        "calendarShareDefault" => one_of(v, &["none", "busy", "business", "all"]),
+        _ => None,
+    })
+    .unwrap_or_else(|| json!({}));
+    (out["form"], out["type"]) = (json!("accesscontrol"), json!("defaultpolicy"));
+    out
+}
+fn only_texts(v: &Value) -> Option<Value> {
+    Some(v.as_array()?.iter().filter(|s| s.is_string()).cloned().collect())
+}
+/// Lower-case letters and digits, then `_`.
+fn is_database_prefix(p: &str) -> bool {
+    let name = p.strip_suffix('_').unwrap_or_default();
+    name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+/// The usable parts of a rule.
+pub fn read_rule(v: &Value) -> Value {
+    let is_deposit = v["type"] == "doc_deposit";
+    let mut out = read(v, |k, v| match k {
+        "form" | "type" | "ruleId" | "description" => v.is_string().then(|| v.clone()),
+        "withfields" => Some(v.as_array()?.iter().filter(|c| c["key"].is_string()).cloned().collect()),
+        "maxRecipients" if is_deposit => v.is_number().then(|| v.clone()),
+        "docIdPrefixes" if is_deposit => {
+            Some(v.as_array()?.iter().filter(|p| p.as_str().is_some_and(|p| !p.is_empty())).cloned().collect())
+        }
+        _ => None,
+    })
+    .unwrap_or_else(|| json!({}));
+    out["dbid"] = json!(v["dbid"].as_str().unwrap_or("*"));
+    out["users_hashes"] = only_texts(&v["users_hashes"]).unwrap_or_else(|| json!([]));
+    out["users_encrypted"] = json!(v["users_encrypted"].as_str().unwrap_or_default());
+    out["action"] = json!(if v["action"] == "deny" { "deny" } else { "allow" });
+    out
+}
