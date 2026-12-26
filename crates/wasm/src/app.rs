@@ -339,6 +339,7 @@ methods! {
     "decideDevice"(id: String, approve: bool) = |app| app.decide_device(&id, approve);
     "manage"(request: String) = |app| app.manage(&request);
     "directory"(request: String) = |app| app.directory(&request);
+    "person"(request: String) = |app| app.person(&request);
     "pause"() = |app| app.pause();
     "server"() = |app| anyhow::Ok(app.server());
     // For `open_with`.

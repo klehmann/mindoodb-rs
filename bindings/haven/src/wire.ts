@@ -5,7 +5,7 @@ const base64 = (b: Uint8Array): string => {
   return btoa(s);
 };
 export const toBase64 = base64;
-const bytes = (s: string): Uint8Array => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+export const fromBase64 = (s: string): Uint8Array => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 const BINARY = ['signature', 'metadataSignature', 'receivedDateSignature'];
 export type Meta = Record<string, any>;
@@ -16,7 +16,7 @@ export function metaOut(meta: Meta): Meta {
 }
 export function metaIn(meta: Meta): Meta {
   const out = { ...meta };
-  for (const f of BINARY) if (out[f]) out[f] = bytes(out[f]);
+  for (const f of BINARY) if (out[f]) out[f] = fromBase64(out[f]);
   return out;
 }
 export function pack(entries: Meta[]): Uint8Array {

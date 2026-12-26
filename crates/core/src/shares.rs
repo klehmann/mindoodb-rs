@@ -10,7 +10,7 @@ use crate::trust::{norm, HEAD};
 use crate::written::{read_all, Written};
 use crate::{clock, Store, Tenant};
 use anyhow::{ensure, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,7 +20,7 @@ const TEAM: &str = "tbox_";
 const TEAM_PREFIXES: [&str; 2] = ["tmail_", "tcal_"];
 
 /// The strongest first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Right {
     Edit,
@@ -38,7 +38,7 @@ fn rights_for(prefix: &str) -> &'static [Right] {
 }
 
 /// For documents that whoever writes them must not read later, see `Db::create_deposit_key`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublishedKey {
     pub public_key: String,
@@ -47,7 +47,7 @@ pub struct PublishedKey {
 /// By the beginning of the database's id, such as `mmail_`.
 pub type PublishedKeys = BTreeMap<String, PublishedKey>;
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Delegate {
     /// Their grant in the directory.
     pub grant: String,

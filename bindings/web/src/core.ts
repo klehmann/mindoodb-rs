@@ -243,6 +243,7 @@ export class Mindoo {
   manage = (request: string): Promise<string> => this.ask('manage', request);
   /** The calls of `MindooTenantDirectory`, for a client that uses those. Nothing: there is no such call. */
   directory = (request: string): Promise<string | undefined> => this.ask('directory', request);
+  person = (request: string): Promise<string | undefined> => this.ask('person', request);
   pause = (): Promise<void> => this.ask('pause');
 
   changes = (db: string): Promise<Changes> => Changes.of(this.about.handle, 'changes', db);

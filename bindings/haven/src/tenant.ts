@@ -5,7 +5,8 @@ import { openWith, type Mindoo } from '../../web/dist/web/src/core.js';
 import { noticing, RustDB } from './db.ts';
 import { directoryOver } from './directory.ts';
 import { bytesOf } from './keys.ts';
-import { metaOut, pack, toBase64, unpack } from './wire.ts';
+import { personKeys, personOver } from './person.ts';
+import { fromBase64, metaOut, pack, toBase64, unpack } from './wire.ts';
 
 const DIRECTORIES = ['directory', 'userdirectory'];
 const servers = new WeakMap<object, string>();
@@ -28,9 +29,34 @@ export class RustTenant {
   }
   private bag: any;
   private keysChanged = false;
+  /** The document keys of the app's key bag, as the core knows them. */
+  private known = new Set<string>();
+  /** Gives the app the keys that the core has got or made, for `ts` as it was opened there. */
+  async handOver(ts: any, removed: string[] = []): Promise<void> {
+    const [tenant, { keys }] = [ts.getId(), await this.open.keysSince(0)];
+    for (const id of removed) await this.bag.deleteKey('doc', tenant, id);
+    const has = new Map((await keysIn(this.bag, tenant)).map((k) => [`${k.id} ${k.createdAt ?? 0}`, k.key]));
+    for (const { id, key, createdAt } of keys) {
+      if (has.get(`${id} ${createdAt ?? 0}`) !== key) await this.bag.set('doc', tenant, id, fromBase64(key), createdAt);
+    }
+    const user = ts.getCurrentPrivateUser();
+    const ask = async (call: string, args: unknown[]) => JSON.parse((await this.open.person(JSON.stringify({ call, args })))!).value;
+    const { userKey, selfGrant } = await ask('personKeys', []);
+    const isNew = (key: any, pair: any) => key?.private && key.publicKey !== pair?.publicKey;
+    if (!isNew(userKey, user.userKeyPair) && !isNew(selfGrant, user.deviceSelfGrantKeyPair)) return;
+    const { userKeyPair, deviceSelfGrantKeyPair } = await ask('identity', [ts.getCurrentUserPassword()]);
+    Object.assign(user, { userKeyPair }, deviceSelfGrantKeyPair && { deviceSelfGrantKeyPair });
+    const own = ts.getUserKeyManager();
+    if (userKey?.private) own.seedDecryptedUserKeyBytes(fromBase64(userKey.private));
+    if (selfGrant?.private) own.seedDecryptedSelfGrantKeyBytes(fromBase64(selfGrant.private));
+  }
   private stale = new Set(DIRECTORIES);
   private feeding: Promise<void> = Promise.resolve();
   private listening = false;
+  /** Entries may have come in without this tenant's databases noticing, such as for another person here. */
+  lookAgain(): void {
+    for (const id of DIRECTORIES) this.stale.add(id);
+  }
   /** After the core knows what the directories say. */
   ready(): Promise<Mindoo> {
     if (this.stale.size || this.keysChanged) this.feeding = this.feeding.catch(() => {}).then(() => this.feed());
@@ -39,7 +65,12 @@ export class RustTenant {
   private async feed(): Promise<void> {
     if (this.keysChanged) {
       this.keysChanged = false;
-      await this.open.takeKeys(JSON.stringify(await keysIn(this.bag, this.ts.getId())));
+      const all = await keysIn(this.bag, this.ts.getId());
+      await this.open.takeKeys(JSON.stringify(all));
+      const now = new Set(all.map((k) => k.id));
+      const gone = [...this.known].filter((id) => !now.has(id));
+      this.known = now;
+      if (gone.length) await this.open.person(JSON.stringify({ call: 'dropKeys', args: [gone] }));
     }
     for (const id of [...this.stale]) {
       this.stale.delete(id);
@@ -77,7 +108,8 @@ export class RustTenant {
   forget = (id: string) => this.dbs.delete(id);
 }
 
-async function keysIn(bag: any, tenant: string): Promise<unknown[]> {
+type Key = { id: string; key: string; createdAt?: number };
+async function keysIn(bag: any, tenant: string): Promise<Key[]> {
   const start = `doc:${tenant}:`;
   const ids = new Set<string>((await bag.listKeys()).filter((k: string) => k.startsWith(start)).map((k: string) => k.slice(start.length)));
   const of = async (id: string) =>
@@ -115,13 +147,12 @@ export class BaseMindooTenantFactory extends Original {
     const [signing, encryption] = [bytesOf(keys?.signingKey), bytesOf(keys?.encryptionKey)];
     if (!this.isLocal || !signing || !encryption) return ts;
     const pair = (publicKey: string, b: Uint8Array) => ({ publicKey, private: toBase64(b) });
-    const userKey = keys.userKeyPrivateBytes ?? keys.userKey;
     const given = {
       adminKey,
       username: user.username,
       signing: pair(user.userSigningKeyPair.publicKey, signing),
       encryption: pair(user.userEncryptionKeyPair.publicKey, encryption),
-      userKey: userKey instanceof Uint8Array && user.userKeyPair ? pair(user.userKeyPair.publicKey, userKey) : undefined,
+      ...(await personKeys(ts, user, keys)),
     };
     const dir = `haven/${id}-${await digest(given.signing.publicKey)}`;
     const openDB = ts.openDB.bind(ts);
@@ -134,6 +165,7 @@ export class BaseMindooTenantFactory extends Original {
         console.error('[core] the tenant could not be opened', e);
       });
     }
+    personOver(ts, rust);
     ts.openDB = async (db: string, o?: Record<string, unknown>) => {
       const special = o && (o.timeTravelDate !== undefined || o.draftId || o.adminOnlyDb || o.ephemeral);
       if (DIRECTORIES.includes(db) || special) return openDB(db, o);

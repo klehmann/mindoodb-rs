@@ -316,6 +316,8 @@ pub struct Approval<'a> {
     pub allow_self_grant: bool,
     /// For a service, such as a mail gateway.
     pub personal_rights: PersonalRights<'a>,
+    /// Of the administrator the tenant is anchored in, if only their signing key is at hand.
+    pub root_encryption_key: Option<&'a str>,
 }
 
 fn not_for_us(what: &str) -> String {
@@ -416,7 +418,10 @@ impl Tenant {
                 _ = self.give_user_key(own, &r.encryption_public_key, Some(label));
             }
         }
-        let root = self.root_device(admin)?;
+        let root = match a.root_encryption_key {
+            Some(key) => Device::new(self.root_admin(), key, None),
+            None => self.root_device(admin)?,
+        };
         let tenant_label = clean(a.tenant_label).map(String::from).or_else(|| self.label().ok().flatten());
         let admin_username = clean(a.admin_username).map(String::from);
         let welcome = Welcome { username: name.into(), tenant_label: tenant_label.clone(), admin_username: admin_username.clone() };

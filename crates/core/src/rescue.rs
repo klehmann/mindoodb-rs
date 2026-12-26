@@ -21,7 +21,8 @@ const KIND: &str = "mindoodb-recovery-share";
 const LETTERS: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
 
 /// Why a way back could not be set up or used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Problem {
     // ---- setting up and helping
     SelfGrantRequired,

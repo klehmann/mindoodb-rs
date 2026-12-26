@@ -28,7 +28,7 @@ const WRITES = [
 /** Where the other variant says `undefined`. */
 const UNDEFINED = new Set(['getRequireMetadataSignatureSince']);
 const SETS = new Set(['getTrustedWitnessKeysAt']);
-const isKey = (a: any) => !!a && typeof a === 'object' && 'ciphertext' in a && 'salt' in a;
+export const isKey = (a: any) => !!a && typeof a === 'object' && 'ciphertext' in a && 'salt' in a;
 
 const over = new WeakMap<object, any>();
 export function directoryOver(ts: any, tenant: RustTenant): any {
@@ -160,7 +160,7 @@ const plain = (v: any): any => {
   }
   return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, plain(x)]));
 };
-async function compare(name: string, args: any[], mine: any, ts: any): Promise<void> {
+export async function compare(name: string, args: any[], mine: any, ts: any): Promise<void> {
   compared.calls.set(name, (compared.calls.get(name) ?? 0) + 1);
   const theirs = await ts[name](...args);
   const [core, usual] = [plain(mine), plain(theirs)];

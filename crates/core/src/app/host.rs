@@ -24,11 +24,13 @@ use std::path::Path;
 #[serde(rename_all = "camelCase")]
 struct OpenKey {
     public_key: String,
+    /// Missing if it cannot be opened: another device may give it to this one.
+    #[serde(default)]
     private: String,
 }
 impl OpenKey {
     fn half(&self) -> Result<Half> {
-        Ok(Half { public_key: self.public_key.clone(), private: Some(unb64(&self.private)?) })
+        Ok(Half { public_key: self.public_key.clone(), private: Some(unb64(&self.private)?).filter(|p| !p.is_empty()) })
     }
     /// The private part is nowhere to be found.
     fn public(&self) -> KeyPair {

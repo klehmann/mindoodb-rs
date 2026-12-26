@@ -11,6 +11,7 @@ mod files;
 mod host;
 mod local;
 mod others;
+mod person;
 mod show;
 mod team;
 mod walk;

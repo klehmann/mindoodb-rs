@@ -264,9 +264,13 @@ pub enum DeviceStatus {
 #[serde(rename_all = "camelCase")]
 pub struct DeviceRow {
     pub fingerprint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub signing_public_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub encryption_public_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub added_at: Option<i64>,
     pub status: DeviceStatus,
 }

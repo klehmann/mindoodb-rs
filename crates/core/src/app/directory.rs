@@ -26,10 +26,10 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
-struct Call {
-    call: String,
+pub(super) struct Call {
+    pub call: String,
     #[serde(default)]
-    args: Vec<Value>,
+    pub args: Vec<Value>,
     /// Who signs a change.
     admin: Option<AdminKeyFile>,
 }
@@ -37,6 +37,16 @@ struct Call {
 struct AdminKeyFile {
     key: EncryptedPrivateKey,
     password: String,
+}
+
+impl Call {
+    pub fn admin(&self, t: &Tenant) -> Result<Option<Identity>> {
+        let open = |a: &AdminKeyFile| {
+            let key = unlock_key(&a.key, &a.password, SIGNING).context("the key of the administrator cannot be opened")?;
+            t.who.signing_with(&key)
+        };
+        self.admin.as_ref().map(open).transpose()
+    }
 }
 
 type Texts = BTreeMap<String, String>;
@@ -379,16 +389,12 @@ impl App {
     /// Answers one call of the directory. `None`: this one does not exist here.
     pub fn directory(&self, request: &str) -> Result<Option<String>> {
         let c: Call = serde_json::from_str(request).context("the request is not valid")?;
-        let admin = c.admin.as_ref().map(|a| {
-            let key = unlock_key(&a.key, &a.password, SIGNING).context("the key of the administrator cannot be opened")?;
-            self.tenant.who.signing_with(&key)
-        });
-        let out = answer(&self.tenant, &c.call, &c.args, admin.transpose()?.as_ref())?;
+        let out = answer(&self.tenant, &c.call, &c.args, c.admin(&self.tenant)?.as_ref())?;
         Ok(out.map(|v| v.to_string()))
     }
 }
 
-fn answer(t: &Tenant, call: &str, args: &[Value], admin: Option<&Identity>) -> Result<Option<Value>> {
+pub(super) fn answer(t: &Tenant, call: &str, args: &[Value], admin: Option<&Identity>) -> Result<Option<Value>> {
     fn arg<T: DeserializeOwned>(args: &[Value], i: usize) -> Result<T> {
         serde_json::from_value(args.get(i).cloned().unwrap_or_default()).with_context(|| format!("argument {} is not valid", i + 1))
     }
