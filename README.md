@@ -19,12 +19,12 @@ which this spike does not change.
 | `crates/ffi` | Swift and Kotlin interface (UniFFI) of `core::app`: what a native app needs |
 | `crates/dart` | the same interface for Dart (flutter_rust_bridge) |
 | `crates/rn` | the same interface for React Native (UniFFI 0.31, which uniffi-bindgen-react-native reads) |
-| `crates/jvm` | sessions of many people in one process, for the Kotlin client of servers and desktops (UniFFI) |
 | `bindings/swift` | Swift package `MindooDB` for iOS and macOS |
 | `bindings/android/mindoodb` | Android library `de.mindoo:mindoodb` with coroutines |
+| `bindings/jvm` | the same library for Java servers and desktops: macOS, Windows, Linux |
 | `bindings/dart` | Flutter and Dart package `mindoodb` for iOS, Android and macOS |
 | `bindings/react-native` | npm package `mindoodb-react-native` for iOS and Android |
-| `bindings/ios`, `bindings/android/app`, `bindings/dart/example`, `bindings/react-native/example` | the same small notes app with each of the four |
+| `bindings/ios`, `bindings/android/app`, `bindings/jvm/example`, `bindings/dart/example`, `bindings/react-native/example` | the same small notes app with each of them |
 | `docs` | drafts for the website |
 | `crates/wasm`, `bindings/web` | npm package `mindoodb-web` for browsers, with tests that run in Chromium and WebKit |
 | `interop` | seed, compatibility check, memory measurement |
@@ -64,6 +64,7 @@ The packages for apps:
 ```bash
 ./bindings/swift/build.sh && (cd bindings/swift && swift test) && ./bindings/ios/build.sh      # needs Xcode
 ./bindings/android/build.sh test && ./bindings/android/build.sh   # needs ANDROID_HOME and JAVA_HOME; library into build/maven
+./bindings/jvm/build.sh test && ./bindings/jvm/build.sh   # needs JAVA_HOME; all platforms also Docker and cargo-xwin
 ./bindings/dart/build.sh && (cd bindings/dart && dart test)       # needs flutter_rust_bridge_codegen 2.13.0 and ANDROID_HOME
 cd bindings/dart/example && flutter test integration_test -d DEVICE
 ./bindings/react-native/build.sh test && (cd bindings/react-native && npm test)   # in Node; without "test" also for iOS and Android

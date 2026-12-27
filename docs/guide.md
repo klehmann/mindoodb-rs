@@ -89,6 +89,40 @@ val list = team["shopping"]
 ```
 
 <!-- end -->
+<!-- for jvm -->
+### Compose, or a server
+
+```kotlin
+@Serializable data class Item(val title: String, val done: Boolean = false)
+
+val directory = File(System.getProperty("user.home"), ".my-app/team")
+val team = if (Tenant.exists(directory)) Tenant.open(directory, password)
+    else Tenant.create(directory, "Our shopping", "Anna Smith/Acme", password)
+val list = team["shopping"]
+
+@Composable fun Shopping(list: Database) {
+    val scope = rememberCoroutineScope()
+    val items by remember {
+        list.observe<Item>(sortBy = listOf(Sort.ascending("title")))
+    }.collectAsState(emptyList())
+    LazyColumn {
+        items(items, { it.docId }) { item ->
+            Text(item.fields.title, Modifier.clickable {
+                scope.launch { list.update(item.docId, fieldsOf("done" to true)) }
+            })
+        }
+    }
+}
+```
+
+A server has the same `Tenant`, only without a screen. It keeps one object for each person it works for and uses it from all its threads:
+
+```kotlin
+val open = list.query<Item>(where = field("done") eq false)          // in a request
+scope.launch { list.changes.collect { reindex() } }                 // as long as the server runs
+scope.launch { team.serverChanges.collect { team.sync("shopping") } }
+```
+<!-- end -->
 <!-- for dart -->
 ### Flutter
 
@@ -179,6 +213,10 @@ because rules can apply to a whole organization, `*/o=Acme`. An app for families
 <!-- for swift,kotlin,dart,react-native -->
 > **Which password?** Make a random one at the first start and keep it in the keychain or keystore. Nobody has to type it. The example
 > app does it this way. [What the password does](#the-password), and how to change it, is at the end.
+<!-- end -->
+<!-- for jvm -->
+> **Which password?** In a program for people, ask for it at the start, as the example does, or keep a random one in the keychain of the
+> system. A server gets it from wherever it has its other secrets. [What the password does](#the-password), and how to change it, is at the end.
 <!-- end -->
 
 ## Now with a second person
@@ -604,7 +642,7 @@ const stop = team.onServerChange(() => team.sync());
 <!-- for swift -->
 To stop it, cancel the task.
 <!-- end -->
-<!-- for kotlin -->
+<!-- for kotlin,jvm -->
 To stop it, cancel the coroutine.
 <!-- end -->
 <!-- for dart,react-native,web -->
@@ -612,7 +650,7 @@ To stop it, call `team.cancelSync()`.
 <!-- end -->
 If the connection breaks or the app is closed, nothing is lost: the next sync goes on from there.
 
-<!-- for swift,kotlin,dart,react-native -->
+<!-- for swift,kotlin,jvm,dart,react-native -->
 ### Without a server, from device to device
 
 Devices of a tenant can also sync with each other: in the same Wi-Fi without any internet, and over the internet by a direct
@@ -646,6 +684,9 @@ for (const device of (await team.devices()).filter((d) => d.isNearby)) await tea
 The rules of the tenant hold here too: a device only hands out what the other person may read, and only takes what they may write.
 By default, name servers and relays of n0 help devices to find each other over the internet; they see which ones, but no content.
 With the reach `network` nothing leaves the network. The other device must have the app open: phones stop apps in the background.
+<!-- for jvm -->
+The firewall of the computer may ask whether the program may accept connections.
+<!-- end -->
 
 <!-- for swift,dart,react-native -->
 - **iOS** asks the user for access to the local network. Put `_mindoodb._udp` below `NSBonjourServices` into the Info.plist, and the
@@ -880,7 +921,7 @@ await db.readFiles(async (file) =>
 const hits = await db.search('invoice');
 ```
 
-<!-- for kotlin,dart,react-native,web -->
+<!-- for kotlin,jvm,dart,react-native,web -->
 `wordsOfPdf` stands for a library of your choice.
 
 <!-- end -->
@@ -1959,7 +2000,7 @@ Anna and Ben change the same document without a connection. What happens afterwa
 Ben both give a new `cast`, a new list of `tags` or a new short title, one of the two versions is gone, without a word. It is right for a
 date, a number, yes or no, and for a value that belongs together.
 
-<!-- for swift,kotlin -->
+<!-- for swift,kotlin,jvm -->
 The type of the property says it:
 <!-- end -->
 
@@ -2062,11 +2103,20 @@ for file in try await trips.files(of: trip) { print(file.fileName, file.size) }
 let image = UIImage(data: try await trips.data(of: id, in: trip))
 ```
 
+<!-- for kotlin -->
 ```kotlin
 val id = trips.addFile(trip, piecesOf { contentResolver.openInputStream(uri)!! }, "image/jpeg", "tram.jpg")
 val bytes = trips.readFile(trip, id)
 val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 ```
+<!-- end -->
+<!-- for jvm -->
+```kotlin
+val id = trips.addFile(trip, File("tram.jpg"), "image/jpeg")
+val bytes = trips.readFile(trip, id)
+val image = ImageIO.read(bytes.inputStream())
+```
+<!-- end -->
 
 ```dart
 final id = await trips.addFileFrom(trip, picked.path, fileName: 'tram.jpg', mimeType: 'image/jpeg');
@@ -2119,7 +2169,7 @@ downloads in pieces.
 
 ### A video that can be wound forward
 
-<!-- for swift,kotlin -->
+<!-- for swift,kotlin,jvm -->
 The player asks for the bytes it needs, and only their pieces are decrypted. Nothing is unpacked to a temporary file.
 <!-- end -->
 
@@ -2222,7 +2272,7 @@ In short: SQLite files with SQLCipher, in a directory of your choice, with keys 
 
 ### Where it is
 
-<!-- for swift,kotlin,dart,react-native -->
+<!-- for swift,kotlin,jvm,dart,react-native -->
 Everything of a tenant is in the directory that you name in `create`, `open` or `askToJoin`, and nowhere else. MindooDB has no place of its
 own. Take one that belongs to your app and that the system does not clean up:
 <!-- end -->
@@ -2233,6 +2283,10 @@ empties, and not `documentsDirectory`, which people may see in Files.
 <!-- end -->
 <!-- for kotlin -->
 `filesDir`, which is `/data/data/<package>/files`. Not `cacheDir`, which the system empties, and not external storage.
+<!-- end -->
+<!-- for jvm -->
+`~/Library/Application Support/<app>` on a Mac, `%APPDATA%\<app>` on Windows, `~/.local/share/<app>` or for a service `/var/lib/<app>` on
+Linux. A disk of this computer, not one in the network. Only one process may use the directory at a time, with one `Tenant` object.
 <!-- end -->
 <!-- for dart -->
 `getApplicationSupportDirectory()`. That is `Library/Application Support` in the container of the app on iOS and macOS, and
@@ -2283,7 +2337,7 @@ name and the address of the server.
 Leave the files to MindooDB. Another program that writes to them would break the chain of signed changes, and their layout may change with
 a version.
 
-<!-- for swift,kotlin,dart,react-native -->
+<!-- for swift,kotlin,jvm,dart,react-native -->
 `create` and `askToJoin` can also keep the store without SQLCipher (`storage`, *plain* or *files*), so that MindooDB for Node.js can open it
 too. Documents and files are encrypted then as well, but their ids, times and authors can be read.
 <!-- end -->
@@ -2315,7 +2369,7 @@ app is ended in the middle of it, either the old or the new password is right, n
 - **Nobody can reset it.** Without the password the data on this device is lost. If others have the tenant too, delete the directory and
   join again; another device of yours can [let this one in](#another-device-of-your-own). If this was the only device,
   everything is lost, also what is on a server, because nobody else has the keys.
-<!-- for swift,kotlin,dart,react-native -->
+<!-- for swift,kotlin,jvm,dart,react-native -->
 - **When your app makes the password itself**, save the new one next to the old one first, then change it, then delete the old one. After a
   crash try both.
 - **If you want people to type one**, ask for it at the start and give it to `open`, which fails if it is wrong. Better still, keep a random
@@ -2342,6 +2396,10 @@ and could not be opened. So set `android:allowBackup="false"` in the manifest, a
 [backup rules](https://developer.android.com/identity/data/autobackup). The new phone joins as
 [another device](#another-device-of-your-own).
 
+<!-- end -->
+<!-- for jvm -->
+Copy the directory while no program uses it, so that all files are of the same moment. The copy needs the password. Do not go on with it
+on a second computer at the same time: that one joins as [another device](#another-device-of-your-own).
 <!-- end -->
 <!-- for dart,react-native -->
 On iOS the same happens with Application Support and an entry of the keychain that is only for this device. There the attribute

@@ -4,7 +4,6 @@
 # The command finds the server in MINDOODB_SERVER_URL and the one who may create tenants there in
 # MINDOODB_SERVER_USER, an identity file, and MINDOODB_SERVER_PASSWORD. For the core that is
 #   joining.sh ts cargo test -p mdb-server --test app -- --ignored all_ways
-# With ANYONE=1 everybody may create tenants there.
 set -euo pipefail
 W=$(cd "$(dirname "$0")/.." && pwd)
 kind=$1; shift

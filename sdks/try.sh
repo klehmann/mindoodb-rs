@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Uses what make.py made like a developer would: a new project takes the package out of a git repository
 # by its version, runs the first steps of the README, and the example app is built.
-#   sdks/try.sh swift|android|flutter|react-native|web …
+#   sdks/try.sh swift|android|jvm|flutter|react-native|web …
 # Needs Xcode; ANDROID_HOME and JAVA_HOME; flutter; for the web PLAYWRIGHT_DIR, a directory with Playwright.
 set -euo pipefail
 cd "$(dirname "$0")/.."; W=$PWD; T=$W/build/try
@@ -35,6 +35,36 @@ X
 android_() {
   cd "$R/example"; ./gradlew -q assembleRelease
   ls -l app/build/outputs/apk/release/*.apk
+}
+jvm_() {
+  mkdir -p app/src/main/kotlin; cd app; cp -R "$R/example/gradle" "$R/example/gradlew" .
+  printf 'dependencyResolutionManagement { repositories { mavenCentral(); maven(uri("%s/maven")) } }\n' "$R" > settings.gradle.kts
+  cat > build.gradle.kts <<X
+plugins { kotlin("jvm") version "2.3.21"; kotlin("plugin.serialization") version "2.3.21"; application }
+dependencies { implementation("de.mindoo:mindoodb-jvm:$VERSION") }
+application { mainClass = "AppKt" }
+X
+  cat > src/main/kotlin/App.kt <<'X'
+import de.mindoo.mindoodb.*
+import java.nio.file.Files
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.Serializable
+
+@Serializable data class Item(val title: String, val done: Boolean = false)
+suspend fun main() {
+    val directory = Files.createTempDirectory("try").toFile()
+    val team = Tenant.create(java.io.File(directory, "team"), "Our shopping", "Anna Smith/Acme", "secret")
+    val list = team["shopping"]
+    list.create(Item("Milk"))
+    val items = list.observe<Item>(sortBy = listOf(Sort.ascending("title"))).first()
+    println("found ${items.size} ${items[0].fields.title}")
+    team.close()
+    directory.deleteRecursively()
+}
+X
+  ./gradlew -q run | tee /dev/stderr | grep -q '^found 1 Milk$'
+  cd "$R/example"; ./gradlew -q :example:test :example:createDistributable
+  du -sh example/build/compose/binaries/main/app/*
 }
 flutter_() {
   mkdir -p app/bin; cd app

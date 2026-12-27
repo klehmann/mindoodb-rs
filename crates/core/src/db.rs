@@ -223,10 +223,6 @@ impl Db<'_> {
     pub fn get_at(&self, doc_id: &str, at: i64) -> Result<Option<Document>> {
         none_if_gone(self.load(doc_id, Some(self.right_after(at))))
     }
-    /// As it is now, also a deleted one (see `deleted`), for whoever goes through many.
-    pub fn look(&self, doc_id: &str) -> Result<Option<Document>> {
-        none_if_gone(self.load_passing(doc_id))
-    }
     /// Also a deleted one.
     pub(crate) fn load(&self, doc_id: &str, until: Option<Until>) -> Result<Document> {
         self.load_kept(doc_id, until, true)

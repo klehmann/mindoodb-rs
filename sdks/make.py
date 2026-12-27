@@ -2,7 +2,7 @@
 """Puts together the packages that developers get, each as the content of a repository of its own:
 library, sources, guide and example. The build.sh of each binding must have run for all platforms.
 
-    python3 sdks/make.py [swift|android|flutter|react-native|web …]    into build/sdks/mindoodb-sdk-…
+    python3 sdks/make.py [swift|android|jvm|flutter|react-native|web …]    into build/sdks/mindoodb-sdk-…
 
 sdks/try.sh uses them like a developer would, and sdks/push.sh puts them on GitHub."""
 import gzip, json, re, shutil, subprocess, sys
@@ -16,14 +16,16 @@ B = ROOT / 'bindings'
 VERSION = '0.0.5'
 OWNER = 'klehmann'
 PLATFORM = {
-    'swift': 'iOS and macOS', 'android': 'Android', 'flutter': 'Flutter and Dart', 'react-native': 'React Native', 'web': 'browsers',
+    'swift': 'iOS and macOS', 'android': 'Android', 'jvm': 'desktops and servers with Java', 'flutter': 'Flutter and Dart', 'react-native': 'React Native', 'web': 'browsers',
 }
 LANGUAGE = {'android': 'kotlin', 'flutter': 'dart'}
 # What the library of each is made from, and for which platforms.
 APPLE = ['aarch64-apple-darwin', 'aarch64-apple-ios']
+COMPUTERS = ['aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu']
 PHONES = ['aarch64-linux-android', 'armv7-linux-androideabi', 'x86_64-linux-android']
 CRATE = {
-    'swift': ('mindoodb-ffi', APPLE), 'android': ('mindoodb-ffi', PHONES), 'flutter': ('mindoodb_dart', APPLE + PHONES),
+    'swift': ('mindoodb-ffi', APPLE), 'android': ('mindoodb-ffi', PHONES), 'jvm': ('mindoodb-ffi', COMPUTERS),
+    'flutter': ('mindoodb_dart', APPLE + PHONES),
     'react-native': ('mindoodb-rn', APPLE[1:] + PHONES), 'web': ('mindoodb-wasm', ['wasm32-unknown-unknown']),
 }
 # GitHub takes no larger files.
@@ -88,6 +90,19 @@ def android(to):
     return {'SIZE': f'{min(sizes) / 1e6:.0f} to {max(sizes) / 1e6:.0f}'}
 
 
+def jvm(to):
+    built(ROOT / 'build/maven-jvm', to / 'maven')
+    copy(B / 'jvm', to / 'example', 'example', 'gradle', 'gradlew', 'gradle.properties', 'build.gradle.kts', 'settings.gradle.kts')
+    edit(to / 'example/settings.gradle.kts', ('include(":example", ":mindoodb")', 'include(":example")'),
+         ('mavenCentral() } }\nrootProject', 'mavenCentral(); maven(uri("../maven")) } }\nrootProject'))
+    edit(to / 'example/example/build.gradle.kts', ('project(":mindoodb")', f'"de.mindoo:mindoodb-jvm:{VERSION}"'))
+    (to / '.gitignore').write_text('.gradle/\n.kotlin/\nexample/**/build/\n.idea/\n.DS_Store\n')
+    jar = to / f'maven/de/mindoo/mindoodb-jvm/{VERSION}/mindoodb-jvm-{VERSION}.jar'
+    listing = subprocess.run(['unzip', '-l', str(jar)], capture_output=True, text=True, check=True).stdout
+    assert len(re.findall(r'mindoodb_ffi\.(?:so|dylib|dll)', listing)) == 5, listing
+    return {'SIZE': megabytes(jar)}
+
+
 def flutter(to):
     copy(B / 'dart', to, 'pubspec.yaml', 'lib', 'hook', 'test', 'example')
     built(B / 'dart/native', to / 'native')
@@ -123,7 +138,7 @@ def web(to):
     return {'SIZE': f'{len(gzip.compress(wasm)) / 1e6:.1f}'}
 
 
-MAKE = {'swift': swift, 'android': android, 'flutter': flutter, 'react-native': react_native, 'web': web}
+MAKE = {'swift': swift, 'android': android, 'jvm': jvm, 'flutter': flutter, 'react-native': react_native, 'web': web}
 
 
 def make(sdk):

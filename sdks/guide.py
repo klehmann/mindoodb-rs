@@ -1,9 +1,9 @@
-"""The guide of one SDK, out of docs/guide.md: python3 sdks/guide.py swift|kotlin|dart|react-native|web"""
+"""The guide of one SDK, out of docs/guide.md: python3 sdks/guide.py swift|kotlin|jvm|dart|react-native|web"""
 import re, sys
 from pathlib import Path
 
-FENCES = {'swift': {'swift'}, 'kotlin': {'kotlin'}, 'dart': {'dart'}, 'react-native': {'ts', 'tsx'}, 'web': {'ts', 'tsx'}}
-COLUMNS = {'swift': 'Swift', 'kotlin': 'Kotlin', 'dart': 'Dart', 'react-native': 'TypeScript', 'web': 'TypeScript'}
+FENCES = {'swift': {'swift'}, 'kotlin': {'kotlin'}, 'jvm': {'kotlin'}, 'dart': {'dart'}, 'react-native': {'ts', 'tsx'}, 'web': {'ts', 'tsx'}}
+COLUMNS = {'swift': 'Swift', 'kotlin': 'Kotlin', 'jvm': 'Kotlin', 'dart': 'Dart', 'react-native': 'TypeScript', 'web': 'TypeScript'}
 LANGUAGES = {f for all in FENCES.values() for f in all}
 
 

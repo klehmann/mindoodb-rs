@@ -48,7 +48,7 @@ const EXTRACTION_FIELD: &str = "extractionSetup";
 pub const ATTACHMENTS: &str = "_attachments";
 /// Larger files are not read for their text.
 const MAX_FILE: u64 = 16 * 1024 * 1024;
-pub const NOT_ENABLED: &str = "fulltext-not-enabled";
+pub(crate) const NOT_ENABLED: &str = "fulltext-not-enabled";
 
 /// Words to look for.
 #[derive(Clone, Debug, PartialEq, Serialize)]

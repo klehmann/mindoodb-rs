@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Puts what make.py made on GitHub, each in its own PRIVATE repository, with the version as a tag. A
 # version that is there already is never changed.
-#   sdks/push.sh swift|android|flutter|react-native|web …
+#   sdks/push.sh swift|android|jvm|flutter|react-native|web …
 set -euo pipefail
 cd "$(dirname "$0")/.."; W=$PWD; OWNER=klehmann
 VERSION=$(sed -n "s/^VERSION = '\(.*\)'/\1/p" sdks/make.py)

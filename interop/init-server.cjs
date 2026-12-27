@@ -15,9 +15,7 @@ const [, , dir, adminOut] = process.argv;
   fs.writeFileSync(`${dir}/server.identity.json`, JSON.stringify(server, null, 2));
   fs.writeFileSync(`${dir}/trusted-servers.json`, "[]");
   fs.writeFileSync(`${dir}/config.json`, JSON.stringify({
-    capabilities: { "ALL:/system/*": [{ username: user.username, publicsignkey: user.userSigningKeyPair.publicKey }],
-      // Everybody may bring a tenant.
-      ...(process.env.ANYONE && { "POST:/system/tenants/*": [{ username: "*", publicsignkey: "*" }] }) },
+    capabilities: { "ALL:/system/*": [{ username: user.username, publicsignkey: user.userSigningKeyPair.publicKey }] },
     rateLimits: { sync: { windowMs: 60000, max: 1000000 }, auth: { windowMs: 60000, max: 100000 } },
   }, null, 2));
   fs.writeFileSync(adminOut, JSON.stringify({ user, password: "sys-pass" }));
