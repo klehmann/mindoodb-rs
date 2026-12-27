@@ -1,4 +1,4 @@
-"""Compiles every snippet of the website as it stands there, those of the Learning Center and those of the quickstarts: python3 sdks/snippets_compile.py <website> [typescript swift kotlin dart react-native rust]
+"""Compiles every snippet of the website as it stands there, those of the Learning Center and those of the quickstarts: python3 sdks/snippets_compile.py <website> [typescript swift kotlin jvm dart react-native rust]
 
 Each one becomes a function of its own; what it does not make itself (`team`, `db`, `showList` ..) is declared around it. Nothing runs.
 MINDOODB_DIR names a built mindoodb for typescript. For Blood there is sdks/blood/test.sh, which also runs them.
@@ -195,7 +195,7 @@ def imports_first(code):
 
 def check(sdk, website):
     names = {'react-native': 'reactNative'}
-    code = of_website(website, names.get(sdk, sdk))
+    code = {} if sdk == 'jvm' else of_website(website, names.get(sdk, sdk))
     env, more = dict(os.environ), []
     if sdk == 'rust':
         import rust_snippets
@@ -220,6 +220,30 @@ def check(sdk, website):
         more = [(ROOT / 'bindings/android/app/src/main/java/SnippetsQuickstart.kt', KOTLIN_APP + quick['write'].replace(item, '').replace('import kotlinx.serialization.Serializable\n', '').replace('import de.mindoo.mindoodb.*\n', '')
                  + '\n}\n' + quick['show'] + '\n' + ''.join(f'suspend fun quick_{k}() {{\n{quick[k]}\n}}\n' for k in ('publish', 'ask', 'approve', 'enter')))]
         end.append(':app:compileDebugKotlin')
+    elif sdk == 'jvm':
+        # Its steps are those of Kotlin; only the quickstart is its own, and has some Java in it.
+        quick = quickstart(website, sdk)
+        wrapper, java = quick['show'].split('\n// In Java\n')
+        item = re.search(r'^@Serializable data class .*\n', quick['write'], re.M)[0]
+        package = 'package de.mindoo.mindoodb.quickstart'
+        tests = ROOT / 'bindings/jvm/mindoodb/src/test'
+        (tests / 'java').mkdir(exist_ok=True)
+        at, end = tests / 'kotlin/SnippetsQuickstart.kt', ['./gradlew', '-q', ':mindoodb:compileTestJava']
+        text = package + '''
+import de.mindoo.mindoodb.*
+import java.io.File
+import java.util.concurrent.CompletableFuture
+import kotlinx.coroutines.*
+import kotlinx.coroutines.future.future
+import kotlinx.serialization.Serializable
+val directory: File get() = TODO()
+val password: String get() = TODO()
+val link: String get() = TODO()
+val identityFile: String get() = TODO()
+val identityPassword: String get() = TODO()
+val team: Tenant get() = TODO()
+''' + item + wrapper + ''.join(f'suspend fun quick_{k}() {{\n{quick[k].replace(item, "") if k != "write" else without_imports(quick[k]).replace(item, "")}\n}}\n' for k in ('write', 'publish', 'ask', 'approve', 'enter'))
+        more = [(tests / 'java/SnippetsMain.java', f'{package};\nclass SnippetsMain {{\n  static void main(Shopping shopping) {{\n{java}\n  }}\n}}\n')]
     elif sdk == 'dart':
         at, end = ROOT / 'bindings/dart/test/snippets.dart', ['dart', 'analyze', '--fatal-warnings', 'test/snippets.dart']
         text = DART + ''.join(f'Future<void> snippet_{k}() async {{\n{v}\n}}\n' for k, v in code.items())
@@ -262,11 +286,13 @@ def check(sdk, website):
     finally:
         for path, _ in files:
             path.unlink()
+        if sdk == 'jvm':
+            (tests / 'java').rmdir()
 
 
 if __name__ == '__main__':
     args = [a for a in sys.argv[1:] if a[0] != '-']
-    sdks = args[1:] or ['typescript', 'swift', 'kotlin', 'dart', 'react-native', 'rust']
+    sdks = args[1:] or ['typescript', 'swift', 'kotlin', 'jvm', 'dart', 'react-native', 'rust']
     bad = 0
     with ThreadPoolExecutor() as pool:
         for sdk, code, out in pool.map(lambda s: check(s, args[0]), sdks):
