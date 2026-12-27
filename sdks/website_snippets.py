@@ -27,7 +27,11 @@ STEPS = {
     'related': [('Documents that belong together', 0)],
     'near': [('Near in meaning', 0)],
     'map': [('Near on the map', 0)],
-    'history': [('History', 0), ('As it was, and at the same time', 0)],
+    'history': [('History', 0)],
+    'version': [('History', 1)],
+    'restore': [('History', 2)],
+    'timeTravel': [('As it was, and at the same time', 0)],
+    'bringBack': [('As it was, and at the same time', 1)],
     'drafts': [('Drafts', 0)],
     'rights': [('Groups, rights, and people who leave', 0)],
     'readers': [('Only for some people', 0)],
@@ -93,8 +97,6 @@ def snippets(sdk, text):
             says = ['1. The new device asks, under the same name', '2. A device that is in already vouches for it',
                     '3. The new device gets in with the address of the server']
             codes = [f'// {t}\n{c}' for t, c in zip(says, codes)]
-        if step == 'history':
-            codes[1] = '// The whole database as it was, for all calls that read\n' + codes[1]
         out[step] = '\n\n'.join(codes)
     return out
 

@@ -1643,30 +1643,85 @@ console.log(found[0].includes?.customer.fields.name);
 
 ### History
 
-Every change is kept, with who made it and when. Going back is a new change, so nothing is lost by it.
+A document is the sum of its changes, and each is kept with who made it and when. That is what the history lists, and the next two
+sections use the same changes: a document as it was after one of them, and a whole database as it was at a time.
 
 ```swift
-let changes = try await db.history(of: id).changes                          // the newest first
-let before = try await db.document(id, after: changes[1], as: Item.self)
-try await db.restore(id, to: changes[1])
+// 50 at a time, the oldest first
+let history = try await db.history(of: id)
+for change in history.changes { print(change.date, change.by, change.kind) }
+// nil at the end, or for the next page: history(of: id, from: more)
+let more = history.next
 ```
 
 ```kotlin
-val changes = db.history(id).changes                                        // the newest first
-val before = db.documentAfter<Item>(id, changes[1])
-db.restore(id, changes[1])
+// 50 at a time, the oldest first
+val history = db.history(id)
+for (change in history.changes) println("${Date(change.at)} ${change.by} ${change.kind}")
+// null at the end, or for the next page: history(id, from = more)
+val more = history.next
 ```
 
 ```dart
-final changes = (await db.history(id)).changes; // the newest first
-final before = await db.documentAfter(id, changes[1]);
-await db.restore(id, changes[1]);
+// 50 at a time, the oldest first
+final history = await db.history(id);
+for (final change in history.changes) {
+  print('${change.date} ${change.by} ${change.kind}');
+}
+// null at the end, or for the next page: history(id, from: more)
+final more = history.next;
 ```
 
 ```ts
-const { changes } = await db.history(id); // the newest first
-const before = await db.documentAfter(id, changes[1]);
-await db.restore(id, changes[1]);
+// 50 at a time, the oldest first
+const { changes, next } = await db.history(id);
+for (const change of changes) console.log(change.date, change.by, change.kind);
+// next: null at the end, or for the next page: history(id, next)
+```
+
+The document as it was after a change, only to look at:
+
+```swift
+// change: the one somebody picked in the history
+let before = try await db.document(id, after: change, as: Item.self)
+print(before?.title ?? "")
+```
+
+```kotlin
+// change: the one somebody picked in the history
+val before = db.documentAfter<Item>(id, change)
+println(before?.title)
+```
+
+```dart
+// change: the one somebody picked in the history
+final before = await db.documentAfter(id, change);
+print(before?['title']);
+```
+
+```ts
+// change: the one somebody picked in the history
+const before = await db.documentAfter(id, change);
+console.log(before?.title);
+```
+
+And back to it. That is one more change on top: fields and files read as they did then, what came in between stays in the history, and
+the step back can be taken back the same way. A deleted document is there again.
+
+```swift
+try await db.restore(id, to: change)
+```
+
+```kotlin
+db.restore(id, change)
+```
+
+```dart
+await db.restore(id, change);
+```
+
+```ts
+await db.restore(id, change);
 ```
 
 ### What changed since
@@ -1835,6 +1890,30 @@ final then = await yesterday.query(where: field('open').equals(true));
 ```ts
 const yesterday = db.asOf(new Date(Date.now() - 86_400_000));
 const then = await yesterday.query({ filter: eq(field('open'), true) });
+```
+
+Nothing can be written there. To bring something back, read it there and write it to the database of today:
+
+```swift
+if let old = try await yesterday.document(id) {
+    try await db.update(id, ["title": old["title"] ?? .null])
+}
+```
+
+```kotlin
+yesterday.document<JsonObject>(id)?.let { old ->
+    db.update(id, fieldsOf("title" to old["title"]))
+}
+```
+
+```dart
+final old = await yesterday.document(id);
+if (old != null) await db.update(id, {'title': old['title']});
+```
+
+```ts
+const old = await yesterday.document(id);
+if (old) await db.update(id, { title: old.title });
 ```
 
 It goes by the clocks of the devices. If somebody could gain from a wrong clock, say `confirmed`: then only what a server had received by
