@@ -110,7 +110,7 @@ if __name__ == '__main__':
         esc = lambda s: s.replace('\\', '\\\\').replace('`', '\\`').replace('${', '\\${')
         body = ''.join(f'\t{k}: `{esc(v)}`,\n' for k, v in code.items())
         (Path(sys.argv[1]) / f'{name}.ts').write_text(
-            f'/** The snippets of `/[locale]/get-started/snippets`, word for word out of the guide of the SDK, which is compiled there. */\n'
+            f'/** The snippets of `/[locale]/learn`, word for word out of the guide of the SDK, which is compiled there. */\n'
             f'export const {name}: Record<string, string> = {{\n{body}}};\n')
         if '-p' in sys.argv:
             for k, v in code.items(): print(f'--- {sdk} {k}\n{v}')
