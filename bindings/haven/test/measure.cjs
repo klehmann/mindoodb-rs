@@ -1,5 +1,5 @@
 // The core and the TypeScript variant below Haven's own functions, with the same big database:
-//   DOCS=20000 interop/joining.sh ts node bindings/haven/test/measure.cjs
+//   ROUNDS=3 DOCS=20000 interop/joining.sh ts node bindings/haven/test/measure.cjs
 // Two dev servers: CORE (with the layer) and USUAL (without), see vite.rust.config.ts of the local copy.
 const fs = require("fs"), os = require("os"), path = require("path"), { execSync, spawn } = require("child_process"), env = process.env;
 const at = { core: env.CORE_URL ?? "http://127.0.0.1:6174", usual: env.USUAL_URL ?? "http://127.0.0.1:6175" };
@@ -25,14 +25,33 @@ async function plainPage(at, args) {
   const port = fs.readFileSync(file, "utf8").split("\n")[0], pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
   const line = new WebSocket(pages.find((p) => p.type === "page").webSocketDebuggerUrl), asked = new Map(); let n = 0;
   await new Promise((ok, no) => { line.onopen = ok; line.onerror = no; });
-  line.onmessage = ({ data }) => { const m = JSON.parse(data); asked.get(m.id)?.(m); asked.delete(m.id); };
-  const send = (method, params = {}) => new Promise((ok, no) => { setTimeout(() => no(new Error(`${method}: no answer`)), 180_000).unref(); asked.set(++n, ok); line.send(JSON.stringify({ id: n, method, params })); });
+  const send = (method, params = {}, sessionId) => new Promise((ok, no) => { setTimeout(() => no(new Error(`${method}: no answer`)), 180_000).unref(); asked.set(++n, ok); line.send(JSON.stringify({ id: n, method, params, sessionId })); });
+  // With PROFILE=<directory>: where the page and its workers spend their time, one file for each.
+  const watched = new Map();
+  const watch = async (id, what) => {
+    watched.set(id, what);
+    await send("Profiler.enable", {}, id); await send("Profiler.setSamplingInterval", { interval: 500 }, id); await send("Profiler.start", {}, id);
+    await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, id);
+  };
+  line.onmessage = ({ data }) => {
+    const m = JSON.parse(data); asked.get(m.id)?.(m); asked.delete(m.id);
+    if (m.method === "Target.attachedToTarget") watch(m.params.sessionId, m.params.targetInfo.url.split("/").pop().split("?")[0]).catch(() => {});
+  };
   return {
     async goto(url) { await send("Page.navigate", { url }); await new Promise((ok) => setTimeout(ok, 1000)); },
     async evaluate(what) {
       const { result: r, error } = await send("Runtime.evaluate", { expression: typeof what === "string" ? what : `(${what})()`, awaitPromise: true, returnByValue: true });
       if (error || r.exceptionDetails) throw new Error(JSON.stringify(error ?? r.exceptionDetails).slice(0, 500));
       return r.result.value;
+    },
+    startProfile: () => env.PROFILE && watch(undefined, "page"),
+    async saveProfile(name) {
+      if (!env.PROFILE) return;
+      for (const [i, [id, what]] of [...watched].entries()) {
+        const { result } = await send("Profiler.stop", {}, id);
+        if (result?.profile) fs.writeFileSync(path.join(env.PROFILE, `${name}-${i}-${what}.cpuprofile`), JSON.stringify(result.profile));
+      }
+      watched.clear();
     },
     async close() { const over = new Promise((ok) => browser.once("exit", ok)); send("Browser.close").catch(() => {}); await over; },
   };
@@ -62,7 +81,9 @@ async function visit(which, profile, part, more = {}) {
     await page.goto(`${at[which]}/favicon.png`);
     // Loading the program is not what is compared.
     await page.evaluate(() => import("/src/lib/mindoodb/session.ts").then(() => 0)); look(); const before = now; peak = now;
+    await page.startProfile?.();
     const out = await page.evaluate(`(${parts})(${JSON.stringify({ ...given, ...more, part })})`);
+    await page.saveProfile?.(`${which}-${part}`);
     if (out.error) throw new Error(`${out.error}\n${JSON.stringify(out.times)}\n${problems.slice(0, 5).join("\n")}`);
     await new Promise((ok) => setTimeout(ok, 14000)); look();
     return { ...out, load, mb: { before, peak, after: now } };
@@ -74,9 +95,12 @@ async function visit(which, profile, part, more = {}) {
     const seeded = env.SEED && fs.existsSync(env.SEED) ? JSON.parse(fs.readFileSync(env.SEED, "utf8")) : (await visit("core", "seed", "seed")).state;
     if (env.SEED) fs.writeFileSync(env.SEED, JSON.stringify(seeded)); console.log("seeded", DOCS);
     if (env.PART) return void ((code = 0), console.log(env.PART, JSON.stringify({ ...(await visit("core", "core", env.PART, { state: seeded })), state: undefined })));
-    for (const which of (env.ONLY ?? "core,usual").split(",")) {
-      const first = await visit(which, which, "first", { state: seeded }); console.log(which, "first", JSON.stringify({ ...first, state: undefined }));
-      for (const n of [1, 2]) console.log(which, "again", n, JSON.stringify(await visit(which, which, "again", { state: seeded })));
+    // Each round starts with nothing on the device, and the other one goes first.
+    const both = (env.ONLY ?? "core,usual").split(",");
+    for (let round = 0; round < Number(env.ROUNDS ?? 1); round++) for (const which of round % 2 ? [...both].reverse() : both) {
+      const first = await visit(which, which + round, "first", { state: seeded }); console.log(which, "first", JSON.stringify({ ...first, state: undefined }));
+      if (!env.PROFILE) for (const n of [1, 2]) console.log(which, "again", n, JSON.stringify(await visit(which, which + round, "again", { state: seeded })));
+      fs.rmSync(path.join(dir, which + round), { recursive: true, force: true });
     }
     code = 0;
   } catch (e) { console.error(e.message); }

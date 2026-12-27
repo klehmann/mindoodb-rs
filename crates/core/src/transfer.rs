@@ -382,9 +382,10 @@ impl Known {
 impl Default for Options<'_> {
     fn default() -> Self {
         Self {
-            page: 1000,
-            // In a browser one request waits for the other, and every commit for the disk.
-            batch: if cfg!(target_family = "wasm") { 500 } else { 250 },
+            // In a browser one request waits for the other, and every commit for the disk. Besides, a commit writes and
+            // encrypts nearly all pages of the indexes again, however few entries there are.
+            page: if cfg!(target_family = "wasm") { 2000 } else { 1000 },
+            batch: if cfg!(target_family = "wasm") { 1000 } else { 250 },
             batch_bytes: 4 * 1024 * 1024,
             parallel: 3,
             latest_only: false,
