@@ -270,6 +270,17 @@ impl App {
         let found = self.db(db)?.fulltext()?.search(&TextSearch::of(words), Some(limit))?;
         Ok(serde_json::to_string(&found.hits)?)
     }
+    /// Files whose words could be found if somebody read them, as `[{ "docId", "attachmentId", "fileName",
+    /// "mimeType", "size" }]`, if the configuration has `"attachments": true`. `after` is the last
+    /// file of the page before, or empty. The app reads what it can, such as a PDF, before it
+    /// searches, and says so with `take_file_text`.
+    pub fn unread_files(&self, db: &str, after: &str, limit: usize) -> Result<String> {
+        Ok(serde_json::to_string(&self.db(db)?.fulltext()?.unread_files(after, limit)?)?)
+    }
+    /// What it read, or None if there is nothing to read. Only for searching on this device.
+    pub fn take_file_text(&self, db: &str, file: &str, text: Option<&str>) -> Result<()> {
+        self.db(db)?.fulltext()?.take_file_text(file, text)
+    }
 
     // ---- documents
 

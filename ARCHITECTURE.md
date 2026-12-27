@@ -239,6 +239,11 @@ module with the same names, over the core in a browser. What the core does not d
   for the original: it may ask the core for a key, which waits for the feeding.
 - A copy of a sealed document gets readers of its own (`copy.rs`): those that are named, or only who copies. With history it needs the name
   of a key, because everyone who has that key reads all of it.
+- The text of files for searching: the app has the programs that read a PDF or a Word file, and they need time. So the index
+  only notes such files (`FullText::unread_files`), the app reads them before it searches, and `take_file_text` puts the words in.
+  A file is read once, until it changes.
+- The core of a person's tenant stays open as long as the app has a tenant object of it that was not closed. With the last one it is
+  closed, so its keys leave the worker. `deleteLocalTenant` deletes what is left of one that nobody can open any more.
 - `views.ts` has views and navigators over `app/walk.rs`. Marks are kept in JavaScript, because there they are set without waiting, and
   sent before the next step. Views with functions or filing stay with the original.
 - The tests in `bindings/haven/test` ask both variants the same and compare the answers.

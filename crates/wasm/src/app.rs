@@ -62,6 +62,10 @@ pub fn create_tenant(dir: &str, label: &str, name: &str, password: &str) -> Js<W
 pub fn open_tenant(dir: &str, password: &str) -> Js<WebApp> {
     App::open(Path::new(dir), password).map(WebApp::of).map_err(err)
 }
+#[wasm_bindgen]
+pub fn delete_at(dir: &str) -> Js<()> {
+    App::delete_at(Path::new(dir)).map_err(err)
+}
 /// The app keeps the keys, see `App::open_with`.
 #[wasm_bindgen]
 pub fn open_with(dir: &str, keys: &str) -> Js<WebApp> {

@@ -154,6 +154,8 @@ export const createTenant = async (dir: string, label: string, name: string, pas
 export const openTenant = async (dir: string, password: string): Promise<Mindoo> =>
   new Mindoo(await ask<About>('openTenant', [dir, password]));
 /** For an app that keeps the keys itself, see `App::open_with` of the core. */
+/** What a tenant left in `dir`, without its password. Nobody may have it open. */
+export const deleteAt = (dir: string): Promise<void> => ask('deleteAt', [dir]);
 export const openWith = async (dir: string, keys: string): Promise<Mindoo> => new Mindoo(await ask<About>('openWith', [dir, keys]));
 export async function enter(dir: string, password: string, server?: string): Promise<Mindoo | undefined> {
   const about = await ask<About | undefined>('enter', [dir, password, server]);

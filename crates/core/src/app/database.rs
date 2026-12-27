@@ -502,6 +502,8 @@ impl App {
             }
 
             // ---- words
+            "unreadFiles" => json!(db.fulltext()?.unread_files(&text(0)?, arg(args, 1)?)?),
+            "takeFileText" => db.fulltext()?.take_file_text(&text(0)?, arg::<Option<String>>(args, 1)?.as_deref()).map(|()| Value::Null)?,
             "searchText" => {
                 let o: Searching = options(args, 1)?;
                 let search = TextSearch {

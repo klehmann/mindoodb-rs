@@ -1,7 +1,7 @@
 // A tenant whose databases are the core's. The directories stay with the TypeScript variant for
 // now; the core gets their entries and the keys.
 import { BaseMindooTenantFactory as Original } from 'mindoodb/browser';
-import { openWith, type Mindoo } from '../../web/dist/web/src/core.js';
+import { deleteAt, openWith, type Mindoo } from '../../web/dist/web/src/core.js';
 import { asOf, inDraft, noticing, RustDB } from './db.ts';
 import { RustStore } from './store.ts';
 import { compared, directoryOver } from './directory.ts';
@@ -17,7 +17,7 @@ export const serverOf = (store: object): string | undefined => servers.get(store
 
 export class RustTenant {
   private constructor(
-    readonly ts: any,
+    public ts: any,
     readonly open: Mindoo,
     private openDB: (id: string, o?: unknown) => Promise<any>,
   ) {}
@@ -25,9 +25,16 @@ export class RustTenant {
     const id = ts.getId();
     const app = await openWith(dir, JSON.stringify({ ...keys, tenant: id, keys: await keysIn(bag, id) }));
     const me = new RustTenant(ts, app, ts.openDB.bind(ts));
-    bag.onChanges?.(() => (me.keysChanged = true));
+    me.unsubscribe = bag.onChanges?.(() => (me.keysChanged = true));
     me.bag = bag;
     return me;
+  }
+  private unsubscribe?: () => void;
+  /** The keys leave the memory of the worker, too. Nothing works with it afterwards. */
+  async close(): Promise<void> {
+    this.unsubscribe?.();
+    await this.feeding.catch(() => {});
+    this.open.uniffiDestroy();
   }
   private bag: any;
   private keysChanged = false;
@@ -108,7 +115,7 @@ export class RustTenant {
     for (const ref of this.others) {
       const other = ref.deref();
       if (!other) this.others.delete(ref);
-      else if (other.getStore().getId() === id) all.push(other);
+      else if (other !== db && other.getStore().getId() === id) all.push(other);
     }
     const done = Promise.all(all.map((d) => d.syncStoreChanges().catch((e: Error) => console.warn('[core] a directory was not read again', e))));
     // While the core is being fed nobody waits: this may ask the core for a key, which waits for the feeding.
@@ -131,6 +138,12 @@ export class RustTenant {
     const accepted = now.filter((m): m is Meta => m?.receivedAt !== undefined);
     for (const m of accepted) pending.delete(m.id);
     return accepted;
+  }
+  /** The app opened the tenant again. The newest is the one to work with, so that those before can go. */
+  adopt(ts: any, openDB: (id: string, o?: unknown) => Promise<any>): void {
+    [this.ts, this.openDB, this.listening] = [ts, openDB, false];
+    this.pending.clear();
+    this.lookAgain();
   }
   /** The app may open the tenant again for the same person, and then has the directories once more. */
   private others = new Set<WeakRef<any>>();
@@ -165,6 +178,38 @@ async function keysIn(bag: any, tenant: string): Promise<Key[]> {
 
 /** The same person on the same tenant has one place. */
 const open = new Map<string, Promise<RustTenant>>();
+/** The tenant objects of the app that use it, by its place. It is closed with the last one, so the app has to close all. */
+const users = new Map<string, Set<symbol>>();
+function leave(dir: string, mine: symbol): Promise<void> {
+  const all = users.get(dir);
+  return all?.delete(mine) && !all.size ? close(dir) : Promise.resolve();
+}
+const closing = new Map<string, Promise<void>>();
+function close(dir: string): Promise<void> {
+  const rust = open.get(dir);
+  if (!rust) return closing.get(dir) ?? Promise.resolve();
+  open.delete(dir);
+  users.delete(dir);
+  const done = rust.then((t) => t.close()).catch(() => {}).finally(() => closing.delete(dir));
+  closing.set(dir, done);
+  return done;
+}
+/** Where the core has what the app keeps under this name, also for one that nobody has open. */
+const PLACES = 'mindoodb-core-places';
+const places = (): Record<string, string[]> => JSON.parse(globalThis.localStorage?.getItem(PLACES) ?? '{}');
+function setPlaces(name: string, dirs: string[]): void {
+  const { [name]: _, ...all } = places();
+  globalThis.localStorage?.setItem(PLACES, JSON.stringify(dirs.length ? { ...all, [name]: dirs } : all));
+}
+async function deletePlace(dir: string): Promise<void> {
+  await close(dir);
+  await deleteAt(dir);
+}
+/** Deletes what the core keeps for the stores of this name (`basePath` of their factory), without opening it. */
+export async function deleteLocalTenant(name: string): Promise<void> {
+  for (const dir of places()[name] ?? []) await deletePlace(dir);
+  setPlaces(name, []);
+}
 /** The databases of a tenant that is open on this device. */
 export async function localDatabasesOf(tenant: string): Promise<string[]> {
   const found = new Set<string>();
@@ -181,10 +226,12 @@ async function digest(text: string): Promise<string> {
 
 export class BaseMindooTenantFactory extends Original {
   private isLocal: boolean;
+  private place?: string;
   constructor(...args: ConstructorParameters<typeof Original>) {
     super(...args);
     const name = (args[0] as object).constructor.name;
     this.isLocal = !/Remote|InMemory/.test(name);
+    this.place = (args[0] as any).defaultBasePath;
   }
   async openTenant(...args: any[]): Promise<any> {
     const ts: any = await (Original.prototype.openTenant as any).apply(this, args);
@@ -202,6 +249,8 @@ export class BaseMindooTenantFactory extends Original {
     };
     const dir = `haven/${id}-${await digest(given.signing.publicKey)}`;
     const openDB = ts.openDB.bind(ts);
+    await closing.get(dir);
+    if (this.place && !places()[this.place]?.includes(dir)) setPlaces(this.place, [...(places()[this.place] ?? []), dir]);
     let rust = open.get(dir);
     const isAgain = !!rust;
     if (!rust) {
@@ -212,6 +261,18 @@ export class BaseMindooTenantFactory extends Original {
         console.error('[core] the tenant could not be opened', e);
       });
     }
+    const mine = Symbol();
+    users.set(dir, (users.get(dir) ?? new Set()).add(mine));
+    const dispose = ts.disposeCacheManager.bind(ts);
+    ts.disposeCacheManager = async () => {
+      await dispose();
+      await leave(dir, mine);
+    };
+    const wipe = ts.wipeLocalTenant.bind(ts);
+    ts.wipeLocalTenant = async (dbs?: string[]) => {
+      await wipe(dbs);
+      await deletePlace(dir);
+    };
     personOver(ts, rust);
     draftsOver(ts, rust);
     /** `isOwn`: the other variant asks, for what it still answers itself. */
@@ -219,13 +280,14 @@ export class BaseMindooTenantFactory extends Original {
       if (o?.ephemeral || (isOwn && DIRECTORIES.includes(db))) {
         const found = await openDB(db, o);
         // Not waited for: the core may be asking for this very directory.
-        if (isAgain && !o?.ephemeral && timeOf(o?.timeTravelDate) === null) void rust!.then((t) => t.also(found)).catch(() => {});
+        if (!o?.ephemeral && timeOf(o?.timeTravelDate) === null) void rust!.then((t) => t.also(found)).catch(() => {});
         return found;
       }
       const at = timeOf(o?.timeTravelDate);
       if (at !== null) {
         const t = await rust!;
         await t.ready();
+        await ts.assertCurrentUserCanOpenDB(db);
         const how = o!.timeBasis === 'trusted' ? 'trusted' : o!.persistTimeTravelCache ? 'kept' : undefined;
         return t.db(asOf(at, db, how));
       }
@@ -236,6 +298,8 @@ export class BaseMindooTenantFactory extends Original {
       }
       const t = await rust!;
       await t.ready();
+      // It says why not, such as for a revoked device. It asks the core for all it needs.
+      await ts.assertCurrentUserCanOpenDB(db);
       return t.db(db);
     };
     ts.openDB = (db: string, o?: Record<string, unknown>) => openAs(true, db, o);
@@ -279,7 +343,12 @@ export class BaseMindooTenantFactory extends Original {
     };
     const face = faceOf(ts, { openDB: (db: string, o?: Record<string, unknown>) => openAs(false, db, o) });
     compared.behind.set(face, ts);
-    void rust.then((t) => (t.face ??= face)).catch(() => {});
+    void rust
+      .then((t) => {
+        t.face = face;
+        if (isAgain) t.adopt(ts, openDB);
+      })
+      .catch(() => {});
     return face;
   }
 }

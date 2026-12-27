@@ -4,6 +4,7 @@
 use super::words::{distance, phrases};
 use super::Scores;
 use super::TextSearch;
+use crate::files::Attachment;
 use crate::sqlite::{self, Kept};
 use crate::summary::Position;
 use anyhow::Result;
@@ -29,6 +30,17 @@ pub struct TextHit {
     pub score: f64,
 }
 
+/// A file that only the app can read, see `FullText::unread_files`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadFile {
+    pub doc_id: String,
+    pub attachment_id: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size: u64,
+}
+
 /// Always written together with the words.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct State {
@@ -44,7 +56,7 @@ pub(super) struct State {
     pub vectors: Vec<(String, usize)>,
 }
 impl sqlite::State for State {
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
     /// The words come in lower case already, and only spaces are between them.
     const SCHEMA: &'static str = r#"
 CREATE TABLE doc (id INTEGER PRIMARY KEY, doc_id TEXT NOT NULL UNIQUE);
@@ -54,13 +66,17 @@ CREATE INDEX vector_doc ON vector(doc, kind);
 CREATE TABLE page (id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, free INTEGER NOT NULL);
 CREATE INDEX page_kind ON page(kind, free);
 CREATE TABLE bits (id INTEGER PRIMARY KEY, v BLOB NOT NULL);
+CREATE TABLE file (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, version TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
+  size INTEGER NOT NULL, is_read INTEGER NOT NULL DEFAULT 0, text TEXT);
+CREATE INDEX file_doc ON file(doc_id);
+CREATE INDEX file_waiting ON file(is_read, id);
 "#;
 }
 pub(super) type Index = Kept<State>;
 impl Kept<State> {
     /// Empty, for this configuration. Inside of `write`.
     pub fn reset(&mut self, fingerprint: String) -> Result<()> {
-        self.db.execute_batch("DELETE FROM doc; INSERT INTO word(word) VALUES('delete-all');")?;
+        self.db.execute_batch("DELETE FROM doc; DELETE FROM file; INSERT INTO word(word) VALUES('delete-all');")?;
         self.clear_vectors()?;
         self.state = State { fingerprint, ..State::default() };
         Ok(())
@@ -79,8 +95,12 @@ impl Kept<State> {
         all
     }
 
-    /// Returns whether it was there.
+    /// With the texts of its files. Returns whether it was there.
     pub fn remove(&mut self, doc_id: &str) -> Result<bool> {
+        let files = self.db.prepare_cached("DELETE FROM file WHERE doc_id=?")?.execute([doc_id])?;
+        Ok(self.remove_words(doc_id)? || files > 0)
+    }
+    fn remove_words(&mut self, doc_id: &str) -> Result<bool> {
         let id: Option<i64> =
             self.db.prepare_cached("DELETE FROM doc WHERE doc_id=? RETURNING id")?.query_row([doc_id], |r| r.get(0)).optional()?;
         let Some(id) = id else { return Ok(false) };
@@ -94,7 +114,7 @@ impl Kept<State> {
     }
     /// In place of what was there. A document without text is not in the index.
     pub fn put(&mut self, doc_id: &str, fields: &BTreeMap<String, String>) -> Result<()> {
-        self.remove(doc_id)?;
+        self.remove_words(doc_id)?;
         let mut tokens = String::new();
         for (field, text) in fields {
             let words: Vec<String> = phrases(text).into_iter().flatten().collect();
@@ -121,6 +141,49 @@ impl Kept<State> {
                 .execute(params![self.db.last_insert_rowid(), tokens])?;
         }
         Ok(())
+    }
+
+    /// What the app read in this file. None if it has not looked at it as it is now.
+    pub fn text_of_file(&self, a: &Attachment) -> Result<Option<Option<String>>> {
+        let sql = "SELECT text FROM file WHERE id=? AND version=? AND is_read";
+        Ok(self.db.prepare_cached(sql)?.query_row([&a.attachment_id, &a.last_chunk_id], |r| r.get(0)).optional()?)
+    }
+    /// The files of a document that only the app can read. What it read in these before stays.
+    pub fn put_files(&mut self, doc_id: &str, files: &[Attachment]) -> Result<()> {
+        let mut old: Vec<String> =
+            self.db.prepare_cached("SELECT id FROM file WHERE doc_id=?")?.query_map([doc_id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        old.retain(|id| !files.iter().any(|a| a.attachment_id == *id));
+        for id in old {
+            self.db.prepare_cached("DELETE FROM file WHERE id=?")?.execute([id])?;
+        }
+        for a in files {
+            let sql = "INSERT INTO file(id, doc_id, version, name, mime, size) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                       doc_id=excluded.doc_id, version=excluded.version, name=excluded.name, mime=excluded.mime, size=excluded.size,
+                       is_read=0, text=NULL WHERE version<>excluded.version";
+            let values = params![a.attachment_id, doc_id, a.last_chunk_id, a.file_name, a.mime_type, a.size as i64];
+            self.db.prepare_cached(sql)?.execute(values)?;
+        }
+        Ok(())
+    }
+    /// Those after `after` that the app has not looked at.
+    pub fn unread_files(&self, after: &str, limit: usize) -> Result<Vec<UnreadFile>> {
+        let sql = "SELECT doc_id, id, name, mime, size FROM file WHERE is_read=0 AND id>? ORDER BY id LIMIT ?";
+        let one = |r: &rusqlite::Row| {
+            Ok(UnreadFile {
+                doc_id: r.get(0)?,
+                attachment_id: r.get(1)?,
+                file_name: r.get(2)?,
+                mime_type: r.get(3)?,
+                size: r.get::<_, i64>(4)? as u64,
+            })
+        };
+        let limit = i64::try_from(limit).unwrap_or(-1);
+        Ok(self.db.prepare_cached(sql)?.query_map(params![after, limit], one)?.collect::<Result<_, _>>()?)
+    }
+    /// Returns the document it belongs to, or None if nobody waits for it any more.
+    pub fn take_text(&mut self, id: &str, text: Option<&str>) -> Result<Option<String>> {
+        let sql = "UPDATE file SET is_read=1, text=? WHERE id=? RETURNING doc_id";
+        Ok(self.db.prepare_cached(sql)?.query_row(params![text, id], |r| r.get(0)).optional()?)
     }
 
     /// Words like this one that are somewhere, the most similar first.

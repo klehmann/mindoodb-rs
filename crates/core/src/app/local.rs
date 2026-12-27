@@ -8,6 +8,7 @@ use crate::transfer::{place_key, Places};
 use crate::trust::DIRECTORY_DB;
 use anyhow::{ensure, Result};
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 
 /// Databases that were deleted here, in the directory's store: a `sync` does not bring them back.
@@ -131,10 +132,19 @@ impl App {
         self.delete_all()?;
         Err(Wiped.into())
     }
+    /// Deletes what a tenant left in a directory, without its keys or a password. Nobody may have it open.
+    pub fn delete_at(dir: &Path) -> Result<()> {
+        Self::delete_keys(dir)?;
+        crate::disk::delete_dir(&dir.join("data"))?;
+        crate::disk::delete(&dir.join(STORAGE))
+    }
+    /// First: without them there is no tenant, also if this is interrupted.
+    fn delete_keys(dir: &Path) -> Result<()> {
+        [ACCOUNT, KEYS, NEXT_KEYS, REQUEST].iter().try_for_each(|f| crate::disk::delete(&dir.join(f)))
+    }
     fn delete_all(&self) -> Result<()> {
         let account = self.account.lock().unwrap();
-        // First: without it there is no tenant, also if this is interrupted.
-        [ACCOUNT, KEYS, NEXT_KEYS, REQUEST].iter().try_for_each(|f| crate::disk::delete(&self.dir.join(f)))?;
+        Self::delete_keys(&self.dir)?;
         drop::<crate::lock::MutexGuard<Account>>(account);
         self.tenant.wipe_for_good()?;
         // An app may have files of its own beside it.

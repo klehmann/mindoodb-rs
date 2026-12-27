@@ -333,6 +333,45 @@ fn text_from_files() {
     assert_eq!(found(&f, TextSearch::of("cucumber").fields(&["title"])), Vec::<String>::new());
 }
 
+/// Files that no extractor in here can read are for the app, once each.
+#[test]
+fn text_from_the_app() {
+    let t = tenant();
+    let db = t.open_db("files").unwrap();
+    let plain = "text/plain";
+    let scan = with_file(&db, "bytes one", "a.pdf", "application/pdf");
+    let photo = with_file(&db, "bytes two", "b.png", "image/png");
+    with_file(&db, "cucumber", "c.txt", plain);
+    let stored = with_file(&db, "bytes three", "d.pdf", "application/pdf");
+    extracted(&db, &stored, text("persisted mango text"));
+    db.add_text_extractor(Arc::new(Texts::default())).unwrap();
+    let f = db.fulltext_with(TextConfig::on()).unwrap();
+    let unread =
+        |after: &str, limit| -> Vec<String> { f.unread_files(after, limit).unwrap().into_iter().map(|u| u.attachment_id).collect() };
+    assert_eq!(unread("", 9), Vec::<String>::new());
+    f.set_config(TextConfig { attachments: true, ..TextConfig::on() });
+    let mut both = [scan.1.clone(), photo.1.clone()];
+    both.sort();
+    assert_eq!(unread("", 9), both);
+    assert_eq!((unread("", 1), unread(&both[0], 1), unread(&both[1], 1)), (vec![both[0].clone()], vec![both[1].clone()], vec![]));
+
+    f.take_file_text(&scan.1, Some("a zucchini in a scan")).unwrap();
+    f.take_file_text(&photo.1, None).unwrap();
+    f.take_file_text("nothing", Some("lost")).unwrap();
+    assert_eq!(unread("", 9), Vec::<String>::new());
+    let of = |field: &str| found(&f, TextSearch::of("zucchini").fields(&[field]));
+    assert_eq!((of(ATTACHMENTS), of("title")), (vec![scan.0.id.clone()], vec![]));
+
+    // It stays when something else in the document changes, and is gone with the file.
+    db.edit(&mut db.get(&scan.0.id).unwrap(), |d| d.set("title", "Changed")).unwrap();
+    assert_eq!((found(&f, "changed"), found(&f, "zucchini")), (vec![scan.0.id.clone()], vec![scan.0.id.clone()]));
+    db.edit(&mut db.get(&scan.0.id).unwrap(), |d| d.remove_attachment(&scan.1)).unwrap();
+    assert_eq!((found(&f, "changed"), found(&f, "zucchini")), (vec![scan.0.id.clone()], vec![]));
+    // A new index starts from the beginning.
+    f.reset().unwrap();
+    assert_eq!(unread("", 9), [photo.1]);
+}
+
 // ts: DocumentFullTextIndex › persists the result at the attachment entry and indexes it without extractors
 // ts: DocumentFullTextIndex › clears a persisted result with text: null
 // ts: DocumentFullTextIndex › caps persisted text and validates the attachment id and callback context

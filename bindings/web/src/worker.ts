@@ -83,6 +83,7 @@ function opened(app: wasm.WebApp | undefined) {
 }
 const without: Record<string, (...args: any[]) => unknown> = {
   hasTenant: (dir: string) => wasm.has_tenant(dir),
+  deleteAt: (dir: string) => wasm.delete_at(dir),
   askToJoin: (dir: string, link: string, name: string, password: string, device: string) =>
     wasm.ask_to_join(dir, link, name, password, device),
   requestToJoin: (dir: string, name: string, password: string, device: string) => wasm.request_to_join(dir, name, password, device),

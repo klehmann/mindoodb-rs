@@ -145,9 +145,11 @@ export class RustDB {
   canDelete = async (doc: RustDoc) => (await this.app()).may(this.dbId, 'delete', doc.getId());
   canUndelete = async (doc: RustDoc) => (await this.app()).may(this.dbId, 'undelete', doc.getId());
   async query(query: Fields, _?: unknown): Promise<any> {
+    if (query.text) await this.readFiles();
     return JSON.parse(await (await this.app()).query(this.dbId, JSON.stringify(query)).catch(wrongQuery));
   }
   async aggregate(query: Fields): Promise<any> {
+    if (query.text) await this.readFiles();
     return JSON.parse(await (await this.app()).aggregate(this.dbId, JSON.stringify(query)).catch(wrongQuery));
   }
   queryLive(query: Fields, onResult: (r: any) => void, o?: { onError?: (e: unknown) => void }) {
@@ -156,6 +158,7 @@ export class RustDB {
       if (isRunning) return void (again = true);
       isRunning = true;
       try {
+        if (query.text) await this.readFiles();
         const result = await (await this.app()).query(this.dbId, JSON.stringify(query));
         if (!isOver && (always || result !== seen)) onResult(JSON.parse(result));
         seen = result;
@@ -516,7 +519,40 @@ export class RustDB {
 
   // ---- searching. The core keeps its tables up to date by itself.
 
-  searchText = (query: string, o?: Fields) => this.ask('searchText', query, o);
+  async searchText(query: string, o?: Fields): Promise<any> {
+    await this.readFiles();
+    return this.ask('searchText', query, o);
+  }
+  private extractors: any[] = [];
+  registerAttachmentTextExtractor = (extractor: any): (() => void) => {
+    this.extractors.push(extractor);
+    return () => void (this.extractors = this.extractors.filter((e) => e !== extractor));
+  };
+  private reading: Promise<void> | null = null;
+  /** Only the app can read the text of most files. It does before a search, each file once. */
+  private async readFiles(): Promise<void> {
+    if (!this.extractors.length) return;
+    this.reading ??= this.readAll().finally(() => (this.reading = null));
+    await this.reading;
+  }
+  private async readAll(): Promise<void> {
+    for (let after = ''; ; ) {
+      const files: Fields[] = await this.ask('unreadFiles', after, 100);
+      for (const { docId, attachmentId, mimeType, fileName } of files) {
+        after = attachmentId;
+        const by = this.extractors.find((e) => e.supports(mimeType, fileName));
+        let text: string | null = null;
+        if (by) {
+          const bytes = await this.getDocument(docId).then((d) => d.getAttachment(attachmentId)).catch(() => null);
+          // Not here yet. It may be the next time.
+          if (!bytes) continue;
+          text = await Promise.resolve(by.extract(bytes, { mimeType, fileName })).catch(() => null);
+        }
+        await this.ask('takeFileText', attachmentId, text);
+      }
+      if (files.length < 100) return;
+    }
+  }
   getSummaryStore = () => ({ update: async () => {}, isReady: () => true });
   setSummaryAutoUpdateEnabled = (_: boolean) => {};
   setFulltextAutoUpdateEnabled = (_: boolean) => {};

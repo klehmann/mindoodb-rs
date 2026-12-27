@@ -15,7 +15,7 @@ mod words;
 pub use config::{ExtractionConfig, TextConfig, MAX_FIELD_BYTES};
 pub use extract::{plain_text, text_fields};
 pub use html::{html_to_text, looks_like_html};
-pub use index::TextHit;
+pub use index::{TextHit, UnreadFile};
 pub use vectors::{Near, MAX_VECTOR};
 pub use words::phrases;
 
@@ -25,6 +25,7 @@ pub(crate) use scores::Scores;
 use crate::db::Db;
 use crate::doc::Document;
 use crate::draft::SETUP_DOC;
+use crate::files::Attachment;
 use crate::lock::{Mutex, MutexGuard};
 use crate::parallel;
 use crate::query::QueryError;
@@ -102,7 +103,21 @@ pub trait TextExtractor: Send + Sync {
     fn extract(&self, bytes: &[u8], mime_type: &str, file_name: &str) -> Result<Option<String>>;
 }
 
-type Read = (BTreeMap<String, String>, Vec<(String, Vec<f32>)>);
+#[derive(Default)]
+struct Read {
+    /// The texts and the vectors, by field.
+    fields: BTreeMap<String, String>,
+    vectors: Vec<(String, Vec<f32>)>,
+    /// Those with a text that only the app knows, or will know.
+    files: Vec<Attachment>,
+}
+impl Read {
+    fn put(&self, index: &mut Index, doc_id: &str) -> Result<()> {
+        index.put(doc_id, &self.fields)?;
+        index.put_vectors(doc_id, &self.vectors)?;
+        index.put_files(doc_id, &self.files)
+    }
+}
 #[derive(Default)]
 struct Rules {
     config: TextConfig,
@@ -429,9 +444,8 @@ impl<'a> FullText<'a> {
             {
                 let mut index = self.index();
                 index.write(|index| {
-                    for (e, (fields, vectors)) in page.iter().zip(read) {
-                        index.put(&e.doc_id, &fields)?;
-                        index.put_vectors(&e.doc_id, &vectors)?;
+                    for (e, read) in page.iter().zip(read) {
+                        read.put(index, &e.doc_id)?;
                         at = e.seq;
                     }
                     let seq = if is_last { at.max(now.seq) } else { at };
@@ -449,7 +463,6 @@ impl<'a> FullText<'a> {
             }
         }
     }
-    /// The texts and the vectors, by field.
     fn read(&self, id: &str, config: &TextConfig) -> Result<Read> {
         let doc = match self.db.load_passing(id) {
             Ok(doc) => doc,
@@ -457,29 +470,37 @@ impl<'a> FullText<'a> {
             // Gone since then, or its key is.
             Err(_) => return Ok(Read::default()),
         };
-        let vectors = config.vectors.iter().filter_map(|f| Some((f.clone(), vectors::of_doc(&doc, f)?))).collect();
+        let vectors: Vec<_> = config.vectors.iter().filter_map(|f| Some((f.clone(), vectors::of_doc(&doc, f)?))).collect();
         if !config.enabled {
-            return Ok((BTreeMap::new(), vectors));
+            return Ok(Read { vectors, ..Default::default() });
         }
         let mut fields = extract::of_doc(&doc, config)?;
-        fields.extend(self.text_of_files(&doc, config).map(|t| (ATTACHMENTS.to_string(), t)));
-        Ok((fields, vectors))
+        let mut files = vec![];
+        fields.extend(self.text_of_files(&doc, config, &mut files)?.map(|t| (ATTACHMENTS.to_string(), t)));
+        Ok(Read { fields, vectors, files })
     }
-    /// What is stored with them, or what the extractors of this device read.
-    fn text_of_files(&self, doc: &Document, config: &TextConfig) -> Option<String> {
+    /// What is stored with them, or what the extractors of this device or the app read. The others are
+    /// `for_app`.
+    fn text_of_files(&self, doc: &Document, config: &TextConfig, for_app: &mut Vec<Attachment>) -> Result<Option<String>> {
         let extractors = if config.attachments { self.shared.extractors.lock().unwrap().clone() } else { vec![] };
         let mut left = if config.max_field_bytes == 0 { usize::MAX } else { config.max_field_bytes };
         let mut parts = vec![];
-        for a in doc.attachments().ok()? {
+        for a in doc.attachments().unwrap_or_default() {
             let text = match (&a.extracted_text, a.extraction_status) {
                 (Some(text), _) => Some(text.clone()),
                 // Another device tried already.
                 (None, Some(_)) => None,
                 (None, None) if a.size > MAX_FILE => None,
-                (None, None) => extractors.iter().find(|e| e.supports(&a.mime_type, &a.file_name)).and_then(|e| {
-                    let bytes = self.db.read_attachment(doc, &a.attachment_id).ok()?;
-                    e.extract(&bytes, &a.mime_type, &a.file_name).ok()?
-                }),
+                (None, None) => match extractors.iter().find(|e| e.supports(&a.mime_type, &a.file_name)) {
+                    Some(e) => (self.db.read_attachment(doc, &a.attachment_id).ok())
+                        .and_then(|bytes| e.extract(&bytes, &a.mime_type, &a.file_name).ok()?),
+                    None if config.attachments => {
+                        let known = self.index().text_of_file(&a)?;
+                        for_app.push(a);
+                        known.flatten()
+                    }
+                    None => None,
+                },
             };
             if let Some(text) = text.filter(|t| left > 0 && !t.trim().is_empty()) {
                 let text = clip(&text, left);
@@ -487,7 +508,34 @@ impl<'a> FullText<'a> {
                 parts.push(text.to_string());
             }
         }
-        (!parts.is_empty()).then(|| parts.join(" "))
+        Ok((!parts.is_empty()).then(|| parts.join(" ")))
+    }
+
+    // ---- files that the app reads
+
+    /// Files without a stored text that no extractor here can read, if the configuration wants files.
+    /// The app may read them, one after the other, and say so with `take_file_text`. `after` is the
+    /// last file of the page before, or empty.
+    pub fn unread_files(&self, after: &str, limit: usize) -> Result<Vec<UnreadFile>> {
+        if !self.config()?.attachments {
+            return Ok(vec![]);
+        }
+        self.update()?;
+        self.index().unread_files(after, limit)
+    }
+    /// What the app read in the file, or None if there is nothing to read. It stays in the index of
+    /// this device, until the file changes. For everyone there is `Editor::set_extracted_text`.
+    pub fn take_file_text(&self, attachment_id: &str, text: Option<&str>) -> Result<()> {
+        let _one = self.shared.updating.lock().unwrap();
+        let config = self.config()?;
+        let max = if config.max_field_bytes == 0 { usize::MAX } else { config.max_field_bytes };
+        let text = text.filter(|t| !t.trim().is_empty()).map(|t| clip(t, max));
+        let Some(doc_id) = self.index().write(|i| i.take_text(attachment_id, text))? else { return Ok(()) };
+        if text.is_some() {
+            let read = self.read(&doc_id, &config)?;
+            self.index().write(|i| read.put(i, &doc_id))?;
+        }
+        Ok(())
     }
 
     // ---- the file
