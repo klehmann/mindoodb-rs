@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The licences of what is built into a library, for THIRD-PARTY.txt beside it.
 
-    python3 sdks/notices.py mindoodb-ffi|mindoodb_dart|mindoodb-rn|mindoodb-wasm|mdb-server [TARGET …]"""
+    python3 sdks/notices.py mindoodb-ffi|mindoodb_dart|mindoodb-rn|mindoodb-wasm|mindoodb|mdb-server [TARGET …]"""
 import json, subprocess, sys
 from collections import defaultdict
 from pathlib import Path

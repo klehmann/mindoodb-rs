@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Uses what make.py made like a developer would: a new project takes the package out of a git repository
 # by its version, runs the first steps of the README, and the example app is built.
-#   sdks/try.sh swift|android|jvm|flutter|react-native|web …
+#   sdks/try.sh swift|android|jvm|flutter|react-native|web|rust …
 # Needs Xcode; ANDROID_HOME and JAVA_HOME; flutter; for the web PLAYWRIGHT_DIR, a directory with Playwright.
 set -euo pipefail
 cd "$(dirname "$0")/.."; W=$PWD; T=$W/build/try
@@ -105,6 +105,23 @@ web_() {
   cp -R "$R/example" app; cd app
   npm pkg set "dependencies.mindoodb-web=git+file://$R#$VERSION"; npm install --no-audit --no-fund; npm run build
   node "$W/sdks/try-web.cjs" "$PWD"
+}
+rust_() {
+  python3 "$W/sdks/rust_snippets.py"
+  # Not in here, where Cargo would find the settings of this repository.
+  A=$(mktemp -d); trap 'rm -rf "${A:?}"' EXIT; mkdir "$A/src" "$A/.cargo"; cd "$A"
+  printf '[package]\nname = "app"\nedition = "2021"\n[dependencies]\nmindoodb = { git = "file://%s", tag = "%s" }\nserde = { version = "1", features = ["derive"] }\n' "$R" "$VERSION" > Cargo.toml
+  # Both as the README says: without this file the build tells what is missing.
+  sed -n '/^```rust$/,/^```$/p' "$R/README.md" | sed '/^```/d; s/println!.*/println!("found {} {}", items?.len(), "Milk"); break;/' > src/main.rs
+  if cargo build 2> without.log; then echo "it was built without the setting"; exit 1; fi
+  grep -q 'MindooDB needs this in the file .cargo/config.toml' without.log
+  sed -n '/^# .cargo/,/^```$/p' "$R/README.md" | sed '/^```/d' > .cargo/config.toml
+  mkdir data; cargo run --release | tee /dev/stderr | grep -q '^found 1 Milk$'
+  ls -l target/release/app
+  cd "$R"; export NOTES_PASSWORD=secret; notes() { cargo run -q --example notes -- "$T/rust/anna" "$@"; }
+  cargo test
+  notes create "Our notes" "Anna Smith/Acme"; notes add "Buy milk"; notes add "Call Ben"; notes done 1
+  notes list | tee /dev/stderr | grep -q 'Call Ben'; [ "$(notes list | wc -l)" -eq 1 ]
 }
 
 for sdk in "$@"; do

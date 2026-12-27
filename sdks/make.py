@@ -2,7 +2,7 @@
 """Puts together the packages that developers get, each as the content of a repository of its own:
 library, sources, guide and example. The build.sh of each binding must have run for all platforms.
 
-    python3 sdks/make.py [swift|android|jvm|flutter|react-native|web …]    into build/sdks/mindoodb-sdk-…
+    python3 sdks/make.py [swift|android|jvm|flutter|react-native|web|rust …]    into build/sdks/mindoodb-sdk-…
 
 sdks/try.sh uses them like a developer would, and sdks/push.sh puts them on GitHub."""
 import gzip, json, re, shutil, subprocess, sys
@@ -16,7 +16,7 @@ B = ROOT / 'bindings'
 VERSION = '0.0.5'
 OWNER = 'klehmann'
 PLATFORM = {
-    'swift': 'iOS and macOS', 'android': 'Android', 'jvm': 'desktops and servers with Java', 'flutter': 'Flutter and Dart', 'react-native': 'React Native', 'web': 'browsers',
+    'swift': 'iOS and macOS', 'android': 'Android', 'jvm': 'desktops and servers with Java', 'flutter': 'Flutter and Dart', 'react-native': 'React Native', 'web': 'browsers', 'rust': 'programs in Rust',
 }
 LANGUAGE = {'android': 'kotlin', 'flutter': 'dart'}
 # What the library of each is made from, and for which platforms.
@@ -26,7 +26,7 @@ PHONES = ['aarch64-linux-android', 'armv7-linux-androideabi', 'x86_64-linux-andr
 CRATE = {
     'swift': ('mindoodb-ffi', APPLE), 'android': ('mindoodb-ffi', PHONES), 'jvm': ('mindoodb-ffi', COMPUTERS),
     'flutter': ('mindoodb_dart', APPLE + PHONES),
-    'react-native': ('mindoodb-rn', APPLE[1:] + PHONES), 'web': ('mindoodb-wasm', ['wasm32-unknown-unknown']),
+    'react-native': ('mindoodb-rn', APPLE[1:] + PHONES), 'web': ('mindoodb-wasm', ['wasm32-unknown-unknown']), 'rust': ('mindoodb', COMPUTERS),
 }
 # GitHub takes no larger files.
 LARGEST = 100_000_000
@@ -138,7 +138,26 @@ def web(to):
     return {'SIZE': f'{len(gzip.compress(wasm)) / 1e6:.1f}'}
 
 
-MAKE = {'swift': swift, 'android': android, 'jvm': jvm, 'flutter': flutter, 'react-native': react_native, 'web': web}
+def rust(to):
+    """The source, for Cargo builds it with the program."""
+    crates = {'sdk': 'mindoodb', 'core': 'mindoodb-core', 'iroh': 'mdb-iroh'}
+    for name, here in crates.items():
+        copy(ROOT / 'crates' / name, to / 'crates' / here, 'Cargo.toml', 'src', *(['build.rs', 'examples', 'tests'] if name == 'sdk' else []))
+        # What only the tests of this repository need.
+        edited = re.sub(r'\n\[dev-dependencies\]\n(?:[^\[\n].*\n|\n)*', '\n', (to / 'crates' / here / 'Cargo.toml').read_text()) if name != 'sdk' else \
+            (to / 'crates' / here / 'Cargo.toml').read_text().replace('path = "../iroh"', 'path = "../mdb-iroh"')
+        (to / 'crates' / here / 'Cargo.toml').write_text(edited.rstrip() + '\n')
+    copy(ROOT, to, 'Cargo.toml', '.cargo')
+    text = (to / 'Cargo.toml').read_text()
+    text = re.sub(r'members = \[.*\]', 'members = ["crates/*"]\ndefault-members = ["crates/mindoodb"]', text).replace('path = "crates/core"', 'path = "crates/mindoodb-core"')
+    text = re.sub(r'^version = ".*"', f'version = "{VERSION}"', text, flags=re.M)
+    # The profiles are for building here; those of a dependency do not count.
+    (to / 'Cargo.toml').write_text(text[:text.index('[profile.release]')] + '[profile.dev.package."*"]\nopt-level = 2\n[profile.dev.package.mindoodb-core]\nopt-level = 2\n')
+    (to / '.gitignore').write_text('target/\nCargo.lock\n.DS_Store\n')
+    return {}
+
+
+MAKE = {'swift': swift, 'android': android, 'jvm': jvm, 'flutter': flutter, 'react-native': react_native, 'web': web, 'rust': rust}
 
 
 def make(sdk):

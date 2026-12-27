@@ -252,8 +252,8 @@ module with the same names, over the core in a browser. What the core does not d
   sent before the next step. Views with functions or filing stay with the original.
 - The tests in `bindings/haven/test` ask both variants the same and compare the answers.
 
-Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs`, `crates/dart/src/api.rs`, `crates/rn/src/lib.rs` and `crates/wasm/src/app.rs`, and to the four `Database` or
-`Tenant` classes. Each package has a test that goes through all of it.
+Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs`, `crates/dart/src/api.rs`, `crates/rn/src/lib.rs` and `crates/wasm/src/app.rs`, to the four `Database` or
+`Tenant` classes, and to those of `crates/sdk`. Each package has a test that goes through all of it.
 
 The library gets into an app as an xcframework, as an AAR with one `.so` per processor, and for Flutter by `hook/build.dart`, which
 picks the file for the platform out of `native/`. For Java on servers and desktops it is one jar with a library per platform. For React Native it is a library that `@ubjs/react-native` opens; the same TypeScript
@@ -263,6 +263,17 @@ runs in Node with `@ubjs/node`, which is how the tests run.
 nothing of Android; only the libraries and the build are different. So whoever changes them runs both builds. What a server does and an app
 does not is in `ServerTest`: many tenants open at once, many threads. `build.sh` makes the libraries for macOS, for Windows with cargo-xwin, and for
 Linux in a container with glibc 2.31, which decides on which systems it runs. JNA finds them in the jar by the name of the platform.
+
+**Programs in Rust** (`crates/sdk`, the crate `mindoodb`). It has the same `Tenant` and `Database`, directly over `App`, with serde for the
+fields. What is different from the other languages:
+
+- **Calls wait.** The core does, and a runtime of its own would force one on every program. So there are no futures; async programs use
+  `spawn_blocking`, and closures tell them about changes. Such a closure runs on the thread that writes and must not call the database.
+- `crates/iroh` has a Tokio runtime inside. Nothing may wait for it or drop it on a thread of another runtime, so it does both `aside`.
+- **The setting for SQLCipher** in `.cargo/config.toml` does not reach programs that depend on the crate, because Cargo reads only that of the
+  program. The guide names it, and `crates/sdk/build.rs` says so when it is missing. For the same reason `sdks/try.sh rust` builds outside of
+  this directory.
+- What developers get is the source of `crates/sdk`, `core` and `iroh`, not a library.
 
 **Browsers** (`bindings/web`). The TypeScript of React Native again, with another `#core`:
 
@@ -312,9 +323,10 @@ The notes apps in `bindings` are built the same way:
 
 SQLite and SQLCipher are part of the library, compiled in; the app does not link the SQLite of the system.
 
-**What developers get** are private repositories, `mindoodb-sdk-swift`, `-android`, `-jvm`, `-flutter`, `-react-native` and `-web`. Nobody
+**What developers get** are private repositories, `mindoodb-sdk-swift`, `-android`, `-jvm`, `-flutter`, `-react-native`, `-web` and `-rust`. Nobody
 works there: `sdks/make.py` puts them together from `bindings`, with the built library, a guide and an example that uses the package like
-any app. `docs/guide.md` is one text for all of them with the code of every language; `sdks/guide.py` leaves in what is for one. Apple's
+any app. `docs/guide.md` is one text for all of them with the code of every language; `sdks/guide.py` leaves in what is for one,
+and writes names in the text the way Rust does. `sdks/rust_snippets.py` compiles all code for Rust in it. Apple's
 library is a dynamic framework, because the static one has 250 MB for each processor and GitHub takes no file above 100 MB.
 `sdks/no_paths.py` takes the home directory of whoever built them out of the libraries.
 

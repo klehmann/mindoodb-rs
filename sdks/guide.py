@@ -1,9 +1,9 @@
-"""The guide of one SDK, out of docs/guide.md: python3 sdks/guide.py swift|kotlin|jvm|dart|react-native|web"""
+"""The guide of one SDK, out of docs/guide.md: python3 sdks/guide.py swift|kotlin|jvm|dart|react-native|web|rust"""
 import re, sys
 from pathlib import Path
 
-FENCES = {'swift': {'swift'}, 'kotlin': {'kotlin'}, 'jvm': {'kotlin'}, 'dart': {'dart'}, 'react-native': {'ts', 'tsx'}, 'web': {'ts', 'tsx'}}
-COLUMNS = {'swift': 'Swift', 'kotlin': 'Kotlin', 'jvm': 'Kotlin', 'dart': 'Dart', 'react-native': 'TypeScript', 'web': 'TypeScript'}
+FENCES = {'swift': {'swift'}, 'kotlin': {'kotlin'}, 'jvm': {'kotlin'}, 'dart': {'dart'}, 'react-native': {'ts', 'tsx'}, 'web': {'ts', 'tsx'}, 'rust': {'rust'}}
+COLUMNS = {'swift': 'Swift', 'kotlin': 'Kotlin', 'jvm': 'Kotlin', 'dart': 'Dart', 'react-native': 'TypeScript', 'web': 'TypeScript', 'rust': 'Rust'}
 LANGUAGES = {f for all in FENCES.values() for f in all}
 
 
@@ -20,6 +20,29 @@ def table(rows, column):
     # The name of the language says nothing any more.
     out[0] = ['' for _ in keep]
     return ['| ' + ' | '.join(r) + ' |' for r in out]
+
+
+def snake(text):
+    """Names in the text as Rust writes them. What stands in quotes or belongs to a design is JSON and stays."""
+    def name(code):
+        if '"' in code[1] or code[1] in JSON:
+            return code[0]
+        return '`' + re.sub(r'\b([a-z]+(?:[A-Z][a-z]+)+)\b', lambda m: re.sub('[A-Z]', lambda c: '_' + c[0].lower(), m[1]), code[1]) + '`'
+    parts = re.split(r'(^```.*?^```$)', text, flags=re.S | re.M)
+    return ''.join(p if p.startswith('```') else re.sub(r'`([^`\n]+)`', name, p) for p in parts)
+
+
+# Of a design or a query, or in the example app.
+JSON = {'totalMode: average'}
+# Where Rust has another call than the others.
+RUST = {
+    '`team["shopping"]`': '`team.database("shopping")`',
+    'With `person`, such as': 'With `invitePerson`, for somebody such as',
+    '`setAccess` for one database replaces': '`setAccessOf` a database replaces',
+    '`clearAccess` takes that back, and without a database it ends all limits.': '`clearAccessOf` takes that back, and `clearAccess` ends all limits.',
+    'say `confirmed`: then only': 'use `asConfirmedAt`: then only',
+    '`Tenant.': '`Tenant::',
+}
 
 
 def guide(sdk, text):
@@ -52,6 +75,11 @@ def guide(sdk, text):
     text = re.sub(r'\n{3,}', '\n\n', '\n'.join(out)).strip() + '\n'
     if sdk == 'web':
         text = text.replace("'mindoodb-react-native", "'mindoodb-web")
+    if sdk == 'rust':
+        for old, new in RUST.items():
+            assert old in text, old
+            text = text.replace(old, new)
+        text = snake(text)
     here = {re.sub(r'[^\w\- ]', '', h.lower()).replace(' ', '-') for h in re.findall(r'^#+ (.*)$', text, re.M)}
     for link in re.findall(r'\]\(#([^)]*)\)', text):
         assert link in here, f'{sdk}: no heading for #{link}'

@@ -123,6 +123,58 @@ scope.launch { list.changes.collect { reindex() } }                 // as long a
 scope.launch { team.serverChanges.collect { team.sync("shopping") } }
 ```
 <!-- end -->
+<!-- for rust -->
+### A program, a service, an app
+
+```rust
+use mindoodb::{field, json, Atomic, Query, Result, Sort, Tenant};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+struct Item {
+    title: String,
+    done: bool,
+}
+
+fn shopping(password: &str) -> Result<()> {
+    let directory = "data/team";
+    let team = if Tenant::exists(directory) {
+        Tenant::open(directory, password)?
+    } else {
+        Tenant::create(directory, "Our shopping", "Anna Smith/Acme", password)?
+    };
+    let list = team.database("shopping");
+    let id = list.create(&Item { title: "Milk".into(), done: false })?;
+    list.update(&id, &json!({ "done": true }))?;
+
+    // The result now, and again after every change, by whomever. The loop waits for the next one.
+    for items in list.observe::<Item>(Query::new().sort(Sort::ascending("title")))? {
+        for item in items? {
+            println!("{} {}", item.fields.title, item.fields.done);
+        }
+    }
+    Ok(())
+}
+```
+
+Fields are anything that `serde` can write as an object: a type of your own, or `json!({ … })`. `Object` reads a document whatever is in it.
+
+**Calls wait** for the disk or the network, and none needs an async runtime. `Tenant` and `Database` are handles that are cheap to clone and
+work on all threads. In an async program, or one with a window, do the work on another thread, and let a closure tell you about changes. It
+is called on the thread that writes, so it must not use the database itself:
+
+```rust
+let changed = Arc::new(tokio::sync::Notify::new());
+let wake = changed.clone();
+let subscription = list.on_query_change(field("done").eq(false), move || wake.notify_one())?;   // as long as this exists
+loop {
+    let list = list.clone();
+    let open = tokio::task::spawn_blocking(move || list.query::<Item>(field("done").eq(false))).await.unwrap()?;
+    show_items(open);
+    changed.notified().await;
+}
+```
+<!-- end -->
 <!-- for dart -->
 ### Flutter
 
@@ -214,7 +266,7 @@ because rules can apply to a whole organization, `*/o=Acme`. An app for families
 > **Which password?** Make a random one at the first start and keep it in the keychain or keystore. Nobody has to type it. The example
 > app does it this way. [What the password does](#the-password), and how to change it, is at the end.
 <!-- end -->
-<!-- for jvm -->
+<!-- for jvm,rust -->
 > **Which password?** In a program for people, ask for it at the start, as the example does, or keep a random one in the keychain of the
 > system. A server gets it from wherever it has its other secrets. [What the password does](#the-password), and how to change it, is at the end.
 <!-- end -->
@@ -236,6 +288,11 @@ let link = try await team.invite()
 ```kotlin
 team.publish("https://db.example.com", identityFile, identityPassword)
 val link = team.invite()
+```
+
+```rust
+team.publish("https://db.example.com", Some((&identity_file, &identity_password)))?;
+let link = team.invite(None, 7)?;                                       // good for 7 days
 ```
 
 ```dart
@@ -262,6 +319,10 @@ let code = try await Tenant.askToJoin(at: directory, link: link, name: "Ben Mill
 val code = Tenant.askToJoin(directory, link, "Ben Miller/Acme", password, "Ben's phone")
 ```
 
+```rust
+let code = Tenant::ask_to_join(&directory, &link, "Ben Miller/Acme", &password, "Ben's phone")?;
+```
+
 ```dart
 final code = await Tenant.askToJoin(directory, link: link, name: 'Ben Miller/Acme', password: password, device: "Ben's phone");
 ```
@@ -284,6 +345,13 @@ for request in try await team.joinRequests() {
 for (request in team.joinRequests()) {
     println("${request.name} ${request.device} ${request.code}")
     team.decide(request, accept = true)
+}
+```
+
+```rust
+for request in team.join_requests()? {
+    println!("{} {} {}", request.name, request.device, request.code);
+    team.accept(&request)?;
 }
 ```
 
@@ -312,6 +380,12 @@ if let team = try await Tenant.enter(at: directory, password: password) { try aw
 Tenant.enter(directory, password)?.sync("shopping")
 ```
 
+```rust
+if let Some(team) = Tenant::enter(&directory, &password, None)? {
+    team.sync(&["shopping"])?;
+}
+```
+
 ```dart
 final team = await Tenant.enter(directory, password: password);
 await team?.sync(['shopping']);
@@ -337,6 +411,10 @@ let request = try await Tenant.requestToJoin(at: directory, name: "Anna Smith/Ac
 val request = Tenant.requestToJoin(directory, "Anna Smith/Acme", password, "Anna's tablet")
 ```
 
+```rust
+let request = Tenant::request_to_join(&directory, "Anna Smith/Acme", &password, "Anna's tablet")?;
+```
+
 ```dart
 final request = await Tenant.requestToJoin(directory, name: 'Anna Smith/Acme', password: password, device: "Anna's tablet");
 ```
@@ -356,6 +434,13 @@ if userConfirmed(device.device, device.code) { try await phone.addOwnDevice(requ
 ```kotlin
 val device = phone.readRequest(request)
 if (userConfirmed(device.device, device.code)) phone.addOwnDevice(request)   // the tablet shows Tenant.waitingCode(directory)
+```
+
+```rust
+let device = phone.read_request(&request)?;
+if user_confirmed(&device.device, &device.code) {
+    phone.add_own_device(&request)?;                                    // the tablet shows Tenant::waiting_code(&directory)
+}
 ```
 
 ```dart
@@ -378,6 +463,10 @@ let tablet = try await Tenant.enter(at: directory, password: password, server: "
 val tablet = Tenant.enter(directory, password, "https://db.example.com")
 ```
 
+```rust
+let tablet = Tenant::enter(&directory, &password, Some("https://db.example.com"))?;
+```
+
 ```dart
 final tablet = await Tenant.enter(directory, password: password, server: 'https://db.example.com');
 ```
@@ -398,6 +487,13 @@ try await phone.sync()
 ```kotlin
 phone.ownDevices().find { it.label == "Anna's tablet" }?.let { phone.remove(it) }
 phone.sync()
+```
+
+```rust
+if let Some(tablet) = phone.own_devices()?.iter().find(|d| d.label == "Anna's tablet") {
+    phone.remove_own_device(tablet)?;
+}
+phone.sync(&[])?;
 ```
 
 ```dart
@@ -449,6 +545,20 @@ if (userConfirmed(request.device, request.code)) team.decide(request, accept = t
 val bens = Tenant.enter(directory, password, "https://db.example.com")
 ```
 
+```rust
+// Ben: makes his keys. The text has only public keys in it, and goes to Anna.
+let text = Tenant::request_to_join(&directory, "Ben Miller/Acme", &password, "Ben's phone")?;
+
+// Anna, who founded the tenant:
+let request = team.read_request(&text)?;
+if user_confirmed(&request.device, &request.code) {
+    team.accept(&request)?;
+}
+
+// Ben, once she did:
+let bens = Tenant::enter(&directory, &password, Some("https://db.example.com"))?;
+```
+
 ```dart
 // Ben: makes his keys. The text has only public keys in it, and goes to Anna.
 final text = await Tenant.requestToJoin(directory, name: 'Ben Miller/Acme', password: password, device: "Ben's phone");
@@ -496,6 +606,22 @@ if (!tablet.isApproved()) show(tablet.deviceCode)
 phone.sync()
 for (device in phone.waitingDevices()) if (userConfirmed(device.label, device.code)) phone.decide(device, approve = true)
 phone.sync()   // and then on the tablet
+```
+
+```rust
+// On the tablet, after `enter`: what was encrypted for Anna cannot be read yet.
+if !tablet.is_approved()? {
+    show(&tablet.device_code());
+}
+
+// On the phone:
+phone.sync(&[])?;
+for device in phone.waiting_devices()? {
+    if user_confirmed(&device.label, &device.code) {
+        phone.approve_device(&device)?;
+    }
+}
+phone.sync(&[])?;                                                       // and then on the tablet
 ```
 
 ```dart
@@ -552,6 +678,23 @@ team.sync()
 if (team["notes"].can(AccessOperation.CHANGE, note.docId)) showEditButton()
 ```
 
+```rust
+let administration = team.administration();
+administration.add_to_group("Editors", &["Ben Miller/Acme"])?;
+administration.set_access(&Access { change: false, delete: false, ..Access::ALL })?;
+administration.set_rule(&AccessRule {
+    groups: vec!["Editors".into()],
+    author: true,
+    ..AccessRule::allow(Operation::Change, "notes")
+})?;
+team.sync(&[])?;
+
+// On every device: is the button there?
+if team.database("notes").can(Operation::Change, Some(&note.id), None::<&Object>)? {
+    show_edit_button();
+}
+```
+
 ```dart
 final administration = team.administration;
 await administration.addToGroup('Editors', ['Ben Miller/Acme']);
@@ -594,6 +737,11 @@ administration.removeMember("Ben Miller/Acme", wipe = true)   // or only one: de
 team.sync()
 ```
 
+```rust
+administration.remove_member("Ben Miller/Acme", None, true)?;           // or only one: Some(&member.devices[0].id)
+team.sync(&[])?;
+```
+
 ```dart
 await administration.removeMember('Ben Miller/Acme', wipe: true); // or only one: device: member.devices[0]
 await team.sync();
@@ -629,6 +777,18 @@ val result = team.sync("shopping") { progress -> bar = progress.fraction.toFloat
 team.serverChanges.collect { team.sync() }
 ```
 
+```rust
+let result = team.sync_with(&["shopping"], |progress| show_progress(progress.fraction))?;
+
+// As long as `news` exists. The closure runs on a thread of its own, where it may wait.
+let own = team.clone();
+let news = team.on_server_change(move || {
+    if let Err(e) = own.sync(&[]) {
+        eprintln!("{e}");
+    }
+})?;
+```
+
 ```dart
 final result = await team.sync(['shopping'], (progress) => setState(() => bar = progress.fraction));
 team.serverChanges.listen((_) => team.sync());
@@ -648,9 +808,12 @@ To stop it, cancel the coroutine.
 <!-- for dart,react-native,web -->
 To stop it, call `team.cancelSync()`.
 <!-- end -->
+<!-- for rust -->
+To stop it, call `team.cancelSync()` on another thread, or in the closure for the progress.
+<!-- end -->
 If the connection breaks or the app is closed, nothing is lost: the next sync goes on from there.
 
-<!-- for swift,kotlin,jvm,dart,react-native -->
+<!-- for swift,kotlin,jvm,dart,react-native,rust -->
 ### Without a server, from device to device
 
 Devices of a tenant can also sync with each other: in the same Wi-Fi without any internet, and over the internet by a direct
@@ -669,6 +832,13 @@ team.startDirect("Anna's phone")
 for (device in team.devices().filter { it.isNearby }) team.sync("shopping", device = device)
 ```
 
+```rust
+team.start_direct("Anna's laptop", Reach::Everywhere)?;
+for device in team.devices()?.iter().filter(|d| d.is_nearby) {
+    team.sync_with_device(device, &["shopping"], |_| ())?;
+}
+```
+
 ```dart
 await team.startDirect(label: "Anna's phone");
 for (final device in (await team.devices()).where((d) => d.isNearby)) {
@@ -684,7 +854,7 @@ for (const device of (await team.devices()).filter((d) => d.isNearby)) await tea
 The rules of the tenant hold here too: a device only hands out what the other person may read, and only takes what they may write.
 By default, name servers and relays of n0 help devices to find each other over the internet; they see which ones, but no content.
 With the reach `network` nothing leaves the network. The other device must have the app open: phones stop apps in the background.
-<!-- for jvm -->
+<!-- for jvm,rust -->
 The firewall of the computer may ask whether the program may accept connections.
 <!-- end -->
 
@@ -700,11 +870,11 @@ The firewall of the computer may ask whether the program may accept connections.
 
 ## What else is in it
 
-| I want to … | Swift | Kotlin | Dart | TypeScript |
-|---|---|---|---|---|
-| read one document | `document(id, as: Item.self)` | `document<Item>(id)` | `document(id)` | `document(id)` |
-| delete one, and get it back | `delete(id)`, `undelete(id)` | `delete(id)`, `undelete(id)` | `delete(id)`, `undelete(id)` | `delete(id)`, `undelete(id)` |
-| count, add up, find the smallest | `aggregate(query)` | `aggregate(query)` | `aggregate(query)` | `aggregate(query)` |
+| I want to … | Swift | Kotlin | Dart | TypeScript | Rust |
+|---|---|---|---|---|---|
+| read one document | `document(id, as: Item.self)` | `document<Item>(id)` | `document(id)` | `document(id)` | `document::<Item>(id)` |
+| delete one, and get it back | `delete(id)`, `undelete(id)` | `delete(id)`, `undelete(id)` | `delete(id)`, `undelete(id)` | `delete(id)`, `undelete(id)` | `delete(id)`, `undelete(id)` |
+| count, add up, find the smallest | `aggregate(query)` | `aggregate(query)` | `aggregate(query)` | `aggregate(query)` | `aggregate(query)` |
 
 And in the sections below: [find words](#words), [find what means the same](#near-in-meaning), [find places](#near-on-the-map),
 [categories with totals](#categories-and-totals), also
@@ -743,6 +913,18 @@ notes.delete(id)
 notes.undelete(id)                                 // it was only marked as deleted
 ```
 
+```rust
+let notes = team.database("notes");
+let id = notes.create(&json!({ "title": "Milk", "done": false }))?;
+
+let note = notes.document::<Object>(&id)?;                              // None if there is no such document
+println!("{:?}", note.and_then(|n| n.get("title").cloned()));
+
+notes.update(&id, &json!({ "done": true }))?;
+notes.delete(&id)?;
+notes.undelete(&id)?;                                                   // it was only marked as deleted
+```
+
 ```dart
 final notes = team['notes'];
 final id = await notes.create({'title': 'Milk', 'done': false});
@@ -778,6 +960,12 @@ let films = try await db.query(where: .field("likes") > 10 && .field("title").co
 val films = db.query<Film>((field("likes") gt 10) and (field("title") contains "sea"), listOf(Sort.descending("likes")), limit = 20)
 ```
 
+```rust
+let query = Query::from(field("likes").gt(10) & field("title").contains("sea")).sort(Sort::descending("likes")).limit(20);
+let films = db.query::<Film>(&query)?;
+let all = db.query::<Film>(())?;                                        // `()` is no condition, a filter alone is fine too
+```
+
 ```dart
 final films = await db.query(where: (field('likes') > 10) & field('title').contains('sea'), sortBy: [Sort.descending('likes')], limit: 20);
 ```
@@ -801,6 +989,10 @@ try await db.enableQueries(in: ["address.city"], indexes: [["state", "date"]])
 
 ```kotlin
 db.enableQueries("address.city", indexes = listOf(listOf("state", "date")))
+```
+
+```rust
+db.enable_queries(&["address.city"], &[&["state", "date"]])?;
 ```
 
 ```dart
@@ -833,6 +1025,16 @@ val sales = team["orders"].aggregate(Json.decodeFromString<JsonObject>("""{
     "totals": { "revenue": { "op": "sum", "field": "amount" }, "average": { "op": "avg", "field": "amount" } }
 }"""))
 for (group in sales["groups"]!!.jsonArray.map { it.jsonObject }) println("${group["key"]} ${group["count"]} ${group["totals"]}")
+```
+
+```rust
+let sales = team.database("orders").aggregate(&json!({
+    "groupBy": ["region"],
+    "totals": { "revenue": { "op": "sum", "field": "amount" }, "average": { "op": "avg", "field": "amount" } },
+}))?;
+for group in sales["groups"].as_array().into_iter().flatten() {
+    println!("{} {} {}", group["key"], group["count"], group["totals"]);
+}
 ```
 
 ```dart
@@ -872,6 +1074,12 @@ val hits = db.search("invoice")                                             // i
 val open = db.query<Item>(field("open") eq true, listOf(Sort.relevance), text = "invoice")
 ```
 
+```rust
+db.enable_search(&["title", "text"])?;
+let hits = db.search("invoice", 50)?;                                   // ids, the best first
+let open = db.query::<Item>(Query::from(field("open").eq(true)).text("invoice").sort(Sort::relevance()))?;
+```
+
 ```dart
 await db.enableSearch(['title', 'text']);
 final hits = await db.search('invoice'); // ids, the best first
@@ -906,6 +1114,15 @@ db.readFiles { file ->
 val hits = db.search("invoice")
 ```
 
+```rust
+db.enable_search_with(&["title"], &[], true)?;
+db.read_files(|file| match file.mime_type.as_str() {
+    "application/pdf" => words_of_pdf(&db.read_file(&file.document, &file.id)?).map(Some),
+    _ => Ok(None),
+})?;
+let hits = db.search("invoice", 50)?;
+```
+
 ```dart
 await db.enableSearch(['title'], files: true);
 await db.readFiles((file) async => file.mimeType == 'application/pdf'
@@ -921,7 +1138,7 @@ await db.readFiles(async (file) =>
 const hits = await db.search('invoice');
 ```
 
-<!-- for kotlin,jvm,dart,react-native,web -->
+<!-- for kotlin,jvm,dart,react-native,web,rust -->
 `wordsOfPdf` stands for a library of your choice.
 
 <!-- end -->
@@ -951,6 +1168,16 @@ val byCountry = Json.decodeFromString<JsonObject>("""{ "columns": [
 ] }""")
 val closed = people.view(byCountry)                                         // France, Spain, with totals["age"]
 val open = people.view(byCountry, ViewPage(toggled = setOf(closed.rows[1].entry)))
+```
+
+```rust
+let by_country = json!({ "columns": [
+    { "name": "country", "isCategory": true, "sorting": "ascending" },
+    { "name": "name", "sorting": "ascending" },
+    { "name": "age", "totalMode": "sum" },
+] });
+let closed = people.view(&by_country, &ViewPage::default())?;           // France, Spain, with totals["age"]
+let open = people.view(&by_country, &ViewPage { toggled: [closed.rows[1].entry()].into(), ..Default::default() })?;
 ```
 
 ```dart
@@ -1016,6 +1243,19 @@ for (row in page.rows) {
 }
 ```
 
+```rust
+let page = people.view(&by_country, &ViewPage { open_levels: 1, ..Default::default() })?;
+for row in &page.rows {
+    let indent = "  ".repeat(row.level);
+    if row.is_category {
+        let sign = if row.is_open { "v" } else { ">" };
+        println!("{indent} {sign} {} {} {}", row.value.as_str().unwrap_or("(none)"), row.children, row.totals["age"]);
+    } else {
+        println!("{indent} {} {}", row.values["name"], row.values["age"]);
+    }
+}
+```
+
 ```dart
 final page = await people.view(byCountry, page: const ViewPage(openLevels: 1));
 for (final row in page.rows) {
@@ -1064,6 +1304,23 @@ val first = people.view(byCountry, ViewPage(toggled = toggled, count = 100))
 val second = first.next?.let { people.view(byCountry, ViewPage(toggled = toggled, after = it, count = 100)) }
 ```
 
+```rust
+let mut toggled = HashSet::<EntryId>::new();
+let mut tap = |row: &ViewRow| {
+    if !toggled.remove(&row.entry()) {
+        toggled.insert(row.entry());
+    }
+};
+tap(&row);
+
+let mut page = ViewPage { toggled, count: 100, ..Default::default() };
+let first = people.view(&by_country, &page)?;
+if first.next.is_some() {
+    page.after = first.next;
+    let second = people.view(&by_country, &page)?;
+}
+```
+
 ```dart
 final toggled = <EntryId>{};
 void tap(ViewRow row) => toggled.remove(row.entry) || toggled.add(row.entry); // closes it, or opens it
@@ -1108,6 +1365,18 @@ val a = people.view(byCountry, ViewPage(category = "Spain", startsWith = "A")).r
 val part = people.view(byCountry, ViewPage(allOpen = true, from = JsonPrimitive("F"), to = JsonPrimitive("J"))).rows
 ```
 
+```rust
+let spain = Some("Spain".to_string());
+// Only what is below Spain, and the category itself, with its totals:
+let below = people.view(&by_country, &ViewPage { category: spain.clone(), ..Default::default() })?;
+let row = people.view(&by_country, &ViewPage { key: Some("Spain".into()), ..Default::default() })?.rows.into_iter().next();
+
+let ada = people.view(&by_country, &ViewPage { category: spain.clone(), key: Some("Ada".into()), ..Default::default() })?.rows;
+let a = people.view(&by_country, &ViewPage { category: spain, starts_with: Some("A".into()), ..Default::default() })?.rows;
+let part = ViewPage { all_open: true, from: Some("F".into()), to: Some("J".into()), ..Default::default() };
+let part = people.view(&by_country, &part)?.rows;
+```
+
 ```dart
 final spain = await people.view(byCountry, page: const ViewPage(category: 'Spain')); // only what is below Spain
 final row = (await people.view(byCountry, page: const ViewPage(key: 'Spain'))).rows.firstOrNull; // the category, with its totals
@@ -1144,6 +1413,11 @@ let page = try await people.view(byCountry, page: ViewPage(allOpen: true, ids: f
 ```kotlin
 val found = people.search("tea", 200).map { it.docId }
 val page = people.view(byCountry, ViewPage(allOpen = true, ids = found))
+```
+
+```rust
+let found = people.search("tea", 200)?.into_iter().map(|hit| hit.id).collect();
+let page = people.view(&by_country, &ViewPage { all_open: true, ids: Some(found), ..Default::default() })?;
 ```
 
 ```dart
@@ -1193,6 +1467,24 @@ people.navigate(byCountry).use { nav ->
 }
 ```
 
+```rust
+let nav = people.navigate(&by_country, &Navigate::default())?;
+nav.first()?;                                                           // France
+nav.next()?;                                                            // the next row that somebody would see: Spain, as France is closed
+nav.first_child()?;                                                     // into Spain, although it is closed
+nav.next_sibling()?;                                                    // on the same level
+let row = nav.parent()?;
+if nav.next()?.is_none() {
+    println!("the end, still at {:?}", row.map(|r| r.place));
+}
+
+nav.expand_all()?;
+for row in nav.rows_backwards() {                                       // from the last row up
+    println!("{}", row?.place);
+}
+let more = nav.read(20)?;                                               // the next 20 from where it is
+```
+
 ```dart
 final nav = await people.navigate(byCountry);
 await nav.first(); // France
@@ -1227,15 +1519,15 @@ nav.close();
 
 Each step answers with the row it is at then, or with nothing if there is none. All that there is:
 
-| | Swift | Kotlin | Dart | TypeScript |
-|---|---|---|---|---|
-| Rows that are open, up and down | `first`, `last`, `next`, `previous`, `read`, `rows` | `first`, `last`, `next`, `previous`, `read`, `rows` | `first`, `last`, `next`, `previous`, `read`, `rows` | `first`, `last`, `next`, `previous`, `read`, `rows` |
-| By the tree, open or not | `parent`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling` | `parent`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling` | `parent`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling` | `parent`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling` |
-| To a `place`, or only look | `go(to:)`; `current`, `row(at:)` | `goTo`; `current`, `rowAt` | `goTo`; `current`, `rowAt` | `goTo`; `current`, `rowAt` |
-| Without moving | `category`, `children`, `categories`, `documents`, `root` | `category`, `children`, `categories`, `documents`, `root` | `category`, `children`, `categories`, `documents`, `root` | `category`, `children`, `categories`, `documents`, `root` |
-| Of documents: everywhere it is, in order, ids | `rows(of:)`, `sorted`, `documentIds`, `origins` | `rowsOf`, `sorted`, `documentIds`, `origins` | `rowsOf`, `sorted`, `documentIds`, `origins` | `rowsOf`, `sorted`, `documentIds`, `origins` |
-| What is open | `expand`, `collapse`, `expandAll`, `collapseAll`, `expand(levels:)`, `expansion`, `setExpansion` | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` |
-| What is selected | `select`, `deselect`, `selectAll`, `deselectAll`, `selection`, `setSelection`, `nextSelected`, `previousSelected` | `select`, `deselect`, `selectAll`, `deselectAll`, `selection`, `setSelection`, `nextSelected`, `previousSelected` | `select`, `deselect`, `selectAll`, `deselectAll`, `selection`, `setSelection`, `nextSelected`, `previousSelected` | `select`, `deselect`, `selectAll`, `deselectAll`, `selection`, `setSelection`, `nextSelected`, `previousSelected` |
+| | Swift | Kotlin | Dart | TypeScript | Rust |
+|---|---|---|---|---|---|
+| Rows that are open, up and down | `first`, `last`, `next`, `previous`, `read`, `rows` | `first`, `last`, `next`, `previous`, `read`, `rows` | `first`, `last`, `next`, `previous`, `read`, `rows` | `first`, `last`, `next`, `previous`, `read`, `rows` | `first`, `last`, `next`, `previous`, `read`, `rows`, `rows_backwards` |
+| By the tree, open or not | `parent`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling` | `parent`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling` | `parent`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling` | `parent`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling` | `parent`, `first_child`, `last_child`, `next_sibling`, `previous_sibling` |
+| To a `place`, or only look | `go(to:)`; `current`, `row(at:)` | `goTo`; `current`, `rowAt` | `goTo`; `current`, `rowAt` | `goTo`; `current`, `rowAt` | `go_to`; `current`, `row_at` |
+| Without moving | `category`, `children`, `categories`, `documents`, `root` | `category`, `children`, `categories`, `documents`, `root` | `category`, `children`, `categories`, `documents`, `root` | `category`, `children`, `categories`, `documents`, `root` | `category`, `children`, `categories`, `documents`, `root` |
+| Of documents: everywhere it is, in order, ids | `rows(of:)`, `sorted`, `documentIds`, `origins` | `rowsOf`, `sorted`, `documentIds`, `origins` | `rowsOf`, `sorted`, `documentIds`, `origins` | `rowsOf`, `sorted`, `documentIds`, `origins` | `rows_of`, `sorted`, `document_ids`, `origins` |
+| What is open | `expand`, `collapse`, `expandAll`, `collapseAll`, `expand(levels:)`, `expansion`, `setExpansion` | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` | `expand`, `collapse`, `expand_all`, `collapse_all`, `expand_levels`, `expansion`, `set_expansion` |
+| What is selected | `select`, `deselect`, `selectAll`, `deselectAll`, `selection`, `setSelection`, `nextSelected`, `previousSelected` | `select`, `deselect`, `selectAll`, `deselectAll`, `selection`, `setSelection`, `nextSelected`, `previousSelected` | `select`, `deselect`, `selectAll`, `deselectAll`, `selection`, `setSelection`, `nextSelected`, `previousSelected` | `select`, `deselect`, `selectAll`, `deselectAll`, `selection`, `setSelection`, `nextSelected`, `previousSelected` | `select`, `deselect`, `select_all`, `deselect_all`, `selection`, `set_selection`, `selected_rows`, `next_selected`, `previous_selected` |
 
 `navigate` can be told to see less: `category` for what is below one, `only` for categories or for documents, `ids` for some documents
 with their categories. For any other condition, put a `filter` into the design.
@@ -1262,6 +1554,16 @@ if (spain != null) {
 }
 val some = nav.categories(from = "F", to = "J")
 val ids = nav.documentIds("people")                         // of all documents in the view
+```
+
+```rust
+if let Some(spain) = nav.category(&["Spain"])? {
+    let all = nav.children(Some(&spain))?;
+    let a = nav.documents(Some(&spain), &Children::Starting("A".into()))?;
+    println!("{:?} {} {:?}", spain.path, all.len(), a.first().map(|row| &row.values));
+}
+let some = nav.categories(None, &Children::Between(Some("F".into()), Some("J".into())))?;
+let ids = nav.document_ids("people")?;                                  // of all documents in the view
 ```
 
 ```dart
@@ -1302,6 +1604,20 @@ val selection = nav.selection()                             // serializable: kee
 println("${selection.all} ${selection.others.size}")
 ```
 
+```rust
+if let Some(row) = nav.current()? {
+    nav.select_with_categories(&[row.entry()])?;
+}
+for row in nav.selected_rows() {
+    let row = row?;
+    if !row.is_category {
+        println!("{}", row.id);
+    }
+}
+let selection = nav.selection()?;                                       // for serde: keep it, and give it to set_selection
+println!("{} {}", selection.all, selection.others.len());
+```
+
 ```dart
 final here = await nav.current();
 if (here != null) await nav.select([here.entry], withCategories: true);
@@ -1333,6 +1649,11 @@ val changed = nav.update()
 println("${changed.added} ${changed.removed} ${nav.current()?.place}")
 ```
 
+```rust
+let changed = nav.update()?;
+println!("{} {} {:?}", changed.added, changed.removed, nav.current()?.map(|row| row.place));
+```
+
 ```dart
 final changed = await nav.update();
 print('${changed.added} ${changed.removed} ${(await nav.current())?.place}');
@@ -1359,6 +1680,13 @@ people.merge(byCountry, listOf(listOf("Spain"), listOf("France"))).use { both ->
     val rest = both.page(after = top.next, count = 50)
     println("${rest.rows.size} of ${both.count()}")
 }
+```
+
+```rust
+let both = people.merge(&by_country, &[vec!["Spain".into()], vec!["France".into()]], None)?;
+let top = both.page(None, 50)?;
+let rest = both.page(top.next.as_deref(), 50)?;
+println!("{} of {}", rest.rows.len(), both.count()?);
 ```
 
 ```dart
@@ -1417,6 +1745,25 @@ val document = team[row.origin].document<JsonObject>(row.id)
 
 team["offers"].create(fieldsOf("customer" to "Acme", "state" to "open", "total" to 90))
 val now = team["orders"].view(sales, ViewPage(allOpen = true))                             // has the new offer
+```
+
+```rust
+let sales = json!({
+    "columns": [
+        { "name": "customer", "isCategory": true, "sorting": "ascending" },
+        { "name": "date", "sorting": "descending" },
+        { "name": "total", "totalMode": "sum" },
+    ],
+    "sources": [{ "db": "orders" }, { "db": "offers", "filter": "v.eq(v.field('state'), 'open')" }],
+});
+let all = ViewPage { all_open: true, ..Default::default() };
+let page = team.database("orders").view(&sales, &all)?;
+if let Some(row) = page.rows.iter().find(|row| !row.is_category) {
+    let document = team.database(&row.origin).document::<Object>(&row.id)?;
+}
+
+team.database("offers").create(&json!({ "customer": "Acme", "state": "open", "total": 90 }))?;
+let now = team.database("orders").view(&sales, &all)?;                  // has the new offer
 ```
 
 ```dart
@@ -1508,6 +1855,26 @@ for (row in north["orders"].view(turnover, ViewPage(allOpen = true)).rows.filter
 }
 ```
 
+```rust
+let north = Tenant::open(&north_directory, &password)?;
+let south = Tenant::open(&south_directory, &password)?;
+let turnover = json!({
+    "columns": [
+        { "name": "customer", "isCategory": true, "sorting": "ascending" },
+        { "name": "total", "totalMode": "sum" },
+    ],
+    "sources": [
+        { "db": "orders", "origin": "north" },
+        { "db": "orders", "tenant": south.id(), "origin": "south" },
+    ],
+});
+let page = north.database("orders").view(&turnover, &ViewPage { all_open: true, ..Default::default() })?;
+for row in page.rows.iter().filter(|row| !row.is_category) {
+    let from = if row.origin == "south" { &south } else { &north };
+    println!("{} {:?}", row.origin, from.database("orders").document::<Object>(&row.id)?);
+}
+```
+
 ```dart
 final north = await Tenant.open(northDirectory, password: password);
 final south = await Tenant.open(southDirectory, password: password);
@@ -1568,6 +1935,12 @@ for try await page in people.observeView(byCountry) { rows = page.rows }
 people.observeView(byCountry).collect { rows = it.rows }
 ```
 
+```rust
+for page in people.observe_view(&by_country, ViewPage::default())? {    // on a thread of its own: it waits for the next change
+    show_rows(page?.rows);
+}
+```
+
 ```dart
 people.observeView(byCountry).listen((page) => setState(() => rows = page.rows));
 ```
@@ -1592,6 +1965,12 @@ let found = try await db.query(where: .field("year") > 2020, near: Near("meaning
 db.create(fieldsOf("title" to "Sea", "year" to 2024, "meaning" to numbers))   // a FloatArray
 db.enableSearch(vectors = listOf("meaning"))
 val found = db.query<Film>(field("year") gt 2020, near = Near("meaning", question, limit = 10))
+```
+
+```rust
+db.create(&json!({ "title": "Sea", "year": 2024, "meaning": Vector(numbers) }))?;       // numbers: Vec<f32>
+db.enable_search_with(&[], &["meaning"], false)?;
+let found = db.query::<Film>(Query::from(field("year").gt(2020)).near(Near::new("meaning", &question, 10)))?;
 ```
 
 ```dart
@@ -1625,6 +2004,11 @@ val near = db.query<Site>(field("open") eq true, geo = Geo.around(52.52, 13.405,
 val onMap = db.query<Site>(geo = Geo.within(south = 52.4, west = 13.2, north = 52.6, east = 13.6))
 ```
 
+```rust
+let near = db.query::<Site>(Query::from(field("open").eq(true)).geo(Geo::around(52.52, 13.405, 5000.)).limit(20))?;
+let on_map = db.query::<Site>(Query::new().geo(Geo::within(52.4, 13.2, 52.6, 13.6)))?;   // south, west, north, east
+```
+
 ```dart
 final near = await db.query(where: field('open').equals(true), geo: Geo.around(52.52, 13.405, radius: 5000), limit: 20);
 final onMap = await db.query(geo: Geo.within(south: 52.4, west: 13.2, north: 52.6, east: 13.6));
@@ -1656,6 +2040,15 @@ val found = team["invoices"].query<Invoice>(field("type") eq "invoice", more = f
     "lines" to mapOf("cardinality" to "many", "filter" to "v.eq(v.field('invoice'), v.parentDocId())"),
 )))
 println(found[0].includes!!["customer"])   // with docId and fields
+```
+
+```rust
+let query = Query::from(field("type").eq("invoice")).with("include", json!({
+    "customer": { "db": "customers", "cardinality": "one", "localKey": "customer" },
+    "lines": { "cardinality": "many", "filter": "v.eq(v.field('invoice'), v.parentDocId())" },
+}));
+let found = team.database("invoices").query::<Invoice>(query)?;
+println!("{}", found[0].includes["customer"]);                          // with docId and fields
 ```
 
 ```dart
@@ -1703,6 +2096,17 @@ for (change in history.changes) println("${Date(change.at)} ${change.by} ${chang
 val more = history.next
 ```
 
+```rust
+// 50 at a time, the oldest first
+let history = db.history(&id, 0, 50)?;
+for change in &history.changes {
+    println!("{} {} {}", change.at, change.by, change.kind);
+}
+if let Some(more) = history.next {
+    let next = db.history(&id, more, 50)?;
+}
+```
+
 ```dart
 // 50 at a time, the oldest first
 final history = await db.history(id);
@@ -1734,6 +2138,13 @@ val before = db.documentAfter<Item>(id, change)
 println(before?.title)
 ```
 
+```rust
+// change: the one somebody picked in the history
+if let Some(before) = db.document_after::<Item>(&id, &change.id)? {
+    println!("{}", before.title);
+}
+```
+
 ```dart
 // change: the one somebody picked in the history
 final before = await db.documentAfter(id, change);
@@ -1755,6 +2166,10 @@ try await db.restore(id, to: change)
 
 ```kotlin
 db.restore(id, change)
+```
+
+```rust
+db.restore(&id, &change.id)?;
 ```
 
 ```dart
@@ -1789,6 +2204,24 @@ do {
     place = changed.next
     settings.edit().putString("place", place).apply()
 } while (changed.more)
+```
+
+```rust
+let mut place = std::fs::read_to_string("place").ok();                  // None the first time: all documents
+loop {
+    let changed = db.changed_documents::<Film>(place.as_deref(), 200)?;
+    for film in changed.docs {
+        match film.fields {
+            Some(fields) => save(&film.id, fields),
+            None => remove(&film.id),
+        }
+    }
+    std::fs::write("place", &changed.next)?;
+    place = Some(changed.next);
+    if !changed.more {
+        break;
+    }
+}
 ```
 
 ```dart
@@ -1835,6 +2268,15 @@ draft.changes().forEach { println("${it.name}: ${it.changed} changed") }
 draft.commit()
 ```
 
+```rust
+let draft = team.create_draft(Some("New prices"))?;
+draft.database("products").update(&id, &json!({ "price": 12 }))?;
+for database in draft.changes(None)? {
+    println!("{}: {} changed", database.name, database.changed);
+}
+draft.commit()?;
+```
+
 ```dart
 final draft = await team.createDraft('New prices');
 await draft['products'].update(id, {'price': 12});
@@ -1866,6 +2308,12 @@ notes.addReaders(id, "Carla Jones/Acme")
 val people = notes.readers(id)                   // null for a document without readers of its own
 ```
 
+```rust
+let id = notes.create_for(&["Ben Miller/Acme"], &json!({ "title": "Salaries" }))?;
+notes.add_readers(&id, &["Carla Jones/Acme"])?;
+let people = notes.readers(&id)?;                                       // None for a document without readers of its own
+```
+
 ```dart
 final id = await notes.create({'title': 'Salaries'}, readers: ['Ben Miller/Acme']);
 await notes.addReaders(id, ['Carla Jones/Acme']);
@@ -1893,6 +2341,12 @@ try await notes.copy(id, to: team["archive"], keepingId: true, history: true)
 ```kotlin
 val copy = notes.copy(id, team["archive"])
 notes.copy(id, team["archive"], keepId = true, history = true)
+```
+
+```rust
+let archive = team.database("archive");
+let copy = notes.copy(&id, &archive, &Copying::default())?;
+notes.copy(&id, &archive, &Copying { keep_id: true, history: true, ..Default::default() })?;
 ```
 
 ```dart
@@ -1923,6 +2377,11 @@ val yesterday = db.asOf(Instant.now().minus(Duration.ofDays(1)))
 val then = yesterday.query<Item>(field("open") eq true)
 ```
 
+```rust
+let yesterday = db.as_of(SystemTime::now() - Duration::from_secs(24 * 3600));
+let then = yesterday.query::<Item>(field("open").eq(true))?;
+```
+
 ```dart
 final yesterday = db.asOf(DateTime.now().subtract(const Duration(days: 1)));
 final then = await yesterday.query(where: field('open').equals(true));
@@ -1944,6 +2403,12 @@ if let old = try await yesterday.document(id) {
 ```kotlin
 yesterday.document<JsonObject>(id)?.let { old ->
     db.update(id, fieldsOf("title" to old["title"]))
+}
+```
+
+```rust
+if let Some(old) = yesterday.document::<Object>(&id)? {
+    db.update(&id, &json!({ "title": old["title"] }))?;
 }
 ```
 
@@ -1969,6 +2434,12 @@ for conflict in try await db.conflicts(in: id) { print(conflict.field, conflict.
 
 ```kotlin
 for (conflict in db.conflicts(id)) println("${conflict.field} ${conflict.values}")   // the one shown comes first
+```
+
+```rust
+for conflict in db.conflicts(&id)? {
+    println!("{} {:?}", conflict.field, conflict.values);               // the one shown comes first
+}
 ```
 
 ```dart
@@ -2000,7 +2471,7 @@ Anna and Ben change the same document without a connection. What happens afterwa
 Ben both give a new `cast`, a new list of `tags` or a new short title, one of the two versions is gone, without a word. It is right for a
 date, a number, yes or no, and for a value that belongs together.
 
-<!-- for swift,kotlin,jvm -->
+<!-- for swift,kotlin,jvm,rust -->
 The type of the property says it:
 <!-- end -->
 
@@ -2016,6 +2487,16 @@ struct Film: Codable, Sendable {
 
 ```kotlin
 @Serializable data class Film(val title: String, val state: Atomic = "planned", val likes: Counter = 0, val released: Timestamp)
+```
+
+```rust
+#[derive(Serialize, Deserialize)]
+struct Film {
+    title: String,
+    state: Atomic,                                                      // also Atomic<State> for an enum
+    likes: Counter,
+    released: Timestamp,
+}
 ```
 
 ```dart
@@ -2044,6 +2525,14 @@ films.edit(id) {
 }
 ```
 
+```rust
+films.edit(&id, |film| {
+    film.add("likes", 1);
+    film.append("tags", ["blue"]);
+    film.set(json!(["cast", "lead"]), "Eva");
+})?;
+```
+
 ```dart
 await films.edit(id, (film) => film..add('likes')..append('tags', ['blue'])..set(['cast', 'lead'], 'Eva'));
 ```
@@ -2064,6 +2553,13 @@ val seen = films.text(id, "notes")!!                         // .text, or .spans
 films.edit(id, since = seen) { write("notes", newText) }
 ```
 
+```rust
+if let Some(seen) = films.text(&id, "notes")? {                         // .text, or .spans with formatting
+    let new_text = editor(&seen.text);
+    films.edit_since(&id, &seen, |film| _ = film.write("notes", &new_text))?;
+}
+```
+
 ```dart
 final seen = (await films.text(id, 'notes'))!; // .text, or .spans with formatting
 await films.edit(id, (film) => film.write('notes', newText), since: seen);
@@ -2080,14 +2576,14 @@ A photo, a recording or a PDF belongs to a document. It is encrypted like the do
 other devices, too. There is no second storage to run, and no links that expire. A file can have any size: it is written and read in
 pieces, and only a few MB of it are in memory.
 
-| | Swift | Kotlin | Dart | TypeScript |
-|---|---|---|---|---|
-| Add a file from disk | `addFile(to: doc, from: url, mimeType:)` | `addFile(doc, file, mimeType)` | `addFileFrom(doc, path, …)` | `addFileFrom(doc, path, …)`, `addFile(doc, blob, …)` |
-| Add what comes piece by piece | `addFile(to: doc, from: pieces, …)` | `addFile(doc, pieces, …)` | `addFileStream(doc, pieces, …)` | `addFileStream(doc, pieces, …)` |
-| Add more at the end | `append(to: id, of: doc, from:)` | `appendToFile(doc, id, pieces)` | `appendToFile(doc, id, pieces)` | `appendToFile(doc, id, pieces)` |
-| Read all of it | `data(of: id, in: doc)` | `readFile(doc, id)` | `readFile(doc, id)` | `readFile(doc, id)` |
-| Read here and there | `open(id, of: doc).read(at:count:)` | `openFile(doc, id).read(start, count)` | `openFile(doc, id).read(start, count)` | `(await openFile(doc, id)).read(start, count)` |
-| Read piece by piece | `open(id, of: doc).pieces()` | `openFile(doc, id).pieces()` | `openFile(doc, id).pieces()` | `(await openFile(doc, id)).pieces()` |
+| | Swift | Kotlin | Dart | TypeScript | Rust |
+|---|---|---|---|---|---|
+| Add a file from disk | `addFile(to: doc, from: url, mimeType:)` | `addFile(doc, file, mimeType)` | `addFileFrom(doc, path, …)` | `addFileFrom(doc, path, …)`, `addFile(doc, blob, …)` | `add_file(doc, path, mime_type)` |
+| Add what comes piece by piece | `addFile(to: doc, from: pieces, …)` | `addFile(doc, pieces, …)` | `addFileStream(doc, pieces, …)` | `addFileStream(doc, pieces, …)` | `add_file_from(doc, name, mime_type, reader)`, `write_file(…)` |
+| Add more at the end | `append(to: id, of: doc, from:)` | `appendToFile(doc, id, pieces)` | `appendToFile(doc, id, pieces)` | `appendToFile(doc, id, pieces)` | `append_to_file(doc, id, reader)` |
+| Read all of it | `data(of: id, in: doc)` | `readFile(doc, id)` | `readFile(doc, id)` | `readFile(doc, id)` | `read_file(doc, id)` |
+| Read here and there | `open(id, of: doc).read(at:count:)` | `openFile(doc, id).read(start, count)` | `openFile(doc, id).read(start, count)` | `(await openFile(doc, id)).read(start, count)` | `open_file(doc, id)?.read_at(start, count)` |
+| Read piece by piece | `open(id, of: doc).pieces()` | `openFile(doc, id).pieces()` | `openFile(doc, id).pieces()` | `(await openFile(doc, id)).pieces()` | `open_file(doc, id)?`, which has `Read` and `Seek` |
 
 Bytes in the middle of a file cannot be replaced. Add the new version and remove the old one; the history of the document still has both.
 
@@ -2117,6 +2613,12 @@ val bytes = trips.readFile(trip, id)
 val image = ImageIO.read(bytes.inputStream())
 ```
 <!-- end -->
+
+```rust
+let id = trips.add_file(&trip, "tram.jpg", "image/jpeg")?;
+let bytes = trips.read_file(&trip, &id)?;
+trips.save_file(&trip, &id, "copy.jpg")?;                               // to the disk, not encrypted there
+```
 
 ```dart
 final id = await trips.addFileFrom(trip, picked.path, fileName: 'tram.jpg', mimeType: 'image/jpeg');
@@ -2151,6 +2653,18 @@ try await trips.addFile(to: trip, from: bytes.inPieces(), name: "map.pdf", mimeT
 trips.addFile(trip, piecesOf { URL(address).openStream() }, "application/pdf", "map.pdf")
 ```
 
+```rust
+// `answer`: anything that can be read, here from a library for HTTP such as `ureq` or `reqwest::blocking`
+trips.add_file_from(&trip, "map.pdf", "application/pdf", answer)?;
+
+// In an async program, piece by piece:
+let file = trips.write_file(&trip, "map.pdf", "application/pdf")?;
+while let Some(piece) = next_piece() {
+    file.write(piece)?;                                                 // waits for the disk, so nothing piles up
+}
+let id = file.finish()?;
+```
+
 ```dart
 final response = await http.Client().send(http.Request('GET', url));
 await trips.addFileStream(trip, response.stream, fileName: 'map.pdf', mimeType: 'application/pdf');
@@ -2169,7 +2683,7 @@ downloads in pieces.
 
 ### A video that can be wound forward
 
-<!-- for swift,kotlin,jvm -->
+<!-- for swift,kotlin,jvm,rust -->
 The player asks for the bytes it needs, and only their pieces are decrypted. Nothing is unpacked to a temporary file.
 <!-- end -->
 
@@ -2231,6 +2745,15 @@ class Film(private val file: ReadableFile) : MediaDataSource() {
 val player = MediaPlayer().apply { setDataSource(Film(trips.openFile(trip, id))); setOnPreparedListener { it.start() }; prepareAsync() }
 ```
 
+```rust
+let mut film = trips.open_file(&trip, &id)?;
+film.seek(SeekFrom::Start(1_000_000))?;                                 // it has `Read` and `Seek`, for decoders and parsers
+let mut buffer = [0; 4096];
+let n = film.read(&mut buffer)?;
+
+let part = film.read_at(range.start, range.end - range.start)?;         // for a request for a range, from several threads at once
+```
+
 <!-- for dart -->
 Players take a path or an address. Save the file with `saveFile(trip, id, path)`, or let a small `HttpServer` on the device
 answer range requests with `read(start, count)`.
@@ -2254,6 +2777,11 @@ val id = trips.addFile(trip, ByteArray(0), "application/gpx+xml", "track.gpx")
 trips.appendToFile(trip, id, flowOf(points.encodeToByteArray()))
 ```
 
+```rust
+let id = trips.add_file_from(&trip, "track.gpx", "application/gpx+xml", std::io::empty())?;
+trips.append_to_file(&trip, &id, points.as_bytes())?;
+```
+
 ```dart
 final id = await trips.addFile(trip, Uint8List(0), fileName: 'track.gpx', mimeType: 'application/gpx+xml');
 await trips.appendToFile(trip, id, Stream.value(utf8.encode(points)));
@@ -2272,7 +2800,7 @@ In short: SQLite files with SQLCipher, in a directory of your choice, with keys 
 
 ### Where it is
 
-<!-- for swift,kotlin,jvm,dart,react-native -->
+<!-- for swift,kotlin,jvm,dart,react-native,rust -->
 Everything of a tenant is in the directory that you name in `create`, `open` or `askToJoin`, and nowhere else. MindooDB has no place of its
 own. Take one that belongs to your app and that the system does not clean up:
 <!-- end -->
@@ -2284,7 +2812,7 @@ empties, and not `documentsDirectory`, which people may see in Files.
 <!-- for kotlin -->
 `filesDir`, which is `/data/data/<package>/files`. Not `cacheDir`, which the system empties, and not external storage.
 <!-- end -->
-<!-- for jvm -->
+<!-- for jvm,rust -->
 `~/Library/Application Support/<app>` on a Mac, `%APPDATA%\<app>` on Windows, `~/.local/share/<app>` or for a service `/var/lib/<app>` on
 Linux. A disk of this computer, not one in the network. Only one process may use the directory at a time, with one `Tenant` object.
 <!-- end -->
@@ -2337,6 +2865,11 @@ name and the address of the server.
 Leave the files to MindooDB. Another program that writes to them would break the chain of signed changes, and their layout may change with
 a version.
 
+<!-- for rust -->
+`Tenant::choose_storage`, called before `create` or `askToJoin`, can also keep the store without SQLCipher, as `Storage::Plain` or
+`Storage::Files`, so that MindooDB for Node.js can open it too. Documents and files are encrypted then as well, but their ids, times and
+authors can be read.
+<!-- end -->
 <!-- for swift,kotlin,jvm,dart,react-native -->
 `create` and `askToJoin` can also keep the store without SQLCipher (`storage`, *plain* or *files*), so that MindooDB for Node.js can open it
 too. Documents and files are encrypted then as well, but their ids, times and authors can be read.
@@ -2352,6 +2885,10 @@ try await team.changePassword(from: old, to: another)
 team.changePassword(old, another)
 ```
 
+```rust
+team.change_password(&old, &another)?;
+```
+
 ```dart
 await team.changePassword(from: old, to: another);
 ```
@@ -2365,11 +2902,12 @@ app is ended in the middle of it, either the old or the new password is right, n
 
 - **It is only for this device.** Each device has its own password; the others and the server do not learn of the change.
 - **It protects from now on.** The keys behind the password stay the same. Who has a copy of the files from before and the old password can
-  still open that copy. It does not lock out a lost device either; an administrator has to revoke that device, which this SDK cannot do yet.
+  still open that copy. It does not lock out a lost device either; an administrator has to
+  [remove that device](#groups-rights-and-people-who-leave).
 - **Nobody can reset it.** Without the password the data on this device is lost. If others have the tenant too, delete the directory and
   join again; another device of yours can [let this one in](#another-device-of-your-own). If this was the only device,
   everything is lost, also what is on a server, because nobody else has the keys.
-<!-- for swift,kotlin,jvm,dart,react-native -->
+<!-- for swift,kotlin,jvm,dart,react-native,rust -->
 - **When your app makes the password itself**, save the new one next to the old one first, then change it, then delete the old one. After a
   crash try both.
 - **If you want people to type one**, ask for it at the start and give it to `open`, which fails if it is wrong. Better still, keep a random
@@ -2397,7 +2935,7 @@ and could not be opened. So set `android:allowBackup="false"` in the manifest, a
 [another device](#another-device-of-your-own).
 
 <!-- end -->
-<!-- for jvm -->
+<!-- for jvm,rust -->
 Copy the directory while no program uses it, so that all files are of the same moment. The copy needs the password. Do not go on with it
 on a second computer at the same time: that one joins as [another device](#another-device-of-your-own).
 <!-- end -->
@@ -2424,6 +2962,13 @@ try await team.deleteDatabase("films")
 ```kotlin
 for (database in team.databases()) println("${database.name} ${database.unsent}")
 team.deleteDatabase("films")
+```
+
+```rust
+for database in team.databases()? {
+    println!("{} {}", database.name, database.unsent);
+}
+team.delete_database("films", false)?;                                  // true: also what was not sent
 ```
 
 ```dart
@@ -2453,6 +2998,10 @@ try await team.deleteFromDevice()
 
 ```kotlin
 team.deleteFromDevice()
+```
+
+```rust
+team.delete_from_device(false)?;                                        // true: anyway
 ```
 
 ```dart

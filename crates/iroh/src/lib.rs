@@ -92,7 +92,29 @@ pub struct IrohEndpoint {
     incoming: std::sync::Mutex<mpsc::Receiver<Arc<dyn Stream>>>,
     reach: Reach,
     // Last, for the rest needs it.
-    rt: Runtime,
+    rt: Own,
+}
+/// Ends its threads also where somebody else's runtime drops it.
+struct Own(Option<Runtime>);
+impl std::ops::Deref for Own {
+    type Target = Runtime;
+    fn deref(&self) -> &Runtime {
+        self.0.as_ref().expect("only taken at the end")
+    }
+}
+impl Drop for Own {
+    fn drop(&mut self) {
+        let rt = self.0.take();
+        aside(move || drop(rt));
+    }
+}
+/// Tokio does not let its threads wait, so another one does it for them.
+fn aside(f: impl FnOnce() + Send) {
+    if Handle::try_current().is_ok() {
+        std::thread::scope(|s| _ = s.spawn(f).join());
+    } else {
+        f();
+    }
 }
 /// Other devices of the tenant can sync with this one, and this one with them. `label` is what
 /// people call it. Without the search for devices nearby, those are still reached over the internet.
@@ -141,7 +163,16 @@ impl IrohEndpoint {
         let (tx, rx) = mpsc::channel(WAITING);
         rt.spawn(accept(endpoint.clone(), tx));
         let around = Around::new(endpoint.id(), known.clone());
-        Ok(Self { id: endpoint.id().to_string(), endpoint, known, around, near: None.into(), reach, incoming: rx.into(), rt })
+        Ok(Self {
+            id: endpoint.id().to_string(),
+            endpoint,
+            known,
+            around,
+            near: None.into(),
+            reach,
+            incoming: rx.into(),
+            rt: Own(Some(rt)),
+        })
     }
 }
 impl IrohEndpoint {
@@ -219,7 +250,7 @@ impl Endpoint for IrohEndpoint {
     }
     fn close(&self) {
         self.near.lock().unwrap().take();
-        self.rt.block_on(self.endpoint.close());
+        aside(|| self.rt.block_on(self.endpoint.close()));
     }
 }
 

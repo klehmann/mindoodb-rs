@@ -112,6 +112,29 @@ pub struct AccessRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id_prefixes: Option<Vec<String>>,
 }
+impl AccessRule {
+    /// For nobody yet: `AccessRule { everyone: true, ..AccessRule::allow(Operation::Read, "notes") }`.
+    pub fn allow(operation: Operation, database: &str) -> Self {
+        Self {
+            id: String::new(),
+            operation,
+            database: database.into(),
+            allow: true,
+            people: vec![],
+            groups: vec![],
+            everyone: false,
+            admins: false,
+            author: false,
+            conditions: None,
+            description: None,
+            max_recipients: None,
+            id_prefixes: None,
+        }
+    }
+    pub fn forbid(operation: Operation, database: &str) -> Self {
+        Self { allow: false, ..Self::allow(operation, database) }
+    }
+}
 
 /// What people may do where no rule says otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -124,6 +147,9 @@ pub struct Access {
     pub read: bool,
     /// False: people only see the documents that they created.
     pub read_others: bool,
+}
+impl Access {
+    pub const ALL: Self = Self { create: true, change: true, delete: true, undelete: true, read: true, read_others: true };
 }
 const DENY: [&str; 5] = ["denyDocCreate", "denyDocChange", "denyDocDelete", "denyDocUndelete", "denyDocRead"];
 const SCOPE: &str = "docReadScope";

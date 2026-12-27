@@ -15,6 +15,7 @@ which this spike does not change.
 | `crates/core` | entry layout v1 and signatures, AES-GCM/RSA-OAEP/PBKDF2, Automerge documents, a store interface with SQLite (same tables as TS, encrypted with SQLCipher) and memory behind it, trust decisions from the directory, sync between stores and with sync-v5 servers, `Session` facade |
 | `crates/server` | `mdb-server`: sync-v5 server for the tenants in a Node server's data directory: login, access rules, receipts, purge, remote wipe, change feed, rate limits, administration (`/system`), sync with other servers, time stamp proxy |
 | `crates/iroh` | direct connections between clients and servers, between servers, and between devices, which find each other in a network by DNS-SD |
+| `crates/sdk` | the crate `mindoodb` for programs in Rust, with an example for the terminal |
 | `crates/cli` | `mdb identity info\|change-password\|export-public` and `mdb add-to-network`; `mdb pull\|push\|verify\|create\|edit\|files` for tests and measurements |
 | `crates/ffi` | Swift and Kotlin interface (UniFFI) of `core::app`: what a native app needs |
 | `crates/dart` | the same interface for Dart (flutter_rust_bridge) |
@@ -68,16 +69,17 @@ The packages for apps:
 ./bindings/dart/build.sh && (cd bindings/dart && dart test)       # needs flutter_rust_bridge_codegen 2.13.0 and ANDROID_HOME
 cd bindings/dart/example && flutter test integration_test -d DEVICE
 ./bindings/react-native/build.sh test && (cd bindings/react-native && npm test)   # in Node; without "test" also for iOS and Android
+cargo test -p mindoodb && python3 sdks/rust_snippets.py           # for Rust; with a server: interop/joining.sh ts cargo test -p mindoodb -- --ignored
 cd bindings/react-native/example && npm install && (cd ios && pod install) && npm run ios
 ```
 
-The five repositories that developers get, `mindoodb-sdk-swift`, `-android`, `-flutter`, `-react-native` and `-web`, all private:
+The repositories that developers get, `mindoodb-sdk-swift`, `-android`, `-jvm`, `-flutter`, `-react-native`, `-web` and `-rust`, all private:
 
 ```sh
 # after the build.sh of each, without arguments
 python3 sdks/make.py                   # into build/sdks; the texts are in sdks/readme and docs/guide.md
-PLAYWRIGHT_DIR=... sdks/try.sh swift android flutter react-native web    # uses each like a developer would
-sdks/push.sh swift android flutter react-native web                       # with VERSION of make.py as the tag
+PLAYWRIGHT_DIR=... sdks/try.sh swift android jvm flutter react-native web rust    # uses each like a developer would
+sdks/push.sh swift android jvm flutter react-native web rust                       # with VERSION of make.py as the tag
 ```
 
 `MINDOODB_DIR=DIR interop/invitations.sh` runs the TypeScript scenario for invitations against the Rust server.
