@@ -333,7 +333,7 @@ if (await userConfirmed(device.device, device.code)) await phone.addOwnDevice(re
 **3. The tablet gets in**, with nothing but the address of the server, which knows by now which tenant the tablet belongs to.
 
 ```swift
-let tablet = try await Tenant.enter(at: directory, password: password, server: url)
+let tablet = try await Tenant.enter(at: directory, password: password, server: "https://db.example.com")
 ```
 
 ```kotlin
@@ -396,7 +396,7 @@ let request = try await team.readRequest(text)
 if userConfirmed(request.device, request.code) { try await team.decide(request, accept: true) }
 
 // Ben, once she did:
-let bens = try await Tenant.enter(at: directory, password: password, server: url)
+let bens = try await Tenant.enter(at: directory, password: password, server: "https://db.example.com")
 ```
 
 ```kotlin
@@ -511,7 +511,7 @@ administration.setRule(AccessRule(AccessOperation.CHANGE, "notes", groups = list
 team.sync()
 
 // On every device: is the button there?
-if (team["notes"].can(AccessOperation.CHANGE, note.id)) showEditButton()
+if (team["notes"].can(AccessOperation.CHANGE, note.docId)) showEditButton()
 ```
 
 ```dart
