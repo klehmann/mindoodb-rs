@@ -41,13 +41,13 @@ async ({ server, admin, password }) => {
       if (isPublished) await attempt("publish", publish);
       const before = real().length;
       const each = (names, name, ...rest) => Promise.all(names.map((n) => attempt(name, () => dir[name](n, ...rest))));
-      for (const n of ["getUserGrantOverview", "getUserSigningKeyUniverse", "getUserEncryptionPublicKeys", "getUsernameHash", "getUsernameHashCandidates", "getUserNamesList", "getManagedKeyIds", "getAppDistributionsForCurrentUser", "getSyncSetupForCurrentUser"]) await each(people, n);
+      for (const n of ["getUserGrantOverview", "getUserSigningKeyUniverse", "getUserEncryptionPublicKeys", "getUsernameHash", "getUsernameHashCandidates", "getUserNamesList", "getManagedKeyIds", "getAppDistributionsForCurrentUser", "getSyncSetupForCurrentUser", "findGrantAccessDocuments"]) await each(people, n);
       for (const n of ["getUserBySigningPublicKey", "validatePublicSigningKey"]) await each([ada, boss, eva, ben].map(signing), n);
       await each([ada, boss, eva].map(signing), "isAdminAt", Date.now());
       for (const n of ["listDiscoverySigningKeys", "getGroups", "listGroupMailAddresses", "listTeamMailboxes", "listRules", "isAccessControlActive", "canUseLlm", "canUseVoice", "getLlmEndpointPolicy", "getMediaGatewayPolicy", "getEventGatewayPolicy", "getRequireMetadataSignatureSince", "listAdminKeys", "listKeyDistributions", "listAppDistributions", "listSyncSetupPolicies", "listDocHistoryPurges", "getRequestedDocHistoryPurges", "listKnownDBIds"]) await attempt(n, () => dir[n]());
       for (const n of ["getGroupMembers", "getGroupMailAddress"]) await each(["Lab", "All", "none"], n);
       for (const db of ["main", "crm"]) {
-        await each([db], "getReadScope");
+        await each([db], "getReadScope"); await each([db], "getEffectiveDefaultCreateKeyId");
         await attempt("listRules", () => dir.listRules({ type: "doc_change", dbid: db }));
         for (const op of ["doc_create", "doc_change", "doc_delete", "doc_undelete", "doc_read", "doc_snapshot"]) {
           await attempt("canDo", () => dir.canDo(op, db)); await attempt("canDo", () => dir.canDo(op, db, { form: "Task", status: "open" }));
@@ -145,6 +145,28 @@ async ({ server, admin, password }) => {
     // The usual variant only looks for receipts again once something else has changed.
     await attempt("last change", async () => { await publish(); await dir.addUsersToGroup("Lab", [ada.username], ...key); });
     await look("guests", false);
+    // Both directories as databases, next to the usual ones with the same entries.
+    let docs = 0;
+    for (const id of ["directory", "userdirectory"]) await attempt(`${id} as a database`, async () => {
+      const core = await tenant.openDB(id, { adminOnlyDb: id === "directory" }), usual = await Object.getPrototypeOf(tenant).openDB.call(c().behind.get(tenant), id, { adminOnlyDb: id === "directory" });
+      if (!("dbId" in core) || "dbId" in usual) throw new Error("not two variants");
+      await usual.syncStoreChanges();
+      const both = [core, usual], pick = (d) => ({ id: d.getId(), data: d.getData(), deleted: d.isDeleted(), created: d.getCreatedAt(), last: d.getLastModified() });
+      const compare = async (what, f) => { const [a, b] = await Promise.all(both.map((db) => f(db).catch((e) => `failed: ${e.message}`))), order = (x) => JSON.stringify(x, (_, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v)); if (order(a) !== order(b)) c().differences.push({ name: `${id}: ${what}`, args: [], core: a, usual: b }); return a; };
+      const ids = await compare("ids", (db) => db.getAllDocumentIds().then((l) => l.sort())); await compare("deleted", (db) => db.getDeletedDocumentIds().then((l) => l.sort()));
+      await compare("is", async (db) => [db.isReadOnly(), db.isTimeTravelMode(), db.getStore().getId()]);
+      for (const d of ids) { docs++; await compare(d, async (db) => pick(await db.getDocument(d))); }
+      await compare("feed", async (db) => { const out = []; for await (const { doc } of db.iterateChangesSince(null)) out.push(doc.getId()); return out.sort(); });
+    });
+    // What the app writes there itself is known to the rest at once.
+    await attempt("written as a document", async () => {
+      const db = await tenant.openDB("userdirectory"), before = (await (await tenant.openDB("directory")).getAllDocumentIds()).length;
+      if (!before || (await dir.getDirectoryDB()) !== (await tenant.openDB("directory"))) throw new Error("two directories");
+      if (!String(dir.setGrantPersonalDatabaseRights).includes("depositDatabases")) throw new Error("the app does not find the fields");
+      const owner = await dir.resolveSignerToGrant(signing(ada), Date.now()); if (owner?.via !== "grant" || !owner.grant.active) throw new Error("no owner");
+      if ((await s.findGrantAccessDocIdForSigningKey(dir, signing(ada))) !== (await dir.findGrantAccessDocuments(ada.username))[0].getId()) throw new Error("another grant");
+      void db;
+    });
     const calls = [...c().calls.values()].reduce((a, b) => a + b, 0), differences = real();
     // Only the values that differ, because the answers can be long.
     const short = (v) => (JSON.stringify(v) ?? "nothing").replace(/-----BEGIN PUBLIC KEY-----([^-]*)-----END PUBLIC KEY-----/g, (_, k) => `KEY${k.slice(-20)}`).slice(0, 300);
@@ -152,6 +174,6 @@ async ({ server, admin, password }) => {
       ? [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((k) => parts(a[k], b[k], `${at}.${short(k)}`))
       : JSON.stringify(a) === JSON.stringify(b) ? [] : [`${at} core ${short(a)} | usual ${short(b)}`];
     const nodes = []; for (let n = await dir.getDirectoryStateHead(); n; n = n.prev) nodes.push(n.trustedTimeUpperBound);
-    return { done, accepted: accepted.size, times: new Set(nodes).size, nodes: nodes.length, calls, kinds: c().calls.size, failed, differences: differences.slice(0, 25).map((d) => [d.name, short(d.args), ...parts(d.core, d.usual).slice(0, 12)]), error: differences.length || failed.length ? `${differences.length} differences, ${failed.length} failed` : undefined };
+    return { done, accepted: accepted.size, times: new Set(nodes).size, nodes: nodes.length, calls, docs, kinds: c().calls.size, failed, differences: differences.slice(0, 25).map((d) => [d.name, short(d.args), ...parts(d.core, d.usual).slice(0, 12)]), error: differences.length || failed.length ? `${differences.length} differences, ${failed.length} failed` : undefined };
   } catch (e) { return { done, failed, error: String(e?.stack ?? e) }; }
 }

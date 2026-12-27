@@ -280,7 +280,8 @@ impl App {
     }
     /// None if there is none. A deleted one is there, and says so.
     pub fn doc_state(&self, db: &str, id: &str) -> Result<Option<Value>> {
-        none_if_gone(self.db(db)?.load(id, None))?.map(state).transpose()
+        let db = self.db(db)?;
+        none_if_gone(db.load(id, db.until))?.map(state).transpose()
     }
     /// The same for a time of the past.
     pub fn doc_state_at(&self, db: &str, id: &str, at: i64) -> Result<Option<Value>> {

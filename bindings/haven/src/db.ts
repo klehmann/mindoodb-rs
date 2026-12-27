@@ -57,13 +57,23 @@ function steps(ops: DraftOp[]): Fields[] {
 }
 
 const DRAFT = /^draft:([^/]+)\//;
+const PAST = /^past(?:\.(trusted|kept))?:(\d+)\//;
 /** The core's name of a database in a draft. */
 export const inDraft = (draft: string, db: string) => `draft:${draft}/${db}`;
+/** The core's name of a database as it was. */
+export const asOf = (at: number, db: string, how?: 'trusted' | 'kept') => `past${how ? `.${how}` : ''}:${at}/${db}`;
 /** What reaches beyond a draft. */
 const NOT_IN_DRAFT = new Set(
   ('addRecipients removeRecipients setRecipients repairRecipients revealHistory createDepositKey purgeDocumentHistory ' +
     'requestPurgeOfDeletedDocuments pullChangesFrom pushChangesTo').split(' '),
 );
+/** What changes a database, by the name that the other variant gives in its refusal. */
+const WRITES: Record<string, string> = Object.fromEntries(
+  ('createDocument createDocuments changeDoc restoreDocumentToEntry deleteDocumentWithChange applyAutomergeChanges ' +
+    'purgeDocumentHistory requestPurgeOfDeletedDocuments importDocumentArchive pullChangesFrom pushChangesTo').split(' ').map((n) => [n, n]),
+);
+for (const n of ['deleteDocument', 'undeleteDocument']) WRITES[n] = 'document lifecycle mutation';
+for (const n of ['addRecipients', 'removeRecipients', 'setRecipients', 'repairRecipients', 'revealHistory']) WRITES[n] = 'changeDoc';
 
 const wrongQuery = (e: Error): never => {
   throw /^(Query|Aggregat)/.test(e.message) ? new MindooQueryError(e.message) : e;
@@ -77,11 +87,14 @@ export class RustDB {
   ) {}
   /** The core, when it knows what the directories say now. */
   app = (): Promise<Mindoo> => this.tenant.ready();
-  getTenant = () => this.tenant.ts;
+  getTenant = () => this.tenant.face ?? this.tenant.ts;
   isAdminOnlyDb = () => false;
-  isTimeTravelMode = () => false;
-  isReadOnly = () => false;
-  getTimeTravelDate = () => null;
+  isTimeTravelMode = () => PAST.test(this.dbId);
+  isReadOnly = () => this.isTimeTravelMode();
+  getTimeTravelDate = (): number | null => Number(PAST.exec(this.dbId)?.[2] ?? 0) || null;
+  getTimeBasis = () => (PAST.exec(this.dbId)?.[1] === 'trusted' ? 'trusted' : 'author');
+  /** What people call it. */
+  getName = () => this.dbId.replace(DRAFT, '').replace(PAST, '');
   getDraftId = (): string | null => DRAFT.exec(this.dbId)?.[1] ?? null;
   getStore = () => new RustStore(this.tenant.open, this.dbId, false, this.told);
   getAttachmentStore = () => new RustStore(this.tenant.open, this.dbId, true, this.told);
@@ -485,7 +498,9 @@ export class RustDB {
   private assertNotDraft(operation: string): void {
     if (this.getDraftId()) throw new DraftNotAllowedError(operation);
   }
-  private assertWritable = () => {};
+  private assertWritable(operation: string): void {
+    if (this.isReadOnly()) throw new Error(`${operation} is not allowed because database "${this.getName()}" is opened in time travel read-only mode.`);
+  }
   getSummarySetup = original.getSummarySetup;
   setSummarySetup = original.setSummarySetup;
   getFulltextSetup = original.getFulltextSetup;
@@ -593,6 +608,17 @@ export class RustDB {
   requestPurgeOfDeletedDocuments = (ids: string[]) => this.ask('requestPurgeOfDeletedDocuments', ids);
   reclaimIncompleteAttachmentUploads = (o?: Fields) => this.ask('reclaimIncompleteAttachmentUploads', o ?? {});
 
+  getPurgeRequestedDocIds = async (o?: Fields): Promise<Set<string>> => new Set(await this.ask('getPurgeRequestedDocIds', { onlyAccepted: !!o?.onlyAccepted }));
+
+  // ---- documents that are too large to be read here
+
+  async getDocumentPayloads(id: string): Promise<Fields | null> {
+    const found = await this.ask('getDocumentPayloads', id);
+    return found && { ...found, changes: found.changes.map(fromBase64) };
+  }
+  deleteDocumentWithChange = (id: string, change: Uint8Array, o: Fields = {}): Promise<void> =>
+    this.ask('deleteDocumentWithChange', id, toBase64(change), o.documentUsernameHash ?? null, this.how(o));
+
   // ---- syncing
 
   /** The core notices by itself. */
@@ -659,7 +685,7 @@ export class RustDB {
 
 const missed = new Set<string>();
 /** Says once what somebody looked for and is not there yet. */
-export function noticing(db: RustDB): RustDB {
+export function noticing(db: RustDB, written?: () => Promise<unknown>): RustDB {
   const seen = new Proxy(db, {
     get(target, name, me) {
       const there = name in target;
@@ -667,12 +693,20 @@ export function noticing(db: RustDB): RustDB {
         missed.add(name);
         console.warn(`[core] MindooDB.${name} is not there yet`);
       }
+      if (Object.hasOwn(WRITES, name) && target.isReadOnly()) return async () => target['assertWritable'](WRITES[name as string]!);
       if (target.getDraftId() && NOT_IN_DRAFT.has(name as string)) {
         return async () => {
           throw new DraftNotAllowedError(name as string);
         };
       }
       const value = Reflect.get(target, name, me) as unknown;
+      if (written && Object.hasOwn(WRITES, name)) {
+        return async (...args: unknown[]) => {
+          const result = await (value as (...args: unknown[]) => unknown).apply(target, args);
+          await written();
+          return result;
+        };
+      }
       return typeof value === 'function' && there ? value.bind(target) : value;
     },
   });

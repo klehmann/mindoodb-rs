@@ -193,6 +193,7 @@ export class Mindoo {
   draftChanges = (draft: string, db?: string): Promise<string> => this.ask('draftChanges', draft, db);
   draftDiff = (draft: string, db: string, id: string): Promise<string> => this.ask('draftDiff', draft, db, id);
   commitDraft = (draft: string, db?: string, docs?: string[]): Promise<string> => this.ask('commitDraft', draft, db, docs);
+  forgetPast = (db: string, at: number): Promise<void> => this.ask('forgetPast', db, at);
   discardDraft = (draft: string, db?: string, docs?: string[]): Promise<void> => this.ask('discardDraft', draft, db, docs);
 
   query = (db: string, query: string): Promise<string> => this.ask('query', db, query);

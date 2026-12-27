@@ -230,6 +230,13 @@ module with the same names, over the core in a browser. What the core does not d
   `App::database` (`app/database.rs`): readers, history, conflicts, text cursors, copies, words and care, with the names and the JSON of
   `MindooDB`. A change with files is one call, `App::write_doc`, so either all of it is stored or nothing. How a database is set up and its
   folders are ordinary documents, so that code is borrowed from the original.
+- `drafts.ts` has drafts. A database in a draft has a name of its own for the core, `draft:ID/NAME`, and so has one as it was:
+  `past:TIME/NAME`, `past.trusted:TIME/NAME` by the clock of the servers, `past.kept:TIME/NAME` if what it builds shall stay until
+  `forgetPast`. Everything that takes a name works there, too (`app/draft.rs`).
+- The app gets a wrapper around the tenant (`faceOf` in `tenant.ts`). For the app `directory` and `userdirectory` are databases of the
+  core. The original goes on with its own copies, because it still answers some questions itself. `giveBack` hands it what the core
+  wrote or fetched, with the receipts, and tells every tenant object of this person. While the core is being fed, nothing may wait
+  for the original: it may ask the core for a key, which waits for the feeding.
 - A copy of a sealed document gets readers of its own (`copy.rs`): those that are named, or only who copies. With history it needs the name
   of a key, because everyone who has that key reads all of it.
 - `views.ts` has views and navigators over `app/walk.rs`. Marks are kept in JavaScript, because there they are set without waiting, and

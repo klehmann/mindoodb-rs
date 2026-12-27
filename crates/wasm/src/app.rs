@@ -298,6 +298,7 @@ methods! {
     "draftDiff"(draft: String, db: String, id: String) = |app| app.draft_diff(&draft, &db, &id);
     "commitDraft"(draft: String, db: Option<String>, docs: Option<Vec<String>>) =
         |app| app.commit_draft(&draft, db.as_deref(), docs.as_deref());
+    "forgetPast"(db: String, at: u64) = |app| app.forget_past(&db, at as i64);
     "discardDraft"(draft: String, db: Option<String>, docs: Option<Vec<String>>) =
         |app| app.discard_draft(&draft, db.as_deref(), docs.as_deref());
     "query"(db: String, query: String) = |app| app.query(&db, &query);

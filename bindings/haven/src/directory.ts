@@ -15,7 +15,7 @@ const READS = [
   'listPersonalSharesDelegatedTo', 'listGuestTickets', 'getGuestTicket', 'getGuestTicketForSigningKey', 'listGuestAdmissions', 'getGuestAdmission',
   'getSyncSetupForCurrentUser', 'listDocHistoryPurges', 'getRequestedDocHistoryPurges', 'listKnownDBIds',
   'isUserRevoked', 'listCertifiedDevices', 'listDeviceCertificates', 'evaluateAccessForSigningKey', 'evaluateDbAccessModeForSigningKey',
-  'getDatabaseCreationPolicy', 'isDatabaseAllowed',
+  'getDatabaseCreationPolicy', 'isDatabaseAllowed', 'getEffectiveDefaultCreateKeyId', 'resolveUsernameHashForSigningKey',
 ];
 const WRITES = [
   'registerUser', 'registerUsers', 'removeUserKeys', 'setAdminKeyValidity', 'revokeUser', 'addUserKeys', 'setKeyPairLabel', 'updateUserGrant', 'requestDeviceWipe', 'cancelDeviceWipe', 'addUsersToGroup',
@@ -26,7 +26,7 @@ const WRITES = [
   'revokeGuestAdmission', 'extendGuestAdmission', 'publishDocHistoryPurge', 'deleteDocHistoryPurge',
 ];
 /** Where the other variant says `undefined`. */
-const UNDEFINED = new Set(['getRequireMetadataSignatureSince']);
+const UNDEFINED = new Set(['getRequireMetadataSignatureSince', 'getEffectiveDefaultCreateKeyId']);
 const SETS = new Set(['getTrustedWitnessKeysAt']);
 export const isKey = (a: any) => !!a && typeof a === 'object' && 'ciphertext' in a && 'salt' in a;
 
@@ -37,7 +37,7 @@ export function directoryOver(ts: any, tenant: RustTenant): any {
   return made;
 }
 /** For tests: the answers of both variants side by side. */
-export const compared: { on: boolean; calls: Map<string, number>; differences: { name: string; args: any[]; core: any; usual: any }[] } = { on: false, calls: new Map(), differences: [] };
+export const compared: { on: boolean; behind: WeakMap<object, any>; calls: Map<string, number>; differences: { name: string; args: any[]; core: any; usual: any }[] } = { on: false, behind: new WeakMap(), calls: new Map(), differences: [] };
 (globalThis as any).mindoodbCompared = compared;
 
 function make(ts: any, tenant: RustTenant): any {
@@ -67,6 +67,27 @@ function make(ts: any, tenant: RustTenant): any {
       return found.value ?? undefined;
     };
   }
+  // The app looks into the text of this one, to see which fields it knows.
+  own.setGrantPersonalDatabaseRights!.toString = () => String(ts.setGrantPersonalDatabaseRights);
+  own.getDirectoryDB = async () => {
+    await tenant.ready();
+    return tenant.db('directory');
+  };
+  own.findGrantAccessDocuments = async (name) => {
+    const db = await own.getDirectoryDB!();
+    const docs = await Promise.all((await ask('findGrantAccessDocuments', [name]))!.value.map((id: string) => db.getDocument(id)));
+    if (compared.on) await compare('findGrantAccessDocuments', [name], docs, ts);
+    return docs;
+  };
+  own.getGroupTeamMailboxId = async (group) => {
+    const name = group.trim().toLowerCase();
+    return (await own.listTeamMailboxes!()).find((m: any) => m.groupName.trim().toLowerCase() === name)?.mailboxId ?? null;
+  };
+  own.resolveSignerToGrant = async (key, time) => {
+    const hash = (await ask('resolveUsernameHashForSigningKey', [key, time]))!.value;
+    const grant = hash && (await own.getDirectoryStateAt!(time)).usersByHash.get(hash);
+    return grant ? { grant, via: grant.signingKeys.includes(key) ? 'grant' : 'certificate' } : null;
+  };
   // The settings are documents for whoever asks, and are changed as such.
   const settings = async (call: string, of: string[]): Promise<RustDoc | null> => {
     const id = (await ask(call, of))!.value;

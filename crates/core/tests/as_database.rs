@@ -91,3 +91,45 @@ fn archives() {
     assert_eq!(db.get(&id).unwrap().get("title").unwrap(), Some(json!("Kept")));
     assert!(app.import_archive("again", &files[..files.len() - 5], "{}", true).is_err());
 }
+
+/// `past:TIME/NAME` is a database as it was, for everything that takes a name.
+#[test]
+fn as_it_was() {
+    let (_dir, app) = app("as-database-past");
+    let now = || mindoodb_core::now_ms();
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
+    let before = now();
+    pause();
+    let id = app.create_doc("notes", r#"{ "title": "One" }"#).unwrap();
+    pause();
+    let at = now();
+    pause();
+    app.edit_doc("notes", &id, r#"[{ "do": "set", "field": "title", "value": "Two" }]"#, None).unwrap();
+
+    let title = |db: &str| app.doc_state(db, &id).unwrap().map(|d| d["data"]["title"].clone());
+    assert_eq!(title("notes"), Some(json!("Two")));
+    for kind in ["past", "past.trusted", "past.kept"] {
+        let name = format!("{kind}:{at}/notes");
+        // No server has seen the document, so by their clocks it is not there yet.
+        assert_eq!(title(&name), (kind != "past.trusted").then(|| json!("One")), "{kind}");
+        assert_eq!(title(&format!("{kind}:{before}/notes")), None, "{kind}");
+        assert!(app.create_doc(&name, "{}").is_err(), "{kind} is read-only");
+    }
+    assert!(why(app.doc_state("past:soon/notes", &id)).contains("no time"));
+    app.forget_past("notes", at).unwrap();
+    assert_eq!(title(&format!("past.kept:{at}/notes")), Some(json!("One")));
+}
+
+#[test]
+fn payloads_and_deleting_with_a_change() {
+    let (_dir, app) = app("as-database-payloads");
+    let id = app.create_doc("notes", r#"{ "title": "One" }"#).unwrap();
+    let all = ask(&app, "getDocumentPayloads", json!([id])).unwrap();
+    assert_eq!((&all["docId"], &all["decryptionKeyId"]), (&json!(id), &json!("default")));
+    assert!(!all["changes"].as_array().unwrap().is_empty() && !all["heads"].as_array().unwrap().is_empty());
+    assert_eq!(ask(&app, "getDocumentPayloads", json!(["none"])).unwrap(), Value::Null);
+
+    assert_eq!(ask(&app, "getPurgeRequestedDocIds", json!([])).unwrap(), json!([]));
+    assert!(ask(&app, "deleteDocumentWithChange", json!([id, "AAAA"])).is_err());
+    assert!(app.doc_state("notes", &id).unwrap().is_some_and(|d| d["isDeleted"] != json!(true)));
+}

@@ -567,6 +567,9 @@ pub(super) fn answer(t: &Tenant, call: &str, args: &[Value], admin: Option<&Iden
         "getUsernameHashCandidates" => json!(t.name_hashes(&text(0)?)),
         "resolveUsernameHashForSigningKey" => json!(t.directory()?.user_hash_at(&text(0)?, arg(args, 1)?)),
 
+        "findGrantAccessDocuments" => t.grants(&text(0)?)?.into_iter().map(|(id, _)| id).collect(),
+        "getEffectiveDefaultCreateKeyId" => json!(t.directory()?.rules_for(HEAD).default_key(&text(0)?)),
+
         // ---- groups
         "getGroups" => json!(t.groups()?),
         "getGroupMembers" => json!(t.group_members(&text(0)?)?),

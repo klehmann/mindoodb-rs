@@ -561,6 +561,17 @@ impl App {
                     "keptCommittedUploads": r.kept, "keptRecentUploads": r.recent,
                 })
             }
+            "getPurgeRequestedDocIds" => json!(db.purge_requested(args.first().is_some_and(|o| o["onlyAccepted"] == true))?),
+            "getDocumentPayloads" => match db.payloads(&text(0)?)? {
+                None => Value::Null,
+                Some(p) => json!({
+                    "docId": text(0)?, "changes": p.changes.iter().map(|c| b64(c)).collect::<Vec<_>>(), "heads": p.heads, "decryptionKeyId": p.key_id,
+                    "estimate": p.load.bytes().map(|bytes| json!({ "ops": p.load.ops(), "bytes": bytes })),
+                }),
+            },
+            "deleteDocumentWithChange" => {
+                db.delete_by(&text(0)?, &unb64(&text(1)?)?, arg::<Option<String>>(args, 2)?.as_deref()).map(|()| Value::Null)?
+            }
             _ => return Ok(None),
         }))
     }

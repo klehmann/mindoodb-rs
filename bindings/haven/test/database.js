@@ -148,15 +148,16 @@ async ({ server, admin, password, automerge }) => {
       await edit(core, "c0", (d) => { d.title = "core"; d.sub.a = 2; }); await edit(usual, "c0", (d) => { d.title = "usual"; d.sub.a = 3; });
       await edit(core, "c1", (d) => { d.title = "one"; }); await edit(usual, "c1", (d) => { d.keep = "two"; });
       await sync();
-      // The core names all fields of an entry at once, and may find another one first.
+      // The core names all fields of an entry at once, and may find another one first. With a limit the usual variant
+      // returns more than that if the later entry won, which is by chance.
       const byPath = (a, b) => (a.pathString < b.pathString ? -1 : 1);
       const told = (events, some) => {
         const paths = new Map(), out = [];
         for (const e of events) {
           if (e.conflict) paths.set(e.conflict.docId, [...(paths.get(e.conflict.docId) ?? []), ...e.conflict.paths]);
-          else out.push(e.type === "scanCheckpoint" ? e.type : { ...e, receiptOrder: 0 });
+          else out.push(e.type === "scanCheckpoint" ? e.type : { ...e, receiptOrder: 0, ...(some && e.conflictsFound ? { conflictsFound: "some" } : {}) });
         }
-        return { out, paths: [...paths].map(([id, all]) => [id, some ? all.length : all.sort(byPath)]) };
+        return { out, paths: [...paths].map(([id, all]) => [id, some ? all.length > 0 : all.sort(byPath)]) };
       };
       const report = async (db, id, o) => { const { scanCheckpoint: _, conflicts, ...r } = await db.getDocumentConflictReport(id, o); return { ...r, paths: conflicts.flatMap((c) => c.paths).sort(byPath), resolutions: r.resolutions.map((x) => ({ ...x, receiptOrder: 0 })) }; };
       const look = async (when) => {

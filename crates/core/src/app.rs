@@ -678,8 +678,9 @@ impl App {
         #[cfg(target_family = "wasm")]
         let is_device = false;
         for (is_file, sending) in [(false, false), (false, true), (true, false), (true, true)].into_iter().skip(run.step % STEPS) {
-            // Only administrators may write to the directory of a server. A device sees for itself.
-            let is_needed = if is_file { !is_directory } else { !sending || id != DIRECTORY_DB || is_device || self.admin.is_some() };
+            // Usually only administrators have something for the directory of a server. A device sees for itself.
+            let may_have = id != DIRECTORY_DB || is_device || self.admin.is_some() || run.asked.iter().any(|db| db == id);
+            let is_needed = if is_file { !is_directory } else { !sending || may_have };
             if is_needed {
                 let (step, steps) = (run.step as f64, (run.dbs.len() * STEPS) as f64);
                 let (entries, bytes) = (run.done.received + run.done.sent, run.bytes);

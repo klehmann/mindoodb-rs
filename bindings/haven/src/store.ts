@@ -9,7 +9,7 @@ export class RustStore {
     private files: boolean,
     private changed: () => void,
   ) {}
-  getId = () => this.dbId;
+  getId = () => this.dbId.replace(/^(draft|past[^:]*):[^/]*\//, '');
   getStoreKind = () => (this.files ? 'attachments' : 'docs');
   getAllIds = () => this.app.entryIds(this.dbId, this.files);
   async getEntries(ids: string[]): Promise<Meta[]> {

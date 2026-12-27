@@ -21,8 +21,8 @@ async ({ server, admin, password }) => {
       await db.pushChangesTo(remote); await db.pullChangesFrom(remote);
     }
     // The same tenant with the methods that the core replaced.
-    const usual = Object.create(tenant), own = Object.getPrototypeOf(tenant);
-    for (const name of ["openDB", "closeDB", "createDraft", "listDrafts", "openDraft", "getActiveDraft", "startDraft"]) usual[name] = own[name];
+    const behind = globalThis.mindoodbCompared.behind.get(tenant), usual = Object.create(behind), own = Object.getPrototypeOf(behind);
+    for (const name of ["openDB", "closeDB", "createDraft", "listDrafts", "openDraft", "getActiveDraft", "startDraft"]) Object.defineProperty(usual, name, { value: own[name] });
 
     const steps = async (t, tell) => {
       const say = async (what, f) => { let r; try { r = await f(); } catch (e) { r = `failed: ${e.name}: ${e.message}`; } tell.push([what, r]); return r; };

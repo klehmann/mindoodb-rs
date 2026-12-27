@@ -2,8 +2,9 @@
 // now; the core gets their entries and the keys.
 import { BaseMindooTenantFactory as Original } from 'mindoodb/browser';
 import { openWith, type Mindoo } from '../../web/dist/web/src/core.js';
-import { noticing, RustDB } from './db.ts';
-import { directoryOver } from './directory.ts';
+import { asOf, inDraft, noticing, RustDB } from './db.ts';
+import { RustStore } from './store.ts';
+import { compared, directoryOver } from './directory.ts';
 import { draftsOver, type RustDraft } from './drafts.ts';
 import { bytesOf } from './keys.ts';
 import { personKeys, personOver } from './person.ts';
@@ -86,6 +87,8 @@ export class RustTenant {
         await this.open.takeEntries(id, false, pack(await store.getEntries(fresh.slice(i, i + 200))));
       }
       const waiting = await Promise.all((await this.open.waitingIds(id, false)).map((e: string) => store.getEntryMetadata(e)));
+      const pending = this.pending.get(id);
+      if (pending) for (const e of fresh) pending.add(e);
       const accepted = waiting.filter((m: any) => m?.receivedAt !== undefined);
       if (accepted.length) await this.open.takeReceipts(id, false, JSON.stringify(accepted.map(metaOut)));
       if (await this.giveBack(id, db)) this.stale.delete(id);
@@ -97,17 +100,54 @@ export class RustTenant {
     const db = given ?? (await this.openDB(id));
     const known = new Set<string>(await db.getStore().getAllIds());
     const fresh = (await this.open.entryIds(id, false)).filter((e: string) => !known.has(e));
-    if (!fresh.length) return false;
-    await db.getStore().putEntries(unpack(await this.open.entries(id, false, fresh)));
-    await db.syncStoreChanges();
-    return true;
+    if (fresh.length) await db.getStore().putEntries(unpack(await this.open.entries(id, false, fresh)));
+    const accepted = await this.receiptsFor(id, db.getStore(), fresh);
+    if (accepted.length) await db.getStore().applyWitnessReceipts(accepted);
+    // Even without anything new: people of one tenant share this store here, so it may be from somebody else.
+    const all = [db];
+    for (const ref of this.others) {
+      const other = ref.deref();
+      if (!other) this.others.delete(ref);
+      else if (other.getStore().getId() === id) all.push(other);
+    }
+    const done = Promise.all(all.map((d) => d.syncStoreChanges().catch((e: Error) => console.warn('[core] a directory was not read again', e))));
+    // While the core is being fed nobody waits: this may ask the core for a key, which waits for the feeding.
+    if (!given) await done;
+    return fresh.length + accepted.length > 0;
+  }
+  /** Entries that the other variant has without a receipt, by directory. */
+  private pending = new Map<string, Set<string>>();
+  private async receiptsFor(id: string, theirs: any, fresh: string[]): Promise<Meta[]> {
+    let pending = this.pending.get(id);
+    if (!pending) {
+      const all: Meta[] = await Promise.all((await theirs.getAllIds()).map((e: string) => theirs.getEntryMetadata(e)));
+      this.pending.set(id, (pending = new Set(all.filter((m) => m && m.receivedAt === undefined).map((m) => m.id))));
+    }
+    for (const e of fresh) pending.add(e);
+    if (!pending.size) return [];
+    const waiting = new Set(await this.open.waitingIds(id, false));
+    const mine = new RustStore(this.open, id, false, () => {});
+    const now = await Promise.all([...pending].filter((e) => !waiting.has(e)).map((e) => mine.getEntryMetadata(e)));
+    const accepted = now.filter((m): m is Meta => m?.receivedAt !== undefined);
+    for (const m of accepted) pending.delete(m.id);
+    return accepted;
+  }
+  /** The app may open the tenant again for the same person, and then has the directories once more. */
+  private others = new Set<WeakRef<any>>();
+  private seen = new WeakSet<object>();
+  also(directory: object): void {
+    if (this.seen.has(directory)) return;
+    this.seen.add(directory);
+    this.others.add(new WeakRef(directory));
   }
   private dbs = new Map<string, RustDB>();
   db(id: string): RustDB {
     let db = this.dbs.get(id);
-    if (!db) this.dbs.set(id, (db = noticing(new RustDB(this, id))));
+    if (!db) this.dbs.set(id, (db = noticing(new RustDB(this, id), DIRECTORIES.includes(id) ? () => this.giveBack(id) : undefined)));
     return db;
   }
+  /** The tenant as the app has it. */
+  face: any;
   readonly drafts = new Map<string, RustDraft>();
   /** For what the databases borrow from the usual variant. */
   getCryptoAdapter = () => this.ts.getCryptoAdapter();
@@ -163,6 +203,7 @@ export class BaseMindooTenantFactory extends Original {
     const dir = `haven/${id}-${await digest(given.signing.publicKey)}`;
     const openDB = ts.openDB.bind(ts);
     let rust = open.get(dir);
+    const isAgain = !!rust;
     if (!rust) {
       rust = RustTenant.of(ts, dir, given, bag);
       open.set(dir, rust);
@@ -173,17 +214,36 @@ export class BaseMindooTenantFactory extends Original {
     }
     personOver(ts, rust);
     draftsOver(ts, rust);
-    ts.openDB = async (db: string, o?: Record<string, unknown>) => {
-      const special = o && (o.timeTravelDate !== undefined || o.adminOnlyDb || o.ephemeral);
+    /** `isOwn`: the other variant asks, for what it still answers itself. */
+    const openAs = async (isOwn: boolean, db: string, o?: Record<string, unknown>) => {
+      if (o?.ephemeral || (isOwn && DIRECTORIES.includes(db))) {
+        const found = await openDB(db, o);
+        // Not waited for: the core may be asking for this very directory.
+        if (isAgain && !o?.ephemeral && timeOf(o?.timeTravelDate) === null) void rust!.then((t) => t.also(found)).catch(() => {});
+        return found;
+      }
+      const at = timeOf(o?.timeTravelDate);
+      if (at !== null) {
+        const t = await rust!;
+        await t.ready();
+        const how = o!.timeBasis === 'trusted' ? 'trusted' : o!.persistTimeTravelCache ? 'kept' : undefined;
+        return t.db(asOf(at, db, how));
+      }
       if (o?.draftId) {
         const draft = await ts.openDraft(o.draftId);
         if (!draft) throw new Error(`Draft ${String(o.draftId)} has ended (committed or discarded)`);
         return draft.openDB(db);
       }
-      if (DIRECTORIES.includes(db) || special) return openDB(db, o);
       const t = await rust!;
       await t.ready();
       return t.db(db);
+    };
+    ts.openDB = (db: string, o?: Record<string, unknown>) => openAs(true, db, o);
+    ts.purgeTimeTravelCache = async (db: string, date: unknown) => {
+      const [t, at] = [await rust!, timeOf(date)];
+      if (at === null) throw new Error('purgeTimeTravelCache requires a valid timeTravelDate');
+      t.forget(asOf(at, db, 'kept'));
+      await t.open.forgetPast(db, at);
     };
     ts.verifyEntrySignature = async (meta: Meta, encryptedData: Uint8Array, o?: { dbId?: string }) => {
       const t = await rust!;
@@ -193,13 +253,64 @@ export class BaseMindooTenantFactory extends Original {
     const openDirectory = ts.openDirectory.bind(ts);
     ts.openDirectory = async () => directoryOver(await openDirectory(), await rust!);
     const closeDB = ts.closeDB?.bind(ts);
-    ts.closeDB = async (db: string) => (DIRECTORIES.includes(db) ? closeDB?.(db) : (await rust!).forget(db));
+    ts.closeDB = async (db: string, o?: Record<string, unknown>) => {
+      if (o?.ephemeral || (db === 'directory' && !o?.timeTravelDate)) return closeDB(db, o);
+      const [t, at] = [await rust!, timeOf(o?.timeTravelDate)];
+      if (o?.draftId) return t.forget(inDraft(String(o.draftId), db));
+      if (at === null) return t.forget(db);
+      return [undefined, 'trusted' as const, 'kept' as const].map((how) => t.forget(asOf(at, db, how))).some(Boolean);
+    };
     const connect = ts.connectToServer.bind(ts);
     ts.connectToServer = async (url: string, db: string, kind?: unknown, o?: Record<string, unknown>) => {
       const store = await connect(url, db, kind, o);
-      if (/^https?:/.test(url) && !o?.authAs && !o?.irohTicket) servers.set(store, url);
+      if (!/^https?:/.test(url) || o?.authAs || o?.irohTicket) return store;
+      servers.set(store, url);
+      // The core signs in as the person of the tenant. For anybody else, such as an administrator, the original does it.
+      const as = store.setSyncAuthOverride?.bind(store);
+      if (as) {
+        store.setSyncAuthOverride = (who: unknown) => {
+          if (who) servers.delete(store);
+          else servers.set(store, url);
+          as(who);
+        };
+        store.clearSyncAuthOverride = () => store.setSyncAuthOverride(null);
+      }
       return store;
     };
-    return ts;
+    const face = faceOf(ts, { openDB: (db: string, o?: Record<string, unknown>) => openAs(false, db, o) });
+    compared.behind.set(face, ts);
+    void rust.then((t) => (t.face ??= face)).catch(() => {});
+    return face;
   }
+}
+
+const timeOf = (date: unknown): number | null => {
+  if (date === undefined || date === null || date === '') return null;
+  const at = date instanceof Date ? date.getTime() : typeof date === 'number' ? date : Date.parse(String(date));
+  if (!Number.isFinite(at)) throw new Error(`Invalid timeTravelDate: ${String(date)}`);
+  return Math.ceil(at);
+};
+/**
+ * What the app gets. The other variant goes on with `ts`, and so with its own directories; the app
+ * has those of the core.
+ */
+function faceOf(ts: any, own: Record<string, unknown>): any {
+  const bound = new Map<PropertyKey, [unknown, unknown]>();
+  return new Proxy(ts, {
+    get(target, name) {
+      if (typeof name === 'string' && Object.hasOwn(own, name)) return own[name];
+      const value = Reflect.get(target, name) as unknown;
+      if (typeof value !== 'function' || name === 'constructor') return value;
+      const known = bound.get(name);
+      if (known?.[0] === value) return known[1];
+      const f = value.bind(target);
+      bound.set(name, [value, f]);
+      return f;
+    },
+    set(target, name, value) {
+      if (typeof name === 'string' && Object.hasOwn(own, name)) own[name] = value;
+      else target[name] = value;
+      return true;
+    },
+  });
 }

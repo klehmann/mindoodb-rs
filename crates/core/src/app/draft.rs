@@ -1,19 +1,40 @@
-//! Drafts for apps. A database in a draft has a name like any other one, `draft:ID/NAME`, so
-//! that everything that takes a name works in there, too.
+//! Drafts for apps, and databases as they were. Such a database has a name like any other one, so that
+//! everything that takes a name works in there, too: `draft:ID/NAME` or, read-only, `past:TIME/NAME`
+//! with the time in milliseconds. `past.trusted:` goes by the clock of the servers, and what
+//! `past.kept:` builds stays for the next start until `App::forget_past`.
 use super::App;
 use crate::db::Db;
 use crate::draft::{Difference, Part, TenantDraft};
 use crate::tenant::Tenant;
+use crate::time::TimeBasis;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
 const DRAFT: &str = "draft:";
+const PAST: &str = "past:";
+const PAST_TRUSTED: &str = "past.trusted:";
+const PAST_KEPT: &str = "past.kept:";
 
 /// The draft and the name in it. None for a live database.
 fn split(db: &str) -> Option<(&str, &str)> {
     db.strip_prefix(DRAFT)?.split_once('/')
 }
+/// What stands before the time, the time and the name.
+fn split_past(db: &str) -> Option<(&'static str, &str, &str)> {
+    [PAST, PAST_TRUSTED, PAST_KEPT].into_iter().find_map(|p| {
+        let (at, name) = db.strip_prefix(p)?.split_once('/')?;
+        Some((p, at, name))
+    })
+}
 pub(super) fn database<'t>(tenant: &'t Tenant, db: &str) -> Result<Db<'t>> {
+    if let Some((kind, at, name)) = split_past(db) {
+        let at = at.parse().context("this is no time")?;
+        return match kind {
+            PAST_TRUSTED => tenant.open_db_by(name, at, TimeBasis::Trusted),
+            PAST_KEPT => tenant.open_db_at_kept(name, at),
+            _ => tenant.open_db_at(name, at),
+        };
+    }
     match split(db) {
         Some((id, name)) => draft(tenant, id)?.open_db(name),
         None => tenant.open_db(db),
@@ -22,10 +43,17 @@ pub(super) fn database<'t>(tenant: &'t Tenant, db: &str) -> Result<Db<'t>> {
 fn draft<'t>(tenant: &'t Tenant, id: &str) -> Result<TenantDraft<'t>> {
     tenant.draft(id)?.with_context(|| format!("Draft {id} has ended (committed or discarded)"))
 }
-/// `other` where `db` is: databases that a query in a draft names are those of the draft.
+/// `other` where `db` is: databases that a query in a draft names are those of the draft, and those
+/// that one about the past names are as they were then.
 pub(super) fn beside(db: &str, other: &str) -> String {
+    if split(other).is_some() || split_past(other).is_some() {
+        return other.into();
+    }
+    if let Some((kind, at, _)) = split_past(db) {
+        return format!("{kind}{at}/{other}");
+    }
     match split(db) {
-        Some((draft, _)) if split(other).is_none() => format!("{DRAFT}{draft}/{other}"),
+        Some((draft, _)) => format!("{DRAFT}{draft}/{other}"),
         _ => other.into(),
     }
 }
@@ -97,6 +125,10 @@ impl App {
     pub fn commit_draft(&self, draft: &str, db: Option<&str>, docs: Option<&[impl AsRef<str>]>) -> Result<String> {
         let docs = names(docs);
         Ok(serde_json::to_string(&self.draft(draft)?.commit(part(db, docs.as_deref())?)?)?)
+    }
+    /// Deletes what `past.kept:` databases built for this time. The time counts, not the entries.
+    pub fn forget_past(&self, db: &str, at: i64) -> Result<()> {
+        self.tenant.forget_past(db, at)
     }
     /// Drops them. Without a database the draft ends.
     pub fn discard_draft(&self, draft: &str, db: Option<&str>, docs: Option<&[impl AsRef<str>]>) -> Result<()> {
