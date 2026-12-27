@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import uniffi.mindoodb_ffi.ChangeListener
 import uniffi.mindoodb_ffi.Mindoo
 import uniffi.mindoodb_ffi.SyncListener
+import uniffi.mindoodb_ffi.deleteAt
 import uniffi.mindoodb_ffi.hasTenant
 import uniffi.mindoodb_ffi.setStorage
 
@@ -51,6 +52,11 @@ class Tenant internal constructor(
 ) : AutoCloseable {
     companion object {
         fun exists(directory: File) = hasTenant(directory.path)
+        /**
+         * Deletes a tenant from this device without its password, such as when nobody knows it any more. What was not
+         * synced is lost. No object of it may be in use.
+         */
+        suspend fun delete(directory: File) = inBackground { deleteAt(directory.path) }
         /**
          * Founds a tenant, of which this device is the administrator. People read its [label]; its [id]
          * is made here and is unique. [name] is the person with their organization, `Anna Smith/Acme` or

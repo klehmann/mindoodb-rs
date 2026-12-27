@@ -342,6 +342,9 @@ methods! {
     "ownDevices"() = |app| app.own_devices().map(own_devices);
     "removeOwnDevice"(id: String) = |app| app.remove_own_device(&id);
     "decideDevice"(id: String, approve: bool) = |app| app.decide_device(&id, approve);
+    "documents"(db: String, request: String) = |app| app.documents(&db, &request);
+    "exportDocs"(db: String, docs: Vec<String>) = |app| app.export_docs(&db, &docs);
+    "importDocs"(db: String, archive: Vec<u8>) = |app| app.import_docs(&db, &archive);
     "manage"(request: String) = |app| app.manage(&request);
     "directory"(request: String) = |app| app.directory(&request);
     "person"(request: String) = |app| app.person(&request);

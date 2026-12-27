@@ -6,6 +6,7 @@ mod database;
 #[cfg(not(target_family = "wasm"))]
 mod direct;
 mod directory;
+mod documents;
 mod draft;
 mod edit;
 mod files;

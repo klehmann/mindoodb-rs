@@ -1,7 +1,7 @@
 // Tests for every platform of these sources: with Node.js, see tenant.test.ts, and in browsers, see
 // ../../web/test.
 import {
-  Tenant, and, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query, type ViewRow,
+  Tenant, and, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query, type UnreadFile, type ViewRow,
 } from '../src/index.ts';
 
 export interface Assert {
@@ -293,6 +293,50 @@ test('drafts', async (dir, assert: Assert) => {
   assert.deepEqual(await team.drafts(), []);
   assert.equal((await films.changedDocuments({ since: rest.next })).docs.length, 2);
   await assert.rejects(changed.query(), /has ended/);
+});
+
+test('more with documents', async (dir, assert: Assert) => {
+  const team = await Tenant.create(`${dir}/t`, { label: 'Our team', name: 'anna/team', password: 'secret' });
+  const notes = team.database('notes');
+  const mine = await notes.create({ title: 'Mine' }, { readers: [] });
+  assert.deepEqual((await notes.readers(mine))!.map((r) => r.isDevice), [false]);
+  await assert.rejects(notes.addReaders(mine, 'nobody/team'), /nobody/);
+  const id = await notes.create({ title: 'One', state: atomic('new') });
+  assert.equal(await notes.readers(id), undefined);
+
+  await new Promise((r) => setTimeout(r, 5));
+  const before = new Date();
+  await new Promise((r) => setTimeout(r, 5));
+  const seen = await notes.text(id, 'title');
+  await notes.edit(id, (n) => n.set('state', atomic('done')), seen);
+  await notes.edit(id, (n) => n.set('state', atomic('late')), seen);
+  const [conflict] = await notes.conflicts(id);
+  assert.deepEqual([conflict!.field, [...conflict!.values].sort()], ['state', ['done', 'late']]);
+  await notes.update(id, { state: atomic('done') });
+  assert.deepEqual(await notes.conflicts(id), []);
+  assert.equal((await notes.asOf(before).document(id))!.state, 'new');
+  await assert.rejects(notes.asOf(before).create({}));
+  assert.equal(await notes.asOf(before, { confirmed: true }).document(id), undefined);
+
+  const others = team.database('others');
+  const copy = await notes.copy(id, others);
+  assert.ok(copy !== id && (await others.document(copy))!.title === 'One');
+  assert.equal(await notes.copy(id, others, { keepId: true, history: true }), id);
+  const file = await notes.addFile(id, Uint8Array.of(1, 2, 3), { fileName: 'a.pdf', mimeType: 'application/pdf' });
+  const again = team.database('again');
+  assert.deepEqual(await again.importDocuments(await notes.exportDocuments([id])), [id]);
+  assert.equal((await again.files(id))[0]!.size, 3);
+
+  await notes.enableSearchIn({ files: true });
+  assert.equal(await notes.readFiles(() => Promise.reject(new Error('broken'))), 1);
+  const read: string[] = [];
+  const words = async (f: UnreadFile) => (read.push(f.fileName), `cucumber ${(await notes.readFile(f.docId, f.id)).length}`);
+  assert.deepEqual([await notes.readFiles(words), await notes.readFiles(words), read], [0, 0, ['a.pdf']]);
+  assert.deepEqual([read.length, (await notes.search('cucumber')).map((h) => h.id)], [1, [id]]);
+  assert.equal(file.length > 0, true);
+  team.close();
+  await Tenant.delete(`${dir}/t`);
+  assert.equal(await Tenant.exists(`${dir}/t`), false);
 });
 
 test('vectors', async (dir, assert: Assert) => {

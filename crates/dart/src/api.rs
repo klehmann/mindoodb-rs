@@ -126,6 +126,10 @@ enum Source {
 pub fn has_tenant(dir: String) -> bool {
     App::is_in(Path::new(&dir))
 }
+/// Deletes what a tenant left in this directory, without its password. Nobody may have it open.
+pub fn delete_at(dir: String) -> Result<()> {
+    App::delete_at(Path::new(&dir))
+}
 /// Before there is a tenant in this directory.
 pub fn set_storage(dir: String, storage: Storage) -> Result<()> {
     let storage = match storage {
@@ -486,6 +490,15 @@ impl Mindoo {
     }
     pub fn decide_device(&self, id: String, approve: bool) -> Result<()> {
         self.0.decide_device(&id, approve)
+    }
+    pub fn documents(&self, db: String, request: String) -> Result<String> {
+        self.0.documents(&db, &request)
+    }
+    pub fn export_docs(&self, db: String, docs: Vec<String>) -> Result<Vec<u8>> {
+        self.0.export_docs(&db, &docs)
+    }
+    pub fn import_docs(&self, db: String, archive: Vec<u8>) -> Result<Vec<String>> {
+        self.0.import_docs(&db, &archive)
     }
     pub fn manage(&self, request: String) -> Result<String> {
         self.0.manage(&request)

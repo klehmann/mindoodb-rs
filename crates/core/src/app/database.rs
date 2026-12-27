@@ -223,7 +223,7 @@ fn copied(c: &Copied) -> Value {
 }
 
 /// `rows[0].name`
-fn named(p: &Path) -> String {
+pub(super) fn named(p: &Path) -> String {
     p.0.iter().fold(String::new(), |s, seg| match seg {
         Seg::Index(i) => format!("{s}[{i}]"),
         Seg::Key(k) if s.is_empty() => k.clone(),

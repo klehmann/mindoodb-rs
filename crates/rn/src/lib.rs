@@ -273,6 +273,11 @@ pub fn new_password() -> String {
 pub async fn has_tenant(dir: String) -> bool {
     blocking::unblock(move || App::is_in(Path::new(&dir))).await
 }
+/// Deletes what a tenant left in this directory, without its password. Nobody may have it open.
+#[uniffi::export]
+pub async fn delete_at(dir: String) -> Result<()> {
+    aside(move || App::delete_at(Path::new(&dir))).await
+}
 /// Before there is a tenant in this directory.
 #[uniffi::export]
 pub async fn set_storage(dir: String, storage: Storage) -> Result<()> {
@@ -460,6 +465,13 @@ aside! {
     remove_own_device(id: String) -> () = |app| app.remove_own_device(&id);
     /// The other device learns of it after a sync on both.
     decide_device(id: String, approve: bool) -> () = |app| app.decide_device(&id, approve);
+    /// Who may read a document, copies, conflicts and words in files: `{ "do": "readers", "id" }` and
+    /// others, see `App::documents` in the core.
+    documents(db: String, request: String) -> String = |app| app.documents(&db, &request);
+    /// Documents with their history and files. Not encrypted.
+    export_docs(db: String, docs: Vec<String>) -> Vec<u8> = |app| app.export_docs(&db, &docs);
+    /// Returns the ids of the documents.
+    import_docs(db: String, archive: Vec<u8>) -> Vec<String> = |app| app.import_docs(&db, &archive);
     /// People, groups and rights: `{ "do": "members" }` and others, see `App::manage` in the core.
     manage(request: String) -> String = |app| app.manage(&request);
     /// When the app goes to the background.

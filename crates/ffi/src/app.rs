@@ -133,6 +133,11 @@ pub struct Mindoo(Arc<App>);
 pub fn has_tenant(dir: String) -> bool {
     App::is_in(Path::new(&dir))
 }
+/// Deletes what a tenant left in this directory, without its password. Nobody may have it open.
+#[uniffi::export]
+pub fn delete_at(dir: String) -> Result<(), MindooError> {
+    App::delete_at(Path::new(&dir)).map_err(err)
+}
 /// How entries are kept. The keys and what is derived from documents are encrypted in any case.
 #[derive(uniffi::Enum)]
 pub enum Storage {
@@ -372,6 +377,19 @@ impl Mindoo {
     /// The other device learns of it after `sync` on both.
     pub fn decide_device(&self, id: String, approve: bool) -> Result<(), MindooError> {
         self.0.decide_device(&id, approve).map_err(err)
+    }
+    /// Who may read a document, copies, conflicts and words in files: `{ "do": "readers", "id" }` and
+    /// others, see `App::documents` in the core.
+    pub fn documents(&self, db: String, request: String) -> Result<String, MindooError> {
+        self.0.documents(&db, &request).map_err(err)
+    }
+    /// Documents with their history and files. Not encrypted.
+    pub fn export_docs(&self, db: String, docs: Vec<String>) -> Result<Vec<u8>, MindooError> {
+        self.0.export_docs(&db, &docs).map_err(err)
+    }
+    /// Returns the ids of the documents.
+    pub fn import_docs(&self, db: String, archive: Vec<u8>) -> Result<Vec<String>, MindooError> {
+        self.0.import_docs(&db, &archive).map_err(err)
     }
     /// People, groups and rights: `{ "do": "members" }` and others, see `App::manage` in the core.
     pub fn manage(&self, request: String) -> Result<String, MindooError> {

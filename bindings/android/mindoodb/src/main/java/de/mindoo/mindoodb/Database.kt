@@ -2,6 +2,8 @@ package de.mindoo.mindoodb
 
 import java.io.File
 import java.io.InputStream
+import java.time.Instant
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -175,6 +177,72 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
     suspend fun can(what: AccessOperation, id: String? = null, fields: JsonObject? = null): Boolean =
         core.ask(ManageRequest("can", database = name, operation = what, id = id, fields = fields))
 
+    // ---- who may read
+
+    /**
+     * A document that only [readers] and the person at this device can read, not even the administrator. They are people
+     * of the tenant, by their names. Returns its id.
+     */
+    suspend inline fun <reified T : Any> create(fields: T, readers: List<String>): String = createFor(json.encodeToString(fields), readers)
+    @PublishedApi internal suspend fun createFor(fields: String, readers: List<String>): String =
+        core.documents(name, DocumentRequest("create", fields = json.decodeFromString(fields), readers = readers))
+    /** Null if everybody can read it who can read the database. */
+    suspend fun readers(id: String): List<Reader>? = core.documents(name, DocumentRequest("readers", id))
+    /** They can read all of it from now on, with its history and files. Only for documents that have readers. */
+    suspend fun addReaders(id: String, vararg names: String) = order(DocumentRequest("addReaders", id, readers = names.toList()))
+    /** They keep what they have, but cannot read what is written from now on. */
+    suspend fun removeReaders(id: String, vararg names: String) = order(DocumentRequest("removeReaders", id, readers = names.toList()))
+    private suspend fun order(request: DocumentRequest) { core.documents<JsonElement>(name, request) }
+
+    // ---- copies
+
+    /**
+     * Copies a document into this or another database, also one of another tenant that is open. Returns the id of the
+     * copy. [keepId]: if it is there already, both are merged. [history]: with all changes, and not only as it is now.
+     * [readers]: as in [create].
+     */
+    suspend fun copy(id: String, to: Database, keepId: Boolean = false, history: Boolean = false, readers: List<String>? = null): String =
+        core.documents(name, DocumentRequest("copy", id, readers = readers, to = to.name, tenant = to.core.tenantId(), sameId = keepId, history = history))
+    /** Documents with their history and files, for a file of your own. It is not encrypted: whoever has it can read them. */
+    suspend fun exportDocuments(ids: List<String>): ByteArray = inBackground { core.exportDocs(name, ids) }
+    /** Takes in what [exportDocuments] returned and returns the ids. What is there already is merged with it. */
+    suspend fun importDocuments(archive: ByteArray): List<String> = inBackground { core.importDocs(name, archive) }
+
+    // ---- earlier, and at the same time
+
+    /**
+     * The database as it was, only for reading. Dates are what the devices said when they wrote; with [confirmed] only
+     * what a server had received by then counts.
+     */
+    fun asOf(date: Instant, confirmed: Boolean = false) = Database(core, "past${if (confirmed) ".trusted" else ""}:${date.toEpochMilli()}/$name")
+    /** Fields that nobody has decided about yet. Setting such a field decides. Texts and counters merge and have none. */
+    suspend fun conflicts(id: String): List<Conflict> = core.documents(name, DocumentRequest("conflicts", id))
+
+    // ---- words in files
+
+    /**
+     * Asks the app for the words in files it has not read yet, such as PDFs, so that [search] finds them. For databases
+     * with `enableSearch(files = true)`, before searching or after a sync. [text] returns null if there is nothing to
+     * read. If it fails, the file comes again the next time; returns how many those are.
+     */
+    suspend fun readFiles(text: suspend (UnreadFile) -> String?): Int {
+        var after = ""
+        var left = 0
+        while (true) {
+            val files: List<UnreadFile> = core.documents(name, DocumentRequest("unreadFiles", after = after, limit = 50))
+            after = files.lastOrNull()?.attachmentId ?: return left
+            for (file in files) {
+                try {
+                    order(DocumentRequest("takeFileText", file = file.attachmentId, text = text(file)))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    left++
+                }
+            }
+        }
+    }
+
     // ---- queries
 
     /**
@@ -227,9 +295,11 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
     suspend fun enableQueries(vararg fields: String, indexes: List<List<String>> = emptyList()) =
         inBackground { core.setFields(name, fieldsOf("include" to fields.toList(), "indexes" to indexes).toString()) }
     /** Which fields can be searched on this device; none stands for all. To be said at each start.
-     *  [vectors] are fields for [Near]. Without others only these are searched. */
-    suspend fun enableSearch(vararg fields: String, vectors: List<String> = emptyList()) =
-        inBackground { core.setSearch(name, fieldsOf("include" to fields.toList(), "vectors" to vectors).toString()) }
+     *  [vectors] are fields for [Near]. Without others only these are searched. [files]: also the words in files,
+     *  which the app reads with [readFiles]. */
+    suspend fun enableSearch(vararg fields: String, vectors: List<String> = emptyList(), files: Boolean = false) = inBackground {
+        core.setSearch(name, fieldsOf("include" to fields.toList(), "vectors" to vectors, "attachments" to files, "enabled" to files).toString())
+    }
     /** The best documents first. */
     suspend fun search(words: String, limit: Int = 50): List<Hit> =
         inBackground { json.decodeFromString(core.search(name, words, limit.coerceAtLeast(1).toUInt())) }

@@ -460,6 +460,49 @@ class TenantTest {
         Unit
     }
 
+    @Test fun moreWithDocuments() = runBlocking {
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        try {
+            val team = Tenant.create(File(dir, "t"), "Our team", "anna/team", "secret")
+            val (notes, others, again) = listOf(team["notes"], team["others"], team["again"])
+            val mine = notes.create(fieldsOf("title" to "Mine"), readers = emptyList())
+            assertEquals(listOf(false), notes.readers(mine)!!.map { it.isDevice })
+            assertTrue(runCatching { notes.addReaders(mine, "nobody/team") }.isFailure)
+            val id = notes.create(fieldsOf("title" to "One", "state" to atomic("new")))
+            assertEquals(null, notes.readers(id))
+
+            delay(5)
+            val before = java.time.Instant.now()
+            delay(5)
+            val seen = notes.text(id, "title")
+            for (state in listOf("done", "late")) notes.edit(id, seen) { set("state", atomic(state)) }
+            val conflict = notes.conflicts(id).single()
+            assertEquals("state" to setOf(JsonPrimitive("done"), JsonPrimitive("late")), conflict.field to conflict.values.toSet())
+            notes.update(id, fieldsOf("state" to atomic("done")))
+            assertTrue(notes.conflicts(id).isEmpty())
+            assertEquals(JsonPrimitive("new"), notes.asOf(before).document<JsonObject>(id)!!["state"])
+            assertEquals(null, notes.asOf(before, confirmed = true).document<JsonObject>(id))
+            assertTrue(runCatching { notes.asOf(before).create(fieldsOf()) }.isFailure)
+
+            val copy = notes.copy(id, others)
+            assertTrue(copy != id && others.document<JsonObject>(copy)!!["title"] == JsonPrimitive("One"))
+            assertEquals(id, notes.copy(id, others, keepId = true, history = true))
+            notes.addFile(id, byteArrayOf(1, 2, 3), "application/pdf", "a.pdf")
+            assertEquals(listOf(id), again.importDocuments(notes.exportDocuments(listOf(id))))
+            assertEquals(3L, again.files(id).single().size)
+
+            notes.enableSearch(files = true)
+            assertEquals(1, notes.readFiles { error("broken") })
+            assertEquals(0, notes.readFiles { "cucumber ${notes.readFile(it.docId, it.attachmentId).size} ${it.fileName}" })
+            assertEquals(listOf(id), notes.search("cucumber").map { it.docId })
+            team.close()
+            Tenant.delete(File(dir, "t"))
+            assertTrue(!Tenant.exists(File(dir, "t")))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun vectors() = runBlocking {
         val dir = Files.createTempDirectory("mindoodb").toFile()
         try {

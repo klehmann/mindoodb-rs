@@ -243,6 +243,9 @@ export class Mindoo {
   addOwnDevice = (request: string): Promise<void> => this.ask('addOwnDevice', request);
   ownDevices = (): Promise<OwnDevice[]> => this.ask('ownDevices');
   removeOwnDevice = (id: string): Promise<void> => this.ask('removeOwnDevice', id);
+  documents = (db: string, request: string): Promise<string> => this.ask('documents', db, request);
+  exportDocs = (db: string, docs: string[]): Promise<ArrayBuffer> => this.ask('exportDocs', db, docs);
+  importDocs = (db: string, archive: ArrayBuffer): Promise<string[]> => this.ask('importDocs', db, new Uint8Array(archive));
   manage = (request: string): Promise<string> => this.ask('manage', request);
   /** The calls of `MindooTenantDirectory`, for a client that uses those. Nothing: there is no such call. */
   directory = (request: string): Promise<string | undefined> => this.ask('directory', request);

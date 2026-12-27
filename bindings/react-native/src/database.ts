@@ -38,6 +38,25 @@ export interface Attachment {
   mimeType: string;
   size: number;
 }
+/** A file whose words only the app can read; see {@link Database.readFiles}. */
+export interface UnreadFile extends Attachment {
+  docId: string;
+}
+/** Somebody who can read a document that not everybody can read. */
+export interface Reader {
+  /** The name of a person, such as `cn=Anna Smith/o=Acme`, or the key of a device. */
+  id: string;
+  label: string | null;
+  isDevice: boolean;
+}
+/** Two people set the same field without knowing of each other. */
+export interface Conflict {
+  /** Such as `rows[0].name` */
+  field: string;
+  date: Date;
+  /** The one that the document shows comes first. */
+  values: unknown[];
+}
 /** A change of a document. */
 export interface Change {
   id: string;
@@ -162,8 +181,12 @@ export class Database<T extends object = Fields> {
 
   // ---- documents
 
-  /** Returns the id of the new document. */
-  create(fields: { [F in keyof T]: unknown }): Promise<string> {
+  /**
+   * Returns the id of the new document. With `readers` only they and the person at this device can read it, not even
+   * the administrator. They are people of the tenant, by their names.
+   */
+  create(fields: { [F in keyof T]: unknown }, { readers }: { readers?: string[] } = {}): Promise<string> {
+    if (readers) return this.ask('create', { fields: JSON.parse(encodeValues(fields)), readers });
     return this.core.createDoc(this.name, encodeValues(fields));
   }
   /** Undefined if there is no such document. */
@@ -208,6 +231,82 @@ export class Database<T extends object = Fields> {
    */
   can(what: AccessOperation, { id, fields }: { id?: string; fields?: { [F in keyof T]?: unknown } } = {}): Promise<boolean> {
     return manage(this.core, { do: 'can', operation: what, database: this.name, id, fields: fields && JSON.parse(encodeValues(fields)) });
+  }
+
+  private async ask(what: string, more: object): Promise<any> {
+    return JSON.parse(await this.core.documents(this.name, JSON.stringify({ do: what, ...more })));
+  }
+
+  // ---- who may read
+
+  /** Undefined if everybody can read it who can read the database. */
+  async readers(id: string): Promise<Reader[] | undefined> {
+    return (await this.ask('readers', { id })) ?? undefined;
+  }
+  /** They can read all of it from now on, with its history and files. Only for documents that have readers. */
+  async addReaders(id: string, ...readers: string[]): Promise<void> {
+    await this.ask('addReaders', { id, readers });
+  }
+  /** They keep what they have, but cannot read what is written from now on. */
+  async removeReaders(id: string, ...readers: string[]): Promise<void> {
+    await this.ask('removeReaders', { id, readers });
+  }
+
+  // ---- copies
+
+  /**
+   * Copies a document into this or another database, also one of another tenant that is open. Returns the id of the
+   * copy. `keepId`: if it is there already, both are merged. `history`: with all changes, and not only as it is now.
+   * `readers`: as in {@link create}.
+   */
+  copy(id: string, to: Database<any>, options: { keepId?: boolean; history?: boolean; readers?: string[] } = {}): Promise<string> {
+    const { keepId = false, history = false, readers } = options;
+    return this.ask('copy', { id, to: to.name, tenant: to.core.tenantId(), sameId: keepId, history, readers });
+  }
+  /** Documents with their history and files, for a file of your own. It is not encrypted: whoever has it can read them. */
+  async exportDocuments(ids: string[]): Promise<Uint8Array> {
+    return bytes(await this.core.exportDocs(this.name, ids));
+  }
+  /** Takes in what {@link exportDocuments} returned and returns the ids. What is there already is merged with it. */
+  importDocuments(archive: Uint8Array): Promise<string[]> {
+    return this.core.importDocs(this.name, buffer(archive));
+  }
+
+  // ---- earlier, and at the same time
+
+  /**
+   * The database as it was, only for reading. Dates are what the devices said when they wrote; with `confirmed` only
+   * what a server had received by then counts.
+   */
+  asOf(date: Date, { confirmed = false } = {}): Database<T> {
+    return new Database(this.core, `past${confirmed ? '.trusted' : ''}:${date.getTime()}/${this.name}`);
+  }
+  /** Fields that nobody has decided about yet. Setting such a field decides. Texts and counters merge and have none. */
+  async conflicts(id: string): Promise<Conflict[]> {
+    const all: any[] = await this.ask('conflicts', { id });
+    return all.map(({ field, at, values }) => ({ field, date: new Date(at), values }));
+  }
+
+  // ---- words in files
+
+  /**
+   * Asks the app for the words in files it has not read yet, such as PDFs, so that {@link search} finds them. For
+   * databases with `enableSearchIn({ files: true })`, before searching or after a sync. `text` returns undefined if
+   * there is nothing to read. If it fails, the file comes again the next time; returns how many those are.
+   */
+  async readFiles(text: (file: UnreadFile) => Promise<string | undefined>): Promise<number> {
+    for (let after = '', left = 0; ; ) {
+      const files: any[] = await this.ask('unreadFiles', { after, limit: 50 });
+      if (!files.length) return left;
+      for (const { attachmentId: id, ...file } of files) {
+        after = id;
+        try {
+          await this.ask('takeFileText', { file: id, text: await text({ ...file, id }) });
+        } catch {
+          left++;
+        }
+      }
+    }
   }
 
   // ---- queries
@@ -303,9 +402,12 @@ export class Database<T extends object = Fields> {
   enableSearch(...fields: string[]): Promise<void> {
     return this.enableSearchIn({ fields });
   }
-  /** `vectors` are fields for {@link Near}. Without `fields` only these are searched. */
-  enableSearchIn({ fields = [], vectors = [] }: { fields?: string[]; vectors?: string[] }): Promise<void> {
-    return this.core.setSearch(this.name, JSON.stringify({ include: fields, vectors }));
+  /**
+   * `vectors` are fields for {@link Near}. Without `fields` only these are searched. `files`: also the words in files,
+   * which the app reads with {@link readFiles}.
+   */
+  enableSearchIn({ fields = [], vectors = [], files = false }: { fields?: string[]; vectors?: string[]; files?: boolean }): Promise<void> {
+    return this.core.setSearch(this.name, JSON.stringify({ include: fields, vectors, attachments: files, enabled: files }));
   }
   /** The best documents first. */
   async search(words: string, limit = 50): Promise<Hit[]> {

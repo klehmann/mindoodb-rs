@@ -1713,3 +1713,28 @@ fn administration() {
     assert_eq!(ask(json!({ "do": "members" })).unwrap()[2]["devices"][0]["shallWipe"], true);
     assert!(ask(json!({ "do": "nothing" })).is_err() && ask(json!({ "do": "removeMember", "name": "Ben/Sales/Acme" })).is_err());
 }
+
+/// Names as people write them, and what the other device sees.
+#[test]
+fn documents_for_some_people() {
+    let dir = Dir::new("app-readers");
+    let ([anna, ben], _, _running) = team(&dir, [Arc::new(Loopback::default()), Arc::new(Loopback::default())]);
+    let ask =
+        |app: &App, request: Value| -> Value { serde_json::from_str(&app.documents("notes", &request.to_string()).unwrap()).unwrap() };
+    let id = ask(&anna, json!({ "do": "create", "fields": { "title": "Salaries" }, "readers": [] })).as_str().unwrap().to_string();
+    let both = || [&anna, &ben].map(|app| app.sync(&["notes"]).unwrap());
+    both();
+    assert!(titles(&ben).is_empty());
+
+    ask(&anna, json!({ "do": "addReaders", "id": id, "readers": ["Ben/Team"] }));
+    both();
+    assert_eq!(titles(&ben), ["Salaries"]);
+    let names: Vec<_> = ask(&ben, json!({ "do": "readers", "id": id })).as_array().unwrap().iter().map(|r| r["id"].clone()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+
+    ask(&anna, json!({ "do": "removeReaders", "id": id, "readers": ["Ben/Team"] }));
+    anna.update_doc("notes", &id, r#"{ "title": "New salaries" }"#).unwrap();
+    both();
+    assert_eq!(titles(&anna), ["New salaries"]);
+    assert!(!titles(&ben).contains(&"New salaries".into()));
+}

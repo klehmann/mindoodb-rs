@@ -188,6 +188,10 @@ this process. The rows are kept in the `views.cache` of the tenant that was aske
 with one method, `ask`, which takes and returns JSON (`Op` lists all requests). So a new function needs no new binding, only a line in
 the wrapper of each language. It reads rows as they are and only looks for changes when `update` is asked for.
 
+**More with documents** (`app/documents.rs`): readers, copies, conflicts and the words in files are one call with JSON, `App::documents`, as
+`App::manage` is for people and rights. So a new question needs no new function in five bindings. `App::database` answers the same questions
+with the names of the TypeScript variant, for a client that has its interface.
+
 **Drafts** (`app/draft.rs`) need no calls of their own for documents: a database in one has the name `draft:ID/NAME`, and `App::db`
 opens it. So everything that takes a name works there. Names in a query or a design are those of the draft, too, and whoever watches also
 hears of changes in the live database, which show in a draft. A sync takes no such name.
