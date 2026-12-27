@@ -65,8 +65,8 @@ export function personOver(ts: any, rust: Promise<RustTenant>): void {
     };
   }
   for (const name of WRITES) ts[name] = (...args: any[]) => write(name, args);
-  ts.approveJoinRequest = (request: unknown, { adminSigningKey, adminPassword, ...options }: any) =>
-    write('approveJoinRequest', [request, { ...options, rootEncryptionKey: ts.administrationEncryptionPublicKey }, adminSigningKey, adminPassword]);
+  for (const name of ['approveJoinRequest', 'approveAdminRequest']) ts[name] = (request: unknown, { adminSigningKey, adminPassword, ...options }: any) =>
+    write(name, [request, { ...options, rootEncryptionKey: ts.administrationEncryptionPublicKey }, adminSigningKey, adminPassword]);
 
   // These run after each time a directory was synced.
   for (const name of ['reconcileUserKeysSafe', 'reconcileKeyDistributionsForCurrentUserSafe']) {

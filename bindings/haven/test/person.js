@@ -54,6 +54,20 @@ async ({ server, admin, password }) => {
     await attempt("eva", () => join("eva", "Eva's laptop")); await attempt("ben", () => join("ben", "Ben's laptop"));
     for (const w of ["eva", "ben"]) check(`${w} has no key of the tenant`, await tenants[w].hasDecryptionKey("default") && (await sessions[w].keyBag.getAllKeyVersions("doc", access.tenantId, "default")).length === 1);
     await look("three people");
+    // Another administrator, as in the app: a request, the answer of the root, and what they do is valid for everybody.
+    await attempt("administrator", async () => {
+      const nadia = await s.createUserIdentity("cn=nadia-admin/o=test", "p"), hers = nadia.userSigningKeyPair.publicKey;
+      const uri = await tenants.ada.approveAdminRequest(s.createAdminRequestUri(nadia, { tenantId: access.tenantId, name: "Nadia", label: "Her laptop" }), { ...key, serverUrl: server, format: "uri" });
+      const { tenantId, signingPublicKey, name, label, adminSigningPublicKey } = s.decodeAdminResponse(uri);
+      check("the answer for her", tenantId === access.tenantId && signingPublicKey === hers && name === "Nadia" && label === "Her laptop" && adminSigningPublicKey === signing("boss"));
+      await sync("ada", "eva");
+      const at = (w) => tenants[w].openDirectory(), row = async (w) => (await (await at(w)).listAdminKeys()).find((r) => r.signingPublicKey === hers);
+      for (const w of ["ada", "eva"]) check(`${w} knows her: ${JSON.stringify(await row(w))}`, (await row(w))?.status === "active");
+      await (await at("ada")).addUsersToGroup("Nadias group", [names.eva], nadia.userSigningKeyPair.privateKey, "p"); await sync("ada", "eva");
+      check("what she did counts", (await (await at("eva")).getGroups()).some((g) => g.toLowerCase() === "nadias group"));
+      let stopped = ""; try { await tenants.ada.approveAdminRequest(s.createAdminRequestUri(ids.ben, { tenantId: access.tenantId, name: "Ben" }), { adminSigningKey: nadia.userSigningKeyPair.privateKey, adminPassword: "p", format: "uri" }); } catch (e) { stopped = e.message; }
+      check("only the root appoints", stopped !== ""); results.administrator = stopped.slice(0, 90);
+    });
     // A second device of a person, approved, declined and with a certificate.
     await attempt("tablet", () => join("tablet", "Tablet"));
     await look("two devices");

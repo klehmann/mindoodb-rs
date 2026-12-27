@@ -274,7 +274,7 @@ runs in Node with `@ubjs/node`, which is how the tests run.
 - WebCrypto is not used: it only answers later, and the core cannot wait in the middle of something.
 - While a sync computes, the browser already fetches what is needed next (`transport::ahead`, `Peer::scan_ahead`, `Peer::get_ahead`).
   Between two parts the worker waits for the answer that was asked for last, for nothing else.
-- Up to four more workers, the helpers (`src/helper.ts`), do what needs neither files nor keys of the tenant. The page starts them,
+- Up to four more workers, on phones two, the helpers (`src/helper.ts`), do what needs neither files nor keys of the tenant. The page starts them,
   because only that works with every browser and bundler, and ends them after ten seconds without work. If one fails, nobody asks them
   again, and the core does all of it itself, with the same result.
   - Before a query they replay documents (`summary/elsewhere.rs`). They get entries that were already judged and decrypted, and run the

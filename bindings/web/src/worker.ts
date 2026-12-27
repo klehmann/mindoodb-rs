@@ -236,7 +236,9 @@ function inTurn<T>(work: () => T): Promise<T> {
 
 /** Calls that need the fields of all documents of the database they name first. */
 const READS = ['query', 'aggregate', 'view', 'walk', 'queryChanges', 'viewChanges'];
-const HELPERS = Math.min(4, (navigator.hardwareConcurrency || 2) - 1);
+/** Phones end a page that takes too much memory. Only Chromium says how much there is; an iPad says it is a Mac. */
+const isSmall = ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) <= 4 || /Android|iPhone|iPad|Mobile/.test(navigator.userAgent);
+const HELPERS = Math.min(isSmall ? 2 : 4, (navigator.hardwareConcurrency || 2) - 1);
 /** They need memory, so they go after so many milliseconds without work. */
 const IDLE = 10_000;
 let crew: Promise<MessagePort[]> | undefined;
