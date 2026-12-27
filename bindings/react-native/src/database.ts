@@ -354,8 +354,8 @@ export class Database<T extends object = Fields> {
     const { docs, next, more } = JSON.parse(await this.core.changesSince(this.name, since, limit));
     return { docs: docs.map(({ docId, at, ...d }: any) => ({ ...d, id: docId, date: new Date(at) })), next, more };
   }
-  /** Totals by groups. */
-  async aggregate(query: object): Promise<Fields> {
+  /** Totals by groups. `total` is how many documents there are in all of them. */
+  async aggregate(query: object): Promise<{ groups: { key: unknown[]; count: number; totals: Record<string, number> }[]; total: number }> {
     return JSON.parse(await this.core.aggregate(this.name, JSON.stringify(query)));
   }
   /**

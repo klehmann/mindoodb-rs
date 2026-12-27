@@ -387,6 +387,54 @@ The text of `requestToJoin` works for other people too: the administrator reads 
 above, and the device enters with the address of the server. If a request names the administrator's own person, `isOwnName` is true, and
 `addOwnDevice` is the better answer.
 
+```swift
+// Ben: makes his keys. The text has only public keys in it, and goes to Anna.
+let text = try await Tenant.requestToJoin(at: directory, name: "Ben Miller/Acme", password: password, device: "Ben's iPhone")
+
+// Anna, who founded the tenant:
+let request = try await team.readRequest(text)
+if userConfirmed(request.device, request.code) { try await team.decide(request, accept: true) }
+
+// Ben, once she did:
+let bens = try await Tenant.enter(at: directory, password: password, server: url)
+```
+
+```kotlin
+// Ben: makes his keys. The text has only public keys in it, and goes to Anna.
+val text = Tenant.requestToJoin(directory, "Ben Miller/Acme", password, "Ben's phone")
+
+// Anna, who founded the tenant:
+val request = team.readRequest(text)
+if (userConfirmed(request.device, request.code)) team.decide(request, accept = true)
+
+// Ben, once she did:
+val bens = Tenant.enter(directory, password, "https://db.example.com")
+```
+
+```dart
+// Ben: makes his keys. The text has only public keys in it, and goes to Anna.
+final text = await Tenant.requestToJoin(directory, name: 'Ben Miller/Acme', password: password, device: "Ben's phone");
+
+// Anna, who founded the tenant:
+final request = await team.readRequest(text);
+if (await userConfirmed(request.device, request.code)) await team.decideRequest(request, accept: true);
+
+// Ben, once she did:
+final bens = await Tenant.enter(directory, password: password, server: 'https://db.example.com');
+```
+
+```ts
+// Ben: makes his keys. The text has only public keys in it, and goes to Anna.
+const text = await Tenant.requestToJoin(directory, { name: 'Ben Miller/Acme', password, device: "Ben's phone" });
+
+// Anna, who founded the tenant:
+const request = await team.readRequest(text);
+if (await userConfirmed(request.device, request.code)) await team.decideRequest(request, true);
+
+// Ben, once she did:
+const bens = await Tenant.enter(directory, { password, server: 'https://db.example.com' });
+```
+
 An administrator can let a second device of Anna in like this, or by a link that she follows under the same name. But nobody other than
 Anna can give it her personal key, not even the administrator. So one of her other devices has to approve it.
 
@@ -625,6 +673,59 @@ And in the sections below: [find words](#words), [find what means the same](#nea
 [earlier states and conflicts](#as-it-was-and-at-the-same-time), [attach files](#files-that-travel-with-your-documents),
 [where the data is, and in which format](#your-data-on-the-device), [another password](#the-password).
 
+### Write, read, change, delete
+
+A database is there as soon as something is written to it. `update` sets the fields it names and leaves the others alone. Something inside
+of an object, a list or a text is better changed with [`edit`](#values-that-merge).
+
+```swift
+let notes = team["notes"]
+let id = try await notes.create(["title": "Milk", "done": false])
+
+let note = try await notes.document(id)            // nil if there is no such document
+print(note?["title"]?.string ?? "")
+
+try await notes.update(id, ["done": true])
+try await notes.delete(id)
+try await notes.undelete(id)                       // it was only marked as deleted
+```
+
+```kotlin
+val notes = team["notes"]
+val id = notes.create(fieldsOf("title" to "Milk", "done" to false))
+
+val note = notes.document<JsonObject>(id)          // null if there is no such document
+println(note?.get("title"))
+
+notes.update(id, fieldsOf("done" to true))
+notes.delete(id)
+notes.undelete(id)                                 // it was only marked as deleted
+```
+
+```dart
+final notes = team['notes'];
+final id = await notes.create({'title': 'Milk', 'done': false});
+
+final note = await notes.document(id); // null if there is no such document
+print(note?['title']);
+
+await notes.update(id, {'done': true});
+await notes.delete(id);
+await notes.undelete(id); // it was only marked as deleted
+```
+
+```ts
+const notes = team.database('notes');
+const id = await notes.create({ title: 'Milk', done: false });
+
+const note = await notes.document(id); // undefined if there is no such document
+console.log(note?.title);
+
+await notes.update(id, { done: true });
+await notes.delete(id);
+await notes.undelete(id); // it was only marked as deleted
+```
+
 ### Which documents
 
 ```swift
@@ -670,6 +771,49 @@ await db.enableQueriesIn({ fields: ['address.city'], indexes: [['state', 'date']
 ```
 
 Whatever else [the queries of MindooDB](https://github.com/klehmann/MindooDB/blob/main/docs/adhoc-queries.md) can do, `query` takes as JSON.
+
+### Count and add up
+
+Without a list: how many there are of each kind, with the sum, average, smallest or largest of a field.
+
+```swift
+let sales = try await team["orders"].aggregate([
+    "groupBy": ["region"],
+    "totals": ["revenue": ["op": "sum", "field": "amount"], "average": ["op": "avg", "field": "amount"]],
+])
+for group in sales["groups"]?.array ?? [] {
+    print(group["key"]?[0]?.string ?? "", group["count"]?.number ?? 0, group["totals"]?["revenue"]?.number ?? 0)
+}
+```
+
+```kotlin
+val sales = team["orders"].aggregate(Json.decodeFromString<JsonObject>("""{
+    "groupBy": ["region"],
+    "totals": { "revenue": { "op": "sum", "field": "amount" }, "average": { "op": "avg", "field": "amount" } }
+}"""))
+for (group in sales["groups"]!!.jsonArray.map { it.jsonObject }) println("${group["key"]} ${group["count"]} ${group["totals"]}")
+```
+
+```dart
+final sales = await team['orders'].aggregate({
+  'groupBy': ['region'],
+  'totals': {
+    'revenue': {'op': 'sum', 'field': 'amount'},
+    'average': {'op': 'avg', 'field': 'amount'},
+  },
+});
+for (final group in sales['groups'] as List) {
+  print('${group['key']} ${group['count']} ${group['totals']['revenue']}');
+}
+```
+
+```ts
+const { groups } = await team.database('orders').aggregate({
+  groupBy: ['region'],
+  totals: { revenue: { op: 'sum', field: 'amount' }, average: { op: 'avg', field: 'amount' } },
+});
+for (const { key, count, totals } of groups) console.log(key[0], count, totals.revenue);
+```
 
 ### Words
 

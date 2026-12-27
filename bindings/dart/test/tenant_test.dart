@@ -44,6 +44,12 @@ void main() {
     await people.update(ada, {'name': 'Zoe'});
     await seen.future.timeout(const Duration(seconds: 10));
     await list.cancel();
+    // Ends at once, also when nothing changes any more.
+    final once = Completer<void>();
+    final quiet = people.observe().listen((_) => once.complete());
+    await once.future.timeout(const Duration(seconds: 10));
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await quiet.cancel().timeout(const Duration(seconds: 5));
 
     final design = {
       'columns': [
