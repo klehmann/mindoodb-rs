@@ -68,6 +68,13 @@ OWN = {
                  "// In a component: draws again after every change\n"
                  "const { rows } = useQuery(notes, { filter: eq(field('done'), false), sortBy: [{ field: 'title' }] });",
     },
+    'rust': {
+        '@create': 'let directory = PathBuf::from("data/team");\n'
+                   'let team = Tenant::create(&directory, "Our shopping", "Anna Smith/Acme", &password)?;',
+        '@open': 'if Tenant::exists(&directory) {\n    let team = Tenant::open(&directory, &password)?;\n}',
+        '@live': 'for rows in notes.observe::<Item>(Query::from(field("done").eq(false)).sort(Sort::ascending("title")))? {\n'
+                 '    show_list(rows?);   // now, and again after every change\n}',
+    },
 }
 # For Blood, whose SDK has a guide of its own: out of sdks/blood/snippets_tests.blood, and what it cannot do yet.
 NOT_YET = {
@@ -81,7 +88,7 @@ NOT_YET = {
     'readers': '',
     'leave': '',
 }
-FILES = {'swift': 'swift', 'kotlin': 'kotlin', 'dart': 'dart', 'react-native': 'reactNative'}
+FILES = {'swift': 'swift', 'kotlin': 'kotlin', 'dart': 'dart', 'react-native': 'reactNative', 'rust': 'rust'}
 
 
 def blocks(text):
@@ -121,6 +128,9 @@ def snippets(sdk, text):
                     '3. The new device gets in with the address of the server']
             codes = [f'// {t}\n{c}' for t, c in zip(says, codes)]
         out[step] = '\n\n'.join(codes)
+        if sdk == 'rust':
+            # The guide has the comments below each other.
+            out[step] = re.sub(r';  +//', ';   //', out[step])
     return out
 
 

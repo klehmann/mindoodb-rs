@@ -1,4 +1,4 @@
-"""Compiles every snippet of the website as it stands there, those of the Learning Center and those of the quickstarts: python3 sdks/snippets_compile.py <website> [typescript swift kotlin dart react-native]
+"""Compiles every snippet of the website as it stands there, those of the Learning Center and those of the quickstarts: python3 sdks/snippets_compile.py <website> [typescript swift kotlin dart react-native rust]
 
 Each one becomes a function of its own; what it does not make itself (`team`, `db`, `showList` ..) is declared around it. Nothing runs.
 MINDOODB_DIR names a built mindoodb for typescript. For Blood there is sdks/blood/test.sh, which also runs them.
@@ -197,6 +197,11 @@ def check(sdk, website):
     names = {'react-native': 'reactNative'}
     code = of_website(website, names.get(sdk, sdk))
     env, more = dict(os.environ), []
+    if sdk == 'rust':
+        import rust_snippets
+        quick = quickstart(website, sdk)
+        done = rust_snippets.compile([*code.values(), *(quick[k] for k in ('write', 'show', 'publish', 'ask', 'approve', 'enter'))], ROOT / 'build/try/rust-website')
+        return sdk, done.returncode, done.stdout + done.stderr
     if sdk == 'swift':
         at, end = ROOT / 'bindings/swift/Tests/MindooDBTests/Snippets.swift', ['swift', 'build', '--build-tests']
         text = SWIFT + ''.join(f'private func snippet_{k}() async throws {{\n{v}\n}}\n' for k, v in code.items())
@@ -261,7 +266,7 @@ def check(sdk, website):
 
 if __name__ == '__main__':
     args = [a for a in sys.argv[1:] if a[0] != '-']
-    sdks = args[1:] or ['typescript', 'swift', 'kotlin', 'dart', 'react-native']
+    sdks = args[1:] or ['typescript', 'swift', 'kotlin', 'dart', 'react-native', 'rust']
     bad = 0
     with ThreadPoolExecutor() as pool:
         for sdk, code, out in pool.map(lambda s: check(s, args[0]), sdks):

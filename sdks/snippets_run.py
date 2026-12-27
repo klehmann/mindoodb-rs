@@ -1,6 +1,6 @@
 """Runs every snippet of the Learning Center as it stands there, and the first code of the quickstarts, against a server:
 
-    MINDOODB_DIR=<built mindoodb> python3 sdks/snippets_run.py <website> [swift kotlin dart react-native]
+    MINDOODB_DIR=<built mindoodb> python3 sdks/snippets_run.py <website> [swift kotlin dart react-native rust]
 
 Each language has a server of its own, because a server lets one address ask only a few times in a minute.
 
@@ -19,6 +19,7 @@ RUN = {
     'kotlin': ('run.kt', 'bindings/android/mindoodb/src/test/java/de/mindoo/mindoodb/SnippetsRun.kt', ['./gradlew', '-i', ':mindoodb:testReleaseUnitTest', '--tests', '*SnippetsRun*']),
     'dart': ('run.dart', 'bindings/dart/test/snippets_run_test.dart', ['dart', 'test', 'test/snippets_run_test.dart']),
     'react-native': ('run.ts', 'bindings/react-native/test/snippets_run.test.ts', ['node', '--import', 'tsx', '--test', 'test/snippets_run.test.ts']),
+    'rust': ('run.rs', 'crates/sdk/tests/snippets_run.rs', ['cargo', 'test', '-p', 'mindoodb', '--test', 'snippets_run', '--', '--nocapture']),
 }
 
 
@@ -28,7 +29,7 @@ def filled(sdk, website, template):
         code = imports_first(code)[1]
     else:
         first = without_imports(quickstart(website, sdk)['write'])
-        code['quickstart'] = re.sub(r'^@Serializable data class .*\n+', '', first, flags=re.M)
+        code['quickstart'] = first if sdk == 'rust' else re.sub(r'^@Serializable data class .*\n+', '', first, flags=re.M)
     used = []
 
     def put(m):
@@ -60,7 +61,7 @@ def run(sdk, website):
     if '--keep' in sys.argv:
         (ROOT / 'build' / f'run-{at.name}').write_text(at.read_text())
     try:
-        done = subprocess.run(command, cwd=ROOT / 'bindings' / {'kotlin': 'android'}.get(sdk, sdk), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=500,
+        done = subprocess.run(command, cwd=ROOT if sdk == 'rust' else ROOT / 'bindings' / {'kotlin': 'android'}.get(sdk, sdk), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=500,
                               env=os.environ | {'MINDOODB_LIBRARY': str(ROOT / 'target/release/libmindoodb_dart.dylib')})
     finally:
         at.unlink()

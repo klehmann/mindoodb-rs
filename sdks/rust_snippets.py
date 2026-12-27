@@ -27,6 +27,8 @@ fn show_edit_button() {}
 fn show_progress(fraction: f64) {}
 fn show_rows(rows: Vec<ViewRow>) {}
 fn show_items(rows: Vec<Doc<Item>>) {}
+fn draw(rows: &[Doc<Item>]) {}
+fn show_list(rows: Vec<Doc<Item>>) {}
 fn words_of_pdf(bytes: &[u8]) -> Result<String> { todo!() }
 fn save(id: &str, film: Film) {}
 fn remove(id: &str) {}
@@ -43,9 +45,7 @@ struct Given {
 FIELDS = re.findall(r'(\w+): ', HEAD[HEAD.index('struct Given'):])
 
 
-def main():
-    code = re.findall(r'^```rust\n(.*?)^```$', guide('rust', (ROOT / 'docs/guide.md').read_text()), re.S | re.M)
-    assert len(code) > 55, len(code)
+def compile(code, AT):
     out = [HEAD]
     for n, c in enumerate(code):
         # Only what it uses, for a name may stand for something else in the next one.
@@ -64,7 +64,14 @@ tokio = {{ version = "1", features = ["rt", "sync"] }}
 ''')
     # The versions of this repository, and what it has built already.
     (AT / 'Cargo.lock').write_text((ROOT / 'Cargo.lock').read_text())
-    done = subprocess.run(['cargo', 'check', '-q', '--offline'], cwd=AT, env=os.environ | {'CARGO_TARGET_DIR': str(ROOT / 'target')})
+    return subprocess.run(['cargo', 'check', '-q', '--offline'], cwd=AT, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=os.environ | {'CARGO_TARGET_DIR': str(ROOT / 'target')})
+
+
+def main():
+    code = re.findall(r'^```rust\n(.*?)^```$', guide('rust', (ROOT / 'docs/guide.md').read_text()), re.S | re.M)
+    assert len(code) > 55, len(code)
+    done = compile(code, AT)
+    print(done.stderr, end='')
     print(f'{len(code)} snippets', 'compile' if done.returncode == 0 else 'do NOT compile')
     return done.returncode
 
