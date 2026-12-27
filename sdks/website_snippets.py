@@ -106,7 +106,7 @@ def blood():
     for step in STEPS:
         assert (step in found) != (step in NOT_YET), step
         out[step] = found.get(step) or f'// Not in MindooDB for Blood yet. {NOT_YET[step]}'.rstrip()
-    return out
+    return out | {'quickstart': found['quickstart']}
 
 
 def snippets(sdk, text):
