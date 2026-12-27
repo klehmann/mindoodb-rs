@@ -3,6 +3,7 @@
 //! TypeScript variant, as JSON; see `directory.rs` for the rest of the tenant.
 use super::directory::{answer as directory, Call};
 use super::App;
+use crate::admins::{AdminApproval, AdminRequest};
 use crate::certificates::Certificate;
 use crate::crypto::{b64, unb64, Identity};
 use crate::join::{Approval, JoinRequest};
@@ -41,6 +42,9 @@ struct Admitting {
     /// "uri", or the answer as an object
     format: Option<String>,
     root_encryption_key: Option<String>,
+    /// Only for administrators: their name, and from when on.
+    name: Option<String>,
+    valid_from: Option<i64>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -194,6 +198,7 @@ fn answer(t: &Tenant, call: &str, args: &[Value], admin: Option<&Identity>) -> R
         "revokeOwnDeviceCertificate" => json!(t.withdraw_certificate(&text(0)?)?),
         "listOwnDeviceCertificates" => t.own_device_certificates()?.iter().map(certificate).collect(),
         "approveJoinRequest" => approve(t, signer()?, arg(args, 0)?, &arg(args, 1)?)?,
+        "approveAdminRequest" => appoint(t, signer()?, arg(args, 0)?, &arg(args, 1)?)?,
 
         // ---- ways back
         "setupRecoveryContacts" => {
@@ -283,6 +288,26 @@ fn answer(t: &Tenant, call: &str, args: &[Value], admin: Option<&Identity>) -> R
         "openSealedValue" => t.open_value(&arg(args, 0)?)?.map_or(Value::Null, |b| raw(&b)),
         _ => return Ok(None),
     }))
+}
+
+fn appoint(t: &Tenant, root: &Identity, request: Value, o: &Admitting) -> Result<Value> {
+    let request = match request.as_str() {
+        Some(link) => AdminRequest::from_uri(link)?,
+        None => serde_json::from_value(request).context("Invalid admin request")?,
+    };
+    let r = t.approve_admin(
+        root,
+        &request,
+        &AdminApproval {
+            name: o.name.as_deref(),
+            label: o.label.as_deref(),
+            tenant_label: o.tenant_label.as_deref(),
+            server_url: o.server_url.as_deref(),
+            from: o.valid_from,
+            root_encryption_key: o.root_encryption_key.as_deref(),
+        },
+    )?;
+    Ok(if o.format.as_deref() == Some("uri") { json!(r.to_uri()?) } else { json!(r) })
 }
 
 fn approve(t: &Tenant, admin: &Identity, request: Value, o: &Admitting) -> Result<Value> {

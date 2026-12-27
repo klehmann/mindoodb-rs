@@ -402,7 +402,7 @@ fn admin_key(k: &AdminKey) -> Value {
     };
     some(json!({
         "signingPublicKey": k.signing_public_key, "encryptionPublicKey": k.encryption_public_key, "name": k.name, "label": k.label,
-        "validFrom": k.window.from, "validUntil": k.window.until, "status": status, "active": k.is_active(), "pending": k.pending,
+        "validFrom": k.window.from, "validUntil": k.window.until, "revisionTime": k.changed_at, "status": status, "active": k.is_active(), "pending": k.pending,
     }))
 }
 

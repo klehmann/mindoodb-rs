@@ -97,6 +97,8 @@ pub struct AdminKey {
     pub name: Option<String>,
     pub label: Option<String>,
     pub window: Window,
+    /// When the root last changed it.
+    pub changed_at: i64,
     pub status: Status,
     /// No server has received the last change yet, so nobody else knows it.
     pub pending: bool,
@@ -185,13 +187,15 @@ impl Tenant {
         let at_time = time(at);
         let read = |(key, revs): (&String, &States)| {
             let window = window_at(revs, at_time)?;
-            let v = revs.iter().rfind(|r| r.at <= at_time)?.data.as_ref()?;
+            let last = revs.iter().rfind(|r| r.at <= at_time)?;
+            let v = last.data.as_ref()?;
             Some(AdminKey {
                 signing_public_key: text(v, "signingPublicKey")?.into(),
                 encryption_public_key: text(v, "encryptionPublicKey").unwrap_or_default().into(),
                 name: self.open_text(v, "name_encrypted"),
                 label: clean(v["label"].as_str()).map(String::from),
                 window,
+                changed_at: last.at,
                 status: window.status(at_time),
                 pending: at == HEAD && d.unstamped_admins.contains(key),
             })
@@ -216,7 +220,7 @@ impl Tenant {
             v: 1,
             tenant_id: self.id().into(),
             admin_signing_public_key: self.root_admin().into(),
-            admin_encryption_public_key: root.encryption_public_pem()?,
+            admin_encryption_public_key: a.root_encryption_key.map_or_else(|| root.encryption_public_pem(), |k| Ok(k.into()))?,
             signing_public_key: signing_public_key.into(),
             name: name.into(),
             label: label.map(String::from),
@@ -239,6 +243,8 @@ pub struct AdminApproval<'a> {
     pub tenant_label: Option<&'a str>,
     pub server_url: Option<&'a str>,
     pub from: Option<i64>,
+    /// For a root whose other key pair is not here.
+    pub root_encryption_key: Option<&'a str>,
 }
 
 /// What somebody sends who is to become an administrator. Public keys only, of an
