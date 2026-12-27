@@ -1,0 +1,322 @@
+/// The snippets of the Learning Center on the website for Blood. `website_snippets.py` takes what is between `// @step` and
+/// `// @end`; `test.sh` runs all of them against a server.
+namespace direct_tests
+
+@derive(Eq, Show, std.Json)
+struct Note { title: str = "", done: bool = false }
+@derive(Eq, Show, std.Json)
+struct Cast { lead: str = "" }
+@derive(Eq, Show, std.Json)
+struct Film { title: str = "", likes: u64 = 0, tags: Vec<str> = [], cast: Cast = Cast {} }
+@derive(Eq, Show, std.Json)
+struct Title { title: str = "" }
+@derive(Eq, Show, std.Json)
+struct Likes { likes: u64 = 0 }
+@derive(Eq, Show, std.Json)
+struct Person { name: str = "", country: str = "", age: u64 = 0 }
+@derive(Eq, Show, std.Json)
+struct Cells { country: str = "", name: str = "", age: f64 = 0.0 }
+
+priv fn run<T: std.Json>(ask: mindoodb.Ask<T>) -> T needs { mindoodb_direct.Library } fails { mindoodb.Failed } { mindoodb_direct.run(ask)? }
+priv fn print(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+priv fn user_confirmed(device: str, code: str) -> bool { !device.is_empty() && !code.is_empty() }
+
+priv fn create(directory: str, password: mindoodb.Password) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step create
+    let team = mindoodb.tenant(directory) // a path, or in an app a name
+    let _ = run(team.create("Our shopping", "Anna Smith/Acme", password))? // in an app .Keychain
+    // @end
+}
+priv fn open(directory: str, password: mindoodb.Password) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step open
+    let team = mindoodb.tenant(directory)
+    if run(team.status())?.at() == .Closed {
+        let _ = run(team.open(password))?
+    }
+    // @end
+}
+priv fn publish(team: mindoodb.Tenant, identity_file: str, identity_password: str) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step publish
+    let _ = run(team.publish("https://db.example.com", identity_file, identity_password))?
+    // @end
+}
+priv fn invite(team: mindoodb.Tenant) -> str needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step invite
+    let link = run(team.invite())? // what belongs behind # in your link
+    // @end
+    link
+}
+priv fn ask(team: mindoodb.Tenant, move link: str, password: mindoodb.Password) needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
+    // @step ask
+    let ben = mindoodb.Joining { link, name: "Ben Miller/Acme", device: "Ben's computer" }
+    let status = run(team.join(ben, password))?
+    print(status.code)
+    // @end
+}
+priv fn approve(team: mindoodb.Tenant) needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
+    // @step approve
+    for request in run(team.join_requests())? {
+        print("${request.name} ${request.device} ${request.code}")
+        let _ = run(team.decide(request.id, true))?
+    }
+    // @end
+}
+priv fn enter(team: mindoodb.Tenant, password: mindoodb.Password) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step enter
+    if run(team.enter(password))?.at() == .Open {
+        let _ = run(team.sync(["shopping"]))?
+    }
+    // @end
+}
+priv fn request(team: mindoodb.Tenant, bens: mindoodb.Tenant, password: mindoodb.Password) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step request
+    // Ben: makes his keys. The text has only public keys in it, and goes to Anna.
+    let text = run(bens.request_to_join("Ben Miller/Acme", "Ben's computer", password))?.request
+
+    // Anna, who founded the tenant:
+    let request = run(team.read_request(text))?
+    if user_confirmed(request.device, request.code) { let _ = run(team.decide(request.id, true))? }
+
+    // Ben, once she did:
+    let status = run(bens.enter_at("https://db.example.com", password))?
+    // @end
+    assert status.at() == .Open
+}
+priv fn device(laptop: mindoodb.Tenant, tablet: mindoodb.Tenant, password: mindoodb.Password) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step device
+    // 1. The new device asks, under the same name
+    let request = run(tablet.request_to_join("Anna Smith/Acme", "Anna's tablet", password))?.request
+
+    // 2. A device that is in already vouches for it
+    let device = run(laptop.read_request(request))?
+    if user_confirmed(device.device, device.code) { let _ = run(laptop.add_own_device(request))? }
+
+    // 3. The new device gets in with the address of the server
+    let status = run(tablet.enter_at("https://db.example.com", password))?
+    // @end
+    assert status.at() == .Open
+}
+priv fn remove_device(laptop: mindoodb.Tenant) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step removeDevice
+    for device in run(laptop.own_devices())? {
+        if device.label == "Anna's tablet" { let _ = run(laptop.remove_own_device(device.id))? }
+    }
+    let _ = run(laptop.sync(["shopping"]))?
+    // @end
+}
+priv fn write(team: mindoodb.Tenant) needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
+    // @step write
+    // @derive(std.Json) struct Note { title: str = "", done: bool = false }
+    let notes = team.database("notes")
+    let id = run(notes.create(Note { title: "Milk" }))?
+
+    if run(notes.find<Note>(id))? is .Some(note) { print(note.title) } // .None if there is no such document
+
+    let e = mindoodb.Edits.new()
+    e.set(mindoodb.at("done"), true)
+    let _ = run(notes.edit(id, e))?
+    let _ = run(notes.delete(id))?
+    let _ = run(notes.undelete(id))? // it was only marked as deleted
+    // @end
+    assert run(notes.find<Note>(id))? == .Some(Note { title: "Milk", done: true })
+}
+priv fn edit(films: mindoodb.Database, id: str) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step edit
+    let e = mindoodb.Edits.new()
+    e.add(mindoodb.at("likes"), 1)
+    e.append(mindoodb.at("tags"), "blue")
+    e.set(mindoodb.at("cast").key("lead"), "Eva")
+    let _ = run(films.edit(id, e))?
+    // @end
+}
+priv fn show_list(rows: Vec<mindoodb.Doc<Note>>) needs { std.sys.Stdio } { print("list ${rows.len()}") }
+priv fn live(notes: mindoodb.Database, rounds: u64) needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
+    let running = true
+    let n: u64 = 0
+    // @step live
+    // A program; an app listens with v.listen(key, mindoodb.MODULE, "changes", notes.changes())
+    let open = notes.query<Note>(mindoodb.Query {
+        filter: .Some(mindoodb.equal("done", false)), sort_by: [mindoodb.Sort { field: "title" }]
+    })
+    let watching = run(notes.watch())?
+    show_list(run(open)?.rows)
+    while running {
+        if mindoodb_direct.next(1000)? == .Some(.Changed { id: watching }) { show_list(run(open)?.rows) }
+        // @skip
+        if n == 0 { let _ = run(notes.create(Note { title: "Bread" }))? }
+        n += 1
+        running = n < rounds
+        // @unskip
+    }
+    let _ = run(mindoodb.stop(watching))?
+    // @end
+}
+priv fn sync(team: mindoodb.Tenant) needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
+    // @step sync
+    let done = run(team.sync(["shopping"]))?
+    print("${done.received} received, ${done.sent} sent")
+
+    // mindoodb_direct.next tells this number when something is new there
+    let server = run(team.follow_server())?
+    // @end
+    let _ = run(mindoodb.stop(server))?
+}
+priv fn files(trips: mindoodb.Database, trip: str, picked: str, target: str) needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
+    // @step files
+    let id = run(trips.add_file(trip, picked, "tram.jpg", "image/jpeg"))? // picked: a path
+
+    // On every device after a sync:
+    for file in run(trips.files(trip))? { print("${file.name} ${file.size}") }
+    let _ = run(trips.save_file(trip, id, target))?
+    // @end
+}
+priv fn query(db: mindoodb.Database) -> u64 needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step query
+    let films = run(db.query<Film>(mindoodb.Query {
+        filter: .Some(mindoodb.all([mindoodb.greater("likes", 10u64), mindoodb.contains("title", "sea")]))
+        sort_by: [mindoodb.Sort { field: "likes", descending: true }]
+        limit: .Some(20)
+    }))?.rows
+    // @end
+    films.len()
+}
+priv fn search(db: mindoodb.Database) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step search
+    let _ = run(db.enable_search(["title", "text"]))?
+    let hits = run(db.search("invoice", 20))? // ids, the best first
+    let filter = mindoodb.equal("open", true)
+    let open = run(db.query<Title>(mindoodb.Query { filter: .Some(filter), text: "invoice" }))?.rows
+    // @end
+    assert hits.len() == 2 && open.len() == 1
+}
+priv fn view(people: mindoodb.Database) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step view
+    // @derive(std.Json) struct Cells { country: str = "", name: str = "", age: f64 = 0.0 }
+    let by_country = mindoodb.Design { columns: [("country", .Category), ("name", .Sorted), ("age", .Sum)] }
+    // France, Spain, with the sum in values.age
+    let closed = run(people.view<Cells>(by_country, mindoodb.Page {}))?.rows
+    let open = run(people.view<Cells>(by_country, mindoodb.Page { toggled: [closed[1].entry()] }))?.rows
+    // @end
+    assert closed.len() == 2 && closed[0].values.age == 70.0 && open.len() == 3
+}
+priv fn rows(people: mindoodb.Database, by_country: mindoodb.Design) needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
+    // @step rows
+    let page = run(people.view<Cells>(by_country, mindoodb.Page { all_open: true }))?
+    for row in page.rows {
+        let indent = std.text.repeat("  ", row.level)
+        if row.is_category {
+            let arrow = if row.is_open { "v" } else { ">" }
+            print("$indent$arrow ${row.values.country} ${row.descendants} ${row.values.age}")
+        } else {
+            print("$indent${row.values.name} ${row.values.age}")
+        }
+    }
+    // @end
+}
+priv fn history(db: mindoodb.Database, id: str) -> Vec<mindoodb.Change> needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
+    // @step history
+    // 50 at a time, the oldest first
+    let history = run(db.history(id, 0, 50))?
+    for change in history.changes { print("${change.at} ${change.by} ${change.kind}") }
+    let more = history.next // .None at the end, or .Some(from) for the next page: history(id, from, 50)
+    // @end
+    assert more == .None
+    history.changes.clone()
+}
+priv fn version(db: mindoodb.Database, id: str, change: mindoodb.Change) needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
+    // @step version
+    // change: the one somebody picked in the history
+    if run(db.find_after<Note>(id, change))? is .Some(before) { print(before.title) }
+    // @end
+}
+priv fn restore(db: mindoodb.Database, id: str, change: mindoodb.Change) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step restore
+    let _ = run(db.restore(id, change))?
+    // @end
+}
+priv fn bring_back(db: mindoodb.Database, id: str, change: mindoodb.Change) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step bringBack
+    // From an old version of the document; change: the one somebody picked in the history
+    if run(db.find_after<Note>(id, change))? is .Some(old) {
+        let e = mindoodb.Edits.new()
+        e.write(mindoodb.at("title"), old.title)
+        let _ = run(db.edit(id, e))?
+    }
+    // @end
+}
+
+test "the snippets of the Learning Center" {
+    provide { std.sys.Host, mindoodb_direct.Library } {
+        let dir = std.r#test.TempDir.with_prefix("mindoodb")?
+        defer dir.close_quiet()
+        let password = mindoodb.Password.Text("secret")
+        let at = dir.join("anna")?
+        create(at, password)?
+        let team = mindoodb.tenant(at)
+        let _ = run(team.close())?
+        open(at, password)?
+        assert run(team.status())?.at() == .Open
+
+        publish(team, std.sys.Fs.read_text("IDENTITY")?, std.sys.Fs.read_text("PASSWORD")?.trim())?
+        let _ = run(team.database("shopping").create(Note { title: "Milk" }))?
+        sync(team)?
+        let bens = mindoodb.tenant(dir.join("ben")?)
+        ask(bens, invite(team)?, password)?
+        approve(team)?
+        enter(bens, password)?
+        assert run(bens.database("shopping").query<Note>(mindoodb.Query {}))?.rows[0].fields.title == "Milk"
+        request(team, mindoodb.tenant(dir.join("ben2")?), password)?
+        let tablet = mindoodb.tenant(dir.join("tablet")?)
+        device(team, tablet, password)?
+        assert run(team.own_devices())?.len() == 1
+        remove_device(team)?
+        assert run(team.own_devices())?.is_empty()
+
+        write(team)?
+        let films = team.database("films")
+        let id = run(films.create(Title { title: "The Sea" }))?
+        edit(films, id)?
+        assert run(films.find<Film>(id))? == .Some(Film { title: "The Sea", likes: 1, tags: ["blue"], cast: Cast { lead: "Eva" } })
+        let _ = run(films.create(Film { title: "Deep Sea", likes: 12 }))?
+        assert query(films)? == 1
+        live(team.database("live"), 3)?
+
+        let picked = dir.join("tram.jpg")?
+        std.sys.write_text(picked, "a picture")?
+        let target = dir.join("copy.jpg")?
+        files(films, id, picked, target)?
+        assert std.sys.Fs.read_text(target)? == "a picture"
+
+        let papers = team.database("papers")
+        for (title, open) in [("Invoice 1", true), ("Invoice 2", false), ("Letter", true)] {
+            let n = run(papers.create(Title { title: title.clone() }))?
+            let e = mindoodb.Edits.new()
+            e.set(mindoodb.at("open"), open)
+            let _ = run(papers.edit(n, e))?
+        }
+        search(papers)?
+
+        let people = team.database("people")
+        for (name, country, age) in [("Eva", "France", 30u64), ("Luc", "France", 40u64), ("Ana", "Spain", 20u64)] {
+            let _ = run(people.create(Person { name: name.clone(), country: country.clone(), age }))?
+        }
+        view(people)?
+        rows(people, mindoodb.Design { columns: [("country", .Category), ("name", .Sorted), ("age", .Sum)] })?
+
+        let notes = team.database("past")
+        let note = run(notes.create(Note { title: "Milk" }))?
+        for title in ["Bread", "Tea"] {
+            let e = mindoodb.Edits.new()
+            e.write(mindoodb.at("title"), title)
+            let _ = run(notes.edit(note, e))?
+        }
+        let first = history(notes, note)?[0].clone()
+        version(notes, note, first)?
+        restore(notes, note, first)?
+        assert run(notes.find<Note>(note))? == .Some(Note { title: "Milk" })
+        let changes = history(notes, note)?
+        bring_back(notes, note, changes[1])?
+        assert run(notes.find<Note>(note))? == .Some(Note { title: "Bread" })
+        for t in [team, bens] { let _ = run(t.close())? }
+    }
+}

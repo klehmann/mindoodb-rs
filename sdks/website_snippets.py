@@ -1,5 +1,5 @@
 """The snippets for the website, word for word out of docs/guide.md: python3 sdks/website_snippets.py <website>/src/data/snippets"""
-import json, re, sys
+import re, sys, textwrap
 from pathlib import Path
 
 # The step on the website, and the blocks of the guide for it: heading, and which one below it (from 0), and which line if not all.
@@ -69,6 +69,18 @@ OWN = {
                  "const { rows } = useQuery(notes, { filter: eq(field('done'), false), sortBy: [{ field: 'title' }] });",
     },
 }
+# For Blood, whose SDK has a guide of its own: out of sdks/blood/snippets_tests.blood, and what it cannot do yet.
+NOT_YET = {
+    'aggregate': 'A view with .Sum columns gives totals for each category.',
+    'related': 'Ask the other database with a query of its own.',
+    'near': '',
+    'map': '',
+    'timeTravel': 'For a single document there is find_after, see "Look at an old version".',
+    'drafts': '',
+    'rights': 'Set them with another SDK; they apply here as well.',
+    'readers': '',
+    'leave': '',
+}
 FILES = {'swift': 'swift', 'kotlin': 'kotlin', 'dart': 'dart', 'react-native': 'reactNative'}
 
 
@@ -83,6 +95,17 @@ def blocks(text):
             out.setdefault(name, []).append('\n'.join(lines[i + 1:end]))
             i = end
         i += 1
+    return out
+
+
+def blood():
+    text = (Path(__file__).parent / 'blood/snippets_tests.blood').read_text()
+    text = re.sub(r' *// @skip\n.*?// @unskip\n', '', text, flags=re.S)
+    found = {m[1]: textwrap.dedent(m[2]).rstrip() for m in re.finditer(r'// @step (\w+)\n(.*?) *// @end', text, re.S)}
+    out = {}
+    for step in STEPS:
+        assert (step in found) != (step in NOT_YET), step
+        out[step] = found.get(step) or f'// Not in MindooDB for Blood yet. {NOT_YET[step]}'.rstrip()
     return out
 
 
@@ -105,12 +128,13 @@ if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).parent))
     from guide import guide
     text = (Path(__file__).parent.parent / 'docs/guide.md').read_text()
-    for sdk, name in FILES.items():
-        code = snippets(sdk, guide(sdk, text))
+    pages = [(sdk, name, snippets(sdk, guide(sdk, text)), 'out of the guide of the SDK, which is compiled there') for sdk, name in FILES.items()]
+    pages.append(('blood', 'blood', blood(), 'out of a test that runs them against a server'))
+    for sdk, name, code, source in pages:
         esc = lambda s: s.replace('\\', '\\\\').replace('`', '\\`').replace('${', '\\${')
         body = ''.join(f'\t{k}: `{esc(v)}`,\n' for k, v in code.items())
         (Path(sys.argv[1]) / f'{name}.ts').write_text(
-            f'/** The snippets of `/[locale]/learn`, word for word out of the guide of the SDK, which is compiled there. */\n'
+            f'/** The snippets of `/[locale]/learn`, word for word {source}. */\n'
             f'export const {name}: Record<string, string> = {{\n{body}}};\n')
         if '-p' in sys.argv:
             for k, v in code.items(): print(f'--- {sdk} {k}\n{v}')
