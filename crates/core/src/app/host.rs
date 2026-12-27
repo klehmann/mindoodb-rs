@@ -104,7 +104,7 @@ pub(super) fn state(mut d: crate::doc::Document) -> Result<Value> {
     }
     Ok(v)
 }
-fn kind(files: bool) -> Kind {
+pub(super) fn kind(files: bool) -> Kind {
     if files {
         Kind::Attachments
     } else {

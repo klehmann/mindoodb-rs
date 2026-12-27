@@ -9,6 +9,8 @@ mod directory;
 mod documents;
 mod draft;
 mod edit;
+#[cfg(not(target_family = "wasm"))]
+mod embed;
 mod files;
 mod host;
 mod local;
@@ -192,7 +194,8 @@ impl App {
     pub fn storage(dir: &Path) -> Result<Storage> {
         Ok(read(&dir.join(STORAGE))?.unwrap_or_default())
     }
-    fn location(dir: &Path) -> Result<Location> {
+    /// Where the entries of the tenant in this directory are.
+    pub fn location(dir: &Path) -> Result<Location> {
         Ok(Location { dir: Some(dir.join("data")), storage: Self::storage(dir)? })
     }
     /// Founds a tenant. This device is its administrator, and nothing leaves it. The label is what

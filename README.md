@@ -19,6 +19,7 @@ which this spike does not change.
 | `crates/ffi` | Swift and Kotlin interface (UniFFI) of `core::app`: what a native app needs |
 | `crates/dart` | the same interface for Dart (flutter_rust_bridge) |
 | `crates/rn` | the same interface for React Native (UniFFI 0.31, which uniffi-bindgen-react-native reads) |
+| `crates/jvm` | sessions of many people in one process, for the Kotlin client of servers and desktops (UniFFI) |
 | `bindings/swift` | Swift package `MindooDB` for iOS and macOS |
 | `bindings/android/mindoodb` | Android library `de.mindoo:mindoodb` with coroutines |
 | `bindings/dart` | Flutter and Dart package `mindoodb` for iOS, Android and macOS |

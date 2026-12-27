@@ -12,6 +12,7 @@ flowchart TB
     ffi["ffi: Swift and Kotlin"]
     dart["dart: Flutter"]
     rn["rn: React Native"]
+    jvm["jvm: Java servers and desktops"]
     wasm["wasm: browser"]
     server["server: mdb-server"]
     cli["cli: mdb"]
@@ -29,6 +30,7 @@ flowchart TB
   ffi --> app
   dart --> app
   rn --> app
+  jvm --> app
   wasm --> db
   cli --> db
   server --> trust & sync & store
@@ -312,6 +314,28 @@ works there: `sdks/make.py` puts them together from `bindings`, with the built l
 any app. `docs/guide.md` is one text for all of them with the code of every language; `sdks/guide.py` leaves in what is for one. Apple's
 library is a dynamic framework, because the static one has 250 MB for each processor and GitHub takes no file above 100 MB.
 `sdks/no_paths.py` takes the home directory of whoever built them out of the libraries.
+
+## Java servers and desktops
+
+`crates/jvm` is what the client `com.mindoo.db:mindoodb-kmp-client` runs on. Before, that client started a Node process and talked to it
+over a WebSocket. Programs written for that go on: the methods, their parameters as JSON, their answers and error codes are the same,
+only without a process and a connection between.
+
+- `Root` is a directory with `<tenant>/<hash of the person's name>/`, `Session` one person at work in one tenant. A server can have
+  hundreds of them. Sessions of the same person share one `App`, as long as one of them or a thread of theirs needs it.
+- `session.rs` finds the method by name. `docs.rs` has documents as the client knows them, `nav.rs` views, `live.rs` everything a program
+  is told about.
+- Each subscription has a thread, which the change of a database wakes (`Watch`). The program is told by a call that waits as long as it has
+  no room for more, so a slow one loses nothing and holds up nobody else. Several changes in a row are one new result.
+- `syncing.rs` syncs every 5 seconds, one database after the other, and tells how far it is.
+- A database can be opened as `remote`: then the server's copy counts. It is still an encrypted database here, but documents are fetched
+  before each read, a change is sent before the call returns, and files come when somebody reads them.
+- The administrator of a tenant that was founded here is in `admin.json`, not in `account.json`: the two have different passwords.
+- The directory of the Node process (`identity.json`, `stores/`) is taken over when a person opens a session for the first time
+  (`app/embed.rs`). The old files are copied, not changed. Positions in the change feed mean something else here, so old ones start at the beginning.
+- A query that asks whether documents are witnessed reads the documents, as the summary does not know. The Node process said no to all of them.
+- `sdks/jvm.sh` builds the library for macOS, Linux and Windows and puts it where JNA finds it, inside of the jar.
+- The keys of all open sessions are in one process. The Node variant had a process per session.
 
 ## Tests
 

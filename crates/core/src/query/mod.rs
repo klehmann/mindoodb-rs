@@ -182,6 +182,11 @@ impl Query<'_> {
     pub fn of(filter: impl Into<Filter>) -> Self {
         Self { filter: Some(filter.into()), ..Self::default() }
     }
+    /// Whether it depends on what a server has witnessed. Only `full_scan` can answer that.
+    pub fn asks_witness(&self) -> Result<bool> {
+        let filter = self.filter.as_ref().map(|f| f.parsed("Query filter")).transpose()?;
+        Ok(Plan { filter, prefixes: vec![], query: self }.expressions().any(asks_witness))
+    }
     pub fn text(self, text: impl Into<TextSearch>) -> Self {
         Self { text: Some(text.into()), ..self }
     }
