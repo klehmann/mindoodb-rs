@@ -13,7 +13,7 @@ from notices import notices
 
 ROOT = Path(__file__).resolve().parent.parent
 B = ROOT / 'bindings'
-VERSION = '0.0.5'
+VERSION = '0.0.6'
 OWNER = 'klehmann'
 PLATFORM = {
     'swift': 'iOS and macOS', 'android': 'Android', 'jvm': 'desktops and servers with Java', 'flutter': 'Flutter and Dart', 'react-native': 'React Native', 'web': 'browsers', 'rust': 'programs in Rust',

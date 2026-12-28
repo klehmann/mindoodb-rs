@@ -5,7 +5,7 @@ plugins {
     id("maven-publish")
 }
 group = "de.mindoo"
-version = "0.0.5"
+version = "0.0.6"
 android {
     namespace = "de.mindoo.mindoodb"
     compileSdk = 36

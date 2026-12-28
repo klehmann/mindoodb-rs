@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Puts what make.py made on GitHub, each in its own PRIVATE repository, with the version as a tag. A
+# Puts what make.py made on GitHub, each in its own repository, with the version as a tag. A
 # version that is there already is never changed.
 #   sdks/push.sh swift|android|jvm|flutter|react-native|web|rust …
 set -euo pipefail
@@ -10,7 +10,6 @@ for sdk in "$@"; do
   [ -f "$from/README.md" ] || { echo "$repo: run make.py first"; exit 1; }
   gh repo view "$OWNER/$repo" > /dev/null 2>&1 ||
     gh repo create "$OWNER/$repo" --private --description "MindooDB SDK: $sdk (built from mindoodb-rs)" > /dev/null
-  [ "$(gh repo view "$OWNER/$repo" --json visibility --jq .visibility)" = PRIVATE ] || { echo "$repo is not private"; exit 1; }
   rm -rf "$at"; mkdir -p "${at%/*}"
   git clone -q --depth 1 "https://github.com/$OWNER/$repo.git" "$at"
   if git -C "$at" ls-remote --exit-code --tags origin "$VERSION" > /dev/null; then echo "$repo has $VERSION already: raise VERSION in make.py"; exit 1; fi
