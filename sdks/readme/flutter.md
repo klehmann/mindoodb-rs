@@ -44,6 +44,18 @@ The password is in the keychain or keystore.
 cd example && flutter run
 ```
 
+## When an app crashes
+
+An error inside of the library names its place in the source and comes to the app as a `PanicException`. Something worse, such as too little memory, ends the
+app, and the report of the phone has only addresses of this library. The files that turn them into functions and lines are at the
+[release](@URL@/releases/tag/@VERSION@):
+
+- **iOS:** `mindoodb-flutter-@VERSION@-dSYMs.zip`. Give them to Crashlytics, Sentry or whoever collects your reports. For Xcode, put those of the
+  platform into the folder `dSYMs` of the archive before you upload the app.
+- **Android:** `mindoodb-flutter-@VERSION@-native-debug-symbols.zip`. Upload it for the version of your app in the Play Console (App bundle
+  explorer › Downloads › Native debug symbols), or ask for
+  one address: `llvm-symbolizer --obj=arm64-v8a/libmindoodb_dart.so 0x11c520c`, a tool of the NDK.
+
 ## Good to know
 
 - The data is in the directory you name, as SQLite with SQLCipher. The password protects the private keys, from which the keys of

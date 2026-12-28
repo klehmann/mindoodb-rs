@@ -6,12 +6,16 @@ publish.workspace = true
 license.workspace = true
 
 [lib]
-crate-type = ["staticlib", "cdylib", "lib"]
+crate-type = ["cdylib", "lib"]
 name = "mindoodb_ffi"
 
 [[bin]]
 name = "uniffi-bindgen"
 path = "src/bindgen.rs"
+
+[features]
+# Ways to crash, for trying what a crash report shows. Never in what is given to others.
+crash = ["mindoodb-core/crash"]
 
 [dependencies]
 mindoodb-core.workspace = true

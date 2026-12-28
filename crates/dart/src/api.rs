@@ -11,6 +11,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+flutter_rust_bridge::for_generated::lazy_static! {
+    /// The generated code takes this instead of its own.
+    #[frb(ignore)]
+    pub static ref FLUTTER_RUST_BRIDGE_HANDLER: crate::handler::Placed = Default::default();
+}
+
 #[frb(opaque)]
 pub struct Mindoo(Arc<App>, Mutex<Followed>);
 /// None for a name that was let go before it was there.

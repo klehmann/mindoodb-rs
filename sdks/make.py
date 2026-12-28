@@ -13,7 +13,7 @@ from notices import notices
 
 ROOT = Path(__file__).resolve().parent.parent
 B = ROOT / 'bindings'
-VERSION = '0.0.6'
+VERSION = '0.0.7'
 OWNER = 'klehmann'
 PLATFORM = {
     'swift': 'iOS and macOS', 'android': 'Android', 'jvm': 'desktops and servers with Java', 'flutter': 'Flutter and Dart', 'react-native': 'React Native', 'web': 'browsers', 'rust': 'programs in Rust',
@@ -159,6 +159,25 @@ def rust(to):
     return {}
 
 
+def symbols(sdk):
+    """What turns the addresses in a crash report into functions, files and lines. Too much for a repository, so it goes into the release."""
+    at, to = ROOT / 'build/symbols' / sdk, ROOT / 'build/sdks/symbols' / sdk
+    shutil.rmtree(to, ignore_errors=True)
+    if sdk not in ['swift', 'android', 'flutter', 'react-native']:
+        return
+    to.mkdir(parents=True)
+    apple = sorted({p.relative_to(at) for p in at.rglob('*.dSYM')})
+    phones = sorted(p.relative_to(at / 'android') for p in at.glob('android/*/*.so'))
+    assert len(apple) == {'swift': 3, 'android': 0, 'flutter': 5, 'react-native': 2}[sdk], f'{at}: {apple}'
+    assert len(phones) == {'swift': 0, 'android': 3, 'flutter': 3, 'react-native': 2}[sdk], f'{at}: {phones}'
+    if apple:
+        subprocess.run(['zip', '-qr', to / f'mindoodb-{sdk}-{VERSION}-dSYMs.zip', *apple], cwd=at, check=True)
+    if phones:
+        subprocess.run(['zip', '-qr', to / f'mindoodb-{sdk}-{VERSION}-native-debug-symbols.zip', *phones], cwd=at / 'android', check=True)
+    for p in to.iterdir():
+        print(f'    {p.name}: {megabytes(p)} MB')
+
+
 MAKE = {'swift': swift, 'android': android, 'jvm': jvm, 'flutter': flutter, 'react-native': react_native, 'web': web, 'rust': rust}
 
 
@@ -183,6 +202,7 @@ def make(sdk):
         if p.stat().st_size < 1_000_000 and str(Path.home()).encode() in p.read_bytes():
             raise AssertionError(f'{p} names {Path.home()}')
     print(f'{repo}: {len(files)} files, {sum(p.stat().st_size for p in files) / 1e6:.0f} MB')
+    symbols(sdk)
 
 
 for sdk in sys.argv[1:] or MAKE:

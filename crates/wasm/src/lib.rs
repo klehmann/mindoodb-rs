@@ -16,7 +16,14 @@ fn err(e: impl std::fmt::Display) -> JsError {
 /// Makes OPFS the storage for all databases opened afterwards.
 #[wasm_bindgen]
 pub async fn use_opfs(directory: String) -> Result<(), JsError> {
+    mindoodb_core::crash::watch();
     stores::use_directory(&directory).await.map_err(err)
+}
+
+/// Why nothing works any more, with the place in the source. The error itself only says `unreachable`.
+#[wasm_bindgen]
+pub fn last_panic() -> Option<String> {
+    mindoodb_core::crash::last()
 }
 
 /// The most memory that reading one document may need. A browser gives a worker 4 GB, and

@@ -12,6 +12,6 @@ for name in sys.argv[1:]:
     assert len(new) == len(data)
     if new != data:
         path.write_bytes(new)
-        if name.endswith('.dylib') or b'\xcf\xfa\xed\xfe' == data[:4] or b'\xca\xfe\xba\xbe' == data[:4]:
+        if '.dSYM/' not in name and (name.endswith('.dylib') or b'\xcf\xfa\xed\xfe' == data[:4] or b'\xca\xfe\xba\xbe' == data[:4]):
             bundle = next((p for p in path.parents if p.suffix == '.framework'), path)
             subprocess.run(['codesign', '--force', '--sign', '-', os.fspath(bundle)], check=True, capture_output=True)

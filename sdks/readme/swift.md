@@ -37,6 +37,13 @@ devices of the same person. The password is in the keychain. Open the project an
 
 `swift test` runs the tests of this package on a Mac.
 
+## When an app crashes
+
+An error inside of the library names its place in the source and comes to the app as an error like any other. Something worse, such as too little memory, ends the
+app, and the report of iOS or macOS has only addresses of this library. The files that turn them into functions and lines are
+`mindoodb-swift-@VERSION@-dSYMs.zip` at the [release](@URL@/releases/tag/@VERSION@): give them to Crashlytics, Sentry or whoever collects your
+reports. For Xcode, put those of the platform into the folder `dSYMs` of the archive before you upload the app.
+
 ## Good to know
 
 - The data is in the directory you name, as SQLite with SQLCipher. The password protects the private keys, from which the keys of

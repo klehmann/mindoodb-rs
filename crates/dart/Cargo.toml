@@ -6,7 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [lib]
-crate-type = ["cdylib", "staticlib"]
+crate-type = ["cdylib"]
 
 [dependencies]
 mindoodb-core.workspace = true

@@ -558,7 +558,8 @@ async function answer(data: Call): Promise<void> {
     }
     post(from, { id, value }, value instanceof ArrayBuffer ? [value] : []);
   } catch (e) {
-    const error = e instanceof Error ? e.message : String(e);
+    const panic = e instanceof WebAssembly.RuntimeError ? wasm.last_panic() : undefined;
+    const error = panic ?? (e instanceof Error ? e.message : String(e));
     post(from, { id, error });
     // Nothing works any more. Another tab can start again.
     if (e instanceof WebAssembly.RuntimeError) leave(pages.has(from) ? {} : { broken: error });

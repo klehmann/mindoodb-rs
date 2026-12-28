@@ -48,6 +48,14 @@ the same person. The password is protected by the keystore. Open the directory i
 cd example && ./gradlew installDebug
 ```
 
+## When an app crashes
+
+An error inside of the library names its place in the source and comes to the app as an exception. Something worse, such as too little memory, ends the
+app, and the report of Android has only addresses of this library. The files that turn them into functions and lines are
+`mindoodb-android-@VERSION@-native-debug-symbols.zip` at the [release](@URL@/releases/tag/@VERSION@): upload it for the version of your app in
+the Play Console (App bundle explorer › Downloads › Native debug symbols), or ask for
+one address: `llvm-symbolizer --obj=arm64-v8a/libmindoodb_ffi.so 0x11c520c`, a tool of the NDK.
+
 ## Good to know
 
 - The data is in the directory you name, as SQLite with SQLCipher. The password protects the private keys, from which the keys of

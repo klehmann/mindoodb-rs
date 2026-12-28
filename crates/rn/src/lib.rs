@@ -3,6 +3,7 @@
 //! the next step of a sync, and gets it once there is one.
 use async_channel::{Receiver, Sender};
 use mindoodb_core::app::{self, App};
+use mindoodb_core::crash::placed;
 use mindoodb_core::{live, store, watch};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -20,10 +21,14 @@ type Result<T> = std::result::Result<T, MindooError>;
 fn err(e: impl std::fmt::Display) -> MindooError {
     MindooError::Failed { reason: format!("{e:#}") }
 }
+/// On another thread. What goes wrong there says where.
+fn unblock<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> blocking::Task<T> {
+    blocking::unblock(move || placed(f))
+}
 async fn aside<T: Send + 'static, E: std::fmt::Display + Send + 'static>(
     f: impl FnOnce() -> std::result::Result<T, E> + Send + 'static,
 ) -> Result<T> {
-    blocking::unblock(move || f().map_err(err)).await
+    unblock(move || f().map_err(err)).await
 }
 
 /// How entries are kept. The keys and what is derived from documents are encrypted in any case.
@@ -196,7 +201,7 @@ impl Changes {
     pub async fn stop(&self) {
         self.news.close();
         let source = self.source.lock().unwrap_or_else(|e| e.into_inner()).take();
-        blocking::unblock(move || drop(source)).await;
+        unblock(move || drop(source)).await;
     }
 }
 
@@ -258,7 +263,7 @@ impl FileWriter {
     }
     pub async fn cancel(&self) {
         let file = self.0.clone();
-        blocking::unblock(move || file.cancel()).await;
+        unblock(move || file.cancel()).await;
     }
 }
 
@@ -271,7 +276,7 @@ pub fn new_password() -> String {
 /// Whether there is a tenant in this directory.
 #[uniffi::export]
 pub async fn has_tenant(dir: String) -> bool {
-    blocking::unblock(move || App::is_in(Path::new(&dir))).await
+    unblock(move || App::is_in(Path::new(&dir))).await
 }
 /// Deletes what a tenant left in this directory, without its password. Nobody may have it open.
 #[uniffi::export]
@@ -321,7 +326,7 @@ pub async fn open_tenant(dir: String, password: String) -> Result<Arc<Mindoo>> {
 /// So many seconds the server wants to be left alone, see `App::seconds_to_wait`.
 #[uniffi::export]
 pub fn seconds_to_wait(dir: String) -> Option<u32> {
-    App::seconds_to_wait(Path::new(&dir))
+    placed(|| App::seconds_to_wait(Path::new(&dir)))
 }
 /// None as long as nobody let this device in. After `requestToJoin` it needs the server.
 #[uniffi::export]
@@ -508,7 +513,7 @@ impl Mindoo {
     }
     pub async fn server(&self) -> Option<String> {
         let app = self.0.clone();
-        blocking::unblock(move || app.server()).await
+        unblock(move || app.server()).await
     }
     pub fn is_admin(&self) -> bool {
         self.0.is_admin()
@@ -519,7 +524,7 @@ impl Mindoo {
     }
     pub async fn stop_direct(&self) {
         let app = self.0.clone();
-        blocking::unblock(move || app.stop_direct()).await
+        unblock(move || app.stop_direct()).await
     }
     pub fn is_direct(&self) -> bool {
         self.0.is_direct()
@@ -529,7 +534,7 @@ impl Mindoo {
         let (tell, steps) = async_channel::bounded(1);
         let (finish, end) = async_channel::bounded(1);
         let app = self.0.clone();
-        blocking::unblock(move || {
+        unblock(move || {
             // Whoever is slow to ask misses steps in between, but not the last one.
             let progressed = |p: app::SyncProgress| {
                 let step = SyncProgress {

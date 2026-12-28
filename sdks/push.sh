@@ -21,5 +21,8 @@ for sdk in "$@"; do
   git tag "$VERSION"
   git -c http.postBuffer=524288000 push -q origin main "$VERSION"
   cd "$W"; rm -rf "$at"
+  symbols=("$W/build/sdks/symbols/$sdk"/*.zip)
+  [ ! -e "${symbols[0]}" ] || gh release create "$VERSION" "${symbols[@]}" -R "$OWNER/$repo" --verify-tag --prerelease --title "MindooDB $VERSION" \
+    --notes "The files below are only for reading crash reports, see the README. An app needs none of them." > /dev/null
   echo "https://github.com/$OWNER/$repo $VERSION"
 done

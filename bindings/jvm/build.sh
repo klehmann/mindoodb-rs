@@ -24,6 +24,7 @@ linux() { # target, packages, folder
 cargo build -q --release -p mindoodb-ffi
 cargo run -q --release -p mindoodb-ffi --bin uniffi-bindgen -- generate --library target/release/libmindoodb_ffi.dylib --language kotlin \
   --no-format --out-dir bindings/android/mindoodb/src/main/java
+python3 sdks/panics.py bindings/android/mindoodb/src/main/java/uniffi/mindoodb_ffi/mindoodb_ffi.kt
 put target/release/libmindoodb_ffi.dylib darwin-aarch64
 if [ "${1:-}" = test ]; then cd bindings/jvm; exec ./gradlew -q :mindoodb:test "${@:2}"; fi
 [ $# -gt 0 ] || set -- mac mac-intel linux linux-arm windows

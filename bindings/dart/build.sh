@@ -8,6 +8,7 @@ dart pub get
 "${FRB:-$ROOT/.data/tools/bin/flutter_rust_bridge_codegen}" generate
 cd "$ROOT"; N=bindings/dart/native
 L=libmindoodb_dart; export MACOSX_DEPLOYMENT_TARGET=14.0 IPHONEOS_DEPLOYMENT_TARGET=17.0
+. sdks/symbols.sh flutter
 all="macos_arm64=aarch64-apple-darwin"
 if [ "${1:-}" != mac ]; then
   all+=" macos_x64=x86_64-apple-darwin ios_arm64=aarch64-apple-ios ios_simulator_arm64=aarch64-apple-ios-sim ios_simulator_x64=x86_64-apple-ios"
@@ -17,7 +18,7 @@ if [ "${1:-}" != mac ]; then
     low=${T//-/_}; up=$(tr a-z A-Z <<<"$low"); clang=$B/${T/armv7-/armv7a-}26-clang
     # Phones with memory pages of 16 KB need the alignment.
     export "CC_$low=$clang" "AR_$low=$B/llvm-ar" "CARGO_TARGET_${up}_LINKER=$clang" \
-      "CARGO_TARGET_${up}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols"
+      "CARGO_TARGET_${up}_RUSTFLAGS=$ANDROID_FLAGS"
   done
 fi
 # All in one call, which compiles them side by side.
@@ -25,7 +26,12 @@ cargo build --release -p mindoodb_dart --lib $(for p in $all; do echo --target "
 for p in $all; do
   case $p in android*) file=$L.so ;; *) file=$L.dylib ;; esac
   mkdir -p "$N/${p%%=*}"; cp "target/${p#*=}/release/$file" "$N/${p%%=*}/"
-  case $p in android*) ;; *) strip -x "$N/${p%%=*}/$file" ;; esac
+  case $p in
+    android_arm64=*) android_symbols "$B" arm64-v8a "$N/${p%%=*}/$file" ;;
+    android_arm=*) android_symbols "$B" armeabi-v7a "$N/${p%%=*}/$file" ;;
+    android_x64=*) android_symbols "$B" x86_64 "$N/${p%%=*}/$file" ;;
+    *) apple_symbols "${p%%=*}/$L" "target/${p#*=}/release/$file"; strip -Sx "$N/${p%%=*}/$file" ;;
+  esac
 done
 python3 sdks/no_paths.py $N/*/*
 ls -l $N/*

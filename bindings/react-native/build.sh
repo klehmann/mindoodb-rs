@@ -15,6 +15,18 @@ case $(uname) in Darwin) L=libmindoodb_rn.dylib ;; *) L=libmindoodb_rn.so ;; esa
 "$ubrn" generate napi bindings --library --lib-colocated --no-format --ts-dir "$H/src/node" "target/release/$L"
 cp "target/release/$L" "$H/src/node/"
 cd "$H"; npm run -s build
+if [ "$what" = test ]; then exit; fi
+cd "$W"; . sdks/symbols.sh react-native; cd "$H"
+NDK=$(ls -d "${ANDROID_HOME:-none}"/ndk/* 2> /dev/null | sort -V | tail -1); B=$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin 2> /dev/null || true)
 case $what in all | ios) "$ubrn" build jsi2 ios --release --config ubrn.config.yaml ;; esac
 case $what in all | android) "$ubrn" build jsi2 android --release --config ubrn.config.yaml ;; esac
-python3 "$W/sdks/no_paths.py" $(find ios android/src/main/jniLibs -name mindoodb_rn -type f -o -name '*.so' -o -name '*.a' 2>/dev/null)
+cd "$W"
+case $what in all | ios)
+  for F in "$H"/ios/mindoodb_rn.xcframework/*/mindoodb_rn.framework; do
+    at=${F%/*}; apple_symbols "${at##*/}/mindoodb_rn.framework" "$F/mindoodb_rn"
+    strip -Sx "$F/mindoodb_rn"; python3 sdks/no_paths.py "$F/mindoodb_rn"; codesign --force --sign - "$F"
+  done ;;
+esac
+case $what in all | android)
+  for l in "$H"/android/src/main/jniLibs/*/libmindoodb_rn.so; do at=${l%/*}; android_symbols "$B" "${at##*/}" "$l"; done ;;
+esac

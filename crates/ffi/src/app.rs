@@ -2,7 +2,7 @@
 //! `Dispatchers.IO`.
 use crate::{err, MindooError, SyncResult};
 use mindoodb_core::app::{self, App};
-use mindoodb_core::store;
+use mindoodb_core::{crash, store};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -128,14 +128,28 @@ fn own_device(d: app::OwnDevice) -> OwnDevice {
 #[derive(uniffi::Object)]
 pub struct Mindoo(Arc<App>);
 
+/// For the generated interfaces, which `sdks/panics.py` lets ask for it: the message of a panic with its place in the source.
+#[uniffi::export]
+pub fn panic_with_place(message: String) -> String {
+    crash::with_place(&message)
+}
+/// A panic, or something that ends the app: "panic", "memory" or "stack".
+#[cfg(feature = "crash")]
+#[uniffi::export]
+pub fn crash_for_trying(how: String) {
+    crash::watch();
+    crash::on_purpose(&how);
+}
 /// Whether there is a tenant in this directory.
 #[uniffi::export]
 pub fn has_tenant(dir: String) -> bool {
+    crash::watch();
     App::is_in(Path::new(&dir))
 }
 /// Deletes what a tenant left in this directory, without its password. Nobody may have it open.
 #[uniffi::export]
 pub fn delete_at(dir: String) -> Result<(), MindooError> {
+    crash::watch();
     App::delete_at(Path::new(&dir)).map_err(err)
 }
 /// How entries are kept. The keys and what is derived from documents are encrypted in any case.
@@ -152,6 +166,7 @@ pub enum Storage {
 /// Before there is a tenant in this directory.
 #[uniffi::export]
 pub fn set_storage(dir: String, storage: Storage) -> Result<(), MindooError> {
+    crash::watch();
     let storage = match storage {
         Storage::Encrypted => store::Storage::Encrypted,
         Storage::Plain => store::Storage::Plain,
@@ -163,31 +178,37 @@ pub fn set_storage(dir: String, storage: Storage) -> Result<(), MindooError> {
 /// `enter` until it returns something.
 #[uniffi::export]
 pub fn ask_to_join(dir: String, link: String, name: String, password: String, device: String) -> Result<String, MindooError> {
+    crash::watch();
     App::ask_to_join(Path::new(&dir), &link, &name, &password, &device).map_err(err)
 }
 /// The same without a link. Returns a text for another device that can let this one in.
 #[uniffi::export]
 pub fn request_to_join(dir: String, name: String, password: String, device: String) -> Result<String, MindooError> {
+    crash::watch();
     App::request_to_join(Path::new(&dir), &name, &password, &device).map_err(err)
 }
 /// That text, as long as it is waiting.
 #[uniffi::export]
 pub fn waiting_request(dir: String) -> Result<Option<String>, MindooError> {
+    crash::watch();
     App::waiting_request(Path::new(&dir)).map_err(err)
 }
 /// The code of a request that is still waiting.
 #[uniffi::export]
 pub fn waiting_code(dir: String) -> Result<Option<String>, MindooError> {
+    crash::watch();
     App::waiting(Path::new(&dir)).map_err(err)
 }
 /// So many seconds the server wants to be left alone, see `App::seconds_to_wait`.
 #[uniffi::export]
 pub fn seconds_to_wait(dir: String) -> Option<u32> {
+    crash::watch();
     App::seconds_to_wait(Path::new(&dir))
 }
 /// None as long as nobody let this device in. After `request_to_join` it needs the server.
 #[uniffi::export]
 pub fn enter(dir: String, password: String, server: Option<String>) -> Result<Option<Arc<Mindoo>>, MindooError> {
+    crash::watch();
     Ok(App::enter(Path::new(&dir), &password, server.as_deref()).map_err(err)?.map(|a| Arc::new(Mindoo(Arc::new(a)))))
 }
 /// Makes this device one of somebody who has lost theirs. `help` is `[{ "text", "password" }]`, see `App::recover`.
@@ -199,6 +220,7 @@ pub fn recover(
     help: String,
     server: Option<String>,
 ) -> Result<Option<Arc<Mindoo>>, MindooError> {
+    crash::watch();
     let back = App::recover_with(Path::new(&dir), &password, &device, &help, server.as_deref()).map_err(err)?;
     Ok(back.map(|a| Arc::new(Mindoo(Arc::new(a)))))
 }
@@ -247,10 +269,12 @@ impl Mindoo {
     /// Founds a tenant that is only on this device. Its id is made here; `label` is for people.
     #[uniffi::constructor]
     pub fn create(dir: String, label: String, name: String, password: String) -> Result<Arc<Self>, MindooError> {
+        crash::watch();
         Ok(Arc::new(Self(Arc::new(App::create(Path::new(&dir), &label, &name, &password).map_err(err)?))))
     }
     #[uniffi::constructor]
     pub fn open(dir: String, password: String) -> Result<Arc<Self>, MindooError> {
+        crash::watch();
         Ok(Arc::new(Self(Arc::new(App::open(Path::new(&dir), &password).map_err(err)?))))
     }
     pub fn tenant_id(&self) -> String {
