@@ -148,6 +148,8 @@ def rust(to):
             (to / 'crates' / here / 'Cargo.toml').read_text().replace('path = "../iroh"', 'path = "../mdb-iroh"')
         (to / 'crates' / here / 'Cargo.toml').write_text(edited.rstrip() + '\n')
     copy(ROOT, to, 'Cargo.toml', '.cargo')
+    settings = (to / '.cargo/config.toml').read_text()
+    (to / '.cargo/config.toml').write_text(settings[:settings.index('\n# Nothing that runs may take all the memory')])
     text = (to / 'Cargo.toml').read_text()
     text = re.sub(r'members = \[.*\]', 'members = ["crates/*"]\ndefault-members = ["crates/mindoodb"]', text).replace('path = "crates/core"', 'path = "crates/mindoodb-core"')
     text = re.sub(r'^version = ".*"', f'version = "{VERSION}"', text, flags=re.M)
