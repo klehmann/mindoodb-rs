@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# All tests, four test programs side by side, each with a time limit (see each.py).
+# All tests, four test programs side by side, each with limits for time and memory (see each.py).
 set -euo pipefail
 cd "$(dirname "$0")"
 cargo test -q -p mindoodb-core --doc >/dev/null

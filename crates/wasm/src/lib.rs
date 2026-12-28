@@ -19,18 +19,6 @@ pub async fn use_opfs(directory: String) -> Result<(), JsError> {
     stores::use_directory(&directory).await.map_err(err)
 }
 
-/// Makes room for that many new files. `use_opfs` leaves room for 128, about 16 databases.
-#[wasm_bindgen]
-pub async fn reserve_opfs(files: usize) -> Result<(), JsError> {
-    stores::reserve(files).await.map_err(err)
-}
-
-/// How many new files there is room for.
-#[wasm_bindgen]
-pub fn free_opfs() -> Result<usize, JsError> {
-    stores::free().map_err(err)
-}
-
 /// The most memory that reading one document may need. A browser gives a worker 4 GB, and
 /// whatever goes beyond that ends it.
 #[wasm_bindgen]

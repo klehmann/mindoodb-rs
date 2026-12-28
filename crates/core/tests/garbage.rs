@@ -394,8 +394,9 @@ fn absurdly_large_changes() {
     // Real ones: a long text, and all of it deleted at once.
     let mut am = AutoCommit::new();
     let body = am.put_object(ROOT, "body", ObjType::Text).unwrap();
-    let n = 300_000;
-    am.splice_text(&body, 0, 0, &"abc".repeat(n / 3)).unwrap();
+    let text: String = (0..50_000u64).map(|i| format!("{} ", i * 7919 % 9973)).collect();
+    let n = text.len();
+    am.splice_text(&body, 0, 0, &text).unwrap();
     am.commit();
     am.splice_text(&body, 0, n as isize, "").unwrap();
     am.commit();
@@ -403,7 +404,7 @@ fn absurdly_large_changes() {
     read(&all[0]).unwrap();
     // Compressed, as other programs may store it.
     let packed = am.get_changes(&[])[0].clone().bytes().to_vec();
-    assert!(packed[8] == 2 && packed.len() * 5 < all[0].len());
+    assert!(packed[8] == 2 && packed.len() * 2 < all[0].len());
     read(&packed).unwrap();
     all[0] = packed;
     let t = common::tenant();

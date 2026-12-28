@@ -284,6 +284,9 @@ export class Mindoo {
   exportArchive = (db: string, docs: string[], options: string): Promise<ArrayBuffer> => this.ask('exportArchive', db, docs, options);
   importArchive = (db: string, files: Uint8Array, options: string, check: boolean): Promise<any> => this.ask('importArchive', db, files, options, check);
   takeEntries = (db: string, files: boolean, entries: Uint8Array): Promise<number> => this.ask('takeEntries', db, files, entries);
+  readChunks = (db: string, id: string, file: string, entries: Uint8Array): Promise<ArrayBuffer> => this.ask('readChunks', db, id, file, entries);
+  takeDraft = (info: string): Promise<void> => this.ask('takeDraft', info);
+  taken = (what: string, place?: string): Promise<string | undefined> => this.ask('taken', what, place);
   changedDocs = (db: string, after: number, limit: number): Promise<any> => this.ask('changedDocs', db, after, limit);
   docIds = (db: string, deleted: boolean): Promise<string[]> => this.ask('docIds', db, deleted);
   docState = (db: string, id: string): Promise<any> => this.ask('docState', db, id);

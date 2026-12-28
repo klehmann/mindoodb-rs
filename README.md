@@ -27,6 +27,7 @@ which this spike does not change.
 | `bindings/react-native` | npm package `mindoodb-react-native` for iOS and Android |
 | `bindings/ios`, `bindings/android/app`, `bindings/jvm/example`, `bindings/dart/example`, `bindings/react-native/example` | the same small notes app with each of them |
 | `docs` | drafts for the website |
+| `crates/drive` | all files of SQLite in one, for browsers |
 | `crates/wasm`, `bindings/web` | npm package `mindoodb-web` for browsers, with tests that run in Chromium and WebKit |
 | `interop` | seed, compatibility check, memory measurement |
 
@@ -381,7 +382,7 @@ Two gaps in the format's rules, found while comparing (access control on, entry 
 ## Browser
 
 The same core runs as WebAssembly in a dedicated worker, with SQLite on OPFS and synchronous requests. One tab
-at a time (the OPFS pool allows one connection); a second one gets an error that says so. A tenant gets a directory as elsewhere, for example `/notes`, and
+at a time (only one can have the files); a second one gets an error that says so. A tenant gets a directory as elsewhere, for example `/notes`, and
 its files are encrypted with SQLCipher: stores, summary, full text, views, history and activity. After a start they are read, not built
 again. Other places than on a disk: large payloads are in the store itself, and drafts and copies are in memory.
 
@@ -389,8 +390,8 @@ again. Other places than on a disk: large payloads are in the store itself, and 
 tests of `crates/wasm/src/checks.rs` in Chromium and WebKit, each in its own worker, with a server of this repository.
 `bindings/web/build.sh` makes the npm package, and `node bindings/web/test/run.cjs` tests it: the tests of React Native and some that only a
 browser can have.
-Opening a file cannot wait there, so free files are created beforehand: `use_opfs` leaves room for 128, `reserve_opfs`
-for more. Caches stay in memory when only 32 are left, so that stores still find a place.
+All of SQLite's files are in one real file there (`crates/drive`): a browser opens files only with waiting, which SQLite cannot do, and
+WebKit has about 250 open ones for a whole site, enough for some 30 databases. Its tests let tabs end and power fail at any moment.
 
 ## Measurements
 

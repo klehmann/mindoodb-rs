@@ -51,10 +51,12 @@ async ({ server, admin, password }) => {
     const ids = (await core.getAllDocumentIds()).sort(), again = (token) => s.restoreTenantAccessWithLiveBag({ access, identity: ada, ...session, sessionToken: token }).then((r) => r.tenant);
     await s.closeRestoredTargetsForAccess(access.id);
     const second = await again("second"), third = await again("third");
-    check("all is there again", text((await (await second.openDB("main")).getAllDocumentIds()).sort()) === text(ids));
+    // Also what the usual variant wrote: it comes over.
+    const now = await (await second.openDB("main")).getAllDocumentIds();
+    check("all is there again", ids.every((id) => now.includes(id)));
     check("another object of the tenant", await (await second.openDB("main")) !== core);
     await second.disposeCacheManager();
-    check("another one still uses it", (await (await third.openDB("main")).getAllDocumentIds()).length === ids.length);
+    check("another one still uses it", (await (await third.openDB("main")).getAllDocumentIds()).length === now.length);
     const places = () => Object.keys(JSON.parse(localStorage.getItem("mindoodb-core-places") ?? "{}")).filter((n) => n.includes(access.tenantId));
     check(`one place: ${places()}`, places().length === 1);
     await s.closeRestoredTargetsForAccess(access.id);

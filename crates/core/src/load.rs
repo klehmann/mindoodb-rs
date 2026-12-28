@@ -8,6 +8,7 @@
 use crate::foreign;
 use anyhow::{ensure, Result};
 use automerge::AutoCommit;
+use std::borrow::Cow;
 use std::fmt;
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -218,7 +219,8 @@ pub fn count_ops(chunk: &[u8]) -> Option<u64> {
 }
 
 /// Runs of equal values are stored as one, and a change can be compressed: with a few bytes it can claim to have as many
-/// operations as there are numbers. No column may have more rows than `most` allows for that many bytes.
+/// operations as there are numbers. No column may have more rows than `most` allows for
+/// that many bytes: those of all columns, or what they came in if they were packed absurdly well.
 pub(crate) fn check_rows(chunks: &[u8], most: impl Fn(usize) -> u64) -> Result<()> {
     let mut r = Reader(chunks);
     while !r.0.is_empty() {
@@ -234,6 +236,8 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
 }
 /// What one change or one column may unpack to.
 const MOST_BYTES: u64 = 256 << 20;
+/// Text is rarely packed to less than a twentieth.
+const BEST_RATIO: usize = 20;
 
 struct Reader<'a>(&'a [u8]);
 impl<'a> Reader<'a> {
@@ -285,6 +289,7 @@ impl<'a> Reader<'a> {
         let kind = self.take(1)?[0];
         let length = self.length()?;
         let data = self.take(length)?;
+        let came_in = data.len();
         let unpacked;
         let (kind, data) = match kind {
             2 => {
@@ -314,14 +319,14 @@ impl<'a> Reader<'a> {
             }
             _ => return None,
         };
+        let mut all = vec![];
         for (spec, length) in columns {
-            let (column, unpacked) = (r.take(length)?, spec >> 3 & 1 == 1);
-            let column = if unpacked { inflate(column)? } else { column.to_vec() };
-            if Reader(&column).column_rows(spec & 7)? > most(data.len().max(column.len())) {
-                return None;
-            }
+            let column = r.take(length)?;
+            all.push((spec & 7, if spec >> 3 & 1 == 1 { inflate(column)?.into() } else { Cow::from(column) }));
         }
-        Some(())
+        let bytes: usize = all.iter().map(|(_, column)| column.len()).sum();
+        let most = most(bytes.min(came_in.saturating_mul(BEST_RATIO)));
+        all.iter().all(|(kind, column)| Reader(column).column_rows(*kind).is_some_and(|n| n <= most)).then_some(())
     }
     /// How many rows the column makes others have.
     fn column_rows(mut self, kind: u64) -> Option<u64> {

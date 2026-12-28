@@ -2731,6 +2731,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mindoodb-drive"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "mindoodb-core",
+ "rsqlite-vfs",
+ "rusqlite",
+]
+
+[[package]]
 name = "mindoodb-ffi"
 version = "0.0.1"
 dependencies = [
@@ -2761,10 +2771,9 @@ dependencies = [
  "console_error_panic_hook",
  "js-sys",
  "mindoodb-core",
- "rsqlite-vfs",
+ "mindoodb-drive",
  "serde_json",
  "sqlite-wasm-rs",
- "sqlite-wasm-vfs",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -4280,20 +4289,6 @@ dependencies = [
  "rsqlite-vfs",
  "sqlcipher-src 422.0.0+sqlcipher-4.22.0-sqlite-3.55.0-libtomcrypt-1.18.2",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "sqlite-wasm-vfs"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "245c25c10b4800e40839d2c3b837344ce3461a7352a657310febe5b668a800f2"
-dependencies = [
- "futures-util",
- "js-sys",
- "rsqlite-vfs",
- "thiserror 2.0.24",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]

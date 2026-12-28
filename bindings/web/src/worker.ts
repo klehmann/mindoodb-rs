@@ -31,9 +31,6 @@ export interface News {
 const DIRECTORY = 'mindoodb';
 /** Milliseconds for a part of a sync. One batch is the least. */
 const PART = 100;
-/** Files that a call may need at most, and how many are made in one go. */
-const ROOM = 48;
-const MORE = 128;
 /** For another tab, or this page before it was loaded again, to let go of the files. */
 const PATIENCE = 5000;
 
@@ -221,11 +218,10 @@ function listen(on: number, number: number): () => void {
 // ---- one after the other
 
 let last: Promise<unknown> = Promise.resolve();
-/** After what was asked for before. There is room for new files whenever something runs. */
+/** After what was asked for before. */
 function inTurn<T>(work: () => T): Promise<T> {
   const next = last.then(async () => {
     await (started ??= start());
-    if (wasm.free_opfs() < ROOM) await wasm.reserve_opfs(MORE);
     return work();
   });
   last = next.catch(() => {});

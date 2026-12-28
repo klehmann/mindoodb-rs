@@ -7,6 +7,7 @@ import { RustStore } from './store.ts';
 import { compared, directoryOver } from './directory.ts';
 import { draftsOver, type RustDraft } from './drafts.ts';
 import { bytesOf } from './keys.ts';
+import { Takeover } from './takeover.ts';
 import { personKeys, personOver } from './person.ts';
 import { fromBase64, metaOut, pack, toBase64, unpack, type Meta } from './wire.ts';
 
@@ -21,14 +22,17 @@ export class RustTenant {
     readonly open: Mindoo,
     private openDB: (id: string, o?: unknown) => Promise<any>,
   ) {}
-  static async of(ts: any, dir: string, keys: Record<string, unknown>, bag: any): Promise<RustTenant> {
+  static async of(ts: any, dir: string, keys: Record<string, unknown>, bag: any, old: Takeover): Promise<RustTenant> {
     const id = ts.getId();
     const app = await openWith(dir, JSON.stringify({ ...keys, tenant: id, keys: await keysIn(bag, id) }));
     const me = new RustTenant(ts, app, ts.openDB.bind(ts));
     me.unsubscribe = bag.onChanges?.(() => (me.keysChanged = true));
     me.bag = bag;
+    me.old = old;
     return me;
   }
+  /** What this device had before the core. */
+  old?: Takeover;
   private unsubscribe?: () => void;
   /** The keys leave the memory of the worker, too. Nothing works with it afterwards. */
   async close(): Promise<void> {
@@ -210,6 +214,22 @@ export async function deleteLocalTenant(name: string): Promise<void> {
   for (const dir of places()[name] ?? []) await deletePlace(dir);
   setPlaces(name, []);
 }
+/** The names of all that the core keeps something for. */
+export const localTenantNames = (): string[] => Object.keys(places());
+/** Before a backup: brings the stores of the app up to date, of which the core has newer ones. This takes open tenants.
+    `names` are those of the browser's databases, and `closed` what could not be done. */
+export async function giveBackLocalTenants(which: (name: string) => boolean): Promise<{ names: string[]; closed: string[] }> {
+  const [names, closed]: [string[], string[]] = [[], []];
+  for (const [name, dirs] of Object.entries(places())) {
+    if (!which(name)) continue;
+    for (const dir of dirs) {
+      const t = await open.get(dir);
+      if (t?.old) names.push(...(await t.old.giveBack(await t.ready())));
+      else closed.push(name);
+    }
+  }
+  return { names, closed };
+}
 /** The databases of a tenant that is open on this device. */
 export async function localDatabasesOf(tenant: string): Promise<string[]> {
   const found = new Set<string>();
@@ -254,7 +274,7 @@ export class BaseMindooTenantFactory extends Original {
     let rust = open.get(dir);
     const isAgain = !!rust;
     if (!rust) {
-      rust = RustTenant.of(ts, dir, given, bag);
+      rust = RustTenant.of(ts, dir, given, bag, new Takeover(ts));
       open.set(dir, rust);
       rust.catch((e) => {
         open.delete(dir);
@@ -286,7 +306,7 @@ export class BaseMindooTenantFactory extends Original {
       const at = timeOf(o?.timeTravelDate);
       if (at !== null) {
         const t = await rust!;
-        await t.ready();
+        await t.old?.database(await t.ready(), db);
         await ts.assertCurrentUserCanOpenDB(db);
         const how = o!.timeBasis === 'trusted' ? 'trusted' : o!.persistTimeTravelCache ? 'kept' : undefined;
         return t.db(asOf(at, db, how));
@@ -297,7 +317,7 @@ export class BaseMindooTenantFactory extends Original {
         return draft.openDB(db);
       }
       const t = await rust!;
-      await t.ready();
+      await t.old?.database(await t.ready(), db);
       // It says why not, such as for a revoked device. It asks the core for all it needs.
       await ts.assertCurrentUserCanOpenDB(db);
       return t.db(db);

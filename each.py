@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Runs every test in a process of its own, with a time limit, and names those that hang.
+"""Runs every test in a process of its own, with limits for time and memory, and names those that hang.
 
-  ./each.py [--limit SECONDS] [--jobs N] [--whole] [--rounds N] [part of a name...]
+  ./each.py [--limit SECONDS] [--memory GB] [--jobs N] [--whole] [--rounds N] [part of a name...]
 
 Not all at once: with one process per core and more, tests that wait for something fail.
 
 A hanging one is sampled (macOS) before it is stopped, so the log shows where it waits.
 """
 import argparse, concurrent.futures as cf, json, pathlib, re, subprocess, sys, time
+import limited
 
 p = argparse.ArgumentParser()
 p.add_argument("--limit", type=float, default=60)
+p.add_argument("--memory", type=float, default=4)
 p.add_argument("--jobs", type=int, default=6)
 p.add_argument("--whole", action="store_true", help="whole test programs, for what tests do to each other")
 p.add_argument("--rounds", type=int, default=1)
@@ -21,7 +23,7 @@ root = pathlib.Path(__file__).resolve().parent
 log = root / o.log
 log.mkdir(parents=True, exist_ok=True)
 
-out = subprocess.run(["cargo", "test", "--no-run", "--message-format=json", "-p", "mindoodb-core", "-p", "mdb-server"],
+out = subprocess.run(["cargo", "test", "--no-run", "--message-format=json", "-p", "mindoodb-core", "-p", "mdb-server", "-p", "mindoodb-drive"],
                      cwd=root, stdout=subprocess.PIPE, text=True)
 if out.returncode:
     for line in out.stdout.splitlines():
@@ -50,28 +52,27 @@ def run(t):
     file, start = log / (full.replace("/", "-").replace("::", ".") + ".log"), time.time()
     with open(file, "w") as f:
         c = subprocess.Popen([exe, name, "--exact", "--nocapture"] if name else [exe], cwd=cwd, stdout=f, stderr=f)
-        try:
-            state = "ok" if c.wait(o.limit) == 0 else "FAILED"
-        except subprocess.TimeoutExpired:
-            state = "HANGS"
+        def sample(pid):
             if sys.platform == "darwin":
-                subprocess.run(["sample", str(c.pid), "1", "-mayDie"], stdout=f, stderr=subprocess.DEVNULL)
-            c.kill()
-            c.wait()
-    return full, state, time.time() - start, file
+                subprocess.run(["sample", str(pid), "1", "-mayDie"], stdout=f, stderr=subprocess.DEVNULL)
+        why = limited.watch(c, o.memory, o.limit, before=sample)
+        state = "ok" if c.returncode == 0 else f"STOPPED ({why})" if why else "FAILED"
+    return full, state, time.time() - start, file, c.most
 
-bad, times, done = [], [], 0
+bad, times, memory, done = [], [], [], 0
 with cf.ThreadPoolExecutor(o.jobs) as pool:
     for f in cf.as_completed([pool.submit(run, t) for t in tests]):
-        full, state, secs, file = f.result()
+        full, state, secs, file, most = f.result()
         done += 1
         times.append((secs, full))
+        memory.append((most, full))
         if state != "ok":
             bad.append(full)
             print(f"{state} after {secs:.0f} s: {full} ({file})", flush=True)
         if done % 100 == 0:
             print(f"{done} of {len(tests)}", flush=True)
 print("slowest:", ", ".join(f"{n} {s:.1f} s" for s, n in sorted(times, reverse=True)[:5]))
+print("most memory:", ", ".join(f"{n} {b / limited.GB:.1f} GB" for b, n in sorted(memory, reverse=True)[:5]))
 print(f"{len(tests) - len(bad)} of {len(tests)} fine")
 if o.whole:
     count = [0, 0, 0]

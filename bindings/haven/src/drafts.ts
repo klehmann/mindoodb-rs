@@ -27,8 +27,10 @@ export class RustDraft {
   async openDB(id: string): Promise<RustDB> {
     if (DIRECTORIES.includes(id)) throw new DraftNotAllowedError(`Opening the database "${id}"`);
     const name = inDraft(this.id, id);
+    const app = await this.tenant.ready();
+    await this.tenant.old?.database(app, id);
     // Notes the database in the draft, and fails if the draft has ended.
-    await (await this.tenant.ready()).docIds(name, false);
+    await app.docIds(name, false);
     if (!this.info.databases.includes(id)) this.info.databases.push(id);
     return this.tenant.db(name);
   }
@@ -54,7 +56,11 @@ export class RustDraft {
   }
 }
 
-const list = async (t: RustTenant): Promise<Info[]> => JSON.parse(await (await t.ready()).drafts());
+const list = async (t: RustTenant): Promise<Info[]> => {
+  const app = await t.ready();
+  await t.old?.drafts(app);
+  return JSON.parse(await app.drafts());
+};
 /** The same draft is the same object for everybody. */
 function objectOf(t: RustTenant, info: Info): RustDraft {
   const known = t.drafts.get(info.id);

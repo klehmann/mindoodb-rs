@@ -183,13 +183,33 @@ fn open(store: &Mutex<Store>) -> Result<crate::lock::MutexGuard<'_, Store>> {
     }
     Ok(s)
 }
+pub(crate) fn head_of(s: &Store) -> Result<Head> {
+    Ok(Head { epoch: s.epoch.clone(), max_receipt_order: s.max_order(), entry_count: Some(s.count()?) })
+}
+/// Those that are what their author signed, and why the others are not.
+pub(crate) fn verified(mut entries: Vec<Entry>) -> (Vec<Entry>, Vec<Rejected>) {
+    let mut rejected = vec![];
+    entries.retain(|e| match e.verify() {
+        Ok(()) => true,
+        Err(why) => {
+            rejected.push(Rejected { id: e.meta.id.clone(), reason: why.to_string(), class: Class::Signature });
+            false
+        }
+    });
+    (entries, rejected)
+}
+pub(crate) fn put_verified(store: &mut Store, (entries, rejected): (Vec<Entry>, Vec<Rejected>)) -> Result<Ack> {
+    store.put(&entries)?;
+    // Whoever reads them next need not check them again.
+    entries.iter().for_each(|e| store.note_genuine(&e.meta));
+    Ok(Ack { receipts: vec![], rejected })
+}
 impl Peer for Mutex<Store> {
     fn identity(&self) -> Result<String> {
         Ok(open(self)?.epoch.clone())
     }
     fn head(&self) -> Result<Head> {
-        let s = open(self)?;
-        Ok(Head { epoch: s.epoch.clone(), max_receipt_order: s.max_order(), entry_count: Some(s.count()?) })
+        head_of(&*open(self)?)
     }
     fn scan(&self, cursor: Option<&Cursor>, limit: usize) -> Result<Scan> {
         let s = open(self)?;
@@ -207,20 +227,9 @@ impl Peer for Mutex<Store> {
     }
     /// Whoever hands over an entry may have changed it: one with a wrong signature or
     /// content stays out, and the others get in.
-    fn put(&self, mut entries: Vec<Entry>) -> Result<Ack> {
-        let mut rejected = vec![];
-        entries.retain(|e| match e.verify() {
-            Ok(()) => true,
-            Err(why) => {
-                rejected.push(Rejected { id: e.meta.id.clone(), reason: why.to_string(), class: Class::Signature });
-                false
-            }
-        });
-        let mut store = open(self)?;
-        store.put(&entries)?;
-        // Whoever reads them next need not check them again.
-        entries.iter().for_each(|e| store.note_genuine(&e.meta));
-        Ok(Ack { receipts: vec![], rejected })
+    fn put(&self, entries: Vec<Entry>) -> Result<Ack> {
+        let checked = verified(entries);
+        put_verified(&mut *open(self)?, checked)
     }
     fn needed(&self) -> Result<Vec<String>> {
         crate::dense::needed(&*open(self)?)

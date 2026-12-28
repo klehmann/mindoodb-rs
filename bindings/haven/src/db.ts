@@ -99,6 +99,9 @@ export class RustDB {
   getStore = () => new RustStore(this.tenant.open, this.dbId, false, this.told);
   getAttachmentStore = () => new RustStore(this.tenant.open, this.dbId, true, this.told);
 
+  /** Where files may be that are not here: the store that the app would read from. */
+  farFiles = (): any => (this.getDraftId() ? undefined : this.tenant.ts.storeFactory.createStore(this.getName()).attachmentStore);
+
   // ---- reading
 
   private async read(id: string): Promise<State | undefined> {
@@ -640,7 +643,11 @@ export class RustDB {
     void this.ask('getInaccessibleDocumentCount').then((n) => (this.hidden = n), () => {});
     return this.hidden;
   };
-  purgeDocumentHistory = (id: string) => this.ask('purgeDocumentHistory', id);
+  async purgeDocumentHistory(id: string): Promise<any> {
+    const done = await this.ask('purgeDocumentHistory', id);
+    await this.tenant.old?.purge(this.getName(), id);
+    return done;
+  }
   requestPurgeOfDeletedDocuments = (ids: string[]) => this.ask('requestPurgeOfDeletedDocuments', ids);
   reclaimIncompleteAttachmentUploads = (o?: Fields) => this.ask('reclaimIncompleteAttachmentUploads', o ?? {});
 
@@ -671,12 +678,24 @@ export class RustDB {
     this.isIngest++;
     try {
       const url = o.networkAuthOverride ? undefined : serverOf(remote);
-      return await (url ? this.withServer(app, url, files, sending, o) : this.withStore(app, remote, files, sending, o));
+      const done = await (url ? this.withServer(app, url, files, sending, o) : this.withStore(app, remote, files, sending, o));
+      if (!sending && !files) await this.forget();
+      return done;
     } finally {
       await this.tell();
       this.isIngest--;
     }
   }
+  /** What the core erased because somebody asked for it. */
+  private async forget(): Promise<void> {
+    const { old } = this.tenant;
+    for (const id of old ? await this.getPurgeRequestedDocIds({ onlyAccepted: true }) : []) {
+      if (this.forgotten.has(id)) continue;
+      await old!.purge(this.getName(), id);
+      this.forgotten.add(id);
+    }
+  }
+  private forgotten = new Set<string>();
   private async withServer(app: Mindoo, url: string, files: boolean, sending: boolean, o: Fields): Promise<Fields> {
     const part = (files ? 2 : 0) + (sending ? 1 : 0);
     const run = app.syncOf(this.dbId, { url, first: part, last: part });

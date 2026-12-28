@@ -53,6 +53,7 @@ checks![
     a_document_goes,
     what_builds_on_what,
     databases_are_apart,
+    many_databases,
     after_opening_again,
     clearing,
     planning_reads_only_these,
@@ -458,6 +459,26 @@ fn still_there_after_a_restart(_: &Value) {
     }
     // The same rows as before, without reading a single document.
     assert_eq!(look(&again()), (list, 2, generation, 0));
+}
+/// All open at the same time, with everything there is beside the documents. WebKit has 250 files for a whole site.
+fn many_databases(_: &Value) {
+    let (t, again) = founded("many");
+    for n in 0..100 {
+        let db = t.open_db(&format!("db{n}")).unwrap();
+        db.set_text_setup(Some(&TextConfig { enabled: true, ..Default::default() })).unwrap();
+        employee(&db, "Alice", "Sales");
+        db.summary().unwrap().update().unwrap();
+    }
+    t.save_caches().unwrap();
+    let all = |db: &Db| db.doc_ids(&[]).unwrap();
+    let before: Vec<_> = (0..100).map(|n| all(&t.open_db(&format!("db{n}")).unwrap())).collect();
+    assert!(before.iter().all(|ids| !ids.is_empty()), "{:?}", before[0]);
+    drop(t);
+    assert!(crate::stores::names().unwrap().len() > 300);
+    let t = again();
+    for n in 0..100 {
+        assert_eq!(all(&t.open_db(&format!("db{n}")).unwrap()), before[n], "db{n}");
+    }
 }
 fn a_damaged_file(_: &Value) {
     let (t, again) = founded("damaged");

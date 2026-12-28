@@ -343,6 +343,9 @@ to start them.
 Locks come from `lock.rs`, not from `std`. In debug builds, so in all tests, they fail at once if a thread takes one twice, or if two are
 ever taken in different orders, which would end in a standstill sooner or later. `MINDOODB_LOCKS=<file>` writes all such places into a file instead.
 `clock::fix` sets the time for a test. `each.py` runs each test program by itself and shows where a hanging one waits.
+Cargo starts every program through `limited.py`, which stops it at 4 GB of memory (`LIMIT_GB`), and a test program after ten minutes
+(`LIMIT_SECONDS`); `each.py` has the same limit for memory. `LIMIT_SHOW=1` tells how much it was: look at that before a test runs many more
+rounds than usual.
 
 What the ported tests do not find is a mistake that the reference makes as well. For that there is `tests/garbage.rs`, which feeds damaged input to
 all readers of foreign text and bytes and checks properties (what `format` writes means the same when it is read), and `coverage.py`, which shows

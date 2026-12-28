@@ -9,3 +9,7 @@ SQLITE_WASM_RS_FLAGS = "-USQLCIPHER_CRYPTO_LIBTOMCRYPT -DSQLCIPHER_CRYPTO_CUSTOM
 # stays in the object files.
 [target.'cfg(target_vendor = "apple")']
 rustflags = ["-C", "strip=none"]
+
+# Nothing that runs may take all the memory of the computer.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))']
+runner = "./limited.py"

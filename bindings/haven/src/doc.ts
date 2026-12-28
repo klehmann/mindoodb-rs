@@ -1,5 +1,6 @@
 // A document as the app knows it: what the core said about it when it was read.
 import type { RustDB } from './db.ts';
+import { FarFile, isMissing } from './far.ts';
 
 export interface State {
   id: string;
@@ -53,19 +54,38 @@ export class RustDoc {
     if (!found) throw new Error(`Attachment ${id} not found in document ${this.state.id}`);
     return found;
   };
-  getAttachment = async (id: string) => {
-    this.file(id);
-    return new Uint8Array(await (await this.db.app()).file(this.db.dbId, this.state.id, id));
+  /** What the core has, or what a server has if not everything is here. */
+  private async orFar<T>(id: string, here: () => Promise<T>, far: (file: FarFile) => Promise<T>): Promise<T> {
+    try {
+      return await here();
+    } catch (e) {
+      const file = isMissing(e) ? FarFile.of(this.db, this.state.id, this.file(id)) : undefined;
+      if (!file) throw e;
+      return far(file);
+    }
+  }
+  getAttachment = (id: string): Promise<Uint8Array> => {
+    const read = async () => new Uint8Array(await (await this.db.app()).file(this.db.dbId, this.state.id, id));
+    return this.orFar(id, read, (f) => f.read(0, this.file(id).size));
   };
-  getAttachmentRange = async (id: string, start: number, end: number) => {
-    this.file(id);
-    return new Uint8Array(await (await this.db.app()).fileRange(this.db.dbId, this.state.id, id, start, end));
+  getAttachmentRange = (id: string, start: number, end: number): Promise<Uint8Array> => {
+    const read = async () => new Uint8Array(await (await this.db.app()).fileRange(this.db.dbId, this.state.id, id, start, end));
+    return this.orFar(id, read, (f) => f.read(start, end));
   };
   async *streamAttachment(id: string, offset = 0): AsyncGenerator<Uint8Array, void, unknown> {
-    this.file(id);
+    const { size } = this.file(id);
     const open = await (await this.db.app()).openFile(this.db.dbId, this.state.id, id);
     try {
-      for (let at = offset; at < open.size(); at += PIECE) yield new Uint8Array(await open.read(at, PIECE));
+      for (let at = offset; at < open.size(); at += PIECE) {
+        const piece = await open.read(at, PIECE).catch((e) => {
+          if (isMissing(e)) return undefined;
+          throw e;
+        });
+        const far = piece ? undefined : FarFile.of(this.db, this.state.id, this.file(id));
+        if (far) return yield* far.stream(at, size);
+        // Without one it is the core that says what is wrong.
+        yield new Uint8Array(piece ?? (await open.read(at, PIECE)));
+      }
     } finally {
       open.uniffiDestroy();
     }
