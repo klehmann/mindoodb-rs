@@ -625,7 +625,7 @@ fn all_ways_into_a_tenant() -> Result<()> {
     }
     let back = back?;
     let back = back.unwrap_or_else(|| enter(&dir, "back", None));
-    assert_eq!(read(&back), ["A", "B", "C", "D"]);
+    assert_eq!(read(&back), ["A", "B", "C", "D", "E"]);
     assert!(back.recovery().contacts()?.is_some_and(|c| c.names.len() == 2 && c.is_active));
     back.recovery().remove_contacts()?;
     assert!(!back.recovery().create_sheet("my first school")?.is_empty() && back.recovery().protection()?.has_sheet);
