@@ -93,8 +93,8 @@ fn two_devices() {
     anna.set_server(Some(&url)).unwrap();
     let as_boss = ServerAdmin::new(&url, &boss.unlock("boss-pass").unwrap());
     let admin = PrivateUserId { username: "cn=admin/o=team".into(), ..anna.admin_user().unwrap() }.to_public();
-    anna.tenant().publish_to_server(&as_boss, &admin, anna.admin()).unwrap();
-    let invitation = anna.tenant().create_invitation(anna.admin().unwrap(), &NewInvitation::new(LinkKind::Open, &url)).unwrap();
+    anna.tenant().publish_to_server(&as_boss, &admin, anna.admin().as_deref()).unwrap();
+    let invitation = anna.tenant().create_invitation(&anna.admin().unwrap(), &NewInvitation::new(LinkKind::Open, &url)).unwrap();
     let first = anna.sync(&[]).unwrap();
     assert!(first.sent > 0 && first.refused == 0, "{first:?}");
 
@@ -866,7 +866,7 @@ fn joining(dir: &std::path::Path, url: &str, boss: &str, boss_pass: &str) {
     // An administrator has devices deleted: one that a person added, as in Haven, and one that
     // its person took back before. What they did not send is lost.
     let key = |a: &App, pass: &str| a.tenant().private_user(pass).unwrap().user_signing_key_pair.public_key;
-    let (admin, tablets, bens) = (anna.admin().unwrap(), key(&tablet, "tablet-pass"), key(&last, "pass"));
+    let (admin, tablets, bens) = (&anna.admin().unwrap(), key(&tablet, "tablet-pass"), key(&last, "pass"));
     let keys = [tablets.as_str()];
     let change = mindoodb_core::people::UserChange { revoke: &keys, wipe: Some(&keys), ..Default::default() };
     anna.tenant().update_user(admin, "cn=Anna/o=Team", &change).unwrap();
@@ -1174,7 +1174,7 @@ fn directly_only_what_is_allowed() {
     assert!(no(t.id(), "notes", "applyWitnessReceipts").contains("not allowed"));
 
     // Ben loses rights, and his device does not know it yet.
-    let admin = anna.admin().unwrap();
+    let admin = &anna.admin().unwrap();
     let deny = |id: &str, op: &str, db: &str| {
         let who = ["cn=Ben/o=Team"];
         t.set_rule(admin, &Rule { id, op, db, users: &who, deny: true, ..Default::default() }).unwrap();
@@ -1508,7 +1508,7 @@ fn keys_from_outside() {
     anna.set_server(Some(&url)).unwrap();
     let as_boss = ServerAdmin::new(&url, &boss.unlock("boss-pass").unwrap());
     let admin = PrivateUserId { username: "cn=admin/o=team".into(), ..anna.admin_user().unwrap() }.to_public();
-    anna.tenant().publish_to_server(&as_boss, &admin, anna.admin()).unwrap();
+    anna.tenant().publish_to_server(&as_boss, &admin, anna.admin().as_deref()).unwrap();
     let note = anna.create_doc("notes", &json!({ "title": "Milk" }).to_string()).unwrap();
     anna.sync(&[]).unwrap();
 
@@ -1765,4 +1765,186 @@ fn documents_for_some_people() {
     both();
     assert_eq!(titles(&anna), ["New salaries"]);
     assert!(!titles(&ben).contains(&"New salaries".into()));
+}
+
+/// Nobody has what this test needs before `sync` on both sides.
+fn told(apps: &[&App]) {
+    apps.iter().for_each(|a| assert_eq!(a.sync(&[]).unwrap().refused, 0));
+}
+fn add_device(app: &App, dir: &std::path::Path, name: &str, url: &str) -> App {
+    let me = app.members().unwrap().into_iter().find(|m| m.is_me).unwrap().name;
+    app.add_own_device(&App::request_to_join(dir, &me, "pass", name).unwrap()).unwrap();
+    enter_soon(dir, "pass", Some(url))
+}
+
+/// The administrator's key in parts, on several devices.
+#[test]
+fn the_key_of_the_administrator_in_parts() {
+    use mindoodb_core::app::AdminAccess::*;
+    let dir = Dir::new("app-admin-key");
+    let at = |n: &str| dir.0.join(n);
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve(&at("server"), &boss);
+    let phone = App::create(&at("phone"), "Our team", "Anna/Team", "pass").unwrap();
+    phone.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    let access = |a: &App| a.admin_key().unwrap().access;
+    let can = |a: &App| a.add_to_group("Editors", &["Anna/Team"]);
+    assert_eq!((access(&phone), phone.is_admin()), (Whole, true));
+    // It needs a second device, and that one is no administrator.
+    assert!(phone.share_admin_key().unwrap_err().to_string().contains("second device"));
+    let tablet = add_device(&phone, &at("tablet"), "Tablet", &url);
+    assert_eq!((access(&tablet), tablet.is_admin()), (None, false));
+    assert!(can(&tablet).unwrap_err().to_string().contains("only an administrator"));
+    assert!(tablet.share_admin_key().is_err() && tablet.ask_for_admin_key("").is_err());
+    // Before, a server or a contact of somebody else sees nothing of it.
+    let sheet = phone.share_admin_key().unwrap();
+    assert_eq!(sheet.devices.len(), 2);
+    assert!(sheet.devices.contains(&"Tablet".to_string()));
+    assert!(access(&phone) == Open && phone.admin_user().is_none());
+    can(&phone).unwrap();
+    // A device that is added while it is open gets a part too.
+    let laptop = add_device(&phone, &at("laptop"), "Laptop", &url);
+    assert_eq!(phone.admin_key().unwrap().devices.len(), 3);
+    phone.lock_admin_key();
+    assert_eq!((access(&phone), phone.is_admin()), (Locked, true));
+    let e = can(&phone).unwrap_err().to_string();
+    assert!(e.contains("locked"), "{e}");
+    // After a restart, no file has it any more.
+    drop(phone);
+    let account = std::fs::read_to_string(at("phone").join("account.json")).unwrap();
+    assert!(!account.contains("\"admin\":"));
+    let phone = App::open(&at("phone"), "pass").unwrap();
+    assert_eq!(access(&phone), Locked);
+
+    // One asks, and the person says no at another one, then yes.
+    told(&[&tablet, &laptop]);
+    assert_eq!((access(&tablet), access(&laptop)), (Locked, Locked));
+    tablet.ask_for_admin_key("Let Ben in").unwrap();
+    assert_eq!(access(&tablet), Asked);
+    assert!(tablet.admin_key_requests().unwrap().is_empty());
+    told(&[&phone, &laptop]);
+    let [r] = &phone.admin_key_requests().unwrap()[..] else { panic!() };
+    assert_eq!((r.device.as_str(), r.reason.as_str()), ("Tablet", "Let Ben in"));
+    phone.answer_admin_key_request(&r.id, false).unwrap();
+    assert!(phone.answer_admin_key_request(&r.id, true).is_err());
+    told(&[&tablet]);
+    assert_eq!(access(&tablet), Refused);
+    tablet.ask_for_admin_key("Please").unwrap();
+    told(&[&laptop]);
+    let [r] = &laptop.admin_key_requests().unwrap()[..] else { panic!() };
+    laptop.answer_admin_key_request(&r.id, true).unwrap();
+    assert_eq!(access(&laptop), Locked);
+    told(&[&tablet, &tablet, &laptop]);
+    assert!(access(&tablet) == Open && tablet.admin_key().unwrap().until.is_some());
+    assert!(laptop.admin_key_requests().unwrap().is_empty());
+    tablet.add_to_group("Readers", &["Anna/Team"]).unwrap();
+    told(&[&tablet, &phone]);
+    assert!(phone.groups().unwrap().iter().any(|g| g.name == "readers"));
+
+    // Somebody who is let in is no administrator and sees nothing of this.
+    let request = App::request_to_join(&at("ben"), "Ben/Team", "pass", "Phone").unwrap();
+    tablet.decide_join_request(&request, true).unwrap();
+    let ben = enter_soon(&at("ben"), "pass", Some(&url));
+    assert!(!ben.is_admin() && ben.tenant().shared_admins().unwrap().is_empty() && ben.open_admin_key(&sheet.code).is_err());
+
+    // The tablet is lost. The sheet opens the key, and sharing it anew makes the old parts worthless.
+    let lost = phone.own_devices().unwrap().into_iter().find(|d| d.label == "Tablet").unwrap();
+    assert!(phone.open_admin_key("mdb://admin-key/e30").is_err());
+    phone.open_admin_key(&sheet.code).unwrap();
+    phone.remove_own_device(&lost.id).unwrap();
+    let next = phone.share_admin_key().unwrap();
+    assert!(next.devices.len() == 2 && !next.devices.contains(&"Tablet".to_string()) && next.code != sheet.code);
+    told(&[&laptop]);
+    assert!(laptop.open_admin_key(&sheet.code).unwrap_err().to_string().contains("not valid any more"));
+    laptop.open_admin_key(&next.code).unwrap();
+    can(&laptop).unwrap();
+    // A new password is only about the person's own keys.
+    laptop.change_password("pass", "new-pass").unwrap();
+    drop(laptop);
+    let laptop = App::open(&at("laptop"), "new-pass").unwrap();
+    laptop.ask_for_admin_key("").unwrap();
+    told(&[&phone]);
+    phone.answer_admin_key_request(&phone.admin_key_requests().unwrap()[0].id, true).unwrap();
+    told(&[&laptop]);
+    assert_eq!(access(&laptop), Open);
+    // The device that founded the tenant and shared the key is lost: what it shared stays.
+    let devices = |a: &App| a.members().unwrap().into_iter().find(|m| m.is_me).unwrap().devices;
+    let id = devices(&phone).into_iter().find(|d| d.is_this).unwrap().id;
+    laptop.remove_member("Anna/Team", Some(&id), false).unwrap();
+    told(&[&laptop]);
+    assert!(devices(&laptop).iter().any(|d| d.id == id && d.is_removed));
+    drop(laptop);
+    let laptop = App::open(&at("laptop"), "new-pass").unwrap();
+    assert_eq!(access(&laptop), Locked);
+    laptop.open_admin_key(&next.code).unwrap();
+    can(&laptop).unwrap();
+}
+
+/// Somebody who has lost all devices comes back: with two people they trust, or with a sheet.
+#[test]
+fn coming_back_without_a_device() {
+    use mindoodb_core::app::Help;
+    let dir = Dir::new("app-recovery");
+    let at = |n: &str| dir.0.join(n);
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve(&at("server"), &boss);
+    let anna = App::create(&at("anna"), "Our team", "Anna/Team", "pass").unwrap();
+    anna.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    add(&anna, "Milk");
+    let join = |name: &str| {
+        let request = App::request_to_join(&at(name), &format!("{name}/Team"), "pass", "Phone").unwrap();
+        anna.decide_join_request(&request, true).unwrap();
+        let app = enter_soon(&at(name), "pass", Some(&url));
+        told(&[&app]);
+        app
+    };
+    let [ben, cleo, dora] = ["ben", "cleo", "dora"].map(join);
+    assert!(anna.recovery_contacts().unwrap().is_none() && !anna.recovery_protection().unwrap().is_protected);
+    for wrong in [&["ben/Team"][..], &["ben/Team", "Anna/Team"], &["ben/Team", "nobody/Team"]] {
+        assert!(anna.set_recovery_contacts(wrong).is_err(), "{wrong:?}");
+    }
+    anna.set_recovery_contacts(&["ben/Team", "cleo/Team", "dora/Team"]).unwrap();
+    let contacts = anna.recovery_contacts().unwrap().unwrap();
+    assert!(contacts.is_active && contacts.names.len() == 3 && anna.recovery_protection().unwrap().is_protected);
+    told(&[&ben, &cleo, &dora]);
+    assert_eq!(ben.people_to_help().unwrap(), ["cn=Anna/o=Team"]);
+    assert!(anna.help_to_recover("Anna/Team").is_err());
+    drop(anna);
+
+    let helps: Vec<Help> = [&ben, &dora].iter().map(|a| a.help_to_recover("Anna/Team").unwrap()).collect();
+    let recover = |n: &str, h: &[Help]| App::recover(&at(n), "new-pass", "New phone", h, Option::None);
+    assert!(recover("back", &helps[..1]).is_err());
+    let wrong = Help { password: "abcd-abcd-abcd".into(), ..helps[1].clone() };
+    assert!(recover("back", &[helps[0].clone(), wrong]).is_err() && !App::is_in(&at("back")));
+    let back = recover("back", &helps).unwrap().unwrap_or_else(|| enter_soon(&at("back"), "new-pass", Option::None));
+    back.sync(&["notes"]).unwrap();
+    assert!(
+        back.is_approved().unwrap()
+            && titles(&back) == ["Milk"]
+            && back.members().unwrap().iter().any(|m| m.is_me && m.name == "cn=Anna/o=Team")
+    );
+    // What the two had is worthless now, and the three are asked anew.
+    assert_eq!(back.recovery_contacts().unwrap().unwrap().names.len(), 3);
+    assert!(recover("thief", &helps).is_err());
+    told(&[&cleo]);
+    assert_eq!(cleo.people_to_help().unwrap().len(), 1);
+    back.remove_recovery_contacts().unwrap();
+    told(&[&cleo]);
+    assert!(cleo.people_to_help().unwrap().is_empty() && back.recovery_contacts().unwrap().is_none());
+
+    // With a sheet, more than once.
+    assert!(back.create_recovery_sheet("short").is_err());
+    let old = back.create_recovery_sheet("my first school").unwrap();
+    let text = back.create_recovery_sheet("my first school").unwrap();
+    let help = |text: &str, password: &str| [Help { text: text.into(), password: password.into() }];
+    assert!(recover("sheet", &help(&text, "my second school")).is_err() && recover("sheet", &help(&old, "my first school")).is_err());
+    assert!(recover("sheet", &help("something", "my first school")).is_err());
+    // The one that failed waits there, and is the one that comes in.
+    for n in ["sheet", "sheet-2"] {
+        let app = recover(n, &help(&text, " my first school ")).unwrap().unwrap_or_else(|| enter_soon(&at(n), "new-pass", Option::None));
+        app.sync(&["notes"]).unwrap();
+        assert_eq!(titles(&app), ["Milk"]);
+    }
+    back.remove_recovery_sheets().unwrap();
+    assert!(recover("sheet-3", &help(&text, "my first school")).is_err());
 }

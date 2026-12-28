@@ -703,7 +703,7 @@ impl Check<'_> {
             // As in the reference, these rules count from now even with an older receipt.
             write.is_admin = directory.is_admin_at(author, self.now);
             write.signer_hash = directory.user_hash_at(author, self.now);
-            write.creator_hash = origin.as_ref().and_then(|o| directory.user_hash_at(&o.author, self.now));
+            write.creator_hash = origin.as_ref().and_then(|o| directory.creator_hash_at(&o.author, self.now));
             let doc_hash = if is_personal_doc(&m.doc_id) { None } else { self.named_in(e)? };
             write.doc_hash = doc_hash.as_deref();
             if let Some(why) = builtin::refuse(&write) {

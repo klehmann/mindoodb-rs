@@ -90,17 +90,42 @@ class SnippetsRun {
                 assertTrue(bens!!.isApproved())
                 bens
             }
+            var theSheet = ""
             run {
                 val directory = File(root, "tablet"); val phone = team
                 //@ device
                 assertTrue(tablet!!.isApproved())
+                fun printPage(code: String) { theSheet = code }
                 assertEquals(listOf("Anna's tablet"), phone.ownDevices().map { it.label })
+                //@ shareAdminKey
+                tablet.sync()
+                //@ openAdminKey
+                //@@ // On the phone, after a sync. ==> phone.sync()\n//
+                //@@ // On the tablet, after a sync: ==> tablet.sync()
+                assertEquals(AdminAccess.OPEN, tablet.adminKey.state().access)
+                tablet.sync()
+                phone.sync()
                 tablet.close()
             }
+            team.adminKey.open(theSheet)
             run {
                 val phone = team
                 //@ removeDevice
                 assertTrue(phone.ownDevices().isEmpty())
+            }
+            run {
+                val anna = team
+                for (t in listOf(carla, ben, anna)) t.sync() // brings the public keys of the two
+                //@ contacts
+                //@@ "Cleo Jones/Acme", "Dora Lee/Acme" ==> "Carla Jones/Acme"
+                for (t in listOf(carla, ben)) t.sync()
+                val (textOfBen, passwordOfBen) = ben.recovery.help("Anna Smith/Acme")
+                val (textOfCleo, passwordOfCleo) = carla.recovery.help("Anna Smith/Acme")
+                val directory = File(root, "back")
+                //@ comeBack
+                assertTrue(back!!.isApproved())
+                back.close()
+                team.sync()
             }
 
             run {

@@ -39,7 +39,7 @@ fn everything_about_a_person() {
     let ok = |call: &str, args: Value| ask(&app, call, args).unwrap_or_else(|e| panic!("{call}: {e:#}"));
     assert!(app.person(r#"{ "call": "somethingElse" }"#).unwrap().is_none());
     let witness = Witness::from_seed(&[7; 32]).unwrap().public_pem;
-    ada.trust_witness(app.admin().unwrap(), &witness, None).unwrap();
+    ada.trust_witness(&app.admin().unwrap(), &witness, None).unwrap();
     ok("userDirectoryFetched", json!([]));
     assert_eq!(ok("reconcileUserKeys", json!([{}]))["state"], "approved");
 

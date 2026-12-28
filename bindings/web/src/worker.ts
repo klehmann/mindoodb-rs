@@ -217,6 +217,8 @@ const without: Record<string, (from: string, ...args: any[]) => unknown> = {
     return got;
   },
   enter: (from, dir: string, password: string, server?: string) => opened(from, dir, password, () => wasm.enter(dir, password, server)),
+  recover: (from, dir: string, password: string, device: string, help: string, server?: string) =>
+    opened(from, dir, password, () => wasm.recover(dir, password, device, help, server)),
   unwatch: (from, number: number) => unwatch(from, number),
 };
 const WATCHES = ['changes', 'queryChanges', 'viewChanges'];

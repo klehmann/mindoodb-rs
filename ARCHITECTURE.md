@@ -105,7 +105,9 @@ arrives and when it is handed out. A **client** (`guard.rs`) sees the content an
 server is not trusted. Both use the same functions of `access.rs` and `trust.rs`.
 
 People, not only devices, have keys (`person.rs`): documents for certain people are in `sealed.rs`, ways back after losing all devices in
-`recovery.rs` and `rescue.rs`. Guests without an account are in `guests.rs` (for the tenant) and `guest.rs` (what a guest does).
+`recovery.rs` and `rescue.rs`. An administrator's key can be shared among a person's devices: `admin_parts.rs` splits and combines it (the
+same format as in Haven), and `app/admin_key.rs` keeps the parts, requests and answers as sealed `wks_` documents in `userdirectory`. Any
+two parts open it for five minutes, on one device and only in memory. Guests without an account are in `guests.rs` (for the tenant) and `guest.rs` (what a guest does).
 
 ## On disk
 

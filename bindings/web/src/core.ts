@@ -104,6 +104,8 @@ export const createTenant = async (dir: string, label: string, name: string, pas
 export const openTenant = async (dir: string, password: string): Promise<Mindoo> => (await opened('openTenant', [dir, password], dir, { password }))!;
 export const enter = (dir: string, password: string, server?: string): Promise<Mindoo | undefined> =>
   opened('enter', [dir, password, server], dir, { password });
+export const recover = (dir: string, password: string, device: string, help: string, server?: string): Promise<Mindoo | undefined> =>
+  opened('recover', [dir, password, device, help, server], dir, { password });
 /** What a tenant left in `dir`, without its password. Whoever has it open loses it. */
 export const deleteAt = (dir: string): Promise<void> => ask('deleteAt', [dir]);
 /** For an app that keeps the keys itself, see `App::open_with` of the core. It is asked for them again when another tab runs it. */

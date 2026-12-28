@@ -2,6 +2,7 @@
 //! of this device, with documents and queries as JSON. Everything waits until it is done, so
 //! an app calls it from a thread of its own.
 mod admin;
+mod admin_key;
 mod database;
 mod direct;
 mod directory;
@@ -13,6 +14,7 @@ mod host;
 mod local;
 mod others;
 mod person;
+mod recovery;
 mod show;
 mod team;
 mod walk;
@@ -53,6 +55,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+use admin_key::AdminState;
+pub use admin_key::{AdminAccess, AdminKey, AdminKeySheet};
+pub use recovery::{Help, RecoveryContacts, RecoveryProtection};
 
 const ACCOUNT: &str = "account.json";
 const KEYS: &str = "keys.bag";
@@ -185,7 +191,7 @@ pub struct App {
     tenant: Arc<Tenant>,
     dir: PathBuf,
     account: Mutex<Account>,
-    admin: Option<Identity>,
+    admin: Mutex<AdminState>,
     /// The app keeps the keys, see `App::open_with`. Nothing of the account is in a file.
     is_guest: bool,
     /// `KeyBag::cursor` of what is in the file.
@@ -251,7 +257,7 @@ impl App {
         let wrapping = WrappingKey::derive(&user.user_encryption_key_pair.private_key, password)?;
         let keys = Self::load_keys(dir, &wrapping)?;
         let tenant = Tenant::open(&account.tenant, &account.admin_key, user, password, keys, Self::location(dir)?)?;
-        let admin = account.admin.as_ref().map(|a| a.unlock(password)).transpose()?;
+        let admin = AdminState::of(&account, password)?;
         let saved = Mutex::new(tenant.keys().cursor());
         Ok(Self {
             tenant: others::opened(tenant),
@@ -351,13 +357,15 @@ impl App {
         let (t, _) = Tenant::enter(&server, &found, &w.user, password, keys, Self::location(dir)?)?;
         let app = Self::keep(t, dir, password, None, Some(server))?;
         crate::disk::delete(&dir.join(REQUEST))?;
+        // The person is back in any case, and can name them again.
+        let _ = app.renew_recovery_contacts();
         Ok(Some(app))
     }
     /// The account last: with it the tenant exists.
     fn keep(tenant: Tenant, dir: &Path, password: &str, admin: Option<PrivateUserId>, server: Option<String>) -> Result<Self> {
         let (id, admin_key) = (tenant.id().to_string(), tenant.root_admin().to_string());
         let account = Account { tenant: id, admin_key, user: tenant.private_user(password)?, admin, server };
-        let admin = account.admin.as_ref().map(|a| a.unlock(password)).transpose()?;
+        let admin = AdminState::of(&account, password)?;
         let json = serde_json::to_vec(&account)?;
         let app = Self {
             tenant: others::opened(tenant),
@@ -455,9 +463,10 @@ impl App {
     pub fn label(&self) -> Result<String> {
         Ok(self.tenant.label()?.unwrap_or_default())
     }
-    /// For what only an administrator may do. None on devices that joined.
-    pub fn admin(&self) -> Option<&Identity> {
-        self.admin.as_ref()
+    /// For what only an administrator may do. None on devices that joined, and where the key is locked, see
+    /// `App::admin_key`.
+    pub fn admin(&self) -> Option<Arc<Identity>> {
+        self.admin.lock().unwrap().open()
     }
     /// The same with encrypted keys, as it is in the directory.
     pub fn admin_user(&self) -> Option<PrivateUserId> {
@@ -682,6 +691,7 @@ impl App {
             self.tenant.reconcile_user_keys(false)?;
             self.tenant.reconcile_keys()?;
             self.save_keys()?;
+            self.take_admin_answer()?;
         }
         Ok(())
     }
@@ -695,7 +705,7 @@ impl App {
         let is_directory = id == DIRECTORY_DB || id == USER_DIRECTORY_DB;
         let (docs, files): (Box<dyn Peer>, Box<dyn Peer>) = match &run.to {
             Other::Server(url, who) => {
-                let docs = match (who, &self.admin, id) {
+                let docs = match (who, &self.admin(), id) {
                     (Some(who), ..) => HttpClient::connect(url, self.tenant.id(), id, who),
                     (_, Some(admin), DIRECTORY_DB) => HttpClient::connect_as_admin(url, self.tenant.id(), id, admin),
                     _ => HttpClient::connect(url, self.tenant.id(), id, &self.tenant.who),
@@ -721,7 +731,7 @@ impl App {
         let is_device = matches!(run.to, Other::Device(_));
         for (is_file, sending) in [(false, false), (false, true), (true, false), (true, true)].into_iter().skip(run.step % STEPS) {
             // Usually only administrators have something for the directory of a server. A device sees for itself.
-            let may_have = id != DIRECTORY_DB || is_device || self.admin.is_some() || run.asked.iter().any(|db| db == id);
+            let may_have = id != DIRECTORY_DB || is_device || run.asked.iter().any(|db| db == id) || self.is_admin();
             let is_needed = if is_file { !is_directory } else { !sending || may_have };
             if is_needed {
                 let (step, steps) = (run.step as f64, (run.dbs.len() * STEPS) as f64);
@@ -787,7 +797,7 @@ impl App {
     /// Lets everyone in who asked with an invitation link of this tenant. An app should show
     /// the requests and their codes to the administrator first, see `Tenant::join_requests`.
     pub fn admit_everyone(&self) -> Result<Vec<String>> {
-        let admin = self.admin().context("only an administrator can let others in")?;
+        let admin = &*self.need_admin()?;
         let server = self.server().context("no server is set")?;
         self.tenant.sync_join_requests(&server, admin)?;
         let waiting = self.tenant.join_requests(admin, false)?;
@@ -827,9 +837,9 @@ impl App {
         Ok(self.tenant.can_certify_devices()? || self.forgotten_right()?.is_some())
     }
     /// Whoever founded a tenant before 0.0.3 does not have it, though nobody took it away.
-    fn forgotten_right(&self) -> Result<Option<(&Identity, String)>> {
+    fn forgotten_right(&self) -> Result<Option<(Arc<Identity>, String)>> {
         let none = self.tenant.device_self_grant(&self.tenant.my_name()?)?.is_none();
-        let Some(admin) = self.admin.as_ref().filter(|_| none) else { return Ok(None) };
+        let Some(admin) = self.admin().filter(|_| none) else { return Ok(None) };
         Ok(self.tenant.device_self_grant_key()?.map(|key| (admin, key)))
     }
     /// Adds another device of the person at this one, without an administrator, and gives it the
@@ -844,10 +854,11 @@ impl App {
         // What the administrator granted, and which devices there are.
         self.sync(&[])?;
         if let Some((admin, key)) = self.forgotten_right()? {
-            self.tenant.set_device_self_grant(admin, &me, Some(&key))?;
+            self.tenant.set_device_self_grant(&admin, &me, Some(&key))?;
         }
         ensure!(self.can_add_devices()?, "this person may not add devices: an administrator has to let the device in");
         self.tenant.certify_device(&r.signing_public_key, &r.encryption_public_key, r.label.as_deref())?;
+        self.share_with_new_device(&r)?;
         let done = self.sync(&[])?;
         ensure!(done.refused == 0, "the server did not take the new device");
         Ok(())
@@ -909,10 +920,10 @@ mod tests {
         let app = App::found(&dir, "Our team", user, "pw").unwrap();
         assert!(!app.tenant.can_certify_devices().unwrap() && app.can_add_devices().unwrap());
         let (admin, key) = app.forgotten_right().unwrap().unwrap();
-        app.tenant.set_device_self_grant(admin, "cn=Anna/o=Team", Some(&key)).unwrap();
+        app.tenant.set_device_self_grant(&admin, "cn=Anna/o=Team", Some(&key)).unwrap();
         assert!(app.tenant.can_certify_devices().unwrap() && app.forgotten_right().unwrap().is_none());
         // What an administrator took stays taken.
-        app.tenant.set_device_self_grant(app.admin.as_ref().unwrap(), "cn=Anna/o=Team", None).unwrap();
+        app.tenant.set_device_self_grant(&app.admin().unwrap(), "cn=Anna/o=Team", None).unwrap();
         assert!(!app.can_add_devices().unwrap());
         drop(app);
         std::fs::remove_dir_all(&dir).unwrap();

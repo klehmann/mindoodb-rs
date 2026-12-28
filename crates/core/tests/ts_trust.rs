@@ -476,6 +476,25 @@ fn devices_of_one_person() {
     assert!(!d.is_same_person(("admin-key", HEAD), ("other-key", HEAD)));
 }
 
+// ts: DirectoryStateNode › names the person of a device that was granted and retired at one trusted time
+#[test]
+fn a_device_granted_and_retired_at_one_time() {
+    let mut p = Past::new();
+    p.grant("alice", 100, "alice", &["dev1", "dev2"]);
+    let mut without = grant("alice", &["dev2"]);
+    without["revokedUserKeyPairs"] = json!([{ "signingPublicKey": "dev1", "encryptionPublicKey": "enc-dev1", "revokedAt": 100 }]);
+    p.put("alice", 100, without);
+    p.grant("bob", 110, "bob", &["b1"]);
+    let d = p.read();
+    assert_eq!(d.user_hash_at("dev1", HEAD), None);
+    assert_eq!([99, 100, HEAD].map(|at| d.creator_hash_at("dev1", at)), [None, Some("alice"), Some("alice")]);
+    assert!(d.is_same_person(("dev1", HEAD), ("dev2", HEAD)));
+    assert!(!d.is_same_person(("dev1", HEAD), ("b1", HEAD)));
+    // The retired device itself still acts for nobody.
+    assert!(!d.is_same_person(("dev2", HEAD), ("dev1", HEAD)));
+    assert!(!d.is_same_person(("dev1", HEAD), ("dev1", HEAD)));
+}
+
 // ---- DirectoryTimeTravelIndex.test.ts
 
 // ts: DirectoryTimeTravelIndex › absorbs an out-of-trusted-time-order insert by re-sorting on rebuild

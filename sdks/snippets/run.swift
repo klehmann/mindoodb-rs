@@ -71,18 +71,43 @@ private struct Late: Error { let what: String }
         //@@ Ben Miller ==> Carla Jones
         #expect(try await bens?.isApproved() == true)
     }
+    var theSheet = ""
     do {
         let directory = root.appending(path: "tablet"), phone = team
         //@ device
-        #expect(try await tablet?.isApproved() == true)
+        let tablet = try #require(tablet)
+        #expect(try await tablet.isApproved())
         #expect(try await phone.ownDevices().map(\.label) == ["Anna's iPad"])
+        func printPage(_ code: String) { theSheet = code }
+        //@ shareAdminKey
+        try await tablet.sync()
+        //@ openAdminKey
+        //@@ // On the phone, after a sync. ==> try await phone.sync()\n//
+        //@@ // On the tablet, after a sync: ==> try await tablet.sync()
+        #expect(try await tablet.adminKey.state().access == .open)
+        try await tablet.sync()
+        try await phone.sync()
     }
+    try await team.adminKey.open(theSheet)
     do {
         let phone = team
         //@ removeDevice
         #expect(try await phone.ownDevices().isEmpty)
     }
     let carla = try await Tenant.open(at: root.appending(path: "carla"), password: password)
+    do {
+        let anna = team
+        for t in [carla, ben, anna] { try await t.sync() }   // brings the public keys of the two
+        //@ contacts
+        //@@ "Cleo Jones/Acme", "Dora Lee/Acme" ==> "Carla Jones/Acme"
+        for t in [carla, ben] { try await t.sync() }
+        let (first, second) = (try await ben.recovery.help("Anna Smith/Acme"), try await carla.recovery.help("Anna Smith/Acme"))
+        let (textOfBen, passwordOfBen, textOfCleo, passwordOfCleo) = (first.text, first.password, second.text, second.password)
+        let directory = root.appending(path: "back")
+        //@ comeBack
+        #expect(try await back?.isApproved() == true)
+        try await team.sync()
+    }
 
     do {
         //@ write

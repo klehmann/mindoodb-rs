@@ -105,6 +105,18 @@ class Tenant internal constructor(
          */
         suspend fun enter(directory: File, password: String, server: String? = null): Tenant? =
             inBackground { uniffi.mindoodb_ffi.enter(directory.path, password, server)?.let(::Tenant) }
+        /**
+         * Makes this device one of somebody who has lost all of theirs, with the [help] of two contacts, see
+         * [Recovery.help], or with one sheet and its password. [password] is a new one for this device. Null if the server
+         * wants to be left alone: then go on with [enter]. Contacts are renewed: what the two gave is worthless afterwards.
+         */
+        suspend fun recover(
+            directory: File, password: String, device: String, help: List<Help>, server: String? = null,
+            storage: Storage = Storage.ENCRYPTED,
+        ): Tenant? = inBackground {
+            setStorage(directory.path, storage)
+            uniffi.mindoodb_ffi.recover(directory.path, password, device, json.encodeToString(help), server)?.let(::Tenant)
+        }
     }
 
     val id: String get() = core.tenantId()
@@ -118,6 +130,7 @@ class Tenant internal constructor(
     // ---- the server
 
     val server: String? get() = core.server()
+    /** Also while the key is locked, see [adminKey]. */
     val isAdmin: Boolean get() = core.isAdmin()
     /**
      * Only on this device, and nobody else learns of it. The data stays as it is: the password protects the keys to it.
@@ -218,6 +231,8 @@ class Tenant internal constructor(
     suspend fun isApproved(): Boolean = inBackground { core.isApproved() }
     /** Members, groups and rights. */
     val administration = Administration(core)
+    val adminKey = AdminKey(core)
+    val recovery = Recovery(core)
     /** For comparing before another device approves this one. */
     val deviceCode: String get() = core.deviceCode()
     suspend fun waitingDevices(): List<OwnDevice> = inBackground { core.waitingDevices() }

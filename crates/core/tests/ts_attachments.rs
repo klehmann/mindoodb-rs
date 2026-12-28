@@ -5,7 +5,7 @@ use common::*;
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::doc::Document;
 use mindoodb_core::files::{Attachment, Extraction, ExtractionStatus, NewFile, CHUNK_BYTES, EXTRACTED_TEXT_MAX};
-use mindoodb_core::store::MissingDependency;
+use mindoodb_core::store::{MissingDependency, Store};
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::{Entry, EntryMeta, Tenant};
 use serde_json::json;
@@ -488,25 +488,39 @@ fn chunks_are_checked() {
 }
 
 /// Whoever writes a chunk chooses what it follows, and whoever asks says how large the file is.
+// ts: AttachmentReadPlanner › plans the chunks of a range
+// ts: AttachmentReadPlanner › refuses a chunk that names itself as the one before
+// ts: AttachmentReadPlanner › refuses chunks that go round in a circle
 #[test]
 fn chunks_in_a_circle() {
     let t = tenant();
     let db = main_db(&t);
     with_file(&db, &numbers(10));
-    let mut e = chunks(&t).remove(0);
-    e.meta.dependency_ids = vec![e.meta.id.clone()];
-    e.sign(&people().me.unlock(PW).unwrap()).unwrap();
-    let store = t.store("main", Kind::Attachments).unwrap();
-    store.lock().unwrap().delete(std::slice::from_ref(&e.meta.id)).unwrap();
-    let id = e.meta.id.clone();
-    store.lock().unwrap().put(&[e]).unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let plan = mindoodb_core::files::read_plan(&store.lock().unwrap(), &id, 1 << 50, 0, 1 << 50);
-        let _ = tx.send(plan.map(|_| ()).map_err(|e| e.to_string()));
-    });
-    let out = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("goes on forever");
-    assert!(out.unwrap_err().contains("follows itself"));
+    let (good, me) = (chunks(&t).remove(0), people().me.unlock(PW).unwrap());
+    // Chunks with their size and the one before.
+    let plan = |all: &[(&str, i64, Option<&str>)], last: &str, size: u64, start: u64, end: u64| {
+        let mut store = Store::in_memory().unwrap();
+        for (id, original_size, before) in all {
+            let mut e = good.clone();
+            e.meta.id = id.to_string();
+            e.meta.original_size = *original_size;
+            e.meta.dependency_ids = before.iter().map(|b| b.to_string()).collect();
+            e.sign(&me).unwrap();
+            store.put(&[e]).unwrap();
+        }
+        let (last, (tx, rx)) = (last.to_string(), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            let _ = tx.send(mindoodb_core::files::read_plan(&store, &last, size, start, end).map_err(|e| e.to_string()));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10)).expect("goes on forever")
+    };
+    let p = plan(&[("a", 10, None), ("b", 10, Some("a")), ("c", 5, Some("b"))], "c", 25, 12, 22).unwrap();
+    assert_eq!(p.chunk_plans.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+    assert_eq!(p.offset_in_first_chunk, 2);
+    let e = plan(&[("a", 1, Some("a"))], "a", 1 << 50, 0, 1 << 50).err().unwrap();
+    assert!(e.contains("chunk a follows itself"), "{e}");
+    let e = plan(&[("a", 1, Some("c")), ("b", 1, Some("a")), ("c", 1, Some("b"))], "c", 1 << 50, 0, 1 << 50).err().unwrap();
+    assert!(e.contains("chunk c follows itself"), "{e}");
 }
 
 // ts: DBCache › should merge concurrent attachment additions across sync and restore merged attachments from cache

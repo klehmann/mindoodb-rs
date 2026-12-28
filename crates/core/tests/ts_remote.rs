@@ -31,17 +31,19 @@ type Request = (Vec<u8>, mpsc::Sender<Vec<u8>>);
 struct Pipe {
     requests: Mutex<mpsc::Sender<Request>>,
     calls: AtomicUsize,
+    fails_at: AtomicUsize,
 }
 impl Pipe {
     fn to(host: Host) -> Arc<Self> {
         let (send, requests) = mpsc::channel::<Request>();
         std::thread::spawn(move || requests.iter().for_each(|(q, back)| back.send(host.answer(&q)).unwrap()));
-        Arc::new(Self { requests: Mutex::new(send), calls: Default::default() })
+        Arc::new(Self { requests: Mutex::new(send), calls: Default::default(), fails_at: usize::MAX.into() })
     }
 }
 impl Link for Pipe {
     fn call(&self, request: &[u8]) -> Result<Vec<u8>> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
+        let n = self.calls.fetch_add(1, Ordering::Relaxed);
+        anyhow::ensure!(n != self.fails_at.load(Ordering::Relaxed), "disk full");
         let (send, answer) = mpsc::channel();
         self.requests.lock().unwrap().send((request.to_vec(), send))?;
         Ok(answer.recv()?)
@@ -232,6 +234,7 @@ fn a_whole_tenant() {
 }
 
 // ts: StoreMigration › copies source entries into an empty target once
+// ts: StoreMigration › continues on the next start
 #[test]
 fn moving_to_other_stores() {
     let dir = Dir::new("moved");
@@ -261,4 +264,45 @@ fn moving_to_other_stores() {
     drop(source);
     moved().remove("db1").unwrap();
     assert!(!moved().has("db1", Kind::Docs) && moved().db_ids().unwrap().is_empty());
+}
+
+// ts: StoreMigration › continues on the next call when a batch failed
+// ts: StoreMigration › is not assumed when an earlier version completed it: deleted entries stay deleted
+// ts: StoreMigration › entries deleted after a completed copy stay deleted, a new target is filled again
+#[test]
+fn moving_that_fails_in_between() {
+    let dir = Dir::new("move-fails");
+    let name = |i| format!("d{i:03}_x");
+    let all: Vec<Entry> = (0..450).map(|i| entry(&format!("d{i:03}"), &name(i), 4, &[], None)).collect();
+    let old = || SqliteStores::plain(dir.0.join("old"));
+    Store::new(old().open("db1", Kind::Docs).unwrap()).unwrap().put(&all).unwrap();
+    let (mut failed, mut n) = (0, 0);
+    // At every call on the way, once each.
+    loop {
+        let (to, pipe) = stores(&Dir::new(&format!("move-fails-{n}")));
+        let moved = MovedStores { to: Box::new(to), from: Box::new(old()) };
+        let at = pipe.calls.load(Ordering::Relaxed) + n;
+        pipe.fails_at.store(at, Ordering::Relaxed);
+        // It can do without the answer to one of them.
+        if let Err(e) = moved.open("db1", Kind::Docs) {
+            assert!(e.to_string().contains("disk full"), "{e}");
+            failed += 1;
+        }
+        let was_last = pipe.calls.load(Ordering::Relaxed) <= at;
+        pipe.fails_at.store(usize::MAX, Ordering::Relaxed);
+        let mut new = Store::new(moved.open("db1", Kind::Docs).unwrap()).unwrap();
+        let there = sorted(new.all_ids().unwrap());
+        assert!(there.iter().eq(all.iter().map(|e| &e.meta.id)), "{} entries after a failure at call {n}", there.len());
+        if was_last {
+            // What is deleted later does not come back.
+            for doc in ["d000", "d100", "d449"] {
+                assert_eq!(new.purge_doc(doc).unwrap(), 1);
+            }
+            drop(new);
+            assert_eq!(Store::new(moved.open("db1", Kind::Docs).unwrap()).unwrap().count().unwrap(), 447);
+            break;
+        }
+        n += 1;
+    }
+    assert!(failed > 7, "{failed} of {n}");
 }

@@ -2,6 +2,7 @@
 //! TypeScript implementation (entry layout v1, sync-v5, SQLite store schema v1).
 pub mod access;
 pub mod activity;
+pub mod admin_parts;
 pub mod admins;
 pub mod admissions;
 pub mod app;

@@ -286,7 +286,7 @@ impl Parser<'_> {
         if rest[len..].starts_with('.') {
             len += 1 + digits(&rest[len + 1..]);
         }
-        // `format` writes very large and very small ones like this. (The reference cannot read them.)
+        // `format` writes very large and very small ones like this.
         if let Some(power) = rest[len..].strip_prefix(['e', 'E']) {
             let sign = usize::from(power.starts_with(['+', '-']));
             let n = digits(&power[sign..]);
@@ -294,7 +294,9 @@ impl Parser<'_> {
         }
         let Some(n) = rest[..len].parse::<f64>().ok().filter(|n| n.is_finite()) else { return self.fail("Expected number literal") };
         self.at += len;
-        Ok(rest[..len].parse::<i64>().map_or_else(|_| n.into(), Into::into))
+        // 2e3 is 2000, as in the reference.
+        let is_whole = n.fract() == 0.0 && n.abs() < (1i64 << 53) as f64;
+        Ok(if is_whole { (n as i64).into() } else { rest[..len].parse::<i64>().map_or_else(|_| n.into(), Into::into) })
     }
     fn name(&mut self) -> R<String> {
         let starts = |c: char| c.is_ascii_alphabetic() || c == '_' || c == '$';

@@ -328,6 +328,12 @@ pub fn seconds_to_wait(dir: String) -> Option<u32> {
 pub async fn enter(dir: String, password: String, server: Option<String>) -> Result<Option<Arc<Mindoo>>> {
     Ok(aside(move || App::enter(Path::new(&dir), &password, server.as_deref())).await?.map(Mindoo::of))
 }
+/// Makes this device one of somebody who has lost theirs. `help` is `[{ "text", "password" }]`, see `App::recover`.
+#[uniffi::export]
+pub async fn recover(dir: String, password: String, device: String, help: String, server: Option<String>) -> Result<Option<Arc<Mindoo>>> {
+    let back = move || App::recover_with(Path::new(&dir), &password, &device, &help, server.as_deref());
+    Ok(aside(back).await?.map(Mindoo::of))
+}
 
 #[derive(uniffi::Object)]
 pub struct Mindoo(Arc<App>);
@@ -505,7 +511,7 @@ impl Mindoo {
         blocking::unblock(move || app.server()).await
     }
     pub fn is_admin(&self) -> bool {
-        self.0.admin().is_some()
+        self.0.is_admin()
     }
     /// For comparing before this device is approved on another one.
     pub fn device_code(&self) -> String {

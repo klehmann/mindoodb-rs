@@ -20,6 +20,8 @@ static BUTTON: AtomicBool = AtomicBool::new(false);
 fn show_progress(part: f64) { BAR.store((part * 100.) as u64, SeqCst) }
 fn show_list(rows: Vec<Doc<Item>>) -> bool { let mut l = LISTS.lock().unwrap(); l.push(rows.len()); rows.len() == 2 }
 fn show_edit_button() { BUTTON.store(true, SeqCst) }
+fn print_page(code: &str) { *SHEET.lock().unwrap() = code.into() }
+static SHEET: Mutex<String> = Mutex::new(String::new());
 fn user_confirmed(device: &str, code: &str) -> bool { !device.is_empty() && !code.is_empty() }
 fn until(what: &str, done: impl Fn() -> bool) {
     for _ in 0..200 { if done() { return } std::thread::sleep(Duration::from_millis(100)) }
@@ -85,13 +87,40 @@ fn the_snippets() -> std::result::Result<(), Box<dyn std::error::Error>> {
     {
         let (directory, phone) = (PathBuf::from("tablet"), team.clone());
         //@ device
-        assert!(tablet.unwrap().is_approved()?);
+        let tablet = tablet.unwrap();
+        assert!(tablet.is_approved()?);
         assert_eq!(phone.own_devices()?.iter().map(|d| d.label.clone()).collect::<Vec<_>>(), ["Anna's tablet"]);
+        //@ shareAdminKey
+        tablet.sync(&[])?;
+        //@ openAdminKey
+        //@@ // On the phone, after a sync. ==> phone.sync(&[])?;\n//
+        //@@ // On the tablet, after a sync: ==> tablet.sync(&[])?;
+        assert_eq!(tablet.admin_key().state()?.access, AdminAccess::Open);
+        tablet.sync(&[])?;
+        phone.sync(&[])?;
     }
+    let sheet = SHEET.lock().unwrap().clone();
+    team.admin_key().open(&sheet)?;
     {
         let phone = team.clone();
         //@ removeDevice
         assert!(phone.own_devices()?.is_empty());
+    }
+    {
+        let anna = team.clone();
+        carla.sync(&[])?; // brings the public keys of the two
+        ben.sync(&[])?;
+        anna.sync(&[])?;
+        //@ contacts
+        //@@ "Cleo Jones/Acme", "Dora Lee/Acme" ==> "Carla Jones/Acme"
+        carla.sync(&[])?;
+        ben.sync(&[])?;
+        let (of_ben, of_cleo) = (ben.recovery().help("Anna Smith/Acme")?, carla.recovery().help("Anna Smith/Acme")?);
+        let (text_of_ben, password_of_ben, text_of_cleo, password_of_cleo) = (of_ben.text, of_ben.password, of_cleo.text, of_cleo.password);
+        let directory = PathBuf::from("back");
+        //@ comeBack
+        assert!(back.unwrap().is_approved()?);
+        team.sync(&[])?;
     }
     {
         //@ write

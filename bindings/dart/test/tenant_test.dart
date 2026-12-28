@@ -335,6 +335,46 @@ void main() {
       expect(await titles(team), ['A', 'B', 'C', 'D']);
     }
 
+    // The administrator's key in parts.
+    expect((await anna.adminKey.state()).access, AdminAccess.whole);
+    final sheet = await anna.adminKey.share();
+    expect((sheet.devices.length, sheet.devices.contains('Tablet')), (2, true));
+    await anna.adminKey.lock();
+    expect(((await anna.adminKey.state()).access, anna.isAdmin), (AdminAccess.locked, true));
+    await tablet.sync();
+    await tablet.adminKey.ask('Let Dora in');
+    await anna.sync();
+    final asked = (await anna.adminKey.requests()).single;
+    expect((asked.device, asked.reason), ('Tablet', 'Let Dora in'));
+    await anna.adminKey.answer(asked, allow: true);
+    await tablet.sync();
+    final open = await tablet.adminKey.state();
+    expect((open.access, open.openUntil!.isAfter(DateTime.now())), (AdminAccess.open, true));
+    expect(open.devices, sheet.devices);
+    await anna.adminKey.open(sheet.code);
+    expect((await anna.adminKey.state()).access, AdminAccess.open);
+    // All devices are lost, and two people help.
+    expect(await anna.recovery.contacts(), isNull);
+    await anna.recovery.setContacts(['Ben Miller/Acme', 'Cleo Jones/Acme']);
+    final protection = await anna.recovery.protection();
+    expect((protection.hasContacts, protection.hasSheet, protection.isProtected), (true, false, true));
+    for (final team in [ben, cleo]) {
+      await team.sync();
+    }
+    expect(await ben.recovery.peopleToHelp(), ['cn=Anna Smith/o=Acme']);
+    final help = [for (final team in [ben, cleo]) await team.recovery.help('Anna Smith/Acme')];
+    final back =
+        await Tenant.recover('${dir.path}/back', password: 'secret', device: 'New phone', help: help) ?? await enter('back');
+    expect(await titles(back), ['A', 'B', 'C', 'D']);
+    final contacts = (await back.recovery.contacts())!;
+    expect((contacts.names.length, contacts.isActive), (2, true));
+    expect(DateTime.now().difference(contacts.date).inMinutes, lessThan(10));
+    await back.recovery.removeContacts();
+    expect(await back.recovery.createSheet(password: 'my first school'), isNotEmpty);
+    expect((await back.recovery.protection()).hasSheet, isTrue);
+    await back.recovery.removeSheets();
+    back.close();
+
     // Groups and rights.
     final administration = anna.administration;
     await administration.addToGroup('Editors', ['Ben Miller/Acme']);

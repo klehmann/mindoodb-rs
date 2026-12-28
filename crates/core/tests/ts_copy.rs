@@ -386,6 +386,38 @@ fn duplicates_in_place() {
     }
 }
 
+// ts: CopyDocument › copies nested values under %s
+#[test]
+fn copies_nested_values() {
+    use mindoodb_core::value;
+    let t = alpha();
+    let from = t.open_db("source-db").unwrap();
+    let day = value::timestamp(1_700_000_000_000);
+    let address = json!({ "city": "Rome", "geo": { "lat": 41.9, "tags": ["old", { "note": null }] }, "since": day });
+    let fields = json!({ "address": address, "lines": [{ "product": { "name": "Milk" }, "count": 2 }, ["a", ["b"]]],
+        "due": day, "raw": value::bytes(&[1, 2, 3]), "empty": {}, "none": [] });
+    let id = seed_with(&from, NewDoc::default(), fields.clone(), 0);
+    let named = CopyOptions { target: Target::Named("nested_copy_id"), ..NONE };
+    for (n, o) in
+        [NONE, CopyOptions { at: Some(i64::MAX), ..NONE }, named, CopyOptions { assume_unique_id: true, ..named }].iter().enumerate()
+    {
+        let to = t.open_db(&format!("target-{n}")).unwrap();
+        let c = from.copy_doc(&id, &to, o).unwrap();
+        let mut copy = to.get(&c.doc_id).unwrap();
+        for k in fields.as_object().unwrap().keys() {
+            assert_eq!(copy.get(k.as_str()).unwrap(), from.get(&id).unwrap().get(k.as_str()).unwrap(), "{k}");
+        }
+        to.edit(&mut copy, |d| {
+            assert_eq!((d.typed("due")?, d.typed("raw")?), (Some(day.clone()), Some(value::bytes(&[1, 2, 3]))));
+            Ok(())
+        })
+        .unwrap();
+        // The copy is a document of its own.
+        to.edit(&mut copy, |d| d.set(mindoodb_core::path!["address", "city"], "Oslo")).unwrap();
+        assert_eq!(field(&from, &id, "address")["city"], "Rome");
+    }
+}
+
 // ts: CopyDocument › forces replay and re-encryption, and reports the reason
 // ts: CopyDocument › copies history into the other tenant when re-authoring
 // ts: CopyDocument › flattens into the other tenant

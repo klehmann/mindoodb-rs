@@ -818,6 +818,21 @@ fn is_known(f: &Fixture, t: &Tenant) -> bool {
     f.host.is_trusted(key(t)).unwrap()
 }
 
+// ts: DeviceCertificates › needs a device on the grant: one of the certified devices can take the place of the last listed one
+#[test]
+fn a_certified_device_takes_the_place_of_the_last_one() {
+    let (mut f, alice, tablet) = with_tablet();
+    let laptop = f.stranger(&alice);
+    certify(&alice, &tablet, "tablet");
+    certify(&alice, &laptop, "laptop");
+    f.sync(UD);
+    f.host.register_user(&people().admin_key, &tablet.private_user(PW).unwrap().to_public(), Some("tablet")).unwrap();
+    f.revoke(&alice);
+    assert_eq!([&alice, &tablet, &laptop].map(|t| is_known(&f, t)), [false, true, true]);
+    f.revoke(&tablet);
+    assert_eq!([&tablet, &laptop].map(|t| is_known(&f, t)), [false, false]);
+}
+
 // ts: DeviceCertificates › lets a certified device act, read and sync for its person
 #[test]
 fn certified_device_works() {

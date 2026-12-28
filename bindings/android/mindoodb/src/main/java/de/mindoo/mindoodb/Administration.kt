@@ -92,6 +92,10 @@ import uniffi.mindoodb_ffi.Mindoo
     val operation: AccessOperation? = null,
     val id: String? = null,
     val fields: JsonObject? = null,
+    val reason: String? = null,
+    val code: String? = null,
+    val allow: Boolean? = null,
+    val password: String? = null,
 )
 private val requests = kotlinx.serialization.json.Json { encodeDefaults = true; explicitNulls = false }
 internal suspend inline fun <reified T> Mindoo.ask(request: ManageRequest): T = json.decodeFromString(order(request))

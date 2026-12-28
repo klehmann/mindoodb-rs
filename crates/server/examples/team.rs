@@ -61,10 +61,10 @@ fn main() -> Result<()> {
             anna.create_doc("notes", &json!({ "title": title, "done": false, "author": "Anna" }).to_string())?;
         }
         let admin = anna.admin_user().context("no administrator")?.to_public();
-        anna.tenant().publish_to_server(&ServerAdmin::new(&url, &boss.unlock(PW)?), &admin, anna.admin())?;
+        anna.tenant().publish_to_server(&ServerAdmin::new(&url, &boss.unlock(PW)?), &admin, anna.admin().as_deref())?;
     }
     let invitation =
-        anna.tenant().create_invitation(anna.admin().context("no administrator")?, &NewInvitation::new(LinkKind::Open, &url))?;
+        anna.tenant().create_invitation(&*anna.admin().context("no administrator")?, &NewInvitation::new(LinkKind::Open, &url))?;
     // Others get to know her device from the server.
     match std::env::var("MINDOODB_RELAY") {
         Ok(public) if public == "public" => mdb_iroh::start(&anna, mdb_iroh::Reach::Everywhere, "Anna's Mac")?,

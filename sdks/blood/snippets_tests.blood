@@ -96,6 +96,54 @@ priv fn device(laptop: mindoodb.Tenant, tablet: mindoodb.Tenant, password: mindo
     // @end
     assert status.at() == .Open
 }
+priv fn print_page(code: str) needs { std.sys.Stdio } { print(code) }
+priv fn share_admin_key(laptop: mindoodb.Tenant) needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
+    // @step shareAdminKey
+    let sheet = run(laptop.share_admin_key())?
+    print_page(sheet.code) // best as a QR code. Nobody can show it again
+    // @end
+}
+priv fn open_admin_key(laptop: mindoodb.Tenant, tablet: mindoodb.Tenant) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step openAdminKey
+    // The tablet asks
+    let _ = run(tablet.ask_for_admin_key("Let Ben in"))?
+    let _ = run(tablet.sync([]))?
+
+    // The laptop. Show the reason, and let the person decide
+    let _ = run(laptop.sync([]))?
+    for request in run(laptop.admin_key_requests())? {
+        let _ = run(laptop.answer_admin_key(request.id, user_confirmed(request.device, request.reason)))?
+    }
+    let _ = run(laptop.sync([]))?
+
+    // The tablet is administrator for five minutes
+    let _ = run(tablet.sync([]))?
+    let may = run(tablet.admin_key())?.at() == .Open
+    // @end
+    assert may
+}
+priv fn contacts(annas: mindoodb.Tenant) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step contacts
+    let _ = run(annas.set_recovery_contacts(["Ben Miller/Acme", "Cleo Jones/Acme", "Dora Lee/Acme"]))?
+    // @end
+}
+priv fn come_back(bens: mindoodb.Tenant, cleos: mindoodb.Tenant, annas: mindoodb.Tenant, password: mindoodb.Password) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    // @step comeBack
+    // Ben, and Cleo the same way: the text to send, and the password to say on the phone
+    let of_ben = run(bens.help_to_recover("Anna Smith/Acme"))?
+    let of_cleo = run(cleos.help_to_recover("Anna Smith/Acme"))?
+
+    // Anna, on her new device
+    let status = run(annas.recover("Anna's new computer", [of_ben, of_cleo], password))?
+    // @end
+    assert status.at() == .Open
+}
+priv fn join(team: mindoodb.Tenant, person: mindoodb.Tenant, name: str, password: mindoodb.Password) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
+    let text = run(person.request_to_join(name, "Computer", password))?.request
+    let _ = run(team.decide(run(team.read_request(text))?.id, true))?
+    let _ = run(person.enter_at("https://db.example.com", password))?
+    let _ = run(person.sync([]))?
+}
 priv fn remove_device(laptop: mindoodb.Tenant) needs { mindoodb_direct.Library } fails { mindoodb.Failed } {
     // @step removeDevice
     for device in run(laptop.own_devices())? {
@@ -291,6 +339,18 @@ test "the snippets of the Learning Center" {
         let tablet = mindoodb.tenant(dir.join("tablet")?)
         device(team, tablet, password)?
         assert run(team.own_devices())?.len() == 1
+        let cleos = mindoodb.tenant(dir.join("cleo")?)
+        join(team, cleos, "Cleo Jones/Acme", password)?
+        join(team, mindoodb.tenant(dir.join("dora")?), "Dora Lee/Acme", password)?
+        let _ = run(team.sync([]))?
+        share_admin_key(team)?
+        open_admin_key(team, tablet)?
+        contacts(team)?
+        let _ = run(bens.sync([]))?
+        let _ = run(cleos.sync([]))?
+        assert run(bens.people_to_help())? == ["Anna Smith/Acme"]
+        assert run(team.recovery_protection())?.contacts
+        come_back(bens, cleos, mindoodb.tenant(dir.join("back")?), password)?
         remove_device(team)?
         assert run(team.own_devices())?.is_empty()
 

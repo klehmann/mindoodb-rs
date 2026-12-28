@@ -502,7 +502,7 @@ impl Db<'_> {
         if self.id == USER_DIRECTORY_DB && op != "doc_create" {
             let stored = self.first_entry(doc_id)?;
             if is_personal_doc(doc_id) {
-                creator = stored.as_ref().or(first).and_then(|m| d.user_hash_at(&m.created_by_public_key, HEAD));
+                creator = stored.as_ref().or(first).and_then(|m| d.creator_hash_at(&m.created_by_public_key, HEAD));
             } else if stored.is_some() {
                 // One that is stored counts more than what somebody claims.
                 doc_hash = self.named_in(stored.as_ref())?;

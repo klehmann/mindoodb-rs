@@ -18,12 +18,14 @@ private struct UIImage { init?(data: Data) { nil } }
 private let password = "", link = "", identityFile = "", identityPassword = "", id = ""
 private let jpeg = Data(), numbers: [Float] = [], question: [Float] = []
 private let directory = URL.temporaryDirectory, url = URL(string: "https://db.example.com")!
-private nonisolated(unsafe) var team: Tenant! = nil, phone: Tenant! = nil, change: Change! = nil, administration: Administration! = nil, note: Doc<Item>! = nil
+private nonisolated(unsafe) var team: Tenant! = nil, phone: Tenant! = nil, tablet: Tenant! = nil, anna: Tenant! = nil, ben: Tenant! = nil, change: Change! = nil, administration: Administration! = nil, note: Doc<Item>! = nil
 private nonisolated(unsafe) var notes: Database! = nil, films: Database! = nil, db: Database! = nil, people: Database! = nil
 private nonisolated(unsafe) let yesterday = db.asOf(Date.now), byCountry = ViewDesign([:])
 private func userConfirmed(_ device: String, _ code: String) -> Bool { true }
 private func showList(_ rows: [Doc<JSON>]) {}
 private func showEditButton() {}
+private func printPage(_ code: String) {}
+private let textOfBen = "", passwordOfBen = "", textOfCleo = "", passwordOfCleo = ""
 '''
 KOTLIN = '''package de.mindoo.mindoodb.snippets
 import android.content.ContentResolver
@@ -54,6 +56,11 @@ val numbers: FloatArray get() = TODO()
 val question: FloatArray get() = TODO()
 val team: Tenant get() = TODO()
 val phone: Tenant get() = TODO()
+val tablet: Tenant get() = TODO()
+val anna: Tenant get() = TODO()
+val ben: Tenant get() = TODO()
+val textOfBen = ""; val passwordOfBen = ""; val textOfCleo = ""; val passwordOfCleo = ""
+fun printPage(code: String) {}
 val administration: Administration get() = TODO()
 val change: Change get() = TODO()
 val note: Doc<Item> get() = TODO()
@@ -129,6 +136,14 @@ Float32List get numbers => throw 0;
 Float32List get question => throw 0;
 Tenant get team => throw 0;
 Tenant get phone => throw 0;
+Tenant get tablet => throw 0;
+Tenant get anna => throw 0;
+Tenant get ben => throw 0;
+String get textOfBen => throw 0;
+String get passwordOfBen => throw 0;
+String get textOfCleo => throw 0;
+String get passwordOfCleo => throw 0;
+void printPage(String code) {}
 Administration get administration => throw 0;
 Change get change => throw 0;
 Doc get note => throw 0;
@@ -147,7 +162,9 @@ REACT_NATIVE = '''import type { Change, Database, Doc } from '../src/index.ts';
 declare const directory: string, password: string, link: string, identityFile: string, identityPassword: string, id: string, trip: string, cache: string;
 declare const numbers: Float32Array, question: Float32Array, picked: { uri: string }, change: Change, note: Doc<{ title: string }>;
 type Db = Database<Record<string, unknown>>;
-declare const team: Tenant, phone: Tenant, administration: Tenant['administration'];
+declare const textOfBen: string, passwordOfBen: string, textOfCleo: string, passwordOfCleo: string;
+declare function printPage(code: string): void;
+declare const team: Tenant, phone: Tenant, tablet: Tenant, anna: Tenant, ben: Tenant, administration: Tenant['administration'];
 declare const notes: Db, films: Db, trips: Db, db: Db, people: Db, yesterday: ReturnType<Db['asOf']>;
 declare const byCountry: Parameters<Db['view']>[0];
 declare function userConfirmed(device: string, code: string): Promise<boolean>;
@@ -157,7 +174,9 @@ declare function showEditButton(): void;
 TYPESCRIPT = '''declare const adminPassword: string, annaPassword: string, benPassword: string, tabletPassword: string, serverAdminPassword: string;
 declare const serverAdmin: PrivateUserId, jpegBytes: Uint8Array, productId: string, change: { entryId: string }, orders: MindooDB, people: MindooDB;
 declare const model: { embed(text: string): Promise<Float32Array> };
+declare const bens: MindooTenant, printedCode: string, newPassword: string, textOfCarla: string, passwordOfCarla: string;
 declare function showCode(code: string): void;
+declare function printPage(code: string): void;
 declare function userConfirmed(name: string, code: string): boolean;
 declare function showList(rows: unknown[]): void;
 declare function showProgress(phase: string, entries: number): void;
@@ -168,7 +187,7 @@ declare function showEditButton(): void;
 def of_website(website, name):
     text = (Path(website) / f'src/data/snippets/{name}.ts').read_text()
     found = re.findall(r'^\t(\w+): `((?:\\.|[^`\\])*)`,$', text, re.M | re.S)
-    assert len(found) == 32 + (name == 'blood'), (name, len(found))
+    assert len(found) == 36 + (name == 'blood'), (name, len(found))
     return {k: re.sub(r'\\([`$\\])', r'\1', v) for k, v in found}
 
 

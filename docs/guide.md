@@ -515,6 +515,222 @@ a new device. A device that never connects again keeps what it has.
 Everybody who was let in with one of these packages may do that, and so may whoever founded the tenant. An administrator with another
 program can let somebody in without this right. Then `canAddDevices` is false, and the device needs the administrator, as follows.
 
+### An administrator with more than one device
+
+Whoever founds the tenant has the administrator's key, and only on that device. If it is lost, nobody can let people in any more, and if it
+is stolen, the thief is administrator. With a second device you can do better: `share` splits the key, so that each device has a part and
+**any two of them open it together**. It also returns a sheet to print, which stands in for the second device. Call it once, after the
+second device was added:
+
+```swift
+let sheet = try await phone.adminKey.share()
+printPage(sheet.code)   // best as a QR code. Nobody can show it again
+```
+
+```kotlin
+val sheet = phone.adminKey.share()
+printPage(sheet.code)   // best as a QR code. Nobody can show it again
+```
+
+```rust
+let sheet = phone.admin_key().share()?;
+print_page(&sheet.code);   // best as a QR code. Nobody can show it again
+```
+
+```dart
+final sheet = await phone.adminKey.share();
+printPage(sheet.code); // best as a QR code. Nobody can show it again
+```
+
+```ts
+const sheet = await phone.adminKey.share();
+printPage(sheet.code); // best as a QR code. Nobody can show it again
+```
+
+From then on, whatever only an administrator can do fails until the key is open. The app asks for it, with a reason, and it is open for
+five minutes once the person has agreed on another device:
+
+```swift
+if try await tablet.adminKey.state().access == .locked {
+    try await tablet.adminKey.ask("Let Ben in")
+    try await tablet.sync()
+}
+
+// On the phone, after a sync. Show the reason, and let the person decide:
+for request in try await phone.adminKey.requests() {
+    try await phone.adminKey.answer(request, allow: userConfirmed(request.device, request.reason))
+}
+try await phone.sync()
+
+// On the tablet, after a sync:
+if try await tablet.adminKey.state().access == .open { try await tablet.administration.addToGroup("Editors", ["Ben Miller/Acme"]) }
+```
+
+```kotlin
+if (tablet.adminKey.state().access == AdminAccess.LOCKED) {
+    tablet.adminKey.ask("Let Ben in")
+    tablet.sync()
+}
+
+// On the phone, after a sync. Show the reason, and let the person decide:
+for (request in phone.adminKey.requests()) {
+    phone.adminKey.answer(request, allow = userConfirmed(request.device, request.reason))
+}
+phone.sync()
+
+// On the tablet, after a sync:
+if (tablet.adminKey.state().access == AdminAccess.OPEN) tablet.administration.addToGroup("Editors", listOf("Ben Miller/Acme"))
+```
+
+```rust
+if tablet.admin_key().state()?.access == AdminAccess::Locked {
+    tablet.admin_key().ask("Let Ben in")?;
+    tablet.sync(&[])?;
+}
+
+// On the phone, after a sync. Show the reason, and let the person decide:
+for request in phone.admin_key().requests()? {
+    phone.admin_key().answer(&request, user_confirmed(&request.device, &request.reason))?;
+}
+phone.sync(&[])?;
+
+// On the tablet, after a sync:
+if tablet.admin_key().state()?.access == AdminAccess::Open {
+    tablet.administration().add_to_group("Editors", &["Ben Miller/Acme"])?;
+}
+```
+
+```dart
+if ((await tablet.adminKey.state()).access == AdminAccess.locked) {
+  await tablet.adminKey.ask('Let Ben in');
+  await tablet.sync();
+}
+
+// On the phone, after a sync. Show the reason, and let the person decide:
+for (final request in await phone.adminKey.requests()) {
+  await phone.adminKey.answer(request, allow: await userConfirmed(request.device, request.reason));
+}
+await phone.sync();
+
+// On the tablet, after a sync:
+if ((await tablet.adminKey.state()).access == AdminAccess.open) {
+  await tablet.administration.addToGroup('Editors', ['Ben Miller/Acme']);
+}
+```
+
+```ts
+if ((await tablet.adminKey.state()).access === 'locked') {
+  await tablet.adminKey.ask('Let Ben in');
+  await tablet.sync();
+}
+
+// On the phone, after a sync. Show the reason, and let the person decide:
+for (const request of await phone.adminKey.requests()) {
+  await phone.adminKey.answer(request, await userConfirmed(request.device, request.reason));
+}
+await phone.sync();
+
+// On the tablet, after a sync:
+if ((await tablet.adminKey.state()).access === 'open') {
+  await tablet.administration.addToGroup('Editors', ['Ben Miller/Acme']);
+}
+```
+
+- **Without the other device**, `adminKey.open` takes the code of the sheet. Alone it opens nothing: it needs a device of the person.
+- **A device that is added while the key is open** gets a part too. Otherwise open the key and call `share` again, with a new sheet.
+- **After a device was lost**, open the key, remove the device, and call `share` again. All earlier parts and sheets are worthless then.
+- `isAdmin` stays true while the key is locked.
+
+### When all devices are lost
+
+What a person has is encrypted with keys that only their devices have, so nobody can bring them back afterwards, not even the
+administrator. A second device is the best protection. These two work without one, and the person has to choose them in time.
+
+**People they trust.** Any two of them together bring the person back. They could also act as the person if they agreed to, so it should be
+people who would not:
+
+```swift
+try await anna.recovery.setContacts(["Ben Miller/Acme", "Cleo Jones/Acme", "Dora Lee/Acme"])
+```
+
+```kotlin
+anna.recovery.setContacts(listOf("Ben Miller/Acme", "Cleo Jones/Acme", "Dora Lee/Acme"))
+```
+
+```rust
+anna.recovery().set_contacts(&["Ben Miller/Acme", "Cleo Jones/Acme", "Dora Lee/Acme"])?;
+```
+
+```dart
+await anna.recovery.setContacts(['Ben Miller/Acme', 'Cleo Jones/Acme', 'Dora Lee/Acme']);
+```
+
+```ts
+await anna.recovery.setContacts(['Ben Miller/Acme', 'Cleo Jones/Acme', 'Dora Lee/Acme']);
+```
+
+When Anna has lost her phone, she calls two of them. Each makes a text to send her and a password to tell her on the phone, and her new
+device takes both:
+
+```swift
+// Ben, and Cleo the same way:
+let help = try await ben.recovery.help("Anna Smith/Acme")
+
+// Anna:
+let back = try await Tenant.recover(at: directory, password: password, device: "Anna's new iPhone",
+    help: [Help(text: textOfBen, password: passwordOfBen), Help(text: textOfCleo, password: passwordOfCleo)])
+```
+
+```kotlin
+// Ben, and Cleo the same way:
+val help = ben.recovery.help("Anna Smith/Acme")
+
+// Anna:
+val back = Tenant.recover(directory, password, "Anna's new phone",
+    help = listOf(Help(textOfBen, passwordOfBen), Help(textOfCleo, passwordOfCleo)))
+```
+
+```rust
+// Ben, and Cleo the same way:
+let help = ben.recovery().help("Anna Smith/Acme")?;
+
+// Anna:
+let help = [Help { text: text_of_ben, password: password_of_ben }, Help { text: text_of_cleo, password: password_of_cleo }];
+let back = Tenant::recover(&directory, &password, "Anna's new phone", &help, None)?;
+```
+
+```dart
+// Ben, and Cleo the same way:
+final help = await ben.recovery.help('Anna Smith/Acme');
+
+// Anna:
+final back = await Tenant.recover(directory, password: password, device: "Anna's new phone", help: [
+  Help(text: textOfBen, password: passwordOfBen),
+  Help(text: textOfCleo, password: passwordOfCleo),
+]);
+```
+
+```ts
+// Ben, and Cleo the same way:
+const help = await ben.recovery.help('Anna Smith/Acme');
+
+// Anna:
+const back = await Tenant.recover(directory, {
+  password,
+  device: "Anna's new phone",
+  help: [{ text: textOfBen, password: passwordOfBen }, { text: textOfCleo, password: passwordOfCleo }],
+});
+```
+
+She has all her data again, and what the two gave her is worthless from then on. If `recover` returns nothing, the server wants to be left
+alone for a moment: go on with `Tenant.enter`.
+
+**A sheet of paper** with a password that only the person knows. `recovery.createSheet(password)` returns the text to print, and
+`Tenant.recover` takes it as the only `help`. It works more than once, and a new sheet makes the earlier one worthless.
+
+`recovery.protection()` says what a person has of all this, which is a good reason to remind them: `isProtected` is false as long as losing
+this device would lose everything. The administrator's key is not part of it. That is what the sheet of `adminKey.share` is for.
+
 ### Without a link, or with the administrator's help
 
 The text of `requestToJoin` works for other people too: the administrator reads it with `readRequest` and decides about it as in step 3
@@ -3030,8 +3246,8 @@ await team.deleteFromDevice();
 team.close();
 ```
 
-Afterwards the device has to join again, as a new one. This fails, too, if there are unsent changes. It also fails on the device that founded
-the tenant, because only that one has the administrator's keys: without them nobody can let others in any more. `anyway` deletes it all the
-same. Your own files in the directory stay.
+Afterwards the device has to join again, as a new one. This fails, too, if there are unsent changes. It also fails on a device
+that alone has the administrator's key, as the one that founded the tenant until `adminKey.share` was called: without the key nobody can let
+others in any more. `anyway` deletes it all the same. Your own files in the directory stay.
 
 If nobody knows the password any more, `Tenant.delete` takes the directory and needs none. It does not ask about unsent changes.

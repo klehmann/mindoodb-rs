@@ -109,17 +109,45 @@ void main() => test('the snippets', timeout: const Timeout(Duration(minutes: 3))
     carla = bens!;
     expect(await carla.isApproved(), isTrue);
   }
+  var theSheet = '';
   {
     final directory = '${root.path}/tablet', phone = team;
     //@ device
     expect(await tablet!.isApproved(), isTrue);
     expect([for (final d in await phone.ownDevices()) d.label], ["Anna's tablet"]);
+    void printPage(String code) => theSheet = code;
+    //@ shareAdminKey
+    await tablet.sync();
+    //@ openAdminKey
+    //@@ // On the phone, after a sync. ==> await phone.sync();\n//
+    //@@ // On the tablet, after a sync: ==> await tablet.sync();
+    expect((await tablet.adminKey.state()).access, AdminAccess.open);
+    await tablet.sync();
+    await phone.sync();
     tablet.close();
   }
+  await team.adminKey.open(theSheet);
   {
     final phone = team;
     //@ removeDevice
     expect(await phone.ownDevices(), isEmpty);
+  }
+  {
+    final anna = team;
+    for (final t in [carla, ben, anna]) {
+      await t.sync(); // brings the public keys of the two
+    }
+    //@ contacts
+    //@@ 'Cleo Jones/Acme', 'Dora Lee/Acme' ==> 'Carla Jones/Acme'
+    await carla.sync();
+    await ben.sync();
+    final first = await ben.recovery.help('Anna Smith/Acme'), second = await carla.recovery.help('Anna Smith/Acme');
+    final textOfBen = first.text, passwordOfBen = first.password, textOfCleo = second.text, passwordOfCleo = second.password;
+    final directory = '${root.path}/back';
+    //@ comeBack
+    expect(await back!.isApproved(), isTrue);
+    back.close();
+    await team.sync();
   }
 
   {

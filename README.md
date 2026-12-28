@@ -60,6 +60,8 @@ MDB_TENANT=DIR cargo test -p mindoodb-core --test ts_tenant -- --ignored && node
 # Sealed documents both ways (see interop/sealed.cjs for the three steps):
 MDB_SEALED=DIR cargo test -p mindoodb-core --test ts_sealed -- --ignored sealed_for_typescript
 MDB_IDENTITY=FILE cargo test -p mindoodb-core --test ts_identity -- --ignored && node interop/identity.cjs FILE
+# An administrator key in parts, opened between a device with this core and one with TypeScript:
+MINDOODB_DIR=... cargo test -p mindoodb-core --test admin_parts -- --include-ignored
 PLAYWRIGHT_DIR=... node bindings/web/check.cjs   # tests in Chromium and WebKit
 cargo run --release -p mdb-server --example team -- DIR   # a server for both apps, prints an invitation
 ./bindings/web/build.sh && PLAYWRIGHT_DIR=... node bindings/web/probe.cjs fix.json chromium "Title"  # or webkit

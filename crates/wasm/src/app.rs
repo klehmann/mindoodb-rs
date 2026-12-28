@@ -75,6 +75,10 @@ pub fn open_with(dir: &str, keys: &str) -> Js<WebApp> {
 pub fn enter(dir: &str, password: &str, server: Option<String>) -> Js<Option<WebApp>> {
     App::enter(Path::new(dir), password, server.as_deref()).map(|a| a.map(WebApp::of)).map_err(err)
 }
+#[wasm_bindgen]
+pub fn recover(dir: &str, password: &str, device: &str, help: &str, server: Option<String>) -> Js<Option<WebApp>> {
+    App::recover_with(Path::new(dir), password, device, help, server.as_deref()).map(|a| a.map(WebApp::of)).map_err(err)
+}
 
 fn join_request(r: mindoodb_core::app::JoinRequest) -> serde_json::Value {
     json!({
@@ -405,7 +409,7 @@ impl WebApp {
     }
     /// What does not change: `[id, whether it is an administrator's, code of this device]`
     pub fn about(&self) -> Array {
-        Array::of3(&self.app.tenant().id().into(), &self.app.admin().is_some().into(), &self.app.device_code().into())
+        Array::of3(&self.app.tenant().id().into(), &self.app.is_admin().into(), &self.app.device_code().into())
     }
     /// Then `sync_part` until it returns something.
     pub fn start_sync(&self, dbs: Vec<String>) -> Js<()> {

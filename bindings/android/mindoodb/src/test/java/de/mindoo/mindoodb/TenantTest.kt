@@ -334,6 +334,42 @@ class TenantTest {
             add(cleo, "D")
             for (team in listOf(cleo, ben, anna, tablet)) assertEquals(listOf("A", "B", "C", "D"), titles(team))
 
+            // The administrator's key in parts.
+            assertEquals(AdminAccess.WHOLE, anna.adminKey.state().access)
+            val sheet = anna.adminKey.share()
+            assertTrue(sheet.devices.size == 2 && "Tablet" in sheet.devices)
+            anna.adminKey.lock()
+            assertTrue(anna.adminKey.state().access == AdminAccess.LOCKED && anna.isAdmin)
+            tablet.sync()
+            tablet.adminKey.ask("Let Dora in")
+            anna.sync()
+            val asked = anna.adminKey.requests().single()
+            assertEquals("Tablet" to "Let Dora in", asked.device to asked.reason)
+            anna.adminKey.answer(asked, allow = true)
+            tablet.sync()
+            val open = tablet.adminKey.state()
+            assertEquals(AdminAccess.OPEN to sheet.devices, open.access to open.devices)
+            assertTrue(open.openUntil!!.toEpochMilli() > System.currentTimeMillis())
+            anna.adminKey.open(sheet.code)
+            assertEquals(AdminAccess.OPEN, anna.adminKey.state().access)
+            // All devices are lost, and two people help.
+            assertEquals(null, anna.recovery.contacts())
+            anna.recovery.setContacts(listOf("Ben Miller/Acme", "Cleo Jones/Acme"))
+            val protection = anna.recovery.protection()
+            assertEquals(listOf(true, false, true), listOf(protection.hasContacts, protection.hasSheet, protection.isProtected))
+            for (team in listOf(ben, cleo)) team.sync()
+            assertEquals(listOf("cn=Anna Smith/o=Acme"), ben.recovery.peopleToHelp())
+            val help = listOf(ben, cleo).map { it.recovery.help("Anna Smith/Acme") }
+            val back = Tenant.recover(File(dir, "back"), "secret", "New phone", help) ?: enter("back")
+            assertEquals(listOf("A", "B", "C", "D"), titles(back))
+            val contacts = back.recovery.contacts()!!
+            assertTrue(contacts.names.size == 2 && contacts.isActive && contacts.date.toEpochMilli() > System.currentTimeMillis() - 600_000)
+            back.recovery.removeContacts()
+            assertTrue(back.recovery.createSheet("my first school").isNotEmpty())
+            assertTrue(back.recovery.protection().hasSheet)
+            back.recovery.removeSheets()
+            back.close()
+
             // Groups and rights.
             val administration = anna.administration
             administration.addToGroup("Editors", listOf("Ben Miller/Acme"))

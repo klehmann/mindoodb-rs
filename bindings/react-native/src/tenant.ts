@@ -1,5 +1,7 @@
 import * as core from '#core';
+import { AdminKey } from './adminKey.ts';
 import { Administration } from './administration.ts';
+import { Recovery, type Help } from './recovery.ts';
 import { Database, toPath } from './database.ts';
 import { Draft } from './draft.ts';
 import { follow, type Stop } from './follow.ts';
@@ -51,15 +53,20 @@ export class Tenant {
     this.isAdmin = core.isAdmin();
     this.deviceCode = core.deviceCode();
     this.administration = new Administration(core);
+    this.adminKey = new AdminKey(core);
+    this.recovery = new Recovery(core);
   }
   private core: core.MindooLike;
   private readonly opened = new Map<string, Database<any>>();
   readonly id: string;
+  /** When this was opened, also while the key is locked, see {@link adminKey}. */
   readonly isAdmin: boolean;
   /** For comparing before another device approves this one. */
   readonly deviceCode: string;
   /** Members, groups and rights. */
   readonly administration: Administration;
+  readonly adminKey: AdminKey;
+  readonly recovery: Recovery;
 
   static exists(directory: string): Promise<boolean> {
     return core.hasTenant(toPath(directory));
@@ -125,6 +132,19 @@ export class Tenant {
   static async enter(directory: string, { password, server }: { password: string; server?: string }): Promise<Tenant | undefined> {
     const entered = await core.enter(toPath(directory), password, server);
     return entered && new Tenant(entered);
+  }
+  /**
+   * Makes this device one of somebody who has lost all of theirs, with the `help` of two contacts, see `Recovery.help`, or
+   * with one sheet and its password. `password` is a new one for this device. Undefined if the server wants to be left
+   * alone: then go on with {@link enter}. Contacts are renewed: what the two gave is worthless afterwards.
+   */
+  static async recover(
+    directory: string,
+    { password, device, help, server, storage = 'encrypted' }: { password: string; device: string; help: Help[]; server?: string; storage?: Person['storage'] },
+  ): Promise<Tenant | undefined> {
+    await core.setStorage(toPath(directory), STORAGE[storage]);
+    const back = await core.recover(toPath(directory), password, device, JSON.stringify(help), server);
+    return back && new Tenant(back);
   }
 
   /** What people call the tenant. Only members can read it. */

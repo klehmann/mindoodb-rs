@@ -101,17 +101,44 @@ test('the snippets', { timeout: 180_000 }, async () => {
     carla = bens!;
     assert.ok(await carla.isApproved());
   }
+  let theSheet = '';
   {
     const directory = `${root}/tablet`, phone = team;
     //@ device
     assert.ok(await tablet!.isApproved());
     assert.deepEqual((await phone.ownDevices()).map((d) => d.label), ["Anna's tablet"]);
+    const printPage = (code: string) => void (theSheet = code);
+    await (async (tablet: Tenant) => {
+      //@ shareAdminKey
+      await tablet.sync();
+      //@ openAdminKey
+      //@@ // On the phone, after a sync. ==> await phone.sync();\n//
+      //@@ // On the tablet, after a sync: ==> await tablet.sync();
+      assert.equal((await tablet.adminKey.state()).access, 'open');
+      await tablet.sync();
+      await phone.sync();
+    })(tablet!);
     tablet!.close();
   }
+  await team.adminKey.open(theSheet);
   {
     const phone = team;
     //@ removeDevice
     assert.deepEqual(await phone.ownDevices(), []);
+  }
+  {
+    const anna = team;
+    for (const t of [carla, ben, anna]) await t.sync(); // brings the public keys of the two
+    //@ contacts
+    //@@ 'Cleo Jones/Acme', 'Dora Lee/Acme' ==> 'Carla Jones/Acme'
+    for (const t of [carla, ben]) await t.sync();
+    const { text: textOfBen, password: passwordOfBen } = await ben.recovery.help('Anna Smith/Acme');
+    const { text: textOfCleo, password: passwordOfCleo } = await carla.recovery.help('Anna Smith/Acme');
+    const directory = `${root}/back`;
+    //@ comeBack
+    assert.ok(await back!.isApproved());
+    back!.close();
+    await team.sync();
   }
 
   {

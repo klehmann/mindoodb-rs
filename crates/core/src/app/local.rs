@@ -113,7 +113,7 @@ impl App {
         self.stop_direct();
         let _one = self.without_sync();
         if !anyway {
-            ensure!(self.admin.is_none(), OnlyHere("only this device has the administrator's keys of the tenant".into()));
+            ensure!(!self.has_whole_admin_key(), OnlyHere("only this device has the administrator's keys of the tenant".into()));
             for db in self.names()?.iter().map(String::as_str).chain([USER_DIRECTORY_DB]) {
                 let unsent = self.unsent(db)?;
                 ensure!(unsent == 0, OnlyHere(format!("database \"{db}\" has {unsent} changes that are not on the server")));

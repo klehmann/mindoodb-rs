@@ -159,7 +159,7 @@ impl App {
             tenant: others::opened(tenant),
             dir: dir.into(),
             account: Mutex::new(account),
-            admin: None,
+            admin: Mutex::new(super::AdminState::Closed),
             is_guest: true,
             saved: Mutex::default(),
             syncing: Mutex::default(),

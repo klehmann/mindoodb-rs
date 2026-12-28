@@ -190,6 +190,18 @@ pub fn seconds_to_wait(dir: String) -> Option<u32> {
 pub fn enter(dir: String, password: String, server: Option<String>) -> Result<Option<Arc<Mindoo>>, MindooError> {
     Ok(App::enter(Path::new(&dir), &password, server.as_deref()).map_err(err)?.map(|a| Arc::new(Mindoo(Arc::new(a)))))
 }
+/// Makes this device one of somebody who has lost theirs. `help` is `[{ "text", "password" }]`, see `App::recover`.
+#[uniffi::export]
+pub fn recover(
+    dir: String,
+    password: String,
+    device: String,
+    help: String,
+    server: Option<String>,
+) -> Result<Option<Arc<Mindoo>>, MindooError> {
+    let back = App::recover_with(Path::new(&dir), &password, &device, &help, server.as_deref()).map_err(err)?;
+    Ok(back.map(|a| Arc::new(Mindoo(Arc::new(a)))))
+}
 
 /// A file that is open for reading anywhere in it.
 #[derive(uniffi::Object)]
@@ -507,7 +519,7 @@ impl Mindoo {
         self.0.remove_file(&db, &id, &file).map_err(err)
     }
     pub fn is_admin(&self) -> bool {
-        self.0.admin().is_some()
+        self.0.is_admin()
     }
     /// Of this device. The databases stay as they are.
     pub fn change_password(&self, old: String, new: String) -> Result<(), MindooError> {

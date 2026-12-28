@@ -21,6 +21,7 @@ module.exports = [
   ["BasicOnDiskContentAddressedStore", 3, "Merging the segments of the metadata index. Rust has an SQLite file instead and removes the segments."],
   ["DocStateTable", 6, "The list of documents, its packed copy and its older formats. TypeScript keeps them beside the store, Rust reads the store's own tables."],
   ["DBCache", 2, "A list of documents that is behind the store, and the option to compare them. Rust has no such list."],
+  ["StoreMigration", 1, "Copies that an earlier version left half done without a mark. Rust has always marked how far it came."],
   ["SqliteSchema", 2, "Steps from older tables of the list of documents, and one version per component in a shared file. In Rust each cache is a file with its own version."],
   ["DocCacheL2Delta", 1, "Records of an older cache format. Rust never wrote them and builds its cache itself."],
   ["DirectoryStateNode", 1, "The text form in which the state of the directory is cached. Rust reads the directory's entries."],

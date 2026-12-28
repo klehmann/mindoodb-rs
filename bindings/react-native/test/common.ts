@@ -477,6 +477,43 @@ export async function waysIn(dir: string, assert: Assert, url: string, user: { f
   await add(cleo, 'D');
   for (const team of [cleo, ben, anna, tablet]) assert.deepEqual(await titles(team), ['A', 'B', 'C', 'D']);
 
+  // The administrator's key in parts.
+  assert.equal((await anna.adminKey.state()).access, 'whole');
+  const sheet = await anna.adminKey.share();
+  assert.ok(sheet.devices.length === 2 && sheet.devices.includes('Tablet'));
+  await anna.adminKey.lock();
+  assert.ok((await anna.adminKey.state()).access === 'locked' && anna.isAdmin);
+  await tablet.sync();
+  await tablet.adminKey.ask('Let Dora in');
+  await anna.sync();
+  const [asked, ...none] = await anna.adminKey.requests();
+  assert.deepEqual([asked!.device, asked!.reason, none.length], ['Tablet', 'Let Dora in', 0]);
+  await anna.adminKey.answer(asked!, true);
+  await tablet.sync();
+  const open = await tablet.adminKey.state();
+  assert.deepEqual([open.access, open.devices], ['open', sheet.devices]);
+  assert.ok(open.openUntil!.getTime() > Date.now());
+  await anna.adminKey.open(sheet.code);
+  assert.equal((await anna.adminKey.state()).access, 'open');
+  // All devices are lost, and two people help.
+  assert.equal(await anna.recovery.contacts(), undefined);
+  await anna.recovery.setContacts(['Ben Miller/Acme', 'Cleo Jones/Acme']);
+  const { hasContacts, hasSheet, isProtected } = await anna.recovery.protection();
+  assert.deepEqual([hasContacts, hasSheet, isProtected], [true, false, true]);
+  for (const team of [ben, cleo]) await team.sync();
+  assert.deepEqual(await ben.recovery.peopleToHelp(), ['cn=Anna Smith/o=Acme']);
+  const help = [await ben.recovery.help('Anna Smith/Acme'), await cleo.recovery.help('Anna Smith/Acme')];
+  const back =
+    (await Tenant.recover(`${dir}/back`, { password: 'secret', device: 'New phone', help })) ?? (await enter(`${dir}/back`));
+  assert.deepEqual(await titles(back), ['A', 'B', 'C', 'D']);
+  const contacts = await back.recovery.contacts();
+  assert.ok(contacts!.names.length === 2 && contacts!.isActive && Date.now() - contacts!.date.getTime() < 600_000);
+  await back.recovery.removeContacts();
+  assert.ok(await back.recovery.createSheet({ password: 'my first school' }));
+  assert.ok((await back.recovery.protection()).hasSheet);
+  await back.recovery.removeSheets();
+  back.close();
+
   // Groups and rights.
   const { administration } = anna;
   await administration.addToGroup('Editors', ['Ben Miller/Acme']);

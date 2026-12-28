@@ -158,6 +158,10 @@ pub fn seconds_to_wait(dir: String) -> Option<u32> {
 pub fn enter(dir: String, password: String, server: Option<String>) -> Result<Option<Mindoo>> {
     Ok(App::enter(Path::new(&dir), &password, server.as_deref())?.map(Mindoo::of))
 }
+/// Makes this device one of somebody who has lost theirs. `help` is `[{ "text", "password" }]`, see `App::recover`.
+pub fn recover(dir: String, password: String, device: String, help: String, server: Option<String>) -> Result<Option<Mindoo>> {
+    Ok(App::recover_with(Path::new(&dir), &password, &device, &help, server.as_deref())?.map(Mindoo::of))
+}
 fn join_request(r: mindoodb_core::app::JoinRequest) -> JoinRequest {
     JoinRequest {
         id: r.id,
@@ -289,7 +293,7 @@ impl Mindoo {
     }
     #[frb(sync)]
     pub fn is_admin(&self) -> bool {
-        self.0.admin().is_some()
+        self.0.is_admin()
     }
     #[frb(sync)]
     pub fn device_code(&self) -> String {

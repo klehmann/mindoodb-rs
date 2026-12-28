@@ -229,10 +229,10 @@ pub(crate) fn check_rows(chunks: &[u8], most: impl Fn(usize) -> u64) -> Result<(
     }
     Ok(())
 }
-fn inflate(data: &[u8]) -> Option<Vec<u8>> {
+fn inflate(data: &[u8], most: u64) -> Option<Vec<u8>> {
     let mut out = vec![];
-    let n = flate2::bufread::DeflateDecoder::new(data).take(MOST_BYTES + 1).read_to_end(&mut out).ok()?;
-    (n as u64 <= MOST_BYTES).then_some(out)
+    let n = flate2::bufread::DeflateDecoder::new(data).take(most + 1).read_to_end(&mut out).ok()?;
+    (n as u64 <= most).then_some(out)
 }
 /// What one change or one column may unpack to.
 const MOST_BYTES: u64 = 256 << 20;
@@ -293,7 +293,7 @@ impl<'a> Reader<'a> {
         let unpacked;
         let (kind, data) = match kind {
             2 => {
-                unpacked = inflate(data)?;
+                unpacked = inflate(data, MOST_BYTES)?;
                 (1, &unpacked[..])
             }
             _ => (kind, data),
@@ -322,7 +322,7 @@ impl<'a> Reader<'a> {
         let mut all = vec![];
         for (spec, length) in columns {
             let column = r.take(length)?;
-            all.push((spec & 7, if spec >> 3 & 1 == 1 { inflate(column)?.into() } else { Cow::from(column) }));
+            all.push((spec & 7, if spec >> 3 & 1 == 1 { inflate(column, MOST_BYTES)?.into() } else { Cow::from(column) }));
         }
         let bytes: usize = all.iter().map(|(_, column)| column.len()).sum();
         let most = most(bytes.min(came_in.saturating_mul(BEST_RATIO)));
@@ -373,5 +373,40 @@ impl<'a> Reader<'a> {
             rows = rows.checked_add(n)?;
         }
         Some(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{write::DeflateEncoder, Compression};
+    use std::io::Write;
+
+    fn packed(data: &[u8], level: u32) -> Vec<u8> {
+        let mut e = DeflateEncoder::new(vec![], Compression::new(level));
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    }
+
+    // ts: AutomergeChunkGuard › reads what zlib wrote: %s
+    // ts: AutomergeChunkGuard › stops at the limit
+    // ts: AutomergeChunkGuard › fails for data that ends early or is damaged
+    #[test]
+    fn unpacks_up_to_a_limit() {
+        let noise: Vec<u8> = (1..=100_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let text = "the quick brown fox jumps over the lazy dog. ".repeat(3000).into_bytes();
+        for data in [vec![], vec![7], vec![0; 300_000], [&noise[..], &text, &noise[..500]].concat(), noise, text] {
+            for level in [0, 1, 9] {
+                assert!(inflate(&packed(&data, level), data.len() as u64).as_ref() == Some(&data));
+            }
+        }
+        assert!(inflate(&packed(&[0; 100_001], 6), 100_000).is_none());
+        let small = packed("hello hello hello, how are you ".repeat(50).as_bytes(), 6);
+        for n in 0..small.len() {
+            assert!(inflate(&small[..n], 1 << 20).is_none(), "{n} bytes");
+            let mut damaged = small.clone();
+            damaged[n] ^= 0x55;
+            _ = inflate(&damaged, 1 << 20);
+        }
     }
 }

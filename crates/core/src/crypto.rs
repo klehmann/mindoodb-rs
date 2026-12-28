@@ -325,6 +325,9 @@ impl Identity {
     pub fn endpoint_key(&self, tenant: &str) -> [u8; 32] {
         hkdf(&self.signing.to_bytes(), &format!("mindoodb-endpoint/v1 {tenant}"))
     }
+    pub(crate) fn signing_seed(&self) -> [u8; 32] {
+        self.signing.to_bytes()
+    }
     pub(crate) fn encryption_pkcs8(&self) -> Result<Vec<u8>> {
         use rsa::pkcs8::EncodePrivateKey as _;
         Ok(self.encryption.to_pkcs8_der()?.as_bytes().to_vec())
@@ -403,13 +406,22 @@ impl SignKey {
 
 /// HKDF with SHA-256, no salt and 32 bytes of output.
 pub(crate) fn hkdf(secret: &[u8], info: &str) -> [u8; 32] {
+    hkdf_salted(&[0; 32], secret, info, 32).try_into().expect("32 bytes")
+}
+pub(crate) fn hkdf_salted(salt: &[u8], secret: &[u8], info: &str, len: usize) -> Vec<u8> {
     use hmac::{Hmac, Mac};
     let mac = |key: &[u8], data: &[u8]| -> [u8; 32] {
         let mut m = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key).expect("any length");
         m.update(data);
         m.finalize().into_bytes().into()
     };
-    mac(&mac(&[0; 32], secret), &[info.as_bytes(), &[1]].concat())
+    let (key, mut out, mut last) = (mac(salt, secret), vec![], vec![]);
+    for n in 1..=len.div_ceil(32) {
+        last = mac(&key, &[&last[..], info.as_bytes(), &[u8::try_from(n).expect("at most 255 blocks")]].concat()).to_vec();
+        out.extend(&last);
+    }
+    out.truncate(len);
+    out
 }
 
 /// Encrypts data of any length for the owner of an RSA key: length of the wrapped
