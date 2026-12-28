@@ -553,8 +553,9 @@ impl Run<'_> {
             None => {
                 // An empty target misses everything.
                 let empty = to.max_receipt_order == 0;
-                let offered = from.max_receipt_order - cursor.as_ref().map_or(0, |c| c.receipt_order);
-                let pays = to.epoch != DROP_ONLY && to.entry_count.is_none_or(|n| offered * HAS_BYTES > n * BLOOM_BYTES);
+                let offered = from.max_receipt_order.saturating_sub(cursor.as_ref().map_or(0, |c| c.receipt_order));
+                let pays = to.epoch != DROP_ONLY
+                    && to.entry_count.is_none_or(|n| offered.saturating_mul(HAS_BYTES) > n.saturating_mul(BLOOM_BYTES));
                 let bloom = if empty || !pays { None } else { Some(Bloom::from_summary(self.target.bloom()?)?) };
                 Known { epoch: to.epoch.clone(), from: from.clone(), page: None, empty, bloom, sent: HashSet::new() }
             }
@@ -601,6 +602,10 @@ impl Run<'_> {
             found.entries.retain(|m| m.receipt_order.is_none_or(|o| o <= from.max_receipt_order));
             let entries = found.entries;
             if entries.len() == all && found.has_more && !self.cancelled() {
+                // Otherwise the other side could keep this one busy forever.
+                let at = |c: &Option<Cursor>| c.as_ref().map(|c| c.receipt_order);
+                let goes_on = found.next_cursor.is_some() && found.next_cursor != cursor && at(&found.next_cursor) >= at(&cursor);
+                ensure!(goes_on, "the other side says that there is more, but not where");
                 if cfg!(target_family = "wasm") {
                     self.source.scan_ahead(found.next_cursor.as_ref(), limit);
                 }
@@ -741,7 +746,7 @@ impl Run<'_> {
         let mut bytes = 0;
         let fit = metas.iter().take(self.o.batch.max(1)).take_while(|m| {
             let first = bytes == 0;
-            bytes += m.encrypted_size.max(1);
+            bytes = m.encrypted_size.max(1).saturating_add(bytes);
             first || bytes <= self.o.batch_bytes
         });
         fit.count()

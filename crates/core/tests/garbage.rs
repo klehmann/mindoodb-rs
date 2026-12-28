@@ -1,5 +1,6 @@
 //! What comes from other machines or was typed in, damaged at random: it may be refused, but nothing may panic or take long.
 //! `GARBAGE_SECONDS=60` looks longer, `GARBAGE_SEED=7` elsewhere.
+mod common;
 use mindoodb_core::expr::{self, Context};
 use mindoodb_core::{bloom, collate, crypto, framing, fulltext, guest_link, invitations, join, names, purge, rescue, rpc, uri, value};
 use serde_json::{json, Value};
@@ -237,4 +238,179 @@ fn written_formulas_can_be_read() {
     for broken in [r#""\u12""#, r#""\ud83d""#, r#""\ud83dx""#, "1e999"] {
         assert!(expr::parse(broken).is_err(), "{broken}");
     }
+}
+
+/// Magic, checksum, kind, length and content of an Automerge chunk. Damage alone would only meet the checksum.
+fn with_checksum(b: &[u8]) -> Vec<u8> {
+    let Some(kind) = b.get(8) else { return b.to_vec() };
+    // Behind the old length.
+    let from = 9 + b[9..].iter().take_while(|x| **x & 0x80 != 0).count() + 1;
+    let content = b.get(from..).unwrap_or_default();
+    let (mut rest, mut n) = (vec![*kind], content.len());
+    while n >= 0x80 {
+        rest.push(n as u8 | 0x80);
+        n >>= 7;
+    }
+    rest.push(n as u8);
+    rest.extend_from_slice(content);
+    let sum = <sha2::Sha256 as sha2::Digest>::digest(&rest);
+    [&[0x85, 0x6f, 0x4a, 0x83], &sum[..4], &rest].concat()
+}
+fn text_and_lists() -> automerge::AutoCommit {
+    use automerge::{transaction::Transactable, AutoCommit, ObjType, ScalarValue, ROOT};
+    let mut am = AutoCommit::new();
+    am.put(ROOT, "username_hash", "abc").unwrap();
+    am.put(ROOT, "form", "purge").unwrap();
+    let list = am.put_object(ROOT, "docIds", ObjType::List).unwrap();
+    am.insert(&list, 0, "a").unwrap();
+    am.insert(&list, 1, 7_i64).unwrap();
+    let t = am.put_object(ROOT, "body", ObjType::Text).unwrap();
+    am.splice_text(&t, 0, 0, "Hello 😀 world").unwrap();
+    am.commit();
+    am.put(ROOT, "n", ScalarValue::counter(3)).unwrap();
+    am.increment(ROOT, "n", 2).unwrap();
+    am.splice_text(&t, 2, 3, "ä").unwrap();
+    am.delete(&list, 0).unwrap();
+    am.put(ROOT, "at", ScalarValue::Timestamp(5)).unwrap();
+    am.put(ROOT, "x", 1.5).unwrap();
+    am.commit();
+    am
+}
+/// The damage gets past the checksum half of the time.
+fn change_of(b: &[u8]) -> Vec<u8> {
+    if b.len().is_multiple_of(2) {
+        with_checksum(b)
+    } else {
+        b.to_vec()
+    }
+}
+/// What a server reads of documents.
+#[test]
+fn contents_on_a_server() {
+    let mut am = text_and_lists();
+    let mut s: Vec<Vec<u8>> = am.get_changes(&[]).into_iter().map(|c| c.raw_bytes().to_vec()).collect();
+    s.push(am.save_nocompress());
+    s.push(am.save());
+    try_out("contents on a server", &s, |b| {
+        let b = change_of(b);
+        let _ = mindoodb_core::builtin::username_hash(&b);
+        let _ = mindoodb_core::personal::asked_to_purge(&b);
+    });
+}
+/// Whoever may write a document decides what its changes look like, and all devices read them.
+#[test]
+fn contents_of_documents() {
+    use mindoodb_core::{conflicts::Search, doc::Document, rights::Rule, Entry};
+    let t = common::tenant();
+    let me = common::people().me.unlock(common::PW).unwrap();
+    // In one of them a rule looks at the content, which reads it another way.
+    let admin = &common::people().admin_key;
+    t.set_policy(admin, None, &[]).unwrap();
+    t.set_policy(admin, Some("ruled"), &[("denyDocChange", json!(true))]).unwrap();
+    let fields = json!([{ "key": "username_hash", "op": "equals", "value": "abc", "when": "before" }]);
+    let rule = Rule { id: "r", op: "doc_change", db: "ruled", pseudo: &["$everyone"], fields: Some(&fields), ..Default::default() };
+    t.set_rule(admin, &rule).unwrap();
+    let dbs = [t.open_db("notes").unwrap(), t.open_db("ruled").unwrap()];
+    let mut am = text_and_lists();
+    let changes = am.get_changes(&[]);
+    let raw = |c: &automerge::Change| c.raw_bytes().to_vec();
+    let entry = |id: &str, kind: &str, plain: &[u8], hash: &str, on: &[String]| {
+        let (_, mut e): (Document, Entry) = Document::create(&common::bag().ring(common::T), &me, &[]).unwrap();
+        e.data = t.encrypt(plain, "default").unwrap();
+        e.meta.content_hash = crypto::sha256_hex(&e.data);
+        e.meta.id = format!("{id}_d_{}_{hash}", on.len());
+        (e.meta.doc_id, e.meta.entry_type, e.meta.dependency_ids) = (id.into(), kind.into(), on.to_vec());
+        e.sign(&me).unwrap();
+        e
+    };
+    let n = std::cell::Cell::new(0);
+    try_out("contents of documents", &[raw(&changes[1]), raw(&changes[1]), raw(&changes[0])], |b| {
+        n.set(n.get() + 1);
+        let (id, db) = (format!("doc{}", n.get()), &dbs[n.get() % 2]);
+        let b = change_of(b);
+        let hash = catch_unwind(|| automerge::Change::from_bytes(b.clone()).map(|c| c.hash().to_string()).unwrap_or("00".into()));
+        let first = entry(&id, "doc_create", &raw(&changes[0]), &changes[0].hash().to_string(), &[]);
+        let second = entry(&id, "doc_change", &b, &hash.unwrap_or("00".into()), std::slice::from_ref(&first.meta.id));
+        let change = second.meta.id.clone();
+        db.store().put(&[first, second]).unwrap();
+        let _ = db.describe(&id, &change);
+        let _ = db.conflicts(&id, &Search { open: true, ..Default::default() });
+        if let Ok(h) = db.history(&id) {
+            h.for_each(drop);
+        }
+        if let Ok(mut doc) = db.get(&id) {
+            let _ = doc.to_json();
+            let _ = doc.changes_since(&[]);
+            doc.to_automerge();
+            let _ = db.change(&mut doc, &[("title", json!("new"))]);
+            let _ = db.delete(&id);
+        }
+        let _ = db.purge(&id);
+    });
+}
+
+/// Equal rows are stored as one with their number, so that a few bytes can claim any number of them.
+#[test]
+fn absurdly_large_changes() {
+    use automerge::{transaction::Transactable, AutoCommit, ObjType, ROOT};
+    let number = |mut n: u64| {
+        let mut out = vec![];
+        while n >= 0x80 {
+            out.push(n as u8 | 0x80);
+            n >>= 7;
+        }
+        out.push(n as u8);
+        out
+    };
+    // Signed ones have a bit for that.
+    let signed = |n: u64| {
+        let mut out = number(n);
+        if out[out.len() - 1] & 0x40 != 0 {
+            *out.last_mut().unwrap() |= 0x80;
+            out.push(0);
+        }
+        out
+    };
+    // Sets a field to null, as often as each column says: key, whether inserted, action, value, what it replaces.
+    let change = |rows: [u64; 5], replaces: u64| {
+        let of = |i: usize, value: &[u8]| [&signed(rows[i])[..], value].concat();
+        let columns =
+            [(21, of(0, &[1, b'a'])), (52, number(rows[1])), (66, of(2, &[1])), (86, of(3, &[0])), (112, of(4, &number(replaces)))];
+        let mut c = [&[0, 16][..], &[7; 16], &[1, 1, 0, 0, 0, columns.len() as u8]].concat();
+        columns.iter().for_each(|(kind, data)| c.extend([*kind, data.len() as u8]));
+        columns.iter().for_each(|(_, data)| c.extend(data));
+        with_checksum(&[&[0; 8][..], &[1], &number(c.len() as u64), &c].concat())
+    };
+    let read = |c: &[u8]| mindoodb_core::builtin::username_hash(c);
+    read(&change([500; 5], 0)).unwrap();
+    for i in 0..5 {
+        let mut rows = [1; 5];
+        rows[i] = 1 << 40;
+        read(&change(rows, 0)).unwrap_err();
+    }
+    read(&change([1 << 40; 5], 0)).unwrap_err();
+    read(&change([1; 5], 1 << 40)).unwrap_err();
+
+    // Real ones: a long text, and all of it deleted at once.
+    let mut am = AutoCommit::new();
+    let body = am.put_object(ROOT, "body", ObjType::Text).unwrap();
+    let n = 300_000;
+    am.splice_text(&body, 0, 0, &"abc".repeat(n / 3)).unwrap();
+    am.commit();
+    am.splice_text(&body, 0, n as isize, "").unwrap();
+    am.commit();
+    let mut all: Vec<Vec<u8>> = am.get_changes(&[]).iter().map(|c| c.raw_bytes().to_vec()).collect();
+    read(&all[0]).unwrap();
+    // Compressed, as other programs may store it.
+    let packed = am.get_changes(&[])[0].clone().bytes().to_vec();
+    assert!(packed[8] == 2 && packed.len() * 5 < all[0].len());
+    read(&packed).unwrap();
+    all[0] = packed;
+    let t = common::tenant();
+    let db = t.open_db("notes").unwrap();
+    let mut doc = db.create(None, &[]).unwrap();
+    db.merge(&mut doc, &all).unwrap();
+    assert_eq!(db.get(&doc.id).unwrap().get("body").unwrap(), Some(json!("")));
+    // Those that anyone may claim to have made are refused as well.
+    db.merge(&mut doc, &[change([1 << 40; 5], 0)]).unwrap_err();
 }

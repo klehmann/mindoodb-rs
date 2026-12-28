@@ -229,7 +229,7 @@ impl HttpClient {
         let signature = b64(&self.who.sign(&challenge_bytes(challenge)?));
         let r = post("authenticate", json!({ "challenge": challenge, "signature": signature }))?;
         let token = r["token"].as_str().ok_or_else(|| anyhow!("login failed: {r}"))?;
-        let until = Token::peek(token).map_or_else(|_| now() + 60 * 60_000, |t| t.exp * 1000);
+        let until = Token::peek(token).map_or_else(|_| now() + 60 * 60_000, |t| t.exp.saturating_mul(1000));
         Ok(known.insert((token.into(), until)).0.clone())
     }
     /// Runs `f` with a token, and again with a new one if the server refuses it.

@@ -32,6 +32,7 @@ pub mod feed;
 pub mod fields;
 pub mod files;
 pub mod filing;
+mod foreign;
 pub mod framing;
 mod from_device;
 pub mod fulltext;

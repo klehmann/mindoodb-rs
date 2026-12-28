@@ -364,6 +364,40 @@ fn source_moves_meanwhile() {
     assert_eq!(target.ids(), sorted(ids(&all)));
 }
 
+/// Says that there is more, but not where it goes on.
+struct Endless(Spy, fn(Option<Cursor>) -> Option<Cursor>);
+impl Peer for Endless {
+    fn identity(&self) -> Result<String> {
+        self.0.identity()
+    }
+    fn head(&self) -> Result<Head> {
+        self.0.head()
+    }
+    fn scan(&self, cursor: Option<&Cursor>, limit: usize) -> Result<Scan> {
+        let p = self.0.scan(cursor, limit)?;
+        Ok(Scan { has_more: true, next_cursor: (self.1)(cursor.cloned().or(p.next_cursor)), ..p })
+    }
+    fn bloom(&self) -> Result<BloomSummary> {
+        self.0.bloom()
+    }
+    fn has(&self, ids: &[String]) -> Result<HashSet<String>> {
+        self.0.has(ids)
+    }
+    fn get(&self, metas: &[EntryMeta]) -> Result<Vec<Entry>> {
+        self.0.get(metas)
+    }
+    fn put(&self, entries: Vec<Entry>) -> Result<Ack> {
+        self.0.put(entries)
+    }
+}
+#[test]
+fn a_source_without_end() {
+    for next in [|_| None, |c| c, |c: Option<Cursor>| c.map(|c| Cursor { receipt_order: c.receipt_order - 1, ..c })] {
+        let e = sync(&Endless(with(&entries(3)), next), &with(&[]), &places(), &Options::default());
+        assert!(e.err().unwrap().to_string().contains("but not where"));
+    }
+}
+
 // ---- SyncPurgeRequestOrder.test.ts
 
 // ts: SyncPurgeRequestOrder › keeps creates first and puts purge requests in a last phase of their own

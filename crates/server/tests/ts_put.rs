@@ -631,3 +631,21 @@ fn a_damaged_list_brings_nothing_back() {
     let alice = token(&lab.alice.signing_public_pem);
     assert_eq!(classes(&host.put(&alice, "main", Kind::Docs, vec![first], T_A).unwrap()), [Class::Purged]);
 }
+
+/// A change that Automerge does not refuse but fails on. A member can write one, and in the
+/// user directory the server reads them.
+#[test]
+fn content_that_breaks_automerge() {
+    let lab = Lab::new();
+    let broken = mindoodb_core::crypto::unb64("hW9Kg2jgikUBHQAQO2aXtC1a/L5yGN/wn5iA9DY5rr4BAQAAAAoB").unwrap();
+    let mut e = create(&lab.bob).1;
+    e.data = lab.client.encrypt(&broken, PUBLIC_INFOS_KEY).unwrap();
+    let hash = mindoodb_core::crypto::sha256_hex(&e.data);
+    let e = altered(&e, &lab.bob, "someone_d_0_00", |m| {
+        (m.doc_id, m.decryption_key_id, m.content_hash) = ("someone".into(), PUBLIC_INFOS_KEY.into(), hash.clone());
+    });
+    // A web server goes on after a panic in one request.
+    let ack = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lab.put(&lab.bob, "userdirectory", &[e])));
+    assert!(lab.put(&lab.alice, "main", &[create(&lab.alice).1]).rejected.is_empty());
+    assert_eq!(classes(&ack.expect("must not panic")), [Class::Policy]);
+}

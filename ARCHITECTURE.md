@@ -347,6 +347,12 @@ ever taken in different orders, which would end in a standstill sooner or later.
 What the ported tests do not find is a mistake that the reference makes as well. For that there is `tests/garbage.rs`, which feeds damaged input to
 all readers of foreign text and bytes and checks properties (what `format` writes means the same when it is read), and `coverage.py`, which shows
 what nothing reaches. `tests/from_device.rs` says what a device refuses of another one.
+`tests/absurd_numbers.rs` puts times and sizes at the edge of what fits into signed entries and then does with the database all a program can do.
+
+The content of a document comes from whoever may write it, and Automerge takes some damaged changes for sound and panics later; others claim
+billions of rows in a few bytes. So everything that gives Automerge bytes of others goes through `foreign.rs`: it counts the rows first (at most
+50 million per column; in the few records that a server reads about as many as there are bytes) and turns a panic into an error, so that only
+that one document cannot be read. A panic while a lock is held would block the whole tenant. In browsers a panic cannot be caught.
 
 ## Differences to TypeScript, and why
 

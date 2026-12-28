@@ -200,6 +200,18 @@ fn refusals() {
     assert_eq!(refused(request_state(&net.url, T, "nonsense")), (400, "bad_request".into()));
     assert_eq!(state(&net, "jr_aaaaaaaaaaaaaaaaaaaaaaaaaa"), "unknown");
 
+    // Taking back and counting need a signature of just now.
+    let signed = json!({ "deviceSigningPublicKey": admin().signing_public_pem, "createdAt": now_ms(), "signature": "AAAA" });
+    let late = json!({ "deviceSigningPublicKey": admin().signing_public_pem, "createdAt": i64::MIN, "signature": "AAAA" });
+    for path in [format!("{url}/{}/withdraw", again.id), format!("{url}/summary")] {
+        assert_eq!(post(&path, &json!({ "createdAt": now_ms() })), (400, "bad_request".into()));
+        assert_eq!(post(&path, &signed), (400, "bad_signature".into()));
+        assert_eq!(post(&path, &late), (400, "clock_skew".into()));
+    }
+    assert_eq!(with("createdAt", json!("today")).1, "bad_request");
+    let nobody = withdraw_request(&net.url, T, "jr_aaaaaaaaaaaaaaaaaaaaaaaaaa", &ids[0].unlock(PW).unwrap());
+    assert_eq!(refused(nobody), (404, "not_found".into()));
+
     // What the server erased stays away, whoever still has it.
     host.sync_join_requests(&net.url, admin()).unwrap();
     let first = host.join_requests(admin(), false).unwrap().into_iter().find(|r| r.doc_id == again.id).unwrap();
@@ -219,6 +231,19 @@ fn refusals() {
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!((&v["v"], v["pending"].as_object().unwrap().len()), (&json!(1), 1));
     assert!(hub.has(T));
+}
+
+/// Nobody can fill the server through many tenants.
+#[test]
+fn full_server() {
+    let (net, _config) = net_with(json!({ "maxPendingServerWide": 1 }));
+    let new = NewInvitation::new(LinkKind::Open, &net.url);
+    let link = net.host.create_invitation(admin(), &new).unwrap().link(T, None, None).unwrap();
+    net.push_directory();
+    let (a, b) = (net.fresh_id("CN=a/O=testtenant"), net.fresh_id("CN=b/O=testtenant"));
+    ask(&link, &a, "").unwrap();
+    assert_eq!(refused(ask(&link, &b, "")), (429, "server_quota".into()));
+    ask(&link, &a, "").unwrap();
 }
 
 /// A made-up name does no harm if the server knows the key. TypeScript clients sign in

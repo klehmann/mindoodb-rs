@@ -363,6 +363,22 @@ fn payloads() {
         (status.as_u16(), body)
     };
     assert_eq!(raw("putEntriesBinary", message[..message.len() - 1].to_vec()).0, 400);
+    let framed = |header: &[u8]| [&(header.len() as u32).to_be_bytes()[..], header].concat();
+    for (body, want) in [
+        (vec![], ""),
+        (vec![255; 4], ""),
+        (framed(b"no JSON"), "header is invalid"),
+        (framed(br#"{"format":"tomorrow","dbId":"main"}"#), "Unsupported binary entry format"),
+        (
+            [framed(&serde_json::to_vec(&json!({ "format": PUT_FORMAT, "dbId": "main" })).unwrap()), framed(b"{}"), framed(b"x")].concat(),
+            "metadata is invalid",
+        ),
+    ] {
+        let (status, answer) = raw("putEntriesBinary", body);
+        let answer = String::from_utf8(answer).unwrap();
+        assert!(status == 400 && answer.contains(want), "{status} {answer}");
+    }
+    assert_eq!(raw("getEntries", b"{".to_vec()).0, 400);
     let (status, ack) = raw("putEntriesBinary", message);
     assert_eq!((status, serde_json::from_slice::<Value>(&ack).unwrap()["receipts"].as_array().unwrap().len()), (200, 3));
 
@@ -635,6 +651,9 @@ fn no_way_around_it() {
         };
         let (status, all) = x.lab.call(&format!("/{T}/sync/{kind}/getAllIds?dbId={INBOX}"), &jane, None);
         assert_eq!((status, all), (200, json!({ "ids": [] })));
+        let plan = json!({ "dbId": INBOX, "lastChunkId": last, "attachmentSize": 4, "options": { "startByte": 0 } });
+        let (status, v) = x.lab.call(&format!("/{T}/sync/{kind}/planAttachmentReadByWalkingMetadata"), &jane, Some(plan));
+        assert_eq!((status, &v["type"]), (403, &json!("ACCESS_DENIED")), "{v}");
         ask("scanEntriesSince", json!({ "cursor": null, "limit": 100 }));
         ask("getEntries", json!({ "ids": names }));
         ask("findNewEntries", json!({ "haveIds": [] }));

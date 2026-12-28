@@ -248,3 +248,38 @@ fn who_gets_a_database() {
     policy(&t, &[("docReadScope", json!("all")), ("denyDocRead", json!(true))]);
     no(DB, "read access");
 }
+
+/// Automerge takes some changes for sound and panics later. Only their document may suffer from it.
+#[test]
+fn content_that_breaks_automerge() {
+    let t = tenant();
+    let b = second_device(&t);
+    let theirs = b.open_db(DB).unwrap();
+    for title in ["one", "two"] {
+        theirs.create(None, &[("title", json!(title))]).unwrap();
+    }
+    let mut bad = entries(&b, DB)[0].clone();
+    let broken = mindoodb_core::crypto::unb64("hW9Kg2jgikUBHQAQO2aXtC1a/L5yGN/wn5iA9DY5rr4BAQAAAAoB").unwrap();
+    bad.data = t.encrypt(&broken, "default").unwrap();
+    bad.meta.content_hash = mindoodb_core::crypto::sha256_hex(&bad.data);
+    (bad.meta.doc_id, bad.meta.id) = ("bad".into(), "bad_d_0_00".into());
+    bad.sign(&people().other.unlock(PW).unwrap()).unwrap();
+    refused(&offer(&t, DB, entries(&b, DB).into_iter().chain([bad]).collect()), 0, Class::Policy, "");
+
+    let db = t.open_db(DB).unwrap();
+    let e = db.get("bad").err().unwrap();
+    assert!(format!("{e:#}").contains("Automerge cannot handle"), "{e:#}");
+    let titles = |db: &mindoodb_core::db::Db| {
+        let docs = db.query(&mindoodb_core::query::Query::default()).unwrap().rows;
+        let mut all: Vec<String> = docs.iter().map(|r| r.fields["title"].as_str().unwrap().to_string()).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(titles(&db), ["one", "two"]);
+    let doc = db.create(None, &[("title", json!("three"))]).unwrap();
+    assert_eq!(titles(&db), ["one", "three", "two"]);
+    assert_eq!(db.get(&doc.id).unwrap().get("title").unwrap(), Some(json!("three")));
+    db.delete("bad").unwrap_err();
+    db.purge("bad").unwrap();
+    assert!(db.find("bad").unwrap().is_none());
+}

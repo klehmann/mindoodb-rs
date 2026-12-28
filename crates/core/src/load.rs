@@ -5,9 +5,11 @@
 //! million of them. How many a change has can be seen without reading it, from the
 //! length of its `action` column. In a browser a document that needs too much takes
 //! every other one down with it, so a host can set a limit.
+use crate::foreign;
 use anyhow::{ensure, Result};
 use automerge::AutoCommit;
 use std::fmt;
+use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Bytes per operation of a snapshot.
@@ -164,7 +166,7 @@ impl<'a> Steps<'a> {
     }
     fn apply(&mut self) -> Result<()> {
         if !self.waiting.is_empty() {
-            self.to.load_incremental(&std::mem::take(&mut self.waiting))?;
+            foreign::add(self.to, &std::mem::take(&mut self.waiting))?;
         }
         Ok(())
     }
@@ -215,6 +217,24 @@ pub fn count_ops(chunk: &[u8]) -> Option<u64> {
     Some(0)
 }
 
+/// Runs of equal values are stored as one, and a change can be compressed: with a few bytes it can claim to have as many
+/// operations as there are numbers. No column may have more rows than `most` allows for that many bytes.
+pub(crate) fn check_rows(chunks: &[u8], most: impl Fn(usize) -> u64) -> Result<()> {
+    let mut r = Reader(chunks);
+    while !r.0.is_empty() {
+        let rows = r.chunk_rows(&most);
+        ensure!(rows.is_some(), "not a change or document of Automerge, or one that would unpack to an absurd size");
+    }
+    Ok(())
+}
+fn inflate(data: &[u8]) -> Option<Vec<u8>> {
+    let mut out = vec![];
+    let n = flate2::bufread::DeflateDecoder::new(data).take(MOST_BYTES + 1).read_to_end(&mut out).ok()?;
+    (n as u64 <= MOST_BYTES).then_some(out)
+}
+/// What one change or one column may unpack to.
+const MOST_BYTES: u64 = 256 << 20;
+
 struct Reader<'a>(&'a [u8]);
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
@@ -258,6 +278,77 @@ impl<'a> Reader<'a> {
     }
     fn columns(&mut self) -> Option<Vec<(u64, usize)>> {
         (0..self.unsigned()?).map(|_| Some((self.unsigned()?, self.length()?))).collect()
+    }
+    /// Reads a chunk. None if it is none or has more rows than it may.
+    fn chunk_rows(&mut self, most: &dyn Fn(usize) -> u64) -> Option<()> {
+        self.take(8)?; // magic number, checksum
+        let kind = self.take(1)?[0];
+        let length = self.length()?;
+        let data = self.take(length)?;
+        let unpacked;
+        let (kind, data) = match kind {
+            2 => {
+                unpacked = inflate(data)?;
+                (1, &unpacked[..])
+            }
+            _ => (kind, data),
+        };
+        let mut r = Reader(data);
+        let columns = match kind {
+            0 => {
+                r.skip_all()?;
+                r.skip_hashes()?;
+                let mut all = r.columns()?;
+                all.extend(r.columns()?);
+                all
+            }
+            1 => {
+                r.skip_hashes()?;
+                r.skip()?;
+                r.unsigned()?;
+                r.unsigned()?;
+                r.signed()?;
+                r.skip()?;
+                r.skip_all()?;
+                r.columns()?
+            }
+            _ => return None,
+        };
+        for (spec, length) in columns {
+            let (column, unpacked) = (r.take(length)?, spec >> 3 & 1 == 1);
+            let column = if unpacked { inflate(column)? } else { column.to_vec() };
+            if Reader(&column).column_rows(spec & 7)? > most(data.len().max(column.len())) {
+                return None;
+            }
+        }
+        Some(())
+    }
+    /// How many rows the column makes others have.
+    fn column_rows(mut self, kind: u64) -> Option<u64> {
+        let mut rows = 0u64;
+        while kind != 7 && !self.0.is_empty() {
+            if kind == 4 {
+                rows = rows.checked_add(self.unsigned()?)?;
+                continue;
+            }
+            let run = self.signed()?;
+            let (times, values) = match run {
+                1.. => (run as u64, 1),
+                0 => (self.unsigned()?, 0),
+                _ => (1, run.unsigned_abs()),
+            };
+            let mut n = if values == 0 { times } else { times.checked_mul(values)? };
+            for _ in 0..values {
+                match kind {
+                    5 => self.skip()?,
+                    // Rows in the columns that belong to it.
+                    0 => n = n.checked_add(self.unsigned()?.checked_mul(times)?)?,
+                    _ => drop(self.unsigned()?),
+                }
+            }
+            rows = rows.checked_add(n)?;
+        }
+        Some(rows)
     }
     fn rows(mut self) -> Option<u64> {
         let mut rows = 0u64;

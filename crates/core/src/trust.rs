@@ -19,7 +19,7 @@ use crate::lock::Mutex;
 use crate::people::devices;
 use crate::rights::JOIN_REQUESTS_DB;
 use crate::shares::AllShares;
-use crate::{now_ms, Store};
+use crate::{foreign, now_ms, Store};
 use anyhow::{ensure, Context, Result};
 use automerge::{AutoCommit, AutoSerde};
 use serde_json::Value;
@@ -639,13 +639,13 @@ impl Doc {
         for ((at, _), e) in order.iter().zip(&entries) {
             // Failing is safer than skipping: this could be a revocation.
             let plain = keys.decrypt(&e.meta.decryption_key_id, &e.data).with_context(|| format!("directory entry {}", e.meta.id))?;
-            am.load_incremental(&plain).with_context(|| format!("directory entry {}", e.meta.id))?;
+            foreign::add(&mut am, &plain).with_context(|| format!("directory entry {}", e.meta.id))?;
             match e.meta.entry_type.as_str() {
                 "doc_delete" => deleted = true,
                 "doc_create" | "doc_undelete" => deleted = false,
                 _ => {}
             }
-            let data = if deleted { None } else { Some(serde_json::to_value(AutoSerde::from(&am))?) };
+            let data = if deleted { None } else { Some(foreign::guarded(|| Ok(serde_json::to_value(AutoSerde::from(&am))?))?) };
             out.push(Revision { at: *at, data });
         }
         let out = Arc::new(out);

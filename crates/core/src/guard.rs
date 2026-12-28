@@ -15,9 +15,9 @@ use crate::lock::Mutex;
 use crate::login::same_key;
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::trust::{Directory, Reason, DIRECTORY_DB, HEAD};
-use crate::{plan, value, Entry, EntryMeta, KeyRing};
+use crate::{foreign, plan, value, Entry, EntryMeta, KeyRing};
 use anyhow::{bail, Result};
-use automerge::{AutoCommit, Change, ChangeHash, ObjType, ROOT};
+use automerge::{AutoCommit, ChangeHash, ObjType, ROOT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -193,8 +193,13 @@ impl<'d> Court<'d> {
                 return Ok(known.clone());
             }
         }
-        let mut t =
-            Trial { state: keys.map(|k| (k, AutoCommit::new())), created: None, fixed, all: metas.iter().map(|m| m.id.as_str()).collect() };
+        let mut t = Trial {
+            state: keys.map(|k| (k, AutoCommit::new())),
+            taken: vec![],
+            created: None,
+            fixed,
+            all: metas.iter().map(|m| m.id.as_str()).collect(),
+        };
         let mut out: Vec<Refused> = vec![];
         for m in plan::causal_by(metas.to_vec(), |m| m.received_at.unwrap_or(m.created_at)) {
             // Those it builds on were judged before.
@@ -312,7 +317,7 @@ impl<'d> Court<'d> {
                 let bad = || Ok(Some((Reason::OpTypeMismatch, "holds something else than the change it names".into())));
                 // The id names the one change that is in it. Others would get past the rules.
                 let named = m.id.rsplit_once('_').map(|(_, h)| h);
-                let Ok(change) = Change::from_bytes(plain.clone()) else { return bad() };
+                let Ok(change) = foreign::change(&plain) else { return bad() };
                 if Some(change.hash().to_string().as_str()) != named {
                     return bad();
                 }
@@ -320,12 +325,16 @@ impl<'d> Court<'d> {
                     // One it admits to is missing: then reading leaves it out as well.
                     return if m.dependency_ids.iter().all(|d| t.all.contains(d.as_str())) { bad() } else { Ok(None) };
                 }
-                let loaded = am.load_incremental(&plain).is_ok();
-                if !loaded || am.get_changes_meta(&heads).iter().any(|c| c.hash != change.hash()) {
-                    *am = am.fork_at(&heads)?;
+                let after = foreign::guarded(|| {
+                    let loaded = am.load_incremental(&plain).is_ok();
+                    let is_it = loaded && am.get_changes_meta(&heads).iter().all(|c| c.hash == change.hash());
+                    is_it.then(|| looks.then(|| to_json(am)).transpose()).transpose()
+                });
+                let Ok(Some(after)) = after else {
+                    let panicked = after.is_err();
+                    t.back(db, &heads, panicked)?;
                     return bad();
-                }
-                let after = looks.then(|| to_json(am)).transpose()?;
+                };
                 (back, content) = (Some(heads), Some((before, after)));
             }
         }
@@ -339,10 +348,11 @@ impl<'d> Court<'d> {
         };
         if decision.allowed {
             t.created = Some((by, created_at));
+            t.taken.extend(back.map(|_| m.clone()));
             return Ok(None);
         }
-        if let (Some((_, am)), Some(heads)) = (&mut t.state, back) {
-            *am = am.fork_at(&heads)?;
+        if let Some(heads) = back {
+            t.back(db, &heads, false)?;
         }
         Ok(Some((if decision.by_fields { Reason::Tier2Denied } else { Reason::Tier1RecheckDenied }, decision.reason)))
     }
@@ -393,10 +403,30 @@ impl<'d> Court<'d> {
 struct Trial<'k> {
     /// The allowed ones so far. None if nobody asks for the content.
     state: Option<(&'k KeyRing, AutoCommit)>,
+    /// What is in there.
+    taken: Vec<EntryMeta>,
     /// By whom and when.
     created: Option<(String, i64)>,
     fixed: &'k HashSet<String>,
     all: HashSet<&'k str>,
+}
+impl Trial<'_> {
+    /// Without what was added after `heads`.
+    fn back(&mut self, db: &Db, heads: &[ChangeHash], anew: bool) -> Result<()> {
+        let Some((keys, am)) = &mut self.state else { return Ok(()) };
+        let before = if anew { None } else { foreign::fork_at(am, heads).ok() };
+        *am = match before {
+            Some(am) => am,
+            None => {
+                let mut am = AutoCommit::new();
+                for m in &self.taken {
+                    foreign::add(&mut am, &db.plain(keys, m)?)?;
+                }
+                am
+            }
+        };
+        Ok(())
+    }
 }
 fn read_log(s: &str) -> Vec<Quarantined> {
     serde_json::from_str(s).unwrap_or_default()
@@ -552,7 +582,7 @@ impl Db<'_> {
         let Some(rules) = self.rules()?.filter(|_| !self.unchecked) else { return Ok(()) };
         // Reading the document twice is only worth it if a rule looks at fields.
         let looks = rules.looks_at_fields(op, &self.id);
-        let old = before.filter(|_| looks).map(|heads| to_json(&doc.am.fork_at(heads)?)).transpose()?;
+        let old = before.filter(|_| looks).map(|heads| to_json(&foreign::fork_at(&mut doc.am, heads)?)).transpose()?;
         let new = looks.then(|| doc.to_json()).transpose()?;
         let by = &who.signing_public_pem;
         let decision = self.may(by, op, is_new || self.is_author(by, &doc.id)?, old.as_ref(), new.as_ref())?;

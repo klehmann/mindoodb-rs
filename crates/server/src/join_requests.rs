@@ -176,7 +176,7 @@ impl Drop for Inbox {
 }
 
 fn check_time(at: i64) -> Result<(), No> {
-    if (now_ms() - at).abs() > MAX_SKEW {
+    if now_ms().abs_diff(at) > MAX_SKEW as u64 {
         return no(400, "clock_skew", "Request time is too far from the server clock");
     }
     Ok(())
