@@ -44,6 +44,9 @@ with a real tenant.
 ./test.sh                                       # all tests: layouts against TS vectors, store, directory, login, server
 test/linux.sh                                   # the same on Linux, in Docker; `--clean` deletes what was compiled
 ./each.py ts_sync                               # the tests with this in their name, each by itself; a hanging one is stopped and sampled
+GARBAGE_SECONDS=60 GARBAGE_SEED=7 cargo test -p mindoodb-core --test garbage   # damaged input for everything that reads what others wrote
+./coverage.py [trust]                            # which lines no test reaches, of all files or of those with this in their name
+cargo audit                                      # known holes in other packages; before each version
 DIRECT=1 ./interop/peers.sh                     # a Node server, a client and the Rust server over Iroh, without leaving the machine
 ./interop/check.sh                              # clients of both kinds on one data directory: Node, Rust, Node server; a tenant founded on the Rust server
 MINDOODB_SERVER_PASSWORD=... target/release/mdb-server DATA 1894   # not while a Node server uses DATA

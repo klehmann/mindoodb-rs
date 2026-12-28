@@ -487,6 +487,28 @@ fn chunks_are_checked() {
     assert_eq!(read().unwrap(), numbers(10));
 }
 
+/// Whoever writes a chunk chooses what it follows, and whoever asks says how large the file is.
+#[test]
+fn chunks_in_a_circle() {
+    let t = tenant();
+    let db = main_db(&t);
+    with_file(&db, &numbers(10));
+    let mut e = chunks(&t).remove(0);
+    e.meta.dependency_ids = vec![e.meta.id.clone()];
+    e.sign(&people().me.unlock(PW).unwrap()).unwrap();
+    let store = t.store("main", Kind::Attachments).unwrap();
+    store.lock().unwrap().delete(std::slice::from_ref(&e.meta.id)).unwrap();
+    let id = e.meta.id.clone();
+    store.lock().unwrap().put(&[e]).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let plan = mindoodb_core::files::read_plan(&store.lock().unwrap(), &id, 1 << 50, 0, 1 << 50);
+        let _ = tx.send(plan.map(|_| ()).map_err(|e| e.to_string()));
+    });
+    let out = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("goes on forever");
+    assert!(out.unwrap_err().contains("follows itself"));
+}
+
 // ts: DBCache › should merge concurrent attachment additions across sync and restore merged attachments from cache
 // ts: DBCache › should discover pulled backfilled attachment changes older than the processed cursor
 #[test]

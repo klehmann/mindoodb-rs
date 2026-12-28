@@ -376,6 +376,8 @@ pub fn read_plan(store: &Store, last_chunk: &str, size: u64, start: u64, end: u6
     ensure!(end <= size, "End byte {end} exceeds attachment size {size}");
     let mut chunks = VecDeque::new();
     let (mut at, mut next, mut from, mut depth) = (size, Some(last_chunk.to_string()), None, 0);
+    // Their author decided what they follow. (The reference goes round in circles.)
+    let mut seen = HashSet::new();
     while start < end && at > start {
         let id = next.with_context(|| format!("Attachment chunk chain ended before covering declared attachment size {size}"))?;
         let Some(m) = store.get_meta(&id)? else {
@@ -385,6 +387,7 @@ pub fn read_plan(store: &Store, last_chunk: &str, size: u64, start: u64, end: u6
             let gap = MissingDependency { start: last_chunk.into(), missing: id, referenced_by: from, depth, resolved: depth };
             return Err(anyhow::Error::new(gap).context(text));
         };
+        ensure!(seen.insert(id.clone()), "Attachment chunk {id} follows itself");
         ensure!(m.entry_type == "attachment_chunk", "Entry {id} is not an attachment chunk");
         ensure!(m.dependency_ids.len() <= 1, "Attachment chunk {id} has unexpected dependency fanout");
         ensure!(m.original_size > 0, "Attachment chunk {id} has invalid originalSize {}", m.original_size);

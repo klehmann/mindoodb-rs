@@ -344,6 +344,10 @@ Locks come from `lock.rs`, not from `std`. In debug builds, so in all tests, the
 ever taken in different orders, which would end in a standstill sooner or later. `MINDOODB_LOCKS=<file>` writes all such places into a file instead.
 `clock::fix` sets the time for a test. `each.py` runs each test program by itself and shows where a hanging one waits.
 
+What the ported tests do not find is a mistake that the reference makes as well. For that there is `tests/garbage.rs`, which feeds damaged input to
+all readers of foreign text and bytes and checks properties (what `format` writes means the same when it is read), and `coverage.py`, which shows
+what nothing reaches. `tests/from_device.rs` says what a device refuses of another one.
+
 ## Differences to TypeScript, and why
 
 - **Waiting instead of promises.** One call stack from the app to the disk. No state can change between two lines unless a lock is
