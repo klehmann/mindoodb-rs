@@ -140,7 +140,7 @@ test('everything on one device', async (dir, assert: Assert) => {
   stop();
   await people.delete(dora);
 
-  await people.enableSearch('name');
+  await people.enableSearch(['name']);
   assert.deepEqual((await people.search('ad')).map((h) => h.id), [ada]);
   assert.deepEqual(await names({ text: 'ben', sortBy: [{ special: 'textScore' }] }), ['Ben']);
   await people.update(ada, { name: 'Zoe' });
@@ -327,7 +327,7 @@ test('more with documents', async (dir, assert: Assert) => {
   assert.deepEqual(await again.importDocuments(await notes.exportDocuments([id])), [id]);
   assert.equal((await again.files(id))[0]!.size, 3);
 
-  await notes.enableSearchIn({ files: true });
+  await notes.enableSearch([], { files: true });
   assert.equal(await notes.readFiles(() => Promise.reject(new Error('broken'))), 1);
   const read: string[] = [];
   const words = async (f: UnreadFile) => (read.push(f.fileName), `cucumber ${(await notes.readFile(f.docId, f.id)).length}`);
@@ -344,7 +344,7 @@ test('vectors', async (dir, assert: Assert) => {
   await films.create({ title: 'Cat', year: 1990, meaning: Float32Array.of(1, 0, 0.1) });
   await films.create({ title: 'Dog', year: 2000, meaning: Float32Array.of(1, 0.8, 0) });
   await films.create({ title: 'Car', year: 2010, meaning: [0, 1, 0] });
-  await films.enableSearchIn({ vectors: ['meaning'] });
+  await films.enableSearch([], { vectors: ['meaning'] });
   const near = { field: 'meaning', vector: Float32Array.of(1, 0, 0), limit: 2 };
   const found = await films.query({ near });
   assert.deepEqual(found.map((d) => d.fields.title), ['Cat', 'Dog']);
@@ -364,7 +364,7 @@ test('places', async (dir, assert: Assert) => {
   const titles = async (query: Parameters<typeof sites.query>[0]) => (await sites.query(query)).map((d) => d.fields.title);
   assert.deepEqual(await titles({ geo: { around }, sortBy: [{ special: 'distance' }] }), ['Tower', 'Gate']);
   assert.deepEqual(await titles({ geo: { around }, filter: gt(field('year'), 1700) }), ['Gate']);
-  await sites.enableQueriesIn({ fields: ['at.y', 'at.x'], indexes: [['lat', 'lng']] });
+  await sites.enableQueries(['at.y', 'at.x'], { indexes: [['lat', 'lng']] });
   assert.deepEqual(await titles({ geo: { around: { ...around, radius: 1000 } } }), ['Tower']);
   const map = { within: { south: -20, west: 170, north: 0, east: -170 }, fields: { lat: 'at.y', lng: 'at.x' } };
   assert.deepEqual(await titles({ geo: map }), ['Lagoon']);

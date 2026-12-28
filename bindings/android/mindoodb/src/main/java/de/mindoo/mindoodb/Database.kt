@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -29,19 +30,23 @@ import uniffi.mindoodb_ffi.Mindoo
  * names there: a row, null or a list of rows, each with `docId` and `fields`. [related] has the numbers of `related`.
  */
 @Serializable data class Doc<T>(
-    val docId: String, val fields: T, val nearness: Double? = null, val distance: Double? = null,
+    @SerialName("docId") val id: String, val fields: T, val nearness: Double? = null, val distance: Double? = null,
     val includes: JsonObject? = null, val related: JsonObject? = null,
 )
 @Serializable @PublishedApi internal data class Rows<T>(val rows: List<Doc<T>>)
-@Serializable data class Hit(val docId: String, val score: Double)
-/** [fields] are null if it was deleted, or if its key is not here. [at] is in milliseconds. */
-@Serializable data class ChangedDocument<T>(val docId: String, val deleted: Boolean, val at: Long, val fields: T? = null)
+@Serializable data class Hit(@SerialName("docId") val id: String, val score: Double)
+/** [fields] are null if it was deleted, or if its key is not here. */
+@Serializable data class ChangedDocument<T>(@SerialName("docId") val id: String, val deleted: Boolean, private val at: Long, val fields: T? = null) {
+    val date: Instant get() = Instant.ofEpochMilli(at)
+}
 /** [next] is for `since` in the next call; with [more] there are more right now. */
 @Serializable data class ChangedDocuments<T>(val docs: List<ChangedDocument<T>>, val next: String, val more: Boolean)
 /** A file of a document. */
-@Serializable data class Attachment(val attachmentId: String, val fileName: String, val mimeType: String, val size: Long)
-/** A change of a document. [at] is in milliseconds; [by] is empty if the device is not known here. */
-@Serializable data class Change(val id: String, val kind: String, val at: Long, val by: String, val deleted: Boolean)
+@Serializable data class Attachment(@SerialName("attachmentId") val id: String, val fileName: String, val mimeType: String, val size: Long)
+/** A change of a document. [by] is empty if the device is not known here. */
+@Serializable data class Change(val id: String, val kind: String, private val at: Long, val by: String, val deleted: Boolean) {
+    val date: Instant get() = Instant.ofEpochMilli(at)
+}
 /** [next]: where the next page starts. */
 @Serializable data class History(val changes: List<Change>, val next: Int?)
 
@@ -230,10 +235,10 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
         var left = 0
         while (true) {
             val files: List<UnreadFile> = core.documents(name, DocumentRequest("unreadFiles", after = after, limit = 50))
-            after = files.lastOrNull()?.attachmentId ?: return left
+            after = files.lastOrNull()?.id ?: return left
             for (file in files) {
                 try {
-                    order(DocumentRequest("takeFileText", file = file.attachmentId, text = text(file)))
+                    order(DocumentRequest("takeFileText", file = file.id, text = text(file)))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -319,13 +324,13 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
 
     suspend fun files(id: String): List<Attachment> = inBackground { json.decodeFromString(core.files(name, id)) }
     /** Of any size. Returns the id of the file. */
-    suspend fun addFile(id: String, file: File, mimeType: String, fileName: String = file.name): String =
+    suspend fun addFileFrom(id: String, file: File, mimeType: String, fileName: String = file.name): String =
         inBackground { core.addFileFrom(name, id, fileName, mimeType, file.path) }
     suspend fun addFile(id: String, bytes: ByteArray, mimeType: String, fileName: String): String =
         inBackground { core.addFile(name, id, fileName, mimeType, bytes) }
     suspend fun readFile(id: String, file: String): ByteArray = inBackground { core.file(name, id, file) }
     /** Bytes [start] until [end]. */
-    suspend fun readFile(id: String, file: String, start: Long, end: Long): ByteArray =
+    suspend fun readFileRange(id: String, file: String, start: Long, end: Long): ByteArray =
         inBackground { core.fileRange(name, id, file, start.toULong(), end.toULong()) }
     /** For reading here and there, or piece by piece. */
     suspend fun openFile(id: String, file: String): ReadableFile = inBackground { ReadableFile(core.openFile(name, id, file)) }
@@ -333,7 +338,7 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
      * Adds a file that comes piece by piece, from a camera or the network. If [pieces] breaks off,
      * nothing of it stays. For an `InputStream` there is [piecesOf].
      */
-    suspend fun addFile(id: String, pieces: Flow<ByteArray>, mimeType: String, fileName: String): String =
+    suspend fun addFileStream(id: String, pieces: Flow<ByteArray>, mimeType: String, fileName: String): String =
         upload(pieces) { core.writeFile(name, id, fileName, mimeType) }
     /**
      * More at the end of a file. There is no other way to change one: add the new version and remove

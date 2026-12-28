@@ -79,9 +79,9 @@ val list = team["shopping"]
         list.observe<Item>(sortBy = listOf(Sort.ascending("title")))
     }.collectAsState(emptyList())
     LazyColumn {
-        items(items, { it.docId }) { item ->
+        items(items, { it.id }) { item ->
             Text(item.fields.title, Modifier.clickable {
-                scope.launch { list.update(item.docId, fieldsOf("done" to true)) }
+                scope.launch { list.update(item.id, fieldsOf("done" to true)) }
             })
         }
     }
@@ -106,9 +106,9 @@ val list = team["shopping"]
         list.observe<Item>(sortBy = listOf(Sort.ascending("title")))
     }.collectAsState(emptyList())
     LazyColumn {
-        items(items, { it.docId }) { item ->
+        items(items, { it.id }) { item ->
             Text(item.fields.title, Modifier.clickable {
-                scope.launch { list.update(item.docId, fieldsOf("done" to true)) }
+                scope.launch { list.update(item.id, fieldsOf("done" to true)) }
             })
         }
     }
@@ -292,7 +292,7 @@ val link = team.invite()
 
 ```rust
 team.publish("https://db.example.com", Some((&identity_file, &identity_password)))?;
-let link = team.invite(None, 7)?;                                       // good for 7 days
+let link = team.invite(None, 7, None)?;                                       // good for 7 days
 ```
 
 ```dart
@@ -337,21 +337,21 @@ somebody who found the link. A request that came through a link for one person h
 ```swift
 for request in try await team.joinRequests() {
     print(request.name, request.device, request.code)
-    try await team.decide(request, accept: true)
+    try await team.decideRequest(request, accept: true)
 }
 ```
 
 ```kotlin
 for (request in team.joinRequests()) {
     println("${request.name} ${request.device} ${request.code}")
-    team.decide(request, accept = true)
+    team.decideRequest(request, accept = true)
 }
 ```
 
 ```rust
 for request in team.join_requests()? {
     println!("{} {} {}", request.name, request.device, request.code);
-    team.accept(&request)?;
+    team.decide_request(&request, true)?;
 }
 ```
 
@@ -480,12 +480,12 @@ on it gets nothing any more, and what it has it keeps. If it was stolen, the adm
 itself, and can have the tenant deleted from it.
 
 ```swift
-for device in try await phone.ownDevices() where device.label == "Anna's iPad" { try await phone.remove(device) }
+for device in try await phone.ownDevices() where device.label == "Anna's iPad" { try await phone.removeOwnDevice(device) }
 try await phone.sync()
 ```
 
 ```kotlin
-phone.ownDevices().find { it.label == "Anna's tablet" }?.let { phone.remove(it) }
+phone.ownDevices().find { it.label == "Anna's tablet" }?.let { phone.removeOwnDevice(it) }
 phone.sync()
 ```
 
@@ -743,7 +743,7 @@ let text = try await Tenant.requestToJoin(at: directory, name: "Ben Miller/Acme"
 
 // Anna, who founded the tenant:
 let request = try await team.readRequest(text)
-if userConfirmed(request.device, request.code) { try await team.decide(request, accept: true) }
+if userConfirmed(request.device, request.code) { try await team.decideRequest(request, accept: true) }
 
 // Ben, once she did:
 let bens = try await Tenant.enter(at: directory, password: password, server: "https://db.example.com")
@@ -755,7 +755,7 @@ val text = Tenant.requestToJoin(directory, "Ben Miller/Acme", password, "Ben's p
 
 // Anna, who founded the tenant:
 val request = team.readRequest(text)
-if (userConfirmed(request.device, request.code)) team.decide(request, accept = true)
+if (userConfirmed(request.device, request.code)) team.decideRequest(request, accept = true)
 
 // Ben, once she did:
 val bens = Tenant.enter(directory, password, "https://db.example.com")
@@ -768,7 +768,7 @@ let text = Tenant::request_to_join(&directory, "Ben Miller/Acme", &password, "Be
 // Anna, who founded the tenant:
 let request = team.read_request(&text)?;
 if user_confirmed(&request.device, &request.code) {
-    team.accept(&request)?;
+    team.decide_request(&request, true)?;
 }
 
 // Ben, once she did:
@@ -809,7 +809,7 @@ if try await !tablet.isApproved() { show(tablet.deviceCode) }
 // On the phone:
 try await phone.sync()
 for device in try await phone.waitingDevices() where userConfirmed(device.label, device.code) {
-    try await phone.decide(device, approve: true)
+    try await phone.decideDevice(device, approve: true)
 }
 try await phone.sync()   // and then on the tablet
 ```
@@ -820,7 +820,7 @@ if (!tablet.isApproved()) show(tablet.deviceCode)
 
 // On the phone:
 phone.sync()
-for (device in phone.waitingDevices()) if (userConfirmed(device.label, device.code)) phone.decide(device, approve = true)
+for (device in phone.waitingDevices()) if (userConfirmed(device.label, device.code)) phone.decideDevice(device, approve = true)
 phone.sync()   // and then on the tablet
 ```
 
@@ -834,7 +834,7 @@ if !tablet.is_approved()? {
 phone.sync(&[])?;
 for device in phone.waiting_devices()? {
     if user_confirmed(&device.label, &device.code) {
-        phone.approve_device(&device)?;
+        phone.decide_device(&device, true)?;
     }
 }
 phone.sync(&[])?;                                                       // and then on the tablet
@@ -891,22 +891,22 @@ administration.setRule(AccessRule(AccessOperation.CHANGE, "notes", groups = list
 team.sync()
 
 // On every device: is the button there?
-if (team["notes"].can(AccessOperation.CHANGE, note.docId)) showEditButton()
+if (team["notes"].can(AccessOperation.CHANGE, note.id)) showEditButton()
 ```
 
 ```rust
 let administration = team.administration();
 administration.add_to_group("Editors", &["Ben Miller/Acme"])?;
-administration.set_access(&Access { change: false, delete: false, ..Access::ALL })?;
+administration.set_access(&Access { change: false, delete: false, ..Access::ALL }, None)?;
 administration.set_rule(&AccessRule {
     groups: vec!["Editors".into()],
     author: true,
-    ..AccessRule::allow(Operation::Change, "notes")
+    ..AccessRule::allow(AccessOperation::Change, "notes")
 })?;
 team.sync(&[])?;
 
 // On every device: is the button there?
-if team.database("notes").can(Operation::Change, Some(&note.id), None::<&Object>)? {
+if team.database("notes").can(AccessOperation::Change, Some(&note.id), None::<&Object>)? {
     show_edit_button();
 }
 ```
@@ -994,7 +994,7 @@ team.serverChanges.collect { team.sync() }
 ```
 
 ```rust
-let result = team.sync_with(&["shopping"], |progress| show_progress(progress.fraction))?;
+let result = team.sync_with_progress(&["shopping"], |progress| show_progress(progress.fraction))?;
 
 // As long as `news` exists. The closure runs on a thread of its own, where it may wait.
 let own = team.clone();
@@ -1039,19 +1039,19 @@ do not need it any more.
 ```swift
 try await team.startDirect(label: "Anna's iPhone")     // .network: only in the same network
 for device in try await team.devices() where device.isNearby {
-    try await team.sync(with: device, "shopping")
+    try await team.syncWith(device, "shopping")
 }
 ```
 
 ```kotlin
 team.startDirect("Anna's phone")
-for (device in team.devices().filter { it.isNearby }) team.sync("shopping", device = device)
+for (device in team.devices().filter { it.isNearby }) team.syncWith(device, "shopping")
 ```
 
 ```rust
 team.start_direct("Anna's laptop", Reach::Everywhere)?;
 for device in team.devices()?.iter().filter(|d| d.is_nearby) {
-    team.sync_with_device(device, &["shopping"], |_| ())?;
+    team.sync_with(device, &["shopping"], |_| ())?;
 }
 ```
 
@@ -1233,7 +1233,7 @@ await db.enableQueries(['address.city'], [['state', 'date']]);
 ```
 
 ```ts
-await db.enableQueriesIn({ fields: ['address.city'], indexes: [['state', 'date']] });
+await db.enableQueries(['address.city'], { indexes: [['state', 'date']] });
 ```
 
 Whatever else [the queries of MindooDB](https://github.com/klehmann/MindooDB/blob/main/docs/adhoc-queries.md) can do, `query` takes as JSON.
@@ -1316,11 +1316,11 @@ let open = db.query::<Item>(Query::from(field("open").eq(true)).text("invoice").
 ```dart
 await db.enableSearch(['title', 'text']);
 final hits = await db.search('invoice'); // ids, the best first
-final open = await db.query(where: field('open').equals(true), sortBy: [Sort.relevance], text: 'invoice');
+final open = await db.query(where: field('open').eq(true), sortBy: [Sort.relevance], text: 'invoice');
 ```
 
 ```ts
-await db.enableSearch('title', 'text');
+await db.enableSearch(['title', 'text']);
 const hits = await db.search('invoice'); // ids, the best first
 const open = await db.query({ filter: eq(field('open'), true), text: 'invoice', sortBy: [{ special: 'textScore' }] });
 ```
@@ -1334,7 +1334,7 @@ in the index of the device.
 try await db.enableSearch(in: ["title"], files: true)
 try await db.readFiles { file in
     guard file.mimeType == "application/pdf" else { return nil }
-    return PDFDocument(data: try await db.data(of: file.id, in: file.docId))?.string
+    return PDFDocument(data: try await db.readFile(file.id, of: file.docId))?.string
 }
 let hits = try await db.search("invoice")
 ```
@@ -1342,7 +1342,7 @@ let hits = try await db.search("invoice")
 ```kotlin
 db.enableSearch("title", files = true)
 db.readFiles { file ->
-    if (file.mimeType == "application/pdf") wordsOfPdf(db.readFile(file.docId, file.attachmentId)) else null
+    if (file.mimeType == "application/pdf") wordsOfPdf(db.readFile(file.docId, file.id)) else null
 }
 val hits = db.search("invoice")
 ```
@@ -1350,7 +1350,7 @@ val hits = db.search("invoice")
 ```rust
 db.enable_search_with(&["title"], &[], true)?;
 db.read_files(|file| match file.mime_type.as_str() {
-    "application/pdf" => words_of_pdf(&db.read_file(&file.document, &file.id)?).map(Some),
+    "application/pdf" => words_of_pdf(&db.read_file(&file.doc_id, &file.id)?).map(Some),
     _ => Ok(None),
 })?;
 let hits = db.search("invoice", 50)?;
@@ -1365,7 +1365,7 @@ final hits = await db.search('invoice');
 ```
 
 ```ts
-await db.enableSearchIn({ fields: ['title'], files: true });
+await db.enableSearch(['title'], { files: true });
 await db.readFiles(async (file) =>
   file.mimeType === 'application/pdf' ? wordsOfPdf(await db.readFile(file.docId, file.id)) : undefined);
 const hits = await db.search('invoice');
@@ -1519,7 +1519,7 @@ Keep the `entry` of each category that somebody opens in a set, and give it as `
 come and go. `allOpen` turns it around: everything is open but those in the set. `openLevels: 1` opens the first level, whatever is in it.
 
 ```swift
-var toggled: Set<ViewRow.Entry> = []
+var toggled: Set<EntryId> = []
 func tap(_ row: ViewRow) { toggled.formSymmetricDifference([row.entry]) }                // opens it, or closes it
 
 let first = try await people.view(byCountry, page: ViewPage(toggled: toggled, count: 100))
@@ -1639,12 +1639,12 @@ const part = (await people.view(byCountry, { allOpen: true, from: 'F', to: 'J' }
 Finding them does not read the rest of the view.
 
 ```swift
-let found = try await people.search("tea", limit: 200).map(\.docId)
+let found = try await people.search("tea", limit: 200).map(\.id)
 let page = try await people.view(byCountry, page: ViewPage(allOpen: true, ids: found))
 ```
 
 ```kotlin
-val found = people.search("tea", 200).map { it.docId }
+val found = people.search("tea", 200).map { it.id }
 val page = people.view(byCountry, ViewPage(allOpen = true, ids = found))
 ```
 
@@ -1756,10 +1756,10 @@ Each step answers with the row it is at then, or with nothing if there is none. 
 |---|---|---|---|---|---|
 | Rows that are open, up and down | `first`, `last`, `next`, `previous`, `read`, `rows` | `first`, `last`, `next`, `previous`, `read`, `rows` | `first`, `last`, `next`, `previous`, `read`, `rows` | `first`, `last`, `next`, `previous`, `read`, `rows` | `first`, `last`, `next`, `previous`, `read`, `rows`, `rows_backwards` |
 | By the tree, open or not | `parent`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling` | `parent`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling` | `parent`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling` | `parent`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling` | `parent`, `first_child`, `last_child`, `next_sibling`, `previous_sibling` |
-| To a `place`, or only look | `go(to:)`; `current`, `row(at:)` | `goTo`; `current`, `rowAt` | `goTo`; `current`, `rowAt` | `goTo`; `current`, `rowAt` | `go_to`; `current`, `row_at` |
+| To a `place`, or only look | `goTo`; `current`, `rowAt` | `goTo`; `current`, `rowAt` | `goTo`; `current`, `rowAt` | `goTo`; `current`, `rowAt` | `go_to`; `current`, `row_at` |
 | Without moving | `category`, `children`, `categories`, `documents`, `root` | `category`, `children`, `categories`, `documents`, `root` | `category`, `children`, `categories`, `documents`, `root` | `category`, `children`, `categories`, `documents`, `root` | `category`, `children`, `categories`, `documents`, `root` |
-| Of documents: everywhere it is, in order, ids | `rows(of:)`, `sorted`, `documentIds`, `origins` | `rowsOf`, `sorted`, `documentIds`, `origins` | `rowsOf`, `sorted`, `documentIds`, `origins` | `rowsOf`, `sorted`, `documentIds`, `origins` | `rows_of`, `sorted`, `document_ids`, `origins` |
-| What is open | `expand`, `collapse`, `expandAll`, `collapseAll`, `expand(levels:)`, `expansion`, `setExpansion` | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` | `expand`, `collapse`, `expand_all`, `collapse_all`, `expand_levels`, `expansion`, `set_expansion` |
+| Of documents: everywhere it is, in order, ids | `rowsOf`, `sorted`, `documentIds`, `origins` | `rowsOf`, `sorted`, `documentIds`, `origins` | `rowsOf`, `sorted`, `documentIds`, `origins` | `rowsOf`, `sorted`, `documentIds`, `origins` | `rows_of`, `sorted`, `document_ids`, `origins` |
+| What is open | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` | `expand`, `collapse`, `expandAll`, `collapseAll`, `expandLevels`, `expansion`, `setExpansion` | `expand`, `collapse`, `expand_all`, `collapse_all`, `expand_levels`, `expansion`, `set_expansion` |
 | What is selected | `select`, `deselect`, `selectAll`, `deselectAll`, `selection`, `setSelection`, `nextSelected`, `previousSelected` | `select`, `deselect`, `selectAll`, `deselectAll`, `selection`, `setSelection`, `nextSelected`, `previousSelected` | `select`, `deselect`, `selectAll`, `deselectAll`, `selection`, `setSelection`, `nextSelected`, `previousSelected` | `select`, `deselect`, `selectAll`, `deselectAll`, `selection`, `setSelection`, `nextSelected`, `previousSelected` | `select`, `deselect`, `select_all`, `deselect_all`, `selection`, `set_selection`, `selected_rows`, `next_selected`, `previous_selected` |
 
 `navigate` can be told to see less: `category` for what is below one, `only` for categories or for documents, `ids` for some documents
@@ -2214,7 +2214,7 @@ final found = await db.query(where: field('year') > 2020, near: Near('meaning', 
 
 ```ts
 await db.create({ title: 'Sea', year: 2024, meaning: numbers }); // a Float32Array
-await db.enableSearchIn({ vectors: ['meaning'] });
+await db.enableSearch([], { vectors: ['meaning'] });
 const found = await db.query({ filter: gt(field('year'), 2020), near: { field: 'meaning', vector: question, limit: 10 } });
 ```
 
@@ -2243,7 +2243,7 @@ let on_map = db.query::<Site>(Query::new().geo(Geo::within(52.4, 13.2, 52.6, 13.
 ```
 
 ```dart
-final near = await db.query(where: field('open').equals(true), geo: Geo.around(52.52, 13.405, radius: 5000), limit: 20);
+final near = await db.query(where: field('open').eq(true), geo: Geo.around(52.52, 13.405, radius: 5000), limit: 20);
 final onMap = await db.query(geo: Geo.within(south: 52.4, west: 13.2, north: 52.6, east: 13.6));
 ```
 
@@ -2285,7 +2285,7 @@ println!("{}", found[0].includes["customer"]);                          // with 
 ```
 
 ```dart
-final found = await team['invoices'].query(where: field('type').equals('invoice'), more: {
+final found = await team['invoices'].query(where: field('type').eq('invoice'), more: {
   'include': {
     'customer': {'db': 'customers', 'cardinality': 'one', 'localKey': 'customer'},
     'lines': {'cardinality': 'many', 'filter': "v.eq(v.field('invoice'), v.parentDocId())"},
@@ -2324,7 +2324,7 @@ let more = history.next
 ```kotlin
 // 50 at a time, the oldest first
 val history = db.history(id)
-for (change in history.changes) println("${Date(change.at)} ${change.by} ${change.kind}")
+for (change in history.changes) println("${change.date} ${change.by} ${change.kind}")
 // null at the end, or for the next page: history(id, from = more)
 val more = history.next
 ```
@@ -2333,7 +2333,7 @@ val more = history.next
 // 50 at a time, the oldest first
 let history = db.history(&id, 0, 50)?;
 for change in &history.changes {
-    println!("{} {} {}", change.at, change.by, change.kind);
+    println!("{} {} {}", change.date, change.by, change.kind);
 }
 if let Some(more) = history.next {
     let next = db.history(&id, more, 50)?;
@@ -2361,7 +2361,7 @@ The document as it was after a change, only to look at:
 
 ```swift
 // change: the one somebody picked in the history
-let before = try await db.document(id, after: change, as: Item.self)
+let before = try await db.documentAfter(id, change, as: Item.self)
 print(before?.title ?? "")
 ```
 
@@ -2433,7 +2433,7 @@ while true {
 var place = settings.getString("place", null)                               // null the first time: all documents
 do {
     val changed = db.changedDocuments<Film>(place)
-    for (film in changed.docs) if (film.deleted) remove(film.docId) else save(film.docId, film.fields!!)
+    for (film in changed.docs) if (film.deleted) remove(film.id) else save(film.id, film.fields!!)
     place = changed.next
     settings.edit().putString("place", place).apply()
 } while (changed.more)
@@ -2507,7 +2507,7 @@ draft.database("products").update(&id, &json!({ "price": 12 }))?;
 for database in draft.changes(None)? {
     println!("{}: {} changed", database.name, database.changed);
 }
-draft.commit()?;
+draft.commit(None, None)?;
 ```
 
 ```dart
@@ -2611,13 +2611,13 @@ val then = yesterday.query<Item>(field("open") eq true)
 ```
 
 ```rust
-let yesterday = db.as_of(SystemTime::now() - Duration::from_secs(24 * 3600));
+let yesterday = db.as_of(SystemTime::now() - Duration::from_secs(24 * 3600), false);
 let then = yesterday.query::<Item>(field("open").eq(true))?;
 ```
 
 ```dart
 final yesterday = db.asOf(DateTime.now().subtract(const Duration(days: 1)));
-final then = await yesterday.query(where: field('open').equals(true));
+final then = await yesterday.query(where: field('open').eq(true));
 ```
 
 ```ts
@@ -2811,12 +2811,13 @@ pieces, and only a few MB of it are in memory.
 
 | | Swift | Kotlin | Dart | TypeScript | Rust |
 |---|---|---|---|---|---|
-| Add a file from disk | `addFile(to: doc, from: url, mimeType:)` | `addFile(doc, file, mimeType)` | `addFileFrom(doc, path, …)` | `addFileFrom(doc, path, …)`, `addFile(doc, blob, …)` | `add_file(doc, path, mime_type)` |
-| Add what comes piece by piece | `addFile(to: doc, from: pieces, …)` | `addFile(doc, pieces, …)` | `addFileStream(doc, pieces, …)` | `addFileStream(doc, pieces, …)` | `add_file_from(doc, name, mime_type, reader)`, `write_file(…)` |
-| Add more at the end | `append(to: id, of: doc, from:)` | `appendToFile(doc, id, pieces)` | `appendToFile(doc, id, pieces)` | `appendToFile(doc, id, pieces)` | `append_to_file(doc, id, reader)` |
-| Read all of it | `data(of: id, in: doc)` | `readFile(doc, id)` | `readFile(doc, id)` | `readFile(doc, id)` | `read_file(doc, id)` |
-| Read here and there | `open(id, of: doc).read(at:count:)` | `openFile(doc, id).read(start, count)` | `openFile(doc, id).read(start, count)` | `(await openFile(doc, id)).read(start, count)` | `open_file(doc, id)?.read_at(start, count)` |
-| Read piece by piece | `open(id, of: doc).pieces()` | `openFile(doc, id).pieces()` | `openFile(doc, id).pieces()` | `(await openFile(doc, id)).pieces()` | `open_file(doc, id)?`, which has `Read` and `Seek` |
+| Add a file from disk | `addFileFrom(url, to: doc, mimeType:)` | `addFileFrom(doc, file, mimeType)` | `addFileFrom(doc, path, …)` | `addFileFrom(doc, path, …)` | `add_file_from(doc, path, mime_type)` |
+| Add what is in memory | `addFile(data, to: doc, …)` | `addFile(doc, bytes, …)` | `addFile(doc, bytes, …)` | `addFile(doc, blob, …)` | `add_file(doc, name, mime_type, bytes)` |
+| Add what comes piece by piece | `addFileStream(pieces, to: doc, …)` | `addFileStream(doc, pieces, …)` | `addFileStream(doc, pieces, …)` | `addFileStream(doc, pieces, …)` | `add_file_stream(doc, name, mime_type, reader)`, `write_file(…)` |
+| Add more at the end | `appendToFile(id, of: doc, pieces)` | `appendToFile(doc, id, pieces)` | `appendToFile(doc, id, pieces)` | `appendToFile(doc, id, pieces)` | `append_to_file(doc, id, reader)` |
+| Read all of it | `readFile(id, of: doc)` | `readFile(doc, id)` | `readFile(doc, id)` | `readFile(doc, id)` | `read_file(doc, id)` |
+| Read here and there | `openFile(id, of: doc).read(at:count:)` | `openFile(doc, id).read(start, count)` | `openFile(doc, id).read(start, count)` | `(await openFile(doc, id)).read(start, count)` | `open_file(doc, id)?.read_at(start, count)` |
+| Read piece by piece | `openFile(id, of: doc).pieces()` | `openFile(doc, id).pieces()` | `openFile(doc, id).pieces()` | `(await openFile(doc, id)).pieces()` | `open_file(doc, id)?`, which has `Read` and `Seek` |
 
 Bytes in the middle of a file cannot be replaced. Add the new version and remove the old one; the history of the document still has both.
 
@@ -2825,30 +2826,30 @@ Bytes in the middle of a file cannot be replaced. Add the new version and remove
 ```swift
 let trips = team["trips"]
 let trip = try await trips.create(["title": "Lisbon"])
-let id = try await trips.addFile(to: trip, jpeg, name: "tram.jpg", mimeType: "image/jpeg")
+let id = try await trips.addFile(jpeg, to: trip, name: "tram.jpg", mimeType: "image/jpeg")
 
 // On every device after a sync:
 for file in try await trips.files(of: trip) { print(file.fileName, file.size) }
-let image = UIImage(data: try await trips.data(of: id, in: trip))
+let image = UIImage(data: try await trips.readFile(id, of: trip))
 ```
 
 <!-- for kotlin -->
 ```kotlin
-val id = trips.addFile(trip, piecesOf { contentResolver.openInputStream(uri)!! }, "image/jpeg", "tram.jpg")
+val id = trips.addFileStream(trip, piecesOf { contentResolver.openInputStream(uri)!! }, "image/jpeg", "tram.jpg")
 val bytes = trips.readFile(trip, id)
 val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 ```
 <!-- end -->
 <!-- for jvm -->
 ```kotlin
-val id = trips.addFile(trip, File("tram.jpg"), "image/jpeg")
+val id = trips.addFileFrom(trip, File("tram.jpg"), "image/jpeg")
 val bytes = trips.readFile(trip, id)
 val image = ImageIO.read(bytes.inputStream())
 ```
 <!-- end -->
 
 ```rust
-let id = trips.add_file(&trip, "tram.jpg", "image/jpeg")?;
+let id = trips.add_file_from(&trip, "tram.jpg", "image/jpeg")?;
 let bytes = trips.read_file(&trip, &id)?;
 trips.save_file(&trip, &id, "copy.jpg")?;                               // to the disk, not encrypted there
 ```
@@ -2879,16 +2880,16 @@ It never lies unencrypted on the disk. If the connection breaks, nothing of the 
 
 ```swift
 let (bytes, _) = try await URLSession.shared.bytes(from: url)
-try await trips.addFile(to: trip, from: bytes.inPieces(), name: "map.pdf", mimeType: "application/pdf")
+try await trips.addFileStream(bytes.inPieces(), to: trip, name: "map.pdf", mimeType: "application/pdf")
 ```
 
 ```kotlin
-trips.addFile(trip, piecesOf { URL(address).openStream() }, "application/pdf", "map.pdf")
+trips.addFileStream(trip, piecesOf { URL(address).openStream() }, "application/pdf", "map.pdf")
 ```
 
 ```rust
 // `answer`: anything that can be read, here from a library for HTTP such as `ureq` or `reqwest::blocking`
-trips.add_file_from(&trip, "map.pdf", "application/pdf", answer)?;
+trips.add_file_stream(&trip, "map.pdf", "application/pdf", answer)?;
 
 // In an async program, piece by piece:
 let file = trips.write_file(&trip, "map.pdf", "application/pdf")?;
@@ -2959,7 +2960,7 @@ final class Film: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     }
 }
 
-let film = Film(try await trips.open(id, of: trip), type: .mpeg4Movie)
+let film = Film(try await trips.openFile(id, of: trip), type: .mpeg4Movie)
 let player = AVPlayer(playerItem: AVPlayerItem(asset: film.asset))
 ```
 
@@ -3001,8 +3002,8 @@ Players take a path or an address. Save the file with `saveFile(trip, id, path)`
 ### A recording that grows
 
 ```swift
-let id = try await trips.addFile(to: trip, Data(), name: "track.gpx", mimeType: "application/gpx+xml")
-try await trips.append(to: id, of: trip, from: AsyncStream { $0.yield(points); $0.finish() })   // points is a Data
+let id = try await trips.addFile(Data(), to: trip, name: "track.gpx", mimeType: "application/gpx+xml")
+try await trips.appendToFile(id, of: trip, AsyncStream { $0.yield(points); $0.finish() })   // points is a Data
 ```
 
 ```kotlin
@@ -3011,7 +3012,7 @@ trips.appendToFile(trip, id, flowOf(points.encodeToByteArray()))
 ```
 
 ```rust
-let id = trips.add_file_from(&trip, "track.gpx", "application/gpx+xml", std::io::empty())?;
+let id = trips.add_file_stream(&trip, "track.gpx", "application/gpx+xml", std::io::empty())?;
 trips.append_to_file(&trip, &id, points.as_bytes())?;
 ```
 

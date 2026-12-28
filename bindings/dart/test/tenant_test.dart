@@ -31,7 +31,7 @@ void main() {
     expect(names(await people.query(sortBy: byName)), ['Ada', 'Ben', 'Cleo']);
     await expectLater(people.query(more: {'filter': {'no': 'expression'}}), fails);
 
-    final grown = (field('age') > 36) & (field('country').equals('Spain') | field('name').contains('cl'));
+    final grown = (field('age') > 36) & (field('country').eq('Spain') | field('name').contains('cl'));
     expect(names(await people.query(where: grown, sortBy: const [Sort.descending('age')], limit: 5)), ['Ben', 'Cleo']);
     expect(names(await people.query(where: ~grown)), ['Ada']);
     expect(names(await people.query(where: field('name').isOneOf(['Ada', 'Eve']))), ['Ada']);
@@ -225,7 +225,7 @@ void main() {
     expect((film['state'], film['likes'], film.date('released'), film.date('none')), ('open', 2, day, null));
     expect(film.bytes('cover'), cover);
 
-    expect(await films.query(where: field('released').equals(day) & (field('released') < DateTime.now().add(const Duration(days: 365)))), hasLength(1));
+    expect(await films.query(where: field('released').eq(day) & (field('released') < DateTime.now().add(const Duration(days: 365)))), hasLength(1));
     final seen = await films.text(id, 'title');
     await films.edit(
       id,

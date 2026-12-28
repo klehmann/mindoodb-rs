@@ -124,8 +124,8 @@ class Edits internal constructor() {
     /** The text reads like this afterwards. Only what differs is stored, so it merges with what others write. */
     fun write(field: String, text: String) = write(JsonPrimitive(field), text)
     fun write(field: JsonElement, text: String) = step("write", field, "text" to text)
-    fun write(field: String, spans: List<Span>) = write(JsonPrimitive(field), spans)
-    fun write(field: JsonElement, spans: List<Span>) =
+    fun writeSpans(field: String, spans: List<Span>) = writeSpans(JsonPrimitive(field), spans)
+    fun writeSpans(field: JsonElement, spans: List<Span>) =
         step("writeSpans", field, "spans" to spans.map { json.encodeToJsonElement(Span.serializer(), it) })
     /** For an editor that knows what was typed where. */
     fun replaceText(field: String, index: Int, count: Int, text: String) = replaceText(JsonPrimitive(field), index, count, text)

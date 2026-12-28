@@ -37,10 +37,6 @@ JSON = {'totalMode: average'}
 # Where Rust has another call than the others.
 RUST = {
     '`team["shopping"]`': '`team.database("shopping")`',
-    'With `person`, such as': 'With `invitePerson`, for somebody such as',
-    '`setAccess` for one database replaces': '`setAccessOf` a database replaces',
-    '`clearAccess` takes that back, and without a database it ends all limits.': '`clearAccessOf` takes that back, and `clearAccess` ends all limits.',
-    'say `confirmed`: then only': 'use `asConfirmedAt`: then only',
     '`Tenant.': '`Tenant::',
 }
 

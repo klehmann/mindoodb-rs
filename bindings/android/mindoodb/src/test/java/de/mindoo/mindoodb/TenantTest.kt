@@ -145,7 +145,7 @@ class TenantTest {
             people.delete(dora)
 
             people.enableSearch("name")
-            assertEquals(listOf(ada), people.search("zo").map { it.docId })
+            assertEquals(listOf(ada), people.search("zo").map { it.id })
             val changes = people.history(ada).changes
             val first = changes[changes.size - 2]
             assertEquals("cn=anna/o=team", first.by)
@@ -155,7 +155,7 @@ class TenantTest {
 
             val file = people.addFile(ada, "hello".toByteArray(), "text/plain", "a.txt")
             assertEquals(listOf("a.txt"), people.files(ada).map { it.fileName })
-            assertArrayEquals("el".toByteArray(), people.readFile(ada, file, 1, 3))
+            assertArrayEquals("el".toByteArray(), people.readFileRange(ada, file, 1, 3))
             people.saveFile(ada, file, File(dir, "copy"))
             assertEquals("hello", File(dir, "copy").readText())
             team.pause()
@@ -198,13 +198,13 @@ class TenantTest {
             val films = Tenant.create(File(dir, "t"), "Films", "Anna Smith/Acme", "secret")["films"]
             val film = films.create(obj("""{ "title": "Sea" }"""))
             val all = ByteArray(900_000) { (it * 7 / 5).toByte() }
-            val id = films.addFile(film, piecesOf { all.copyOf(700_000).inputStream() }, "video/mp4", "sea.mp4")
+            val id = films.addFileStream(film, piecesOf { all.copyOf(700_000).inputStream() }, "video/mp4", "sea.mp4")
             films.appendToFile(film, id, piecesOf { all.copyOfRange(700_000, all.size).inputStream() })
             val broken = flow {
                 emitAll(piecesOf { all.inputStream() })
                 error("no camera")
             }
-            try { films.addFile(film, broken, "video/mp4", "half.mp4"); fail("nothing went wrong") } catch (_: IllegalStateException) {}
+            try { films.addFileStream(film, broken, "video/mp4", "half.mp4"); fail("nothing went wrong") } catch (_: IllegalStateException) {}
             assertEquals(listOf("sea.mp4"), films.files(film).map { it.fileName })
 
             films.openFile(film, id).use { file ->
@@ -235,7 +235,7 @@ class TenantTest {
             val both = (field("likes") gt 1) and (field("released") eq day)
             assertEquals(listOf("Sky", "Sea"), films.query<Film>(both, listOf(Sort.descending("likes")), limit = 5).map { it.fields.title })
             assertEquals(listOf("Sky"), films.query<Film>(both and !(field("title") contains "SE")).map { it.fields.title })
-            assertEquals(listOf(id), films.query<Film>(field("state") isOneOf listOf(State.PLANNED)).map { it.docId })
+            assertEquals(listOf(id), films.query<Film>(field("state") isOneOf listOf(State.PLANNED)).map { it.id })
             val seen = films.text(id, "title")!!
             films.edit(id) {
                 set(at("cast", "lead"), "Eva")
@@ -245,7 +245,7 @@ class TenantTest {
                 insert("tags", 0, "red")
                 removeItems("tags", 1)
                 write("title", "The Sea")
-                write("review", listOf(Span.text("A "), Span.text("great", "bold" to true), Span.text(" film")))
+                writeSpans("review", listOf(Span.text("A "), Span.text("great", "bold" to true), Span.text(" film")))
                 remove("cover")
             }
             films.edit(id, since = seen) { write("title", "Sea and Sky") }
@@ -316,7 +316,7 @@ class TenantTest {
             // Somebody else: the administrator lets them in, and they add a device themselves.
             val from = ask("ben", "Ben Miller/Acme", "Phone")
             fails { anna.addOwnDevice(from) }
-            anna.decide(anna.readRequest(from), accept = true)
+            anna.decideRequest(anna.readRequest(from), accept = true)
             val ben = enter("ben", url)
             assertEquals(listOf("A", "B"), titles(ben))
             ben.addOwnDevice(ask("ben-2", "Ben Miller/Acme", "Tablet"))
@@ -329,7 +329,7 @@ class TenantTest {
             Tenant.askToJoin(File(dir, "cleo"), link, "Cleo Jones/Acme", "secret", "Phone")
             val waiting = anna.joinRequests().single()
             assertEquals(Triple("cn=Cleo Jones/o=Acme", true, emptyList<String>()), Triple(waiting.name, waiting.isProven, waiting.problems))
-            anna.decide(waiting, accept = true)
+            anna.decideRequest(waiting, accept = true)
             val cleo = enter("cleo")
             add(cleo, "D")
             for (team in listOf(cleo, ben, anna, tablet)) assertEquals(listOf("A", "B", "C", "D"), titles(team))
@@ -385,7 +385,7 @@ class TenantTest {
             assertEquals(stored.id, administration.setRule(stored))
             fails { cleo.administration.deleteRule(stored.id) }
             for (team in listOf(anna, ben, cleo)) team.sync("notes")
-            val first = anna["notes"].query<JsonObject>(sortBy = listOf(Sort.ascending("title"))).first().docId
+            val first = anna["notes"].query<JsonObject>(sortBy = listOf(Sort.ascending("title"))).first().id
             suspend fun may(team: Tenant) = team["notes"].can(AccessOperation.CHANGE, first, obj("""{ "title": "A" }"""))
             assertEquals(Triple(true, false, true), Triple(may(ben), may(cleo), cleo["notes"].can(AccessOperation.CREATE)))
             fails { cleo["notes"].update(first, obj("""{ "title": "Z" }""")) }
@@ -398,7 +398,7 @@ class TenantTest {
             fails { cleo.sync() }
 
             // A device is taken back.
-            ben.remove(ben.ownDevices().single())
+            ben.removeOwnDevice(ben.ownDevices().single())
             ben.sync()
             assertTrue(ben.ownDevices().isEmpty())
             fails { second.sync("notes") }
@@ -445,10 +445,10 @@ class TenantTest {
                 found
             }
             assertTrue(device.name.startsWith("cn=Eva") && !device.isMine)
-            assertEquals(1u, ben.sync("notes", device = device).received)
+            assertEquals(1u, ben.syncWith(device, "notes").received)
             assertEquals("Directly", ben["notes"].document<JsonObject>(id)!!["title"]!!.jsonPrimitive.content)
             eva.stopDirect()
-            fails { ben.sync(device = device) }
+            fails { ben.syncWith(device) }
             ben.stopDirect()
             ben.close()
             eva.close()
@@ -476,10 +476,10 @@ class TenantTest {
             val before = films.changedDocuments<JsonObject>(limit = 1)
             assertTrue(before.docs.size == 1 && before.more)
             val rest = films.changedDocuments<JsonObject>(before.next)
-            assertEquals(listOf(cats to JsonPrimitive("Cats")), rest.docs.map { it.docId to it.fields!!["title"] })
+            assertEquals(listOf(cats to JsonPrimitive("Cats")), rest.docs.map { it.id to it.fields!!["title"] })
             val all = draft.changes().single()
             assertEquals(listOf("films", 1, 1, 1), listOf(all.name, all.created, all.changed, all.deleted))
-            assertEquals(DraftDocument(alien, "changed"), all.docs.first())
+            assertEquals(DraftDocument(alien, DraftKind.CHANGED), all.docs.first())
             val field = draft.difference("films", alien).fields.single()
             assertEquals(listOf("title", JsonPrimitive("Alien"), JsonPrimitive("Aliens")), listOf(field.field, field.before, field.after))
             assertTrue(!draft.commit("films", listOf(alien)))
@@ -529,8 +529,8 @@ class TenantTest {
 
             notes.enableSearch(files = true)
             assertEquals(1, notes.readFiles { error("broken") })
-            assertEquals(0, notes.readFiles { "cucumber ${notes.readFile(it.docId, it.attachmentId).size} ${it.fileName}" })
-            assertEquals(listOf(id), notes.search("cucumber").map { it.docId })
+            assertEquals(0, notes.readFiles { "cucumber ${notes.readFile(it.docId, it.id).size} ${it.fileName}" })
+            assertEquals(listOf(id), notes.search("cucumber").map { it.id })
             team.close()
             Tenant.delete(File(dir, "t"))
             assertTrue(!Tenant.exists(File(dir, "t")))

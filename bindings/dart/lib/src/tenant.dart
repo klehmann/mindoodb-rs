@@ -141,7 +141,10 @@ class Tenant {
 
   /// What people call the tenant. Only members can read it.
   Future<String> label() => _core.label();
-  Database operator [](String database) => Database(_core, database);
+  Database database(String name) => Database(_core, name);
+
+  /// `team['notes']` is short for `team.database('notes')`.
+  Database operator [](String name) => database(name);
 
   /// When the app goes to the background: the next start is quicker.
   Future<void> pause() => _core.pause();

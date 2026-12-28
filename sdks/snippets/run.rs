@@ -272,7 +272,7 @@ fn the_snippets() -> std::result::Result<(), Box<dyn std::error::Error>> {
         assert!(BUTTON.load(SeqCst));
         for (reader, may) in [(&ben, true), (&carla, false)] {
             reader.sync(&["notes"])?;
-            assert_eq!(reader.database("notes").can(Operation::Change, Some(&note.id), None::<&Object>)?, may);
+            assert_eq!(reader.database("notes").can(AccessOperation::Change, Some(&note.id), None::<&Object>)?, may);
         }
         //@ leave
         assert!(ben.sync(&[]).is_err());

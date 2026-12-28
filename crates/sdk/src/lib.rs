@@ -38,12 +38,12 @@ mod values;
 mod view;
 
 pub use admin_key::{AdminAccess, AdminKey, AdminKeyRequest, AdminKeySheet, AdminKeyState};
-pub use administration::{Access, AccessRule, Administration, Member, MemberDevice, MemberGroup, Operation};
+pub use administration::{Access, AccessOperation, AccessRule, Administration, Member, MemberDevice, MemberGroup};
 pub use database::{
     Attachment, Change, ChangedDocument, ChangedDocuments, Conflict, Copying, Database, Doc, FileWriter, History, Hit, ReadableFile,
     Reader, UnreadFile,
 };
-pub use draft::{Draft, DraftChanges, DraftDifference, DraftDocument, DraftField};
+pub use draft::{Draft, DraftChanges, DraftDifference, DraftDocument, DraftField, DraftKind};
 pub use edit::{EditableText, Edits, Place, Span};
 pub use error::{Error, Result};
 pub use live::{Live, Subscription};

@@ -291,7 +291,7 @@ export class Database<T extends object = Fields> {
 
   /**
    * Asks the app for the words in files it has not read yet, such as PDFs, so that {@link search} finds them. For
-   * databases with `enableSearchIn({ files: true })`, before searching or after a sync. `text` returns undefined if
+   * databases with `enableSearch([], { files: true })`, before searching or after a sync. `text` returns undefined if
    * there is nothing to read. If it fails, the file comes again the next time; returns how many those are.
    */
   async readFiles(text: (file: UnreadFile) => Promise<string | undefined>): Promise<number> {
@@ -395,18 +395,15 @@ export class Database<T extends object = Fields> {
    * always there. `indexes` make queries fast in databases with very many documents, each for an order or for
    * places: `[['state', 'date'], ['lat', 'lng']]`. To be said at each start.
    */
-  enableQueriesIn({ fields = [], indexes = [] }: { fields?: string[]; indexes?: string[][] }): Promise<void> {
+  enableQueries(fields: string[] = [], { indexes = [] }: { indexes?: string[][] } = {}): Promise<void> {
     return this.core.setFields(this.name, JSON.stringify({ include: fields, indexes }));
   }
-  /** Which fields can be searched on this device; none stands for all. To be said at each start. */
-  enableSearch(...fields: string[]): Promise<void> {
-    return this.enableSearchIn({ fields });
-  }
   /**
-   * `vectors` are fields for {@link Near}. Without `fields` only these are searched. `files`: also the words in files,
-   * which the app reads with {@link readFiles}.
+   * Which fields can be searched on this device; none stands for all. To be said at each start. `vectors` are fields for
+   * {@link Near}. Without others only these are searched. `files`: also the words in files, which the app reads with
+   * {@link readFiles}.
    */
-  enableSearchIn({ fields = [], vectors = [], files = false }: { fields?: string[]; vectors?: string[]; files?: boolean }): Promise<void> {
+  enableSearch(fields: string[] = [], { vectors = [], files = false }: { vectors?: string[]; files?: boolean } = {}): Promise<void> {
     return this.core.setSearch(this.name, JSON.stringify({ include: fields, vectors, attachments: files, enabled: files }));
   }
   /** The best documents first. */

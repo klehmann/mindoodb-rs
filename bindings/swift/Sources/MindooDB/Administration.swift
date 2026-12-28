@@ -2,22 +2,22 @@ import Foundation
 
 /// Somebody who was let into the tenant, also after they were removed.
 public struct Member: Decodable, Sendable, Identifiable {
-    public struct Device: Decodable, Sendable, Identifiable {
-        public let id: String
-        public let label: String
-        /// It gets nothing any more: an administrator removed it, or the person did.
-        public let isRemoved: Bool
-        /// It shall delete the tenant when it connects next.
-        public let shallWipe: Bool
-        public let isThis: Bool
-    }
     public let name: String
     /// The person at this device.
     public let isMe: Bool
     /// Those that name the person. A group can be in others.
     public let groups: [String]
-    public let devices: [Device]
+    public let devices: [MemberDevice]
     public var id: String { name }
+}
+public struct MemberDevice: Decodable, Sendable, Identifiable {
+    public let id: String
+    public let label: String
+    /// It gets nothing any more: an administrator removed it, or the person did.
+    public let isRemoved: Bool
+    /// It shall delete the tenant when it connects next.
+    public let shallWipe: Bool
+    public let isThis: Bool
 }
 public struct MemberGroup: Decodable, Sendable, Identifiable {
     public let name: String
@@ -108,11 +108,11 @@ public struct Administration: Sendable {
     public func members() async throws -> [Member] { try await core.manage(ManageRequest(do: "members")) }
     /// Takes one device away from somebody, or all. It gets nothing any more, and nothing new from it counts. It keeps what
     /// it has, unless you `wipe` it: then it deletes the tenant when it connects next. Also for a device that is out already.
-    public func removeMember(_ name: String, device: Member.Device? = nil, wipe: Bool = false) async throws {
+    public func removeMember(_ name: String, device: MemberDevice? = nil, wipe: Bool = false) async throws {
         try await core.order(ManageRequest(do: "removeMember", name: name, device: device?.id, wipe: wipe))
     }
     /// As long as the device has not connected. It stays removed.
-    public func cancelWipe(_ name: String, device: Member.Device? = nil) async throws {
+    public func cancelWipe(_ name: String, device: MemberDevice? = nil) async throws {
         try await core.order(ManageRequest(do: "cancelWipe", name: name, device: device?.id))
     }
 

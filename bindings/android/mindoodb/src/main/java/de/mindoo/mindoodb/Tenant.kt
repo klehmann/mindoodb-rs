@@ -122,7 +122,9 @@ class Tenant internal constructor(
     val id: String get() = core.tenantId()
     /** What people call the tenant. Only members can read it. */
     suspend fun label(): String = inBackground { core.label() }
-    operator fun get(database: String) = Database(core, database)
+    fun database(name: String) = Database(core, name)
+    /** `team["notes"]` is short for `team.database("notes")`. */
+    operator fun get(name: String) = database(name)
     /** When the app goes to the background: the next start is quicker. */
     suspend fun pause() = inBackground { core.pause() }
     override fun close() = core.close()
@@ -136,14 +138,15 @@ class Tenant internal constructor(
      * Only on this device, and nobody else learns of it. The data stays as it is: the password protects the keys to it.
      * If the app is ended meanwhile, either the old or the new one is right.
      */
-    suspend fun changePassword(old: String, new: String) = inBackground { core.changePassword(old, new) }
+    suspend fun changePassword(from: String, to: String) = inBackground { core.changePassword(from, to) }
     /** Puts the tenant on a server. [user] is the identity file of somebody who may create tenants there. */
     suspend fun publish(url: String, user: String? = null, password: String? = null) = inBackground { core.publish(url, user, password) }
     /**
-     * With the server, or with a [device]: the databases that are here, and these. [onProgress] is told how far it is, in
-     * the context of the caller. Cancelling the coroutine ends it soon; the next one goes on from there.
+     * With the server: the databases that are here, and these. [onProgress] is told how far it is, in the context of the
+     * caller. Cancelling the coroutine ends it soon; the next one goes on from there.
      */
-    suspend fun sync(vararg databases: String, device: Device? = null, onProgress: suspend (SyncProgress) -> Unit = {}): SyncResult = coroutineScope {
+    suspend fun sync(vararg databases: String, onProgress: suspend (SyncProgress) -> Unit = {}): SyncResult = run(null, databases, onProgress)
+    private suspend fun run(device: Device?, databases: Array<out String>, onProgress: suspend (SyncProgress) -> Unit): SyncResult = coroutineScope {
         val steps = Channel<SyncProgress>(Channel.CONFLATED)
         val listener = object : SyncListener {
             override fun progressed(progress: SyncProgress) { steps.trySend(progress) }
@@ -176,6 +179,9 @@ class Tenant internal constructor(
     val isDirect: Boolean get() = core.isDirect()
     /** The others that can be reached, as far as this device knows by its last sync. */
     suspend fun devices(): List<Device> = inBackground { core.devices() }
+    /** As [sync], with one of these devices. */
+    suspend fun syncWith(device: Device, vararg databases: String, onProgress: suspend (SyncProgress) -> Unit = {}): SyncResult =
+        run(device, databases, onProgress)
 
     // ---- people and devices
 
@@ -190,7 +196,7 @@ class Tenant internal constructor(
      */
     suspend fun readRequest(text: String): JoinRequest = inBackground { core.readRequest(text) }
     suspend fun joinRequests(): List<JoinRequest> = inBackground { core.joinRequests() }
-    suspend fun decide(request: JoinRequest, accept: Boolean) = inBackground { core.decideJoinRequest(request.id, accept) }
+    suspend fun decideRequest(request: JoinRequest, accept: Boolean) = inBackground { core.decideJoinRequest(request.id, accept) }
     /**
      * The databases of the tenant that this device has something of, each with how many changes are not on the server yet.
      * There may be more on the server.
@@ -226,7 +232,7 @@ class Tenant internal constructor(
      * From the next `sync` on it gets nothing any more. If it was stolen, an administrator has to remove it: it can
      * add devices itself.
      */
-    suspend fun remove(device: OwnDevice) = inBackground { core.removeOwnDevice(device.id) }
+    suspend fun removeOwnDevice(device: OwnDevice) = inBackground { core.removeOwnDevice(device.id) }
     /** Whether this device has the keys of its person. If an administrator let it in, another one has to approve it. */
     suspend fun isApproved(): Boolean = inBackground { core.isApproved() }
     /** Members, groups and rights. */
@@ -236,5 +242,5 @@ class Tenant internal constructor(
     /** For comparing before another device approves this one. */
     val deviceCode: String get() = core.deviceCode()
     suspend fun waitingDevices(): List<OwnDevice> = inBackground { core.waitingDevices() }
-    suspend fun decide(device: OwnDevice, approve: Boolean) = inBackground { core.decideDevice(device.id, approve) }
+    suspend fun decideDevice(device: OwnDevice, approve: Boolean) = inBackground { core.decideDevice(device.id, approve) }
 }

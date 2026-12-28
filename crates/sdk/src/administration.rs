@@ -2,18 +2,18 @@ use crate::Result;
 use mindoodb_core::app::App;
 use std::sync::Arc;
 
-pub use mindoodb_core::app::{Access, AccessRule, Group as MemberGroup, Member, MemberDevice, Operation};
+pub use mindoodb_core::app::{Access, AccessRule, Group as MemberGroup, Member, MemberDevice, Operation as AccessOperation};
 
 /// Who is in the tenant, in which groups, and what they may do. Members can read all of it, only administrators can
 /// change it, and others get it with the next [`Tenant::sync`](crate::Tenant::sync) on both sides.
 ///
 /// ```no_run
 /// # fn f(team: &mindoodb::Tenant) -> mindoodb::Result<()> {
-/// use mindoodb::{Access, AccessRule, Operation};
+/// use mindoodb::{Access, AccessRule, AccessOperation};
 /// let administration = team.administration();
 /// administration.add_to_group("Editors", &["Ben Miller/Acme"])?;
-/// administration.set_access(&Access { change: false, delete: false, ..Access::ALL })?;
-/// administration.set_rule(&AccessRule { groups: vec!["Editors".into()], ..AccessRule::allow(Operation::Change, "notes") })?;
+/// administration.set_access(&Access { change: false, delete: false, ..Access::ALL }, None)?;
+/// administration.set_rule(&AccessRule { groups: vec!["Editors".into()], ..AccessRule::allow(AccessOperation::Change, "notes") })?;
 /// team.sync(&[])?;
 /// # Ok(()) }
 /// ```
@@ -49,29 +49,18 @@ impl Administration {
         Ok(self.0.delete_group(group)?)
     }
     /// None: there are no limits, everybody may do everything, and no rule counts. A new tenant begins like that.
-    pub fn access(&self) -> Result<Option<Access>> {
-        Ok(self.0.access(None)?)
+    /// For a database with what counts for all, where it has nothing of its own.
+    pub fn access(&self, database: Option<&str>) -> Result<Option<Access>> {
+        Ok(self.0.access(database)?)
     }
-    /// What counts for a database: that of all where it has nothing of its own.
-    pub fn access_of(&self, database: &str) -> Result<Option<Access>> {
-        Ok(self.0.access(Some(database))?)
+    /// What people may do where no rule says otherwise. Without a database it is for all of them, and switches limits on:
+    /// only then those of a database and rules count.
+    pub fn set_access(&self, access: &Access, database: Option<&str>) -> Result<()> {
+        Ok(self.0.set_access(database, Some(access))?)
     }
-    /// What people may do where no rule says otherwise. Switches limits on: only then rules count, and what is said for
-    /// a database.
-    pub fn set_access(&self, access: &Access) -> Result<()> {
-        Ok(self.0.set_access(None, Some(access))?)
-    }
-    /// For one database, instead of what counts for all.
-    pub fn set_access_of(&self, database: &str, access: &Access) -> Result<()> {
-        Ok(self.0.set_access(Some(database), Some(access))?)
-    }
-    /// Switches all limits off, also rules.
-    pub fn clear_access(&self) -> Result<()> {
-        Ok(self.0.set_access(None, None)?)
-    }
-    /// The database is like the others again.
-    pub fn clear_access_of(&self, database: &str) -> Result<()> {
-        Ok(self.0.set_access(Some(database), None)?)
+    /// Switches all limits off, also rules. With a database: it is like the others again.
+    pub fn clear_access(&self, database: Option<&str>) -> Result<()> {
+        Ok(self.0.set_access(database, None)?)
     }
     pub fn rules(&self) -> Result<Vec<AccessRule>> {
         Ok(self.0.rules()?)

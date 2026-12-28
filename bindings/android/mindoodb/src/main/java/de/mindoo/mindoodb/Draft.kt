@@ -1,8 +1,9 @@
 package de.mindoo.mindoodb
 
+import java.time.Instant
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
-import java.time.Instant
 
 /**
  * Changes that stay on this device until somebody has looked at them. Its databases show the live documents
@@ -20,7 +21,9 @@ class Draft internal constructor(private val core: uniffi.mindoodb_ffi.Mindoo, p
     val label: String? get() = info.label
     val created: Instant get() = Instant.ofEpochMilli(info.createdAt)
 
-    operator fun get(database: String) = Database(core, "draft:$id/$database")
+    fun database(name: String) = Database(core, "draft:$id/$name")
+    /** `draft["notes"]` is short for `draft.database("notes")`. */
+    operator fun get(name: String) = database(name)
 
     /** What it changed, by database. */
     suspend fun changes(database: String? = null): List<DraftChanges> = inBackground { json.decodeFromString(core.draftChanges(id, database)) }
@@ -38,12 +41,16 @@ class Draft internal constructor(private val core: uniffi.mindoodb_ffi.Mindoo, p
 }
 @Serializable internal data class DraftInfo(val id: String, val label: String? = null, val createdAt: Long)
 @Serializable internal data class Committed(val finished: Boolean)
-/** [kind] is `created`, `changed` or `deleted`. */
-@Serializable data class DraftDocument(val docId: String, val kind: String)
+@Serializable enum class DraftKind {
+    @SerialName("created") CREATED,
+    @SerialName("changed") CHANGED,
+    @SerialName("deleted") DELETED,
+    @SerialName("unchanged") UNCHANGED,
+}
+@Serializable data class DraftDocument(@SerialName("docId") val id: String, val kind: DraftKind)
 @Serializable data class DraftChanges(private val dbId: String, val docs: List<DraftDocument>, val created: Int, val changed: Int, val deleted: Int) {
     val name: String get() = dbId
 }
 /** Null where there is no such field. */
 @Serializable data class DraftField(val field: String, val before: JsonElement? = null, val after: JsonElement? = null)
-/** [kind] is `created`, `changed`, `deleted` or `unchanged`. */
-@Serializable data class DraftDifference(val kind: String, val fields: List<DraftField>)
+@Serializable data class DraftDifference(val kind: DraftKind, val fields: List<DraftField>)

@@ -272,7 +272,7 @@ class SnippetsRun {
                 assertTrue(hasButton)
                 for ((reader, may) in listOf(ben to true, carla to false)) {
                     reader.sync("notes")
-                    assertEquals(may, reader["notes"].can(AccessOperation.CHANGE, note.docId))
+                    assertEquals(may, reader["notes"].can(AccessOperation.CHANGE, note.id))
                 }
                 //@ leave
                 assertTrue(runCatching { ben.sync() }.isFailure)

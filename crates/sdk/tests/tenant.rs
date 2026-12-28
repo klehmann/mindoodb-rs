@@ -193,7 +193,7 @@ fn everything_on_one_device() -> Result<()> {
     assert_eq!(people.document::<Person>(&ada)?.unwrap().name, "Ada");
 
     std::fs::write(dir.at("a.txt"), "hello")?;
-    let file = people.add_file(&ada, dir.at("a.txt"), "text/plain")?;
+    let file = people.add_file_from(&ada, dir.at("a.txt"), "text/plain")?;
     let files = people.files(&ada)?;
     assert_eq!((files[0].file_name.as_str(), files[0].size, &files[0].id), ("a.txt", 5, &file));
     assert_eq!(people.read_file_range(&ada, &file, 1..3)?, b"el");
@@ -229,7 +229,7 @@ fn files_in_pieces() -> Result<()> {
     let films = Tenant::create(dir.at("t"), "Films", "Anna Smith/Acme", "secret")?.database("films");
     let film = films.create(&json!({ "title": "Sea" }))?;
     let all: Vec<u8> = (0..900_000u32).map(|n| (n * 7 / 5) as u8).collect();
-    let id = films.add_file_from(&film, "sea.mp4", "video/mp4", &all[..700_000])?;
+    let id = films.add_file_stream(&film, "sea.mp4", "video/mp4", &all[..700_000])?;
     films.append_to_file(&film, &id, &all[700_000..])?;
     struct Broken(usize);
     impl Read for Broken {
@@ -242,7 +242,7 @@ fn files_in_pieces() -> Result<()> {
             }
         }
     }
-    let error = films.add_file_from(&film, "half.mp4", "video/mp4", Broken(0)).unwrap_err();
+    let error = films.add_file_stream(&film, "half.mp4", "video/mp4", Broken(0)).unwrap_err();
     assert!(error.to_string().contains("no camera"), "{error}");
     let writer = films.write_file(&film, "pieces.mp4", "video/mp4")?;
     writer.write(all[..10].into())?;
@@ -378,13 +378,13 @@ fn drafts() -> Result<()> {
     assert_eq!((rest.docs.len(), &rest.docs[0].id, title(rest.docs[0].fields.as_ref().unwrap())), (1, &cats, "Cats"));
     let all = draft.changes(None)?.remove(0);
     assert_eq!((all.name.as_str(), all.created, all.changed, all.deleted), ("films", 1, 1, 1));
-    assert_eq!(all.docs[0], DraftDocument { id: alien.clone(), kind: "changed".into() });
+    assert_eq!(all.docs[0], DraftDocument { id: alien.clone(), kind: DraftKind::Changed });
     let field = draft.difference("films", &alien)?.fields.remove(0);
     assert_eq!(field, DraftField { field: "title".into(), before: Some("Alien".into()), after: Some("Aliens".into()) });
-    assert!(!draft.commit_documents("films", &[&alien])?);
-    draft.discard_documents("films", &[&cats])?;
+    assert!(!draft.commit(Some("films"), Some(&[&alien]))?);
+    draft.discard(Some("films"), Some(&[&cats]))?;
     assert_eq!(team.drafts()?.iter().map(Draft::id).collect::<Vec<_>>(), [draft.id()]);
-    draft.commit()?;
+    draft.commit(None, None)?;
     assert_eq!(titles(&films), ["Aliens", "Cats", "Dune"]);
     assert!(team.drafts()?.is_empty());
     assert_eq!(films.changed_documents::<Object>(Some(&rest.next), 200)?.docs.len(), 2);
@@ -402,8 +402,8 @@ fn more_with_documents() -> Result<()> {
     assert!(notes.add_readers(&mine, &["nobody/team"]).is_err());
     let id = notes.create(&json!({ "title": "One", "state": Atomic("new") }))?;
     assert_eq!(notes.readers(&id)?, None);
-    assert!(notes.can(Operation::Change, Some(&id), Some(&json!({ "title": "Two" })))?);
-    assert!(notes.can(Operation::Create, None, None::<&()>)?);
+    assert!(notes.can(AccessOperation::Change, Some(&id), Some(&json!({ "title": "Two" })))?);
+    assert!(notes.can(AccessOperation::Create, None, None::<&()>)?);
 
     sleep(Duration::from_millis(5));
     let before = Timestamp::now();
@@ -417,9 +417,9 @@ fn more_with_documents() -> Result<()> {
     assert_eq!((conflict.field.as_str(), conflict.values), ("state", vec!["done".into(), "late".into()]));
     notes.update(&id, &json!({ "state": Atomic("done") }))?;
     assert!(notes.conflicts(&id)?.is_empty());
-    assert_eq!(notes.as_of(before).document::<Object>(&id)?.unwrap()["state"], "new");
-    assert_eq!(notes.as_confirmed_at(before).document::<Object>(&id)?, None);
-    assert!(notes.as_of(before).create(&json!({})).is_err());
+    assert_eq!(notes.as_of(before, false).document::<Object>(&id)?.unwrap()["state"], "new");
+    assert_eq!(notes.as_of(before, true).document::<Object>(&id)?, None);
+    assert!(notes.as_of(before, false).create(&json!({})).is_err());
 
     let copy = notes.copy(&id, &others, &Copying::default())?;
     assert!(copy != id && title(&others.document::<Object>(&copy)?.unwrap()) == "One");
@@ -427,13 +427,13 @@ fn more_with_documents() -> Result<()> {
     let south = Tenant::create(dir.at("south"), "South", "anna/south", "secret")?;
     let there = notes.copy(&id, &south.database("notes"), &Copying::default())?;
     assert_eq!(title(&south.database("notes").document::<Object>(&there)?.unwrap()), "One");
-    notes.add_file_from(&id, "a.pdf", "application/pdf", &[1u8, 2, 3][..])?;
+    notes.add_file(&id, "a.pdf", "application/pdf", &[1, 2, 3])?;
     assert_eq!(again.import_documents(&notes.export_documents(std::slice::from_ref(&id))?)?, std::slice::from_ref(&id));
     assert_eq!(again.files(&id)?[0].size, 3);
 
     notes.enable_search_with(&[], &[], true)?;
     assert_eq!(notes.read_files(|_| Err("broken"))?, 1);
-    let read = |f: &UnreadFile| Ok::<_, Error>(Some(format!("cucumber {} {}", notes.read_file(&f.document, &f.id)?.len(), f.file_name)));
+    let read = |f: &UnreadFile| Ok::<_, Error>(Some(format!("cucumber {} {}", notes.read_file(&f.doc_id, &f.id)?.len(), f.file_name)));
     assert_eq!(notes.read_files(read)?, 0);
     assert_eq!(notes.search("cucumber", 50)?[0].id, id);
     drop((team, notes, others, again));
@@ -562,7 +562,7 @@ fn all_ways_into_a_tenant() -> Result<()> {
     // Somebody else: the administrator lets them in, and they add a device themselves.
     let from = ask("ben", "Ben Miller/Acme", "Phone")?;
     assert!(anna.add_own_device(&from).is_err());
-    anna.accept(&anna.read_request(&from)?)?;
+    anna.decide_request(&anna.read_request(&from)?, true)?;
     let ben = enter(&dir, "ben", Some(&url));
     assert_eq!(read(&ben), ["A", "B"]);
     ben.add_own_device(&ask("ben-2", "Ben Miller/Acme", "Tablet")?)?;
@@ -571,11 +571,11 @@ fn all_ways_into_a_tenant() -> Result<()> {
     add(&second, "C");
 
     // With a link for one person.
-    let link = anna.invite_person("Cleo Jones/Acme", 7)?;
+    let link = anna.invite(None, 7, Some("Cleo Jones/Acme"))?;
     Tenant::ask_to_join(dir.at("cleo"), &link, "Cleo Jones/Acme", "secret", "Phone")?;
     let waiting = anna.join_requests()?.remove(0);
     assert!(waiting.name == "cn=Cleo Jones/o=Acme" && waiting.is_proven && waiting.problems.is_empty());
-    anna.accept(&waiting)?;
+    anna.decide_request(&waiting, true)?;
     let cleo = enter(&dir, "cleo", None);
     add(&cleo, "D");
     for team in [&cleo, &ben, &anna, &tablet] {
@@ -636,12 +636,12 @@ fn all_ways_into_a_tenant() -> Result<()> {
     let administration = anna.administration();
     administration.add_to_group("Editors", &["Ben Miller/Acme"])?;
     assert_eq!(administration.groups()?, [MemberGroup { name: "editors".into(), members: vec!["cn=Ben Miller/o=Acme".into()] }]);
-    assert_eq!(administration.access()?, None);
+    assert_eq!(administration.access(None)?, None);
     let limits = Access { change: false, delete: false, undelete: false, ..Access::ALL };
-    administration.set_access(&limits)?;
-    assert_eq!(administration.access_of("notes")?, Some(limits));
+    administration.set_access(&limits, None)?;
+    assert_eq!(administration.access(Some("notes"))?, Some(limits));
     let conditions = Some(json!([{ "key": "title", "op": "equals", "value": "A" }]));
-    let mut rule = AccessRule { groups: vec!["Editors".into()], conditions, ..AccessRule::allow(Operation::Change, "notes") };
+    let mut rule = AccessRule { groups: vec!["Editors".into()], conditions, ..AccessRule::allow(AccessOperation::Change, "notes") };
     rule.id = administration.set_rule(&rule)?;
     assert_eq!(administration.rules()?, [rule.clone()]);
     assert_eq!(administration.set_rule(&rule)?, rule.id);
@@ -650,10 +650,10 @@ fn all_ways_into_a_tenant() -> Result<()> {
         sync(team);
     }
     let first = anna.database("notes").query::<Object>(field("title").eq("A"))?.remove(0).id;
-    let may = |team: &Tenant| team.database("notes").can(Operation::Change, Some(&first), Some(&json!({ "title": "A" }))).unwrap();
-    assert_eq!((may(&ben), may(&cleo), cleo.database("notes").can(Operation::Create, None, None::<&()>)?), (true, false, true));
+    let may = |team: &Tenant| team.database("notes").can(AccessOperation::Change, Some(&first), Some(&json!({ "title": "A" }))).unwrap();
+    assert_eq!((may(&ben), may(&cleo), cleo.database("notes").can(AccessOperation::Create, None, None::<&()>)?), (true, false, true));
     assert!(cleo.database("notes").update(&first, &json!({ "title": "Z" })).is_err());
-    administration.clear_access()?;
+    administration.clear_access(None)?;
 
     // Somebody leaves.
     administration.remove_member("Cleo Jones/Acme", None, true)?;
@@ -686,14 +686,14 @@ fn progress_and_directly() -> Result<()> {
         eva.database("notes").create(&json!({ "title": n.to_string() }))?;
     }
     let steps = Mutex::new(vec![]);
-    let result = eva.sync_with(&["notes"], |p| steps.lock().unwrap().push(p.fraction))?;
+    let result = eva.sync_with_progress(&["notes"], |p| steps.lock().unwrap().push(p.fraction))?;
     let steps = steps.into_inner().unwrap();
     assert!(result.sent >= 50 && !result.cancelled && steps.last() == Some(&1.) && steps.is_sorted(), "{result:?} {steps:?}");
 
     // `cancel_sync` ends one on another thread, and the next one goes on.
     eva.add_own_device(&Tenant::request_to_join(dir.at("two"), "Eva/Acme", "secret", "Two")?)?;
     let two = enter(&dir, "two", Some(&url));
-    let cancelled = two.sync_with(&["notes"], |_| two.cancel_sync())?;
+    let cancelled = two.sync_with_progress(&["notes"], |_| two.cancel_sync())?;
     assert!(cancelled.cancelled);
     two.sync(&["notes"])?;
     assert_eq!(two.database("notes").query::<Object>(())?.len(), 50);
@@ -713,9 +713,9 @@ fn progress_and_directly() -> Result<()> {
         sleep(Duration::from_millis(100));
     };
     assert!(device.name == "cn=Eva/o=Acme" && device.is_mine);
-    assert_eq!(two.sync_with_device(&device, &["notes"], |_| ())?.received, 1);
+    assert_eq!(two.sync_with(&device, &["notes"], |_| ())?.received, 1);
     assert_eq!(title(&two.database("notes").document::<Object>(&id)?.unwrap()), "Directly");
     eva.stop_direct();
-    assert!(!eva.is_direct() && two.sync_with_device(&device, &[], |_| ()).is_err());
+    assert!(!eva.is_direct() && two.sync_with(&device, &[], |_| ()).is_err());
     Ok(())
 }

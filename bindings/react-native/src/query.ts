@@ -11,7 +11,7 @@ const operand = (value: Operand): Expression => {
 };
 const operation = (op: string, args: Operand[]): Expression => ({ kind: 'operation', op, args: args.map(operand) }) as Expression;
 
-/** Of the document, also inside of others: `address.city`; see {@link Database.enableQueriesIn}. */
+/** Of the document, also inside of others: `address.city`; see {@link Database.enableQueries}. */
 export const field = (path: string): Expression => ({ kind: 'field', path }) as Expression;
 
 export const eq = (left: Operand, right: Operand): Expression => operation('eq', [left, right]);
@@ -30,7 +30,7 @@ export const endsWith = (text: Operand, end: Operand): Expression => operation('
 export const isOneOf = (value: Operand, values: Operand[]): Expression => operation('or', [false, ...values.map((v) => eq(value, v))]);
 export const exists = (value: Operand): Expression => operation('exists', [value]);
 export const notExists = (value: Operand): Expression => operation('notExists', [value]);
-export const lower = (value: Operand): Expression => operation('lower', [value]);
+export const lowercase = (value: Operand): Expression => operation('lower', [value]);
 
 /** `special: 'textScore'` has the best first, for a query with `text`, `nearness` the nearest for one with `near`, and `distance` the closest for one with `geo.around`. */
 export type Sort =
@@ -62,7 +62,7 @@ export interface Geo {
   around?: { lat: number; lng: number; radius?: number };
   /** May go across the 180th meridian. */
   within?: { south: number; west: number; north: number; east: number };
-  /** `lat` and `lng` if not given. For fields inside of others see `enableQueriesIn`. */
+  /** `lat` and `lng` if not given. For fields inside of others see `enableQueries`. */
   fields?: { lat: string; lng: string };
 }
 

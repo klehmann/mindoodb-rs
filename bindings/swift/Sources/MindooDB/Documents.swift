@@ -19,11 +19,11 @@ public struct Conflict: Decodable, Sendable {
 /// A file whose words only the app can read; see `Database.readFiles`.
 public struct UnreadFile: Decodable, Sendable, Identifiable {
     public let docId: String
-    public let attachmentId: String
+    public let id: String
     public let fileName: String
     public let mimeType: String
     public let size: Int64
-    public var id: String { attachmentId }
+    enum CodingKeys: String, CodingKey { case docId, id = "attachmentId", fileName, mimeType, size }
 }
 struct DocumentRequest: Encodable {
     let `do`: String
