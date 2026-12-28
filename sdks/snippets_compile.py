@@ -168,7 +168,7 @@ declare function showEditButton(): void;
 def of_website(website, name):
     text = (Path(website) / f'src/data/snippets/{name}.ts').read_text()
     found = re.findall(r'^\t(\w+): `((?:\\.|[^`\\])*)`,$', text, re.M | re.S)
-    assert len(found) == 32, (name, len(found))
+    assert len(found) == 32 + (name == 'blood'), (name, len(found))
     return {k: re.sub(r'\\([`$\\])', r'\1', v) for k, v in found}
 
 
