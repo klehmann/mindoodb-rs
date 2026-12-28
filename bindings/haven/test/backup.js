@@ -91,6 +91,26 @@ async ({ server, admin, password }) => {
     const off = await d.getAttachment(f).catch((e) => e.message);
     check("offline", /could not be reached|offline/.test(off), off);
     far.setRemoteAttachmentSourceResolver(null);
+
+    // In a personal database its owner wants a document to be erased: also in the stores of before, which have it since this backup.
+    const dir = await tenant.openDirectory(), grant = (await dir.findGrantAccessDocuments("cn=ada/o=test")).find((d) => !d.isDeleted()).getId();
+    const post = `mmail_${grant}`, mail = await tenant.openDB(post), post_ = await tenant.connectToServer(server, post);
+    await make(mail, "m1", { n: 1 }); await make(mail, "m2", { n: 2 });
+    await b.createBrowserBackupFile("a long password", { identityIds: [me] });
+    const inOld = async (doc) => {
+      let n = 0;
+      for (const { name } of await indexedDB.databases()) {
+        const idb = await new Promise((ok, no) => { const r = indexedDB.open(name); r.onsuccess = () => ok(r.result); r.onerror = no; });
+        for (const store of idb.objectStoreNames) n += (await new Promise((ok) => { const r = idb.transaction(store).objectStore(store).getAllKeys(); r.onsuccess = () => ok(r.result); })).filter((k) => String(k).startsWith(`${doc}_`)).length;
+        idb.close();
+      }
+      return n;
+    };
+    check("they have both", (await inOld("m1")) > 0 && (await inOld("m2")) > 0, [await inOld("m1"), await inOld("m2")]);
+    await mail.deleteDocument("m1"); await mail.requestPurgeOfDeletedDocuments(["m1"]);
+    await mail.pushChangesTo(post_); await mail.pullChangesFrom(post_);
+    check("erased in the core", !(await ids(mail.getStore())).some((e) => e.startsWith("m1_")) && (await mail.getAllDocumentIds()).includes("m2"));
+    check("and where it was before", (await inOld("m1")) === 0 && (await inOld("m2")) > 0, [await inOld("m1"), await inOld("m2")]);
     await s.closeRestoredTargetsForAccess(access.id);
     return { count, done, failed, ...(failed.length && { error: "different" }) };
   } catch (e) { return { count, done, failed, error: String(e?.stack ?? e) }; }

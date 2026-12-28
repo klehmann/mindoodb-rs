@@ -22,12 +22,13 @@ export class RustTenant {
     readonly open: Mindoo,
     private openDB: (id: string, o?: unknown) => Promise<any>,
   ) {}
-  static async of(ts: any, dir: string, keys: Record<string, unknown>, bag: any, old: Takeover): Promise<RustTenant> {
+  static async of(ts: any, dir: string, keys: PersonKeys, bag: any, old: Takeover): Promise<RustTenant> {
     const id = ts.getId();
-    const app = await openWith(dir, JSON.stringify({ ...keys, tenant: id, keys: await keysIn(bag, id) }));
+    const app = await openWith(dir, async () => JSON.stringify({ ...keys, tenant: id, keys: await keysIn(bag, id) }));
     const me = new RustTenant(ts, app, ts.openDB.bind(ts));
     me.unsubscribe = bag.onChanges?.(() => (me.keysChanged = true));
     me.bag = bag;
+    me.keys = keys;
     me.old = old;
     return me;
   }
@@ -41,6 +42,8 @@ export class RustTenant {
     this.open.uniffiDestroy();
   }
   private bag: any;
+  /** What another tab needs to open it again. The app itself must not be asked then: some of its answers come from here. */
+  private keys!: PersonKeys;
   private keysChanged = false;
   /** The document keys of the app's key bag, as the core knows them. */
   private known = new Set<string>();
@@ -57,6 +60,8 @@ export class RustTenant {
     const user = ts.getCurrentPrivateUser();
     const ask = async (call: string, args: unknown[]) => JSON.parse((await this.open.person(JSON.stringify({ call, args })))!).value;
     const { userKey, selfGrant } = await ask('personKeys', []);
+    if (userKey?.private) this.keys.userKey = userKey;
+    if (selfGrant?.private) this.keys.selfGrant = selfGrant;
     const isNew = (key: any, pair: any) => key?.private && key.publicKey !== pair?.publicKey;
     if (!isNew(userKey, user.userKeyPair) && !isNew(selfGrant, user.deviceSelfGrantKeyPair)) return;
     const { userKeyPair, deviceSelfGrantKeyPair } = await ask('identity', [ts.getCurrentUserPassword()]);
@@ -171,6 +176,7 @@ export class RustTenant {
   forget = (id: string) => this.dbs.delete(id);
 }
 
+type PersonKeys = Record<string, unknown>;
 type Key = { id: string; key: string; createdAt?: number };
 async function keysIn(bag: any, tenant: string): Promise<Key[]> {
   const start = `doc:${tenant}:`;
@@ -260,21 +266,22 @@ export class BaseMindooTenantFactory extends Original {
     const [signing, encryption] = [bytesOf(keys?.signingKey), bytesOf(keys?.encryptionKey)];
     if (!this.isLocal || !signing || !encryption) return ts;
     const pair = (publicKey: string, b: Uint8Array) => ({ publicKey, private: toBase64(b) });
+    const own = pair(user.userSigningKeyPair.publicKey, signing);
     const given = {
       adminKey,
       username: user.username,
-      signing: pair(user.userSigningKeyPair.publicKey, signing),
+      signing: own,
       encryption: pair(user.userEncryptionKeyPair.publicKey, encryption),
       ...(await personKeys(ts, user, keys)),
     };
-    const dir = `haven/${id}-${await digest(given.signing.publicKey)}`;
+    const dir = `haven/${id}-${await digest(own.publicKey)}`;
     const openDB = ts.openDB.bind(ts);
     await closing.get(dir);
     if (this.place && !places()[this.place]?.includes(dir)) setPlaces(this.place, [...(places()[this.place] ?? []), dir]);
     let rust = open.get(dir);
     const isAgain = !!rust;
     if (!rust) {
-      rust = RustTenant.of(ts, dir, given, bag, new Takeover(ts));
+      rust = RustTenant.of(ts, dir, given, bag, new Takeover(ts, dir));
       open.set(dir, rust);
       rust.catch((e) => {
         open.delete(dir);

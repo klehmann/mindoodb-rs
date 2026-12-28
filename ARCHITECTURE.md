@@ -297,7 +297,13 @@ fields. What is different from the other languages:
     same `Document::load_from`. An answer only counts if nothing it depends on has changed since.
   - During a sync they check signatures as soon as the list of entries is there (`crypto::soon`, `to_check`). What they found right is
     not checked again; everything else is checked as if they did not exist.
-- A lock of the browser keeps a second tab out, with an error it can show. It gets in as soon as the first is closed.
+- Several tabs: only one worker can have the files (a lock of the browser), so the core runs in one tab, and the pages of the others send
+  their calls there with a `BroadcastChannel` (`line.ts`). A tenant that is open in several tabs is open once in the core. Each page has a
+  worker that waits for the lock. When the tab with the core is closed, even in the middle of a call, the next worker starts it, and
+  every page opens again what it had open, goes to the same row of its views, and looks again at what it follows. Calls are repeated,
+  except a change that was under way (one at most): it fails and says that nobody knows whether it was stored. An iPhone stops hidden
+  tabs, so there one that is hidden lets go of the files.
+- Workers send with a `BroadcastChannel` but do not listen: WebKit crashes when a worker ends that has just got something this way.
 - Files come and go as `Blob`, which a browser may keep on disk. There are no paths and no direct connections.
 
 The notes apps in `bindings` are built the same way:

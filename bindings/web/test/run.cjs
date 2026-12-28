@@ -38,14 +38,14 @@ const types = { ".js": "text/javascript", ".wasm": "application/wasm" };
         p.on("console", (m) => m.type() === "error" && log.push(m.text())); 
         let tell; const said = new Promise((ok) => (tell = ok)); await p.exposeFunction("report", (r) => tell(r));
         p.on("pageerror", (e) => tell({ error: String(e) }));
-        const over = new Promise((ok) => setTimeout(() => ok({ error: `no end\n${log.join("\n")}` }), 120_000).unref());
+        const over = new Promise((ok) => setTimeout(() => ok({ error: `no end\n${log.join("\n")}` }), 60_000).unref());
         await p.goto(`${url}/?${new URLSearchParams({ link, ...(test && { test }), ...(env.MINDOODB_SERVER_URL && { server: env.MINDOODB_SERVER_URL }) })}`);
         return await Promise.race([said, over]);
       } finally { await ctx.close(); }
     };
     for (const name of names.length ? names : ["chromium", "webkit"]) {
       const { names: tests = [], error } = await one(pw[name]), bad = error ? [error] : [];
-      const mine = tests.filter((t) => !env.MINDOODB_SERVER_URL || /ways into/.test(t)), todo = [...mine], work = async () => {
+      const mine = tests.filter((t) => t.includes(env.TEST ?? "") && !env.MINDOODB_SERVER_URL || /ways into/.test(t)), todo = [...mine], work = async () => {
         for (let t; (t = todo.shift()); ) {
           const { error } = await one(pw[name], t); if (!error) continue;
           bad.push(t); console.log(`${name}, ${t}: ${error.split("\n").slice(0, 8).join("\n")}`);

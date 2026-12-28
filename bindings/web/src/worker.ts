@@ -3,6 +3,8 @@
 import init, * as wasm from '../wasm/mindoodb_wasm.js';
 import type { SyncProgress } from './core.ts';
 import type { FromHelper, ToHelper } from './helper.ts';
+import type { ToOwn } from './line.ts';
+import { CORE, DIRECTORY, isWrite, PAGE } from './names.ts';
 
 export interface Call {
   id: number;
@@ -10,13 +12,15 @@ export interface Call {
   args: unknown[];
   /** Of the tenant, the file or the walk. */
   on?: number;
+  /** The page. */
+  from: string;
 }
 export interface Answer {
   id: number;
   value?: unknown;
   error?: string;
-  /** There is no going on after this. */
-  isBroken?: boolean;
+  /** There is no answer yet, but from now on something may have happened. */
+  isBegun?: true;
 }
 /** Lines to the helpers that `hire` asked for. None after one of them broke. */
 export interface Crew {
@@ -27,113 +31,235 @@ export interface News {
   progress?: SyncProgress;
 }
 
-/** Of the files in the browser's private storage. */
-const DIRECTORY = 'mindoodb';
 /** Milliseconds for a part of a sync. One batch is the least. */
 const PART = 100;
-/** For another tab, or this page before it was loaded again, to let go of the files. */
+/** For a page before to let go of the files. Its lock may go first. */
 const PATIENCE = 5000;
+/** Of this core. */
+const NAME = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
 
-const post = (message: Answer | News | { hire: number }, transfer: Transferable[] = []) =>
+const own = (message: Answer | News | ToOwn, transfer: Transferable[] = []) =>
   (self as unknown as { postMessage(m: unknown, t: Transferable[]): void }).postMessage(message, transfer);
+let ownPage = '';
+/** The pages of other tabs. They get it from here, so that they know what was begun when this page is gone already. */
+const pages = new Map<string, BroadcastChannel>();
+function post(to: string, message: Answer | News, transfer: Transferable[] = []): void {
+  const page = pages.get(to);
+  if (page) page.postMessage(message);
+  else own(message, transfer);
+}
 
-const apps = new Map<number, wasm.WebApp>();
+/** Open once, however many use it. */
+interface Shared {
+  app: wasm.WebApp;
+  dir: string;
+  /** Whoever knows it can use it, too. */
+  secret: string;
+  handles: Set<number>;
+}
+const shared = new Map<string, Shared>();
+const apps = new Map<number, Shared>();
+/** The page that has it, and of which tenant it is. */
+const owners = new Map<number, { from: string; of: Shared }>();
 const files = new Map<number, wasm.WebFile>();
 const walks = new Map<number, wasm.WebWalk>();
-/** What ends each watch. */
-const watches = new Map<number, () => void>();
+interface Watch {
+  from: string;
+  of: Shared;
+  /** What the page calls it. */
+  number: number;
+  end?: () => void;
+}
+const watches = new Map<number, Watch>();
 let handles = 0;
-let progressOf = 0;
+let progressOf: { from: string; number: number } | undefined;
 /** The syncs that run or wait for their turn. */
 const running = new Set<{ on: number; isCancelled: boolean }>();
+function handle(from: string, of: Shared): number {
+  owners.set(++handles, { from, of });
+  return handles;
+}
+function forgetHandle(on: number): void {
+  owners.delete(on);
+  files.get(on)?.free();
+  files.delete(on);
+  walks.get(on)?.free();
+  walks.delete(on);
+  const s = apps.get(on);
+  if (!s) return;
+  apps.delete(on);
+  s.handles.delete(on);
+  if (s.handles.size) return;
+  if (shared.get(s.dir) === s) shared.delete(s.dir);
+  s.app.free();
+}
+function unwatch(from: string, number?: number): void {
+  for (const [n, w] of watches) {
+    if (w.from !== from || (number !== undefined && w.number !== number)) continue;
+    watches.delete(n);
+    w.end?.();
+  }
+}
+/** A page is not there any more. */
+function forget(from: string): void {
+  pages.get(from)?.close();
+  pages.delete(from);
+  unwatch(from);
+  for (const sync of running) if (owners.get(sync.on)?.from === from) sync.isCancelled = true;
+  for (const [on, owner] of [...owners]) if (owner.from === from) forgetHandle(on);
+}
+/** Whoever has it open. */
+function forgetTenant(s: Shared): void {
+  for (const [n, w] of watches) if (w.of === s) (watches.delete(n), w.end?.());
+  for (const [on, owner] of [...owners]) if (owner.of === s) forgetHandle(on);
+}
 
 async function start(): Promise<void> {
   if (!navigator.storage?.getDirectory) throw new Error('This browser has no private files for MindooDB.');
-  // As long as this worker lives.
-  await new Promise<void>((ok, failed) => {
-    const isBusy = () => failed(new Error('MindooDB is open in another tab or window of this browser.'));
-    navigator.locks
-      .request(DIRECTORY, { signal: AbortSignal.timeout(PATIENCE) }, () => (ok(), new Promise(() => {})))
-      .catch(isBusy);
-  });
   code = (await init(), (init as unknown as { __wbindgen_wasm_module?: WebAssembly.Module }).__wbindgen_wasm_module);
   wasm.check_ahead(HELPERS > 0);
   wasm.listen(
-    (watch: number) => post({ watch }),
-    (progress: SyncProgress) => post({ watch: progressOf, progress }),
+    (watch: number) => {
+      const w = watches.get(watch);
+      if (w) post(w.from, { watch: w.number });
+    },
+    (progress: SyncProgress) => progressOf && post(progressOf.from, { watch: progressOf.number, progress }),
   );
   // The browser itself only says that it was a "transient reason".
   await navigator.storage.getDirectory().catch(() => {
     throw new Error('This browser keeps no files here. It may be a private window.');
   });
-  await wasm.use_opfs(DIRECTORY);
+  for (const began = Date.now(); ; ) {
+    try {
+      return await wasm.use_opfs(DIRECTORY);
+    } catch (e) {
+      if (Date.now() - began > PATIENCE) throw e;
+      await new Promise((ok) => setTimeout(ok, 50));
+    }
+  }
 }
-let started: Promise<void> | undefined;
+/** The files go with it. */
+function leave(why: { broken?: string; failed?: string } = {}): void {
+  own({ over: true, ...why });
+  self.close();
+}
+let tellKnown = (_: string) => {};
+/** To its own page, which must not take it for another one. */
+const known = new Promise<string>((ok) => (tellKnown = ok));
+/** As long as this worker lives. When it is the first of all, it runs the core. */
+void navigator.locks.request(DIRECTORY, async () => {
+  try {
+    await start();
+  } catch (e) {
+    return leave({ failed: e instanceof Error ? e.message : String(e) });
+  }
+  own({ leads: NAME });
+  ownPage = await known;
+  await new Promise<void>((ok) => void navigator.locks.request(CORE + NAME, () => (ok(), new Promise(() => {}))));
+  own({ isOpen: true });
+  return new Promise(() => {});
+});
 /** Compiled, for the helpers. */
 let code: WebAssembly.Module | undefined;
 
-function opened(app: wasm.WebApp | undefined) {
-  if (!app) return undefined;
-  const [id, isAdmin, code] = app.about();
-  apps.set(++handles, app);
-  return { handle: handles, id, isAdmin, code };
+/** What the page gets of an open tenant. */
+function use(s: Shared, from: string) {
+  const [id, isAdmin, code] = s.app.about();
+  const on = handle(from, s);
+  s.handles.add(on);
+  apps.set(on, s);
+  return { handle: on, id, isAdmin, code };
 }
-const without: Record<string, (...args: any[]) => unknown> = {
-  hasTenant: (dir: string) => wasm.has_tenant(dir),
-  deleteAt: (dir: string) => wasm.delete_at(dir),
-  askToJoin: (dir: string, link: string, name: string, password: string, device: string) =>
-    wasm.ask_to_join(dir, link, name, password, device),
-  requestToJoin: (dir: string, name: string, password: string, device: string) => wasm.request_to_join(dir, name, password, device),
-  waitingRequest: (dir: string) => wasm.waiting_request(dir),
-  waitingCode: (dir: string) => wasm.waiting_code(dir),
-  secondsToWait: (dir: string) => wasm.seconds_to_wait(dir),
-  createTenant: (dir: string, label: string, name: string, password: string) => opened(wasm.create_tenant(dir, label, name, password)),
-  openTenant: (dir: string, password: string) => opened(wasm.open_tenant(dir, password)),
-  openWith: (dir: string, keys: string) => opened(wasm.open_with(dir, keys)),
-  enter: (dir: string, password: string, server?: string) => opened(wasm.enter(dir, password, server)),
-  unwatch(number: number) {
-    watches.get(number)?.();
-    watches.delete(number);
+function opened(from: string, dir: string, secret: string, open: () => wasm.WebApp | undefined) {
+  const there = shared.get(dir);
+  if (there?.secret === secret) return use(there, from);
+  const app = open();
+  if (!app) return undefined;
+  const s: Shared = { app, dir, secret, handles: new Set() };
+  shared.set(dir, s);
+  return use(s, from);
+}
+const without: Record<string, (from: string, ...args: any[]) => unknown> = {
+  hasTenant: (_, dir: string) => wasm.has_tenant(dir),
+  deleteAt(_, dir: string) {
+    const there = shared.get(dir);
+    if (there) forgetTenant(there);
+    return wasm.delete_at(dir);
   },
+  askToJoin: (_, dir: string, link: string, name: string, password: string, device: string) =>
+    wasm.ask_to_join(dir, link, name, password, device),
+  requestToJoin: (_, dir: string, name: string, password: string, device: string) => wasm.request_to_join(dir, name, password, device),
+  waitingRequest: (_, dir: string) => wasm.waiting_request(dir),
+  waitingCode: (_, dir: string) => wasm.waiting_code(dir),
+  secondsToWait: (_, dir: string) => wasm.seconds_to_wait(dir),
+  createTenant(from, dir: string, label: string, name: string, password: string) {
+    const app = wasm.create_tenant(dir, label, name, password);
+    return opened(from, dir, password, () => app);
+  },
+  openTenant: (from, dir: string, password: string) => opened(from, dir, password, () => wasm.open_tenant(dir, password)),
+  openWith(from, dir: string, text: string) {
+    // One tab may know more keys of this person than another one.
+    const { keys, userKey: _, selfGrant: __, ...who } = JSON.parse(text);
+    const there = shared.get(dir);
+    const got = opened(from, dir, JSON.stringify(who), () => wasm.open_with(dir, text));
+    // The other tab may not know all of them.
+    if (there && shared.get(dir) === there) there.app.call('takeKeys', [JSON.stringify(keys)]);
+    return got;
+  },
+  enter: (from, dir: string, password: string, server?: string) => opened(from, dir, password, () => wasm.enter(dir, password, server)),
+  unwatch: (from, number: number) => unwatch(from, number),
 };
 const WATCHES = ['changes', 'queryChanges', 'viewChanges'];
 
-function run({ call, args, on }: Call): unknown {
-  if (on === undefined) return without[call]!(...args);
+function run({ call, args, on, from }: Call): unknown {
+  if (on === undefined) return without[call]!(from, ...args);
+  if (call === 'close') return forgetHandle(on);
   const file = files.get(on);
-  if (file) {
-    if (call === 'close') return files.delete(on), file.free();
-    return file.read(args[0] as number, args[1] as number).buffer;
-  }
+  if (file) return file.read(args[0] as number, args[1] as number).buffer;
   const walk = walks.get(on);
-  if (walk) {
-    if (call === 'close') return walks.delete(on), walk.free();
-    return walk.ask(args[0] as string);
-  }
-  const app = apps.get(on);
-  if (!app) {
-    if (call === 'close') return;
-    throw new Error('This tenant is closed.');
-  }
+  if (walk) return walk.ask(args[0] as string);
+  const s = apps.get(on);
+  if (!s) throw new Error('This tenant is closed.');
+  const { app } = s;
   switch (call) {
-    case 'close':
-      apps.delete(on);
-      return app.free();
-    case 'serverChanges':
-      watches.set(args[0] as number, listen(on, args[0] as number));
+    case 'changePassword':
+      app.call(call, args);
+      s.secret = args[1] as string;
       return;
-    case 'walk':
-      walks.set(++handles, app.call(call, args));
-      return handles;
+    case 'deleteTenant':
+      app.call(call, args);
+      // Whoever opens it now gets another one.
+      shared.delete(s.dir);
+      return;
+    case 'walk': {
+      const walk: wasm.WebWalk = app.call(call, args);
+      const mine = handle(from, s);
+      walks.set(mine, walk);
+      return mine;
+    }
     case 'openFile': {
-      const opened: wasm.WebFile = app.call(call, args);
-      files.set(++handles, opened);
-      return { handle: handles, size: opened.size() };
+      const file: wasm.WebFile = app.call(call, args);
+      const mine = handle(from, s);
+      files.set(mine, file);
+      return { handle: mine, size: file.size() };
     }
   }
-  const value = app.call(call, args);
-  if (!WATCHES.includes(call)) return value;
-  watches.set(args.at(-1) as number, () => value.free());
+  const isServer = call === 'serverChanges';
+  if (!isServer && !WATCHES.includes(call)) return app.call(call, args);
+  const number = args.at(-1) as number;
+  const watch: Watch = { from, number, of: s };
+  const mine = ++handles;
+  watches.set(mine, watch);
+  try {
+    if (isServer) watch.end = listen(on, watch);
+    else {
+      const guard = app.call(call, [...args.slice(0, -1), mine]);
+      watch.end = () => guard.free();
+    }
+  } catch (e) {
+    watches.delete(mine);
+    throw e;
+  }
 }
 
 // ---- syncing
@@ -147,11 +273,11 @@ export interface OnePart {
 const turn = () => new Promise<void>((ok) => setTimeout(ok));
 /** One at a time, and `calls` in between. */
 let syncs: Promise<unknown> = Promise.resolve();
-function sync(on: number, dbs: string[], number: number, only?: OnePart): Promise<unknown> {
+function sync(from: string, on: number, dbs: string[], number: number, only?: OnePart): Promise<unknown> {
   const mine = { on, isCancelled: false };
   running.add(mine);
   const all = async () => {
-    const app = apps.get(on);
+    const app = apps.get(on)?.app;
     if (!app) throw new Error('This tenant is closed.');
     await inTurn(() => (only ? app.start_sync_of(only.url, dbs[0]!, only.first, only.last) : app.start_sync(dbs)));
     for (;;) {
@@ -160,7 +286,7 @@ function sync(on: number, dbs: string[], number: number, only?: OnePart): Promis
       if (apps.has(on)) await app.sync_waits();
       const result = await inTurn(() => {
         if (!apps.has(on)) throw new Error('This tenant was closed.');
-        progressOf = number;
+        progressOf = { from, number };
         const result = app.sync_part(PART, mine.isCancelled);
         if (HELPERS > 0) checkAhead();
         return result;
@@ -177,14 +303,14 @@ function sync(on: number, dbs: string[], number: number, only?: OnePart): Promis
 
 /** The server says something twice a minute. */
 const SILENCE = 75_000;
-function listen(on: number, number: number): () => void {
+function listen(on: number, { from, number }: Watch): () => void {
   const over = new AbortController();
   const wait = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
   void (async () => {
     let refused: string | undefined;
     for (let pause = 1000; !over.signal.aborted; pause = Math.min(pause * 2, 60_000)) {
       try {
-        const address = await inTurn(() => apps.get(on)?.call('newsAddress', [refused]) as [string, string] | null | undefined);
+        const address = await inTurn(() => apps.get(on)?.app.call('newsAddress', [refused]) as [string, string] | null | undefined);
         // The server cannot do it, or the tenant was closed.
         if (!address) return;
         const [url, token] = address;
@@ -203,7 +329,7 @@ function listen(on: number, number: number): () => void {
           // Also at the beginning: something may have happened before.
           if (lines.some((l) => /^event:\s*(hello|change)\s*$/.test(l))) {
             pause = 500;
-            if (!over.signal.aborted) post({ watch: number });
+            if (!over.signal.aborted) post(from, { watch: number });
           }
         }
       } catch {
@@ -220,10 +346,7 @@ function listen(on: number, number: number): () => void {
 let last: Promise<unknown> = Promise.resolve();
 /** After what was asked for before. */
 function inTurn<T>(work: () => T): Promise<T> {
-  const next = last.then(async () => {
-    await (started ??= start());
-    return work();
-  });
+  const next = last.then(work);
   last = next.catch(() => {});
   return next;
 }
@@ -263,7 +386,7 @@ function hired({ crew: ports }: Crew): void {
 }
 /** What a helper makes of it, or nothing. */
 async function handOver(packet: Uint8Array, isChecks = false): Promise<Uint8Array | undefined> {
-  crew ??= new Promise((ok) => ((arrived = ok), post({ hire: HELPERS })));
+  crew ??= new Promise((ok) => ((arrived = ok), own({ hire: HELPERS })));
   const ports = await crew;
   if (!ports.length) return undefined;
   const id = ++asked;
@@ -286,7 +409,7 @@ async function readAhead(on: number, db: string): Promise<void> {
   try {
     for (let after: number | undefined, more = true; more || under.length; ) {
       if (more) {
-        const part = await inTurn(() => apps.get(on)?.ahead(db, after));
+        const part = await inTurn(() => apps.get(on)?.app.ahead(db, after));
         if (!part) more = false;
         else {
           under.push({ part, answer: handOver(part.packet()) });
@@ -298,7 +421,7 @@ async function readAhead(on: number, db: string): Promise<void> {
       const { part, answer } = under[0]!;
       const found = await answer;
       under.shift();
-      await inTurn(() => (apps.has(on) ? apps.get(on)!.take_in(db, part, found) : part.free()));
+      await inTurn(() => (apps.has(on) ? apps.get(on)!.app.take_in(db, part, found) : part.free()));
     }
   } catch {
     // Whatever it is, the call itself runs into it, too.
@@ -312,7 +435,7 @@ function release(): void {
   leaving = setTimeout(async () => {
     if (hands || !(await crew)?.length) return;
     crew = undefined;
-    post({ hire: 0 });
+    own({ hire: 0 });
   }, IDLE);
 }
 /** So many signatures at a time. For fewer nobody is asked. */
@@ -328,21 +451,43 @@ function checkAhead(): void {
   }
 }
 
-self.onmessage = async ({ data }: MessageEvent<Call | Crew>) => {
-  if ('crew' in data) return hired(data);
-  const { id, call, args, on } = data;
+async function answer(data: Call): Promise<void> {
+  const { id, call, args, on, from } = data;
   try {
     let value: unknown;
     if (HELPERS > 0 && on !== undefined && READS.includes(call)) await prepare(on, args[0] as string);
+    if (isLeaving) return;
     if (call === 'cancelSync') {
       for (const sync of running) if (sync.on === on) sync.isCancelled = true;
-    } else if (call === 'sync') value = await sync(on!, args[0] as string[], args[1] as number, args[2] as OnePart | undefined);
-    else value = await inTurn(() => run(data));
-    post({ id, value }, value instanceof ArrayBuffer ? [value] : []);
+    } else if (call === 'sync') value = await sync(from, on!, args[0] as string[], args[1] as number, args[2] as OnePart | undefined);
+    else {
+      const isIgnored = await inTurn(() => {
+        if (isLeaving) return true;
+        if (isWrite(call)) post(from, { id, isBegun: true });
+        value = run(data);
+      });
+      if (isIgnored) return;
+    }
+    post(from, { id, value }, value instanceof ArrayBuffer ? [value] : []);
   } catch (e) {
-    const isBroken = e instanceof WebAssembly.RuntimeError;
-    post({ id, error: e instanceof Error ? e.message : String(e), isBroken });
-    // It can be tried again: another tab may be closed by then.
-    if (apps.size === 0 && !isBroken) await started?.catch(() => (started = undefined));
+    const error = e instanceof Error ? e.message : String(e);
+    post(from, { id, error });
+    // Nothing works any more. Another tab can start again.
+    if (e instanceof WebAssembly.RuntimeError) leave(pages.has(from) ? {} : { broken: error });
   }
+}
+/** Nothing new is begun. Whoever asked asks the next one. */
+let isLeaving = false;
+self.onmessage = ({ data }: MessageEvent<Call | Crew | { leave: true } | { page: string }>) => {
+  if ('crew' in data) return hired(data);
+  if ('page' in data) return tellKnown(data.page);
+  if (!('leave' in data)) {
+    if (data.from !== ownPage && !pages.has(data.from)) {
+      pages.set(data.from, new BroadcastChannel(PAGE + data.from));
+      void navigator.locks.request(PAGE + data.from, () => void inTurn(() => forget(data.from)));
+    }
+    return void answer(data);
+  }
+  isLeaving = true;
+  void last.then(() => leave());
 };

@@ -1,6 +1,7 @@
-// What the other bindings generate for their platform, for browsers: every call goes to a worker,
-// which is the only place where files can be used without waiting, see worker.ts.
-import type { Answer, Call, Crew, News, OnePart } from './worker.ts';
+// What the other bindings generate for their platform, for browsers: every call goes to a worker, see line.ts, which is the
+// only place where files can be used without waiting, see worker.ts.
+import { ask, Held, type Core, nextNumber, watchers } from './line.ts';
+import type { OnePart } from './worker.ts';
 
 export interface SyncProgress {
   /** Of all databases, from 0 to 1. */
@@ -59,73 +60,6 @@ export enum Storage { Encrypted, Plain, Files }
 export enum Reach { Everywhere, Network, Machine }
 export const takesBlobs: boolean = true;
 
-// ---- the worker
-
-type Watcher = { changed: () => void } | { progressed: (p: SyncProgress) => void };
-let worker: Worker | undefined;
-let broken: Error | undefined;
-let count = 0;
-const waiting = new Map<number, { done: (value: any) => void; failed: (e: Error) => void }>();
-const watchers = new Map<number, Watcher>();
-
-/** Only this side can start them in every browser, and bundlers find them here. */
-let helpers: Worker[] = [];
-function hire(core: Worker, many: number): void {
-  helpers.forEach((h) => h.terminate());
-  helpers = Array.from({ length: many }, () => {
-    const helper = new Worker(new URL('./helper.js', import.meta.url), { type: 'module', name: 'mindoodb-helper' });
-    // Then the core does it alone.
-    helper.onerror = (e) => (e.preventDefault(), core.postMessage({ crew: [] } satisfies Crew));
-    return helper;
-  });
-  if (!many) return;
-  const crew = helpers.map((helper) => {
-    const { port1, port2 } = new MessageChannel();
-    helper.postMessage(undefined, [port1]);
-    return port2;
-  });
-  core.postMessage({ crew } satisfies Crew, crew);
-}
-
-function start(): Worker {
-  // Bundlers know this form.
-  const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module', name: 'mindoodb' });
-  const end = (e: Error) => {
-    broken = e;
-    waiting.forEach((w) => w.failed(e));
-    waiting.clear();
-  };
-  w.onerror = (e) => end(new Error(e.message || 'The worker of MindooDB could not be started.'));
-  w.onmessage = ({ data }: MessageEvent<Answer | News | { hire: number }>) => {
-    if ('hire' in data) return hire(w, data.hire);
-    if ('watch' in data) {
-      const watcher = watchers.get(data.watch);
-      if (watcher && 'changed' in watcher) watcher.changed();
-      else if (watcher && data.progress) watcher.progressed(data.progress);
-      return;
-    }
-    const asked = waiting.get(data.id);
-    waiting.delete(data.id);
-    if (data.error === undefined) asked?.done(data.value);
-    else {
-      const e = new Error(data.error);
-      asked?.failed(e);
-      // Nothing works after the core itself broke off.
-      if (data.isBroken) end(e);
-    }
-  };
-  return w;
-}
-function ask<T>(call: string, args: unknown[] = [], on?: number, transfer: Transferable[] = []): Promise<T> {
-  if (broken) return Promise.reject(broken);
-  worker ??= start();
-  const id = ++count;
-  return new Promise((done, failed) => {
-    waiting.set(id, { done, failed });
-    worker!.postMessage({ id, call, args, on } satisfies Call, transfer);
-  });
-}
-
 // ---- before there is a tenant
 
 export const newPassword = (): string =>
@@ -149,35 +83,49 @@ interface About {
   isAdmin: boolean;
   code: string;
 }
+/** `secret` opens it again. */
+async function opened(call: string, args: unknown[], dir: string, secret: { password: string }): Promise<Mindoo | undefined> {
+  const [held, about] = await Held.of<About | undefined>(
+    call !== 'openTenant',
+    (core) => core.send(call, args),
+    (core) => core.send('openTenant', [dir, secret.password]),
+  );
+  return about && new Mindoo(about, held!, secret);
+}
 export const createTenant = async (dir: string, label: string, name: string, password: string): Promise<Mindoo> =>
-  new Mindoo(await ask<About>('createTenant', [dir, label, name, password]));
-export const openTenant = async (dir: string, password: string): Promise<Mindoo> =>
-  new Mindoo(await ask<About>('openTenant', [dir, password]));
-/** For an app that keeps the keys itself, see `App::open_with` of the core. */
-/** What a tenant left in `dir`, without its password. Nobody may have it open. */
+  (await opened('createTenant', [dir, label, name, password], dir, { password }))!;
+export const openTenant = async (dir: string, password: string): Promise<Mindoo> => (await opened('openTenant', [dir, password], dir, { password }))!;
+export const enter = (dir: string, password: string, server?: string): Promise<Mindoo | undefined> =>
+  opened('enter', [dir, password, server], dir, { password });
+/** What a tenant left in `dir`, without its password. Whoever has it open loses it. */
 export const deleteAt = (dir: string): Promise<void> => ask('deleteAt', [dir]);
-export const openWith = async (dir: string, keys: string): Promise<Mindoo> => new Mindoo(await ask<About>('openWith', [dir, keys]));
-export async function enter(dir: string, password: string, server?: string): Promise<Mindoo | undefined> {
-  const about = await ask<About | undefined>('enter', [dir, password, server]);
-  return about && new Mindoo(about);
+/** For an app that keeps the keys itself, see `App::open_with` of the core. It is asked for them again when another tab runs it. */
+export async function openWith(dir: string, keys: () => Promise<string>): Promise<Mindoo> {
+  const open = async (core: Core) => core.send<About>('openWith', [dir, await keys()]);
+  const [held, about] = await Held.of(false, open, open);
+  return new Mindoo(about, held!);
 }
 
 // ---- with one
 
 export class Mindoo {
-  constructor(about: About) {
+  constructor(about: About, held: Held, secret?: { password: string }) {
     this.about = about;
+    this.held = held;
+    this.secret = secret;
   }
   private about: About;
+  private held: Held;
+  private secret?: { password: string };
   private syncing = new Set<SyncRun>();
   private ask<T>(call: string, ...args: unknown[]): Promise<T> {
-    return ask(call, args, this.about.handle);
+    return ask(call, args, this.held);
   }
   tenantId = (): string => this.about.id;
   isAdmin = (): boolean => this.about.isAdmin;
   deviceCode = (): string => this.about.code;
   uniffiDestroy(): void {
-    void this.ask('close');
+    this.held.close();
   }
 
   label = (): Promise<string> => this.ask('label');
@@ -202,8 +150,7 @@ export class Mindoo {
   changesSince = (db: string, after: string | undefined, limit: number): Promise<string> => this.ask('changesSince', db, after, limit);
   aggregate = (db: string, query: string): Promise<string> => this.ask('aggregate', db, query);
   view = (db: string, design: string, page: string): Promise<string> => this.ask('view', db, design, page);
-  walk = async (db: string, design: string, options: string): Promise<ViewWalk> =>
-    new ViewWalk(await this.ask('walk', db, design, options));
+  walk = (db: string, design: string, options: string): Promise<ViewWalk> => ViewWalk.of(this.held, [db, design, options]);
   setFields = (db: string, config: string): Promise<void> => this.ask('setFields', db, config);
   setSearch = (db: string, config: string): Promise<void> => this.ask('setSearch', db, config);
   search = (db: string, words: string, limit: number): Promise<string> => this.ask('search', db, words, limit);
@@ -219,7 +166,11 @@ export class Mindoo {
   fileRange = (db: string, id: string, file: string, start: number, end: number): Promise<ArrayBuffer> =>
     this.ask('fileRange', db, id, file, start, end);
   saveFile = (..._: string[]): Promise<void> => noPaths();
-  openFile = async (db: string, id: string, file: string): Promise<FileReader> => new FileReader(await this.ask('openFile', db, id, file));
+  openFile = async (db: string, id: string, file: string): Promise<FileReader> => {
+    const open = async (core: Core) => core.send<{ handle: number; size: number }>('openFile', [db, id, file], await this.held.at(core));
+    const [held, { size }] = await Held.of(false, open, open);
+    return new FileReader(held!, size);
+  };
   writeFile = async (db: string, id: string, name: string, mimeType: string): Promise<FileWriter> =>
     new FileWriter((all) => this.addFile(db, id, name, mimeType, all));
   appendFile = async (db: string, id: string, file: string): Promise<FileWriter> =>
@@ -227,7 +178,10 @@ export class Mindoo {
   removeFile = (db: string, id: string, file: string): Promise<void> => this.ask('removeFile', db, id, file);
 
   server = (): Promise<string | undefined> => this.ask('server');
-  changePassword = (old: string, next: string): Promise<void> => this.ask('changePassword', old, next);
+  changePassword = async (old: string, next: string): Promise<void> => {
+    await this.ask('changePassword', old, next);
+    if (this.secret) this.secret.password = next;
+  };
   publish = (url: string, user?: string, password?: string): Promise<void> => this.ask('publish', url, user, password);
   invite = (label: string | undefined, days: number, person?: string): Promise<string> => this.ask('invite', label, days, person);
   joinRequests = (): Promise<JoinRequest[]> => this.ask('joinRequests');
@@ -252,19 +206,19 @@ export class Mindoo {
   person = (request: string): Promise<string | undefined> => this.ask('person', request);
   pause = (): Promise<void> => this.ask('pause');
 
-  changes = (db: string): Promise<Changes> => Changes.of(this.about.handle, 'changes', db);
-  queryChanges = (db: string, query: string): Promise<Changes> => Changes.of(this.about.handle, 'queryChanges', db, query);
-  viewChanges = (db: string, design: string): Promise<Changes> => Changes.of(this.about.handle, 'viewChanges', db, design);
-  serverChanges = (): Promise<Changes> => Changes.of(this.about.handle, 'serverChanges');
+  changes = (db: string): Promise<Changes> => Changes.of(this.held, 'changes', db);
+  queryChanges = (db: string, query: string): Promise<Changes> => Changes.of(this.held, 'queryChanges', db, query);
+  viewChanges = (db: string, design: string): Promise<Changes> => Changes.of(this.held, 'viewChanges', db, design);
+  serverChanges = (): Promise<Changes> => Changes.of(this.held, 'serverChanges');
 
   sync(device: string | undefined, dbs: string[]): SyncRun {
     if (device !== undefined) throw new Error(NOT_DIRECT);
-    const run = new SyncRun(this.about.handle, dbs, () => this.syncing.delete(run));
+    const run = new SyncRun(this.held, dbs, () => this.syncing.delete(run));
     this.syncing.add(run);
     return run;
   }
   syncOf(db: string, only: OnePart): SyncRun {
-    const run = new SyncRun(this.about.handle, [db], () => this.syncing.delete(run), only);
+    const run = new SyncRun(this.held, [db], () => this.syncing.delete(run), only);
     this.syncing.add(run);
     return run;
   }
@@ -338,12 +292,13 @@ export class Changes {
   }
   private number: number;
   private news = new Latest<true>();
-  static async of(handle: number, call: string, ...args: string[]): Promise<Changes> {
-    const number = ++count;
+  static async of(on: Held, call: string, ...args: string[]): Promise<Changes> {
+    const number = nextNumber();
     const changes = new Changes(number);
-    watchers.set(number, { changed: () => changes.news.put(true) });
+    const again = () => ask(call, [...args, number], on);
+    watchers.set(number, { changed: () => changes.news.put(true), again });
     try {
-      await ask(call, [...args, number], handle);
+      await again();
     } catch (e) {
       watchers.delete(number);
       throw e;
@@ -365,10 +320,10 @@ export class Changes {
 }
 
 export class SyncRun {
-  constructor(handle: number, dbs: string[], over: () => void, only?: OnePart) {
-    const number = ++count;
+  constructor(on: Held, dbs: string[], over: () => void, only?: OnePart) {
+    const number = nextNumber();
     watchers.set(number, { progressed: (p) => this.steps.put(p) });
-    this.end = ask<SyncResult>('sync', [dbs, number, only], handle).finally(() => {
+    this.end = ask<SyncResult>('sync', [dbs, number, only], on).finally(() => {
       watchers.delete(number);
       this.steps.end();
       over();
@@ -388,27 +343,65 @@ export class SyncRun {
 }
 
 export class FileReader {
-  constructor({ handle, size }: { handle: number; size: number }) {
-    this.handle = handle;
+  constructor(held: Held, size: number) {
+    this.held = held;
     this.length = size;
   }
-  private handle: number;
+  private held: Held;
   private length: number;
   size = (): number => this.length;
-  read = (start: number, length: number): Promise<ArrayBuffer> => ask('readFile', [start, length], this.handle);
+  read = (start: number, length: number): Promise<ArrayBuffer> => ask('readFile', [start, length], this.held);
   uniffiDestroy(): void {
-    void ask('close', [], this.handle);
+    this.held.close();
   }
 }
 
+type Step = { op: string } & Record<string, unknown>;
+interface Row {
+  place: string;
+  cursor?: string;
+}
+const MOVES = 'first last next prev nextSibling prevSibling parent firstChild lastChild nextSelected prevSelected goTo goToCursor read'.split(' ');
+/** What an operation replaces. The others that mark something add to it. */
+const MARKS: Record<string, string[] | undefined> = {
+  select: [],
+  expand: [],
+  expandToLevel: [],
+  selectAll: ['select', 'selectAll', 'setSelection'],
+  setSelection: ['select', 'selectAll', 'setSelection'],
+  expandAll: ['expand', 'expandToLevel', 'expandAll', 'setExpansion'],
+  setExpansion: ['expand', 'expandToLevel', 'expandAll', 'setExpansion'],
+};
+/** It remembers what it needs to be at the same place with another core. */
 export class ViewWalk {
-  constructor(handle: number) {
-    this.handle = handle;
+  private constructor() {}
+  private held!: Held;
+  private marks: Step[] = [];
+  private at?: Step;
+  static async of(on: Held, args: string[]): Promise<ViewWalk> {
+    const walk = new ViewWalk();
+    const open = async (core: Core) => core.send<number>('walk', args, await on.at(core));
+    const [held] = await Held.of(false, open, async (core) => {
+      const handle = await open(core);
+      for (const step of [...walk.marks, ...(walk.at ? [walk.at] : [])]) await core.send('askWalk', [JSON.stringify(step)], handle);
+      return handle;
+    });
+    walk.held = held!;
+    return walk;
   }
-  private handle: number;
-  ask = (request: string): Promise<string> => ask('askWalk', [request], this.handle);
+  async ask(request: string): Promise<string> {
+    const answer = await ask<string>('askWalk', [request], this.held);
+    const step: Step = JSON.parse(request);
+    const replaced = MARKS[step.op];
+    if (replaced) this.marks = [...this.marks.filter((m) => !replaced.includes(m.op)), step];
+    if (!MOVES.includes(step.op)) return answer;
+    // After it read rows it is at the last one.
+    const row: Row | null | undefined = [JSON.parse(answer)].flat().at(-1);
+    if (row) this.at = row.cursor ? { op: 'goToCursor', cursor: row.cursor } : { op: 'goTo', place: row.place };
+    return answer;
+  }
   uniffiDestroy(): void {
-    void ask('close', [], this.handle);
+    this.held.close();
   }
 }
 

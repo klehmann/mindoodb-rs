@@ -15,16 +15,21 @@ type Stores = { docStore: any; attachmentStore: any };
 
 export class Takeover {
   private listDrafts: () => Promise<Info[]>;
-  constructor(private ts: any) {
+  /** `dir` is the same in all tabs. */
+  constructor(
+    private ts: any,
+    private dir: string,
+  ) {
     // Before the core's own come in its place.
     this.listDrafts = ts.listDrafts.bind(ts);
   }
   private running = new Map<string, Promise<void>>();
-  /** Once for as long as the tenant is open, and again if it did not work. */
+  /** Once for as long as the tenant is open, and again if it did not work. Not in two tabs at once: one may already end a draft
+      while the other still brings it. */
   private once(what: string, work: () => Promise<void>): Promise<void> {
     let run = this.running.get(what);
     if (!run) {
-      this.running.set(what, (run = work()));
+      this.running.set(what, (run = navigator.locks.request(`mindoodb-takeover/${this.dir}/${what}`, work)));
       run.catch(() => this.running.delete(what));
     }
     return run;
