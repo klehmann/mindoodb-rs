@@ -45,12 +45,6 @@ fn check(dir: &Path) {
     for (name, want) in case["docs"].as_object().unwrap() {
         let id = want["id"].as_str().unwrap();
         let got = Document::load(&store, &keys, id, Some(Trust { directory: &directory, db_id: "main" }));
-        // TypeScript accepts a receipt without a signature and with it a time the
-        // sender made up. Rust deliberately refuses that.
-        if name.contains("Backdated") {
-            assert!(got.is_err(), "{name}");
-            continue;
-        }
         let title = got.as_ref().map_or(Value::Null, |d| d.to_json().unwrap()["title"].clone());
         assert_eq!(title, want["title"], "{name}");
         if name == "ann" {

@@ -8,7 +8,7 @@ use crew::{crew, Fixture, UD};
 use mindoodb_core::crypto::fingerprint;
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::doc::Document;
-use mindoodb_core::peer_devices::{peer_device_id, PeerDevice};
+use mindoodb_core::peer_devices::{peer_device_id, refuse_peer_device, PeerDevice};
 use mindoodb_core::Tenant;
 use serde_json::json;
 use std::rc::Rc;
@@ -106,6 +106,39 @@ fn nobody_speaks_for_another_device() {
     assert!(written.iter().all(|d| bob.check_peer_device(d).unwrap().is_none()));
     f.sync(UD);
     assert!(alice.peer_devices(None).unwrap().is_empty());
+}
+
+// ts: PeerDeviceDocuments › lets a device publish although somebody else has taken its id
+#[test]
+fn a_device_whose_id_is_taken() {
+    let (f, alice, bob) = pair();
+    let usual = peer_device_id(key(&alice));
+    write(&bob, &usual, &"ee".repeat(32), key(&alice));
+    // An older server has taken it.
+    f.sync(UD);
+    let (hers, other) = ("a1".repeat(32), "a2".repeat(32));
+    let doc = alice.publish_peer_device(&hers, Some("laptop")).unwrap();
+    assert!(doc.id.starts_with(&format!("{usual}_")), "{}", doc.id);
+    assert_eq!(alice.publish_peer_device(&other, None).unwrap().id, doc.id);
+    f.sync(UD);
+    let seen = bob.peer_devices(None).unwrap();
+    assert!(endpoints(&seen) == [other] && seen[0].signing_public_key == key(&alice));
+    alice.remove_peer_device().unwrap();
+    f.sync(UD);
+    assert!(bob.peer_devices(None).unwrap().is_empty());
+}
+
+#[test]
+fn a_foreign_record_is_not_passed_on() {
+    let (_f, alice, bob) = pair();
+    let made = |id: &str| {
+        let doc = write(&bob, id, &"ee".repeat(32), key(&bob));
+        let first = users(&bob).store().doc_metas(&doc.id).unwrap().into_iter().find(|m| m.entry_type == "doc_create").unwrap();
+        refuse_peer_device(&first).is_some()
+    };
+    let (hers, his) = (peer_device_id(key(&alice)), peer_device_id(key(&bob)));
+    assert!(made(&hers) && made(&format!("{hers}_x")) && made(&format!("{his}0")) && made("dev_0000000000000000"));
+    assert!(!made(&his) && !made(&format!("{his}_x")) && !made("wks_0000000000000000"));
 }
 
 #[test]

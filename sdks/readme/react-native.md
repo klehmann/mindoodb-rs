@@ -11,7 +11,7 @@ npm install "git+@URL@.git#@VERSION@" @ubjs/react-native@@UBJS@
 cd ios && pod install
 ```
 
-Git has to be able to read this repository. In the `Podfile` set `platform :ios, '17.0'`, and in `android/build.gradle`
+In the `Podfile` set `platform :ios, '17.0'`, and in `android/build.gradle`
 `minSdkVersion = 26`. It contains native code, so with Expo it needs a development build, not Expo Go.
 
 A debug build for iOS stops when the JavaScript is loaded again as a whole, because of an assertion in `@ubjs/react-native` @UBJS@ that

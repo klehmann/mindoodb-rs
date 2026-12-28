@@ -96,10 +96,6 @@ pub(crate) struct Author<'a> {
     pub message: Option<&'a str>,
 }
 
-fn is_versioned(m: &EntryMeta) -> bool {
-    m.extra.get("entryVersion").is_some_and(|v| !v.is_null())
-}
-
 impl Document {
     /// Replays the entries that `trust` accepts. `None` replays everything and is
     /// meant for tools; applications always pass the directory.
@@ -192,7 +188,7 @@ impl Document {
             seen,
             since_snapshot: replay().filter(|m| snapshot_at.is_none_or(|t| m.created_at > t)).count(),
             snapshot_at,
-            versioned: metas.iter().any(is_versioned),
+            versioned: metas.iter().any(EntryMeta::is_versioned),
             unwitnessed: metas.iter().any(EntryMeta::is_provisional),
             block,
             next_block: None,
@@ -297,7 +293,7 @@ impl Document {
             self.entry_ids.insert(h.into(), m.id.clone());
         }
         self.seen.insert(m.id.clone());
-        self.versioned |= is_versioned(m);
+        self.versioned |= m.is_versioned();
         self.unwitnessed |= m.is_provisional();
         self.last_modified = m.created_at;
         Ok(before != self.am.get_heads())

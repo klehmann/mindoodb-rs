@@ -13,6 +13,7 @@ use mindoodb_core::join::Delivery;
 use mindoodb_core::keys::{Version, PUBLIC_INFOS_KEY};
 use mindoodb_core::lock::Mutex;
 use mindoodb_core::login::{same_key, Denied, Logins, Token};
+use mindoodb_core::peer_devices::refuse_peer_device;
 use mindoodb_core::personal::{asked_to_purge, refuse_purge, Access, Deposit, Mode};
 use mindoodb_core::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use mindoodb_core::sealed::Block;
@@ -461,8 +462,7 @@ impl Host {
                 ack.rejected.push(rejected(e, class, &why));
                 continue;
             }
-            let has_version = e.meta.extra.get("entryVersion").is_some_and(|v| !v.is_null());
-            if !keeps && has_version && !same_key(&e.meta.created_by_public_key, &self.witness.public_pem) {
+            if !keeps && e.meta.is_versioned() && !same_key(&e.meta.created_by_public_key, &self.witness.public_pem) {
                 self.witness.stamp(&mut e.meta, db, now);
             }
             ack.receipts.push(e.meta.clone());
@@ -706,7 +706,7 @@ impl Check<'_> {
             write.creator_hash = origin.as_ref().and_then(|o| directory.creator_hash_at(&o.author, self.now));
             let doc_hash = if is_personal_doc(&m.doc_id) { None } else { self.named_in(e)? };
             write.doc_hash = doc_hash.as_deref();
-            if let Some(why) = builtin::refuse(&write) {
+            if let Some(why) = builtin::refuse(&write).or_else(|| refuse_peer_device(m)) {
                 return no(Class::Policy, &format!("denied by userdirectory invariant: {why}"));
             }
         }

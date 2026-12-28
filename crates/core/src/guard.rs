@@ -13,6 +13,7 @@ use crate::db::{Db, NewDoc};
 use crate::doc::{is_state, Document, Sifted};
 use crate::lock::Mutex;
 use crate::login::same_key;
+use crate::peer_devices::refuse_peer_device;
 use crate::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use crate::trust::{Directory, Reason, DIRECTORY_DB, HEAD};
 use crate::{foreign, plan, value, Entry, EntryMeta, KeyRing};
@@ -546,7 +547,8 @@ impl Db<'_> {
         let by = &m.created_by_public_key;
         let stamped = m.receipt_time().is_some() || same_key(by, self.tenant.root_admin());
         let is_admin = stamped && self.tenant.directory()?.is_signed_by_admin(m, &self.id)?;
-        self.breaks_fixed_rules((by, is_admin), &m.entry_type, &m.doc_id, named, first.map(|f| &f.meta))
+        let why = self.breaks_fixed_rules((by, is_admin), &m.entry_type, &m.doc_id, named, first.map(|f| &f.meta))?;
+        Ok(why.or_else(|| if self.id == USER_DIRECTORY_DB { refuse_peer_device(m) } else { None }))
     }
 
     // ---- the tenant's rules

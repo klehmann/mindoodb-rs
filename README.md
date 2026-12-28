@@ -364,19 +364,15 @@ their windows, trusted witnesses, user grants and revocations. `Document::load` 
 everything built on them. `Directory::state_at` tells rules, devices, witnesses and groups as they were at an earlier time. `crates/core/tests/trust` holds cases written by the TypeScript implementation
 (`interop/trust.cjs`); both decide the same for every key at every checked time.
 
-Not supported yet and therefore refused: guest tickets.
 The server checks tier 1 rules and the fixed rules of the built-in databases, and shows people only their own documents where
 `docReadScope` says so. Clients check these and tier 2 (rules about field
 values), see `guard.rs`: before they write, and again for every entry they read. What a rule forbids is left out together with
 everything built on it and listed in `Db::quarantine_log`.
 
-Two gaps in the format's rules, found while comparing (access control on, entry handed over without an honest server):
-
-1. TypeScript accepts a `receivedAt` without a witness signature, so a revoked device can pick the time it is judged
-   at. Rust refuses incomplete receipts.
-2. An entry without `entryVersion` counts as older than witnesses and is judged at its author's `createdAt`. A revoked
-   device can leave the unsigned field out and backdate. **Rust behaves like TypeScript here**; closing it needs a decision
-   about genuine old entries.
+An entry counts at the time a trusted witness signed for. One without that is judged as of now, so a device that lost its access
+cannot date anything back. Only entries from before there were witnesses are judged at their author's `createdAt`: those with neither
+`entryVersion` nor `metadataSignature`. New tenants accept none of them (`requireMetadataSignatureSince`), and older ones can set the
+same with `requireV2EntrySignatures`.
 
 ## Browser
 

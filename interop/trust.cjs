@@ -71,10 +71,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await take(aliceT, (e) => ({ ...e, receivedAt: times.granted, receivedByPublicKey: real.receivedByPublicKey }));
   docs.aliceForeignWitness = await write(aliceT, null, "stamped by a foreign witness");
   await take(aliceT, async (e) => ({ ...e, ...(await stampEntryReceipt(e, { dbid: "main", receivedAt: times.granted }, { signingPrivateKey: wit.privateKey, publicKeyPem: witPem, subtle })) }));
-  // Without entryVersion an entry counts as written before witnesses existed and is judged at createdAt.
+  // An entry from before witnesses existed is judged at its createdAt. Two that only look like one.
   const now = Date.now; Date.now = () => times.granted + 1;
-  docs.aliceLegacy = await write(aliceT, null, "backdated, posing as a legacy entry"); Date.now = now;
+  docs.aliceLegacy = await write(aliceT, null, "backdated, posing as a legacy entry");
   await take(aliceT, ({ entryVersion, ...e }) => e);
+  docs.aliceLegacyUnsigned = await write(aliceT, null, "the same without signed metadata"); Date.now = now;
+  await take(aliceT, ({ entryVersion, metadataSignature, ...e }) => e);
   await write(aliceT, docs.ann, "ann, overwritten by revoked alice"); await take(aliceT);
   docs.eve = (await (await db(bobT, "main")).createDocument({ signingKeyPair: eve.userSigningKeyPair, signingKeyPassword: PW, initialValues: { title: "never granted" } })).getId(); await take(bobT);
   docs.exAdminBackdated = (await (await db(bobT, "main")).createDocument({ signingKeyPair: bobAdmin.userSigningKeyPair, signingKeyPassword: PW, initialValues: { title: "backdated by an ended admin" } })).getId();

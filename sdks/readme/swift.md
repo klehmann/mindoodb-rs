@@ -6,8 +6,7 @@
 
 iOS 17 or macOS 14, Xcode 16 or later.
 
-- **In Xcode:** File › Add Package Dependencies, `@URL@`, exact version `@VERSION@`. Xcode has to be signed in to a GitHub
-  account that may see this repository (Settings › Accounts).
+- **In Xcode:** File › Add Package Dependencies, `@URL@`, exact version `@VERSION@`.
 - **In a `Package.swift`:**
 
 ```swift

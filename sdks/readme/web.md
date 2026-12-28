@@ -8,7 +8,7 @@
 npm install "git+@URL@.git#@VERSION@"
 ```
 
-Git has to be able to read this repository. Any browser that has private files with quick access in workers: Chrome and Edge, Safari and
+Any browser that has private files with quick access in workers: Chrome and Edge, Safari and
 Firefox in their current versions. Bundlers have to understand `new Worker(new URL(…, import.meta.url))` and
 `new URL('….wasm', import.meta.url)`; Vite does, with one line of configuration:
 

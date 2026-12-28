@@ -280,6 +280,14 @@ fn provisional_entries() {
     assert!(!entry(json!({})).is_provisional());
     assert!(entry(json!({ "entryVersion": 2 })).is_provisional());
 }
+// ts: StoreEntryTime › still counts as written in the witness era if its metadata is signed
+#[test]
+fn whose_version_was_taken_off() {
+    let stripped = entry(json!({ "createdAt": 1000, "metadataSignature": "AQ==" }));
+    assert!(stripped.is_versioned() && stripped.is_provisional());
+    assert_eq!(stripped.trusted_time(9000), 9000);
+    assert_eq!(EntryMeta { received_at: Some(500), ..stripped }.trusted_time(9000), 500);
+}
 // ts: StoreEntryTime › uses receivedAt for a witnessed entry, ignoring now and createdAt
 // ts: StoreEntryTime › uses createdAt for a legacy un-witnessed entry (stable historical slot)
 // ts: StoreEntryTime › uses now for a versioned un-witnessed entry (provisional head)

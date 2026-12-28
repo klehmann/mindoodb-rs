@@ -14,7 +14,7 @@ dependencies:
       ref: @VERSION@
 ```
 
-`flutter pub get` needs a git that may read this repository. The library for each platform is in the package and gets into the app by
+The library for each platform is in the package and gets into the app by
 itself. In the Xcode project set the deployment target to iOS 17 or macOS 14, and in `android/app/build.gradle.kts` `minSdk = 26`.
 
 ## First steps
