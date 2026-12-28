@@ -75,18 +75,20 @@ private struct Late: Error { let what: String }
     do {
         let directory = root.appending(path: "tablet"), phone = team
         //@ device
-        let tablet = try #require(tablet)
-        #expect(try await tablet.isApproved())
-        #expect(try await phone.ownDevices().map(\.label) == ["Anna's iPad"])
-        func printPage(_ code: String) { theSheet = code }
-        //@ shareAdminKey
-        try await tablet.sync()
-        //@ openAdminKey
-        //@@ // On the phone, after a sync. ==> try await phone.sync()\n//
-        //@@ // On the tablet, after a sync: ==> try await tablet.sync()
-        #expect(try await tablet.adminKey.state().access == .open)
-        try await tablet.sync()
-        try await phone.sync()
+        try await use(#require(tablet))
+        func use(_ tablet: Tenant) async throws {
+            #expect(try await tablet.isApproved())
+            #expect(try await phone.ownDevices().map(\.label) == ["Anna's iPad"])
+            func printPage(_ code: String) { theSheet = code }
+            //@ shareAdminKey
+            try await tablet.sync()
+            //@ openAdminKey
+            //@@ // On the phone, after a sync. ==> try await phone.sync()\n//
+            //@@ // On the tablet, after a sync: ==> try await tablet.sync()
+            #expect(try await tablet.adminKey.state().access == .open)
+            try await tablet.sync()
+            try await phone.sync()
+        }
     }
     try await team.adminKey.open(theSheet)
     do {

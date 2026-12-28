@@ -62,7 +62,7 @@ def run(sdk, website):
         (ROOT / 'build' / f'run-{at.name}').write_text(at.read_text())
     try:
         done = subprocess.run(command, cwd=ROOT if sdk == 'rust' else ROOT / 'bindings' / {'kotlin': 'android'}.get(sdk, sdk), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=500,
-                              env=os.environ | {'MINDOODB_LIBRARY': str(ROOT / 'target/release/libmindoodb_dart.dylib')})
+                              env={'MINDOODB_LIBRARY': str(ROOT / 'bindings/dart/native/macos_arm64/libmindoodb_dart.dylib')} | os.environ)
     finally:
         at.unlink()
     out = done.stdout + done.stderr

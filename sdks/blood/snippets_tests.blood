@@ -312,6 +312,29 @@ priv fn quickstart(directory: str, password: mindoodb.Password) needs { mindoodb
     let _ = run(team.close())?
 }
 
+test "without any device, of the Learning Center" {
+    provide { std.sys.Host, mindoodb_direct.Library } {
+        let dir = std.r#test.TempDir.with_prefix("mindoodb")?
+        defer dir.close_quiet()
+        let password = mindoodb.Password.Text("secret")
+        let at = dir.join("anna")?
+        create(at, password)?
+        let team = mindoodb.tenant(at)
+        publish(team, std.sys.Fs.read_text("IDENTITY")?, std.sys.Fs.read_text("PASSWORD")?.trim())?
+        let bens = mindoodb.tenant(dir.join("ben")?)
+        let cleos = mindoodb.tenant(dir.join("cleo")?)
+        join(team, bens, "Ben Miller/Acme", password)?
+        join(team, cleos, "Cleo Jones/Acme", password)?
+        let _ = run(team.sync([]))?
+        contacts(team)?
+        let _ = run(bens.sync([]))?
+        let _ = run(cleos.sync([]))?
+        assert run(bens.people_to_help())? == ["cn=Anna Smith/o=Acme"]
+        assert run(team.recovery_protection())?.contacts
+        come_back(bens, cleos, mindoodb.tenant(dir.join("back")?), password)?
+    }
+}
+
 test "the snippets of the Learning Center" {
     provide { std.sys.Host, mindoodb_direct.Library } {
         let dir = std.r#test.TempDir.with_prefix("mindoodb")?
@@ -339,18 +362,9 @@ test "the snippets of the Learning Center" {
         let tablet = mindoodb.tenant(dir.join("tablet")?)
         device(team, tablet, password)?
         assert run(team.own_devices())?.len() == 1
-        let cleos = mindoodb.tenant(dir.join("cleo")?)
-        join(team, cleos, "Cleo Jones/Acme", password)?
-        join(team, mindoodb.tenant(dir.join("dora")?), "Dora Lee/Acme", password)?
-        let _ = run(team.sync([]))?
         share_admin_key(team)?
+        let _ = run(tablet.sync([]))? // the parts come from the server
         open_admin_key(team, tablet)?
-        contacts(team)?
-        let _ = run(bens.sync([]))?
-        let _ = run(cleos.sync([]))?
-        assert run(bens.people_to_help())? == ["Anna Smith/Acme"]
-        assert run(team.recovery_protection())?.contacts
-        come_back(bens, cleos, mindoodb.tenant(dir.join("back")?), password)?
         remove_device(team)?
         assert run(team.own_devices())?.is_empty()
 

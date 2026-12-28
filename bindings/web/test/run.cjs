@@ -43,7 +43,7 @@ const types = { ".js": "text/javascript", ".wasm": "application/wasm" };
         p.on("console", (m) => m.type() === "error" && log.push(m.text())); 
         let tell; const said = new Promise((ok) => (tell = ok)); await p.exposeFunction("report", (r) => tell(r));
         p.on("pageerror", (e) => tell({ error: String(e) }));
-        const over = new Promise((ok) => setTimeout(() => ok({ error: `no end\n${log.join("\n")}` }), relay ? 60_000 : 180_000).unref());
+        const over = new Promise((ok) => setTimeout(() => ok({ error: `no end\n${log.join("\n")}` }), relay && !env.MINDOODB_SERVER_URL ? 60_000 : 180_000).unref());
         await p.goto(`${url}/?${new URLSearchParams({ link, ...(relayUrl && { relay: relayUrl }), ...(test && { test }), ...(env.MINDOODB_SERVER_URL && { server: env.MINDOODB_SERVER_URL }) })}`);
         return await Promise.race([said, over]);
       } finally { await ctx.close(); }
@@ -60,6 +60,8 @@ const types = { ".js": "text/javascript", ".wasm": "application/wasm" };
       await Promise.all(name === "webkit" ? [work()] : [work(), work(), work()]);
       console.log(`${name}: ${mine.length - bad.length} of ${mine.length} fine`); if (error) console.log(error);
       failed += bad.length;
+      // A server lets one address ask only a few times in a minute.
+      if (env.MINDOODB_SERVER_URL && name !== (names.at(-1) ?? "webkit")) await new Promise((ok) => setTimeout(ok, 60_000));
     }
   } catch (e) { console.error(e); failed++; }
   server?.kill(); relay?.kill(); fs.rmSync(dir, { recursive: true, force: true }); process.exit(failed ? 1 : 0);
