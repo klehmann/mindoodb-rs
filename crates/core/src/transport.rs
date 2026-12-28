@@ -152,7 +152,7 @@ pub struct Stream {
 
 #[cfg(target_family = "wasm")]
 #[derive(Clone, Default)]
-pub struct Transport;
+pub struct Transport(());
 
 #[cfg(target_family = "wasm")]
 impl Transport {

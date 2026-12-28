@@ -617,7 +617,13 @@ fn all_ways_into_a_tenant() -> Result<()> {
     cleo.sync(&[])?;
     assert_eq!(ben.recovery().people_to_help()?, ["cn=Anna Smith/o=Acme"]);
     let help = [ben.recovery().help("Anna Smith/Acme")?, cleo.recovery().help("Anna Smith/Acme")?];
-    let back = Tenant::recover(dir.at("back"), "secret", "New phone", &help, None)?;
+    // A server lets one address ask only ten times in a minute.
+    let mut back = Tenant::recover(dir.at("back"), "secret", "New phone", &help, None);
+    if back.as_ref().is_err_and(|e| e.to_string().contains("429")) {
+        sleep(Duration::from_secs(60));
+        back = Tenant::recover(dir.at("back"), "secret", "New phone", &help, None);
+    }
+    let back = back?;
     let back = back.unwrap_or_else(|| enter(&dir, "back", None));
     assert_eq!(read(&back), ["A", "B", "C", "D"]);
     assert!(back.recovery().contacts()?.is_some_and(|c| c.names.len() == 2 && c.is_active));
