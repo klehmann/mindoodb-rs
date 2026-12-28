@@ -38,6 +38,11 @@ The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant
 Fixture files contain the raw keys of throwaway test identities. Never use them
 with a real tenant.
 
+Planned, because the TypeScript version can do it: direct connections in browsers. Iroh itself runs there as WebAssembly, over relays
+only. Missing is a transport in the worker that waits for its answers: the core cannot wait in the middle of a call, and other than for
+HTTP there is no request that blocks. A sync already runs in parts between which answers get in (`transport.rs`, `ahead`); signing in and
+all other calls would have to do the same.
+
 ## Run
 
 ```bash
