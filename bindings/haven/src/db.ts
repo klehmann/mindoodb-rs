@@ -5,7 +5,7 @@ import { ChangeDocDraft, type DraftOp } from '#draft';
 import { RustDoc, type State } from './doc.ts';
 import { RustStore } from './store.ts';
 import type { RustTenant } from './tenant.ts';
-import { serverOf } from './tenant.ts';
+import { Carrier, wayTo, type Way } from './ways.ts';
 import { fromBase64, pack, packFiles, toBase64, typed, unpackFiles, type Meta } from './wire.ts';
 
 type Fields = Record<string, any>;
@@ -677,8 +677,8 @@ export class RustDB {
     const app = await this.app();
     this.isIngest++;
     try {
-      const url = o.networkAuthOverride ? undefined : serverOf(remote);
-      const done = await (url ? this.withServer(app, url, files, sending, o) : this.withStore(app, remote, files, sending, o));
+      const way = o.networkAuthOverride ? undefined : wayTo(remote, this.tenant.ts.getId(), this.dbId);
+      const done = await (way ? this.withOther(app, way, files, sending, o) : this.withStore(app, remote, files, sending, o));
       if (!sending && !files) await this.forget();
       return done;
     } finally {
@@ -696,9 +696,10 @@ export class RustDB {
     }
   }
   private forgotten = new Set<string>();
-  private async withServer(app: Mindoo, url: string, files: boolean, sending: boolean, o: Fields): Promise<Fields> {
+  private async withOther(app: Mindoo, { iroh, ...way }: Way, files: boolean, sending: boolean, o: Fields): Promise<Fields> {
     const part = (files ? 2 : 0) + (sending ? 1 : 0);
-    const run = app.syncOf(this.dbId, { url, first: part, last: part });
+    const carrier = iroh && new Carrier(iroh);
+    const run = app.syncOf(this.dbId, { ...way, first: part, last: part }, carrier?.carry);
     const stop = () => app.cancelSync();
     o.signal?.addEventListener('abort', stop);
     let bytes = 0;
@@ -711,13 +712,13 @@ export class RustDB {
       const r = await run.result();
       const n = sending ? r.sent : r.received;
       o.onProgress?.({ phase: 'complete', message: '', transferredEntries: n, transferredBytes: bytes, scannedEntries: n });
-      return { transferredEntries: n, transferredBytes: bytes, scannedEntries: n, cancelled: r.cancelled, rejectedEntries: [] };
+      return { transferredEntries: n, transferredBytes: bytes, scannedEntries: n, cancelled: r.cancelled, rejectedEntries: sending ? (r.refusals ?? []) : [] };
     } finally {
       o.signal?.removeEventListener('abort', stop);
+      carrier?.end();
     }
   }
-  /** Any other store, for example of a device or in memory. */
-  /** Another device, a server that is reached another way, or a database here. How two stores are compared stays with the original. */
+  /** Any other store, for example in memory or of a database here. How two stores are compared stays with the original. */
   private async withStore(app: Mindoo, remote: any, files: boolean, sending: boolean, o: Fields): Promise<Fields> {
     const mine = new RustStore(app, this.dbId, files, () => {});
     const { cursors } = this.tenant;

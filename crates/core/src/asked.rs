@@ -83,7 +83,6 @@ pub(crate) fn read<T: DeserializeOwned>(mut v: Value) -> Result<T> {
 }
 
 /// Answers a call for a store of the database `db`, see `answer_for_store`.
-#[cfg(not(target_family = "wasm"))]
 pub fn answer(method: &str, args: &[Value], db: &str, store: &Mutex<Store>, to: &dyn Peer, methods: &[&str]) -> Result<Value> {
     // A draft is nobody else's business.
     store.identity()?;

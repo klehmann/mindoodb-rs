@@ -1,6 +1,6 @@
 // Runs in a page, see run.cjs. The first tests are those of the other platforms.
 import { cases, waysIn, type Assert } from '../../react-native/test/common.ts';
-import { Tenant, fileAsBlob } from '../src/index.ts';
+import { Tenant, fileAsBlob, useRelay } from '../src/index.ts';
 
 /** The order of fields does not matter. */
 const plain = (_: string, x: unknown) => {
@@ -226,9 +226,100 @@ test('joining and syncing', async (dir) => {
   assert.equal((await stopped).cancelled, true);
   assert.equal((await eva.sync()).cancelled, false);
   assert.equal(eva.isDirect, false);
-  await assert.rejects(eva.startDirect({ label: 'x' }), /directly/);
+  await assert.rejects(eva.syncWith(await withLabel(eva, "Anna's Mac")), /not connected directly/);
+  await assert.rejects(eva.startDirect({ label: 'x', reach: 'network' }), /only over the internet/);
   ben.close();
   eva.close();
+});
+
+/** In the tenant of the server, with an account of its own. */
+async function member(at: string, name: string): Promise<Tenant> {
+  const link = new URLSearchParams(location.search).get('link')!;
+  await Tenant.askToJoin(at, { link, name: `${name} ${Date.now()}/Acme`, password: 'secret', device: name });
+  for (let i = 0; i < 40; i++) {
+    await wait(1000);
+    const there = await Tenant.enter(at, { password: 'secret' });
+    if (there) return there;
+  }
+  throw new Error(`nobody let ${name} in`);
+}
+const withLabel = async (of: Tenant, label: string) => (await of.devices()).find((d) => d.label === label)!;
+
+/** Hers has to hear of a device from the server first. */
+const knownBy = (me: Tenant, anna: NonNullable<Awaited<ReturnType<typeof withLabel>>>) =>
+  until(() => me.syncWith(anna, ['notes']).then(() => true, (e) => (/closed/.test(String(e)) ? false : Promise.reject(e))), 'Anna knows this device');
+
+test('directly with other devices', async (dir) => {
+  useRelay(new URLSearchParams(location.search).get('relay')!);
+  const [ben, eva] = [await member(`${dir}/ben`, 'ben'), await member(`${dir}/eva`, 'eva')];
+  // In a browser of its own each test has other people, but the server knows them all.
+  const [bens, evas] = ['ben', 'eva'].map((name) => `${name} ${Math.random()}`) as [string, string];
+  await Promise.all([ben.startDirect({ label: bens }), eva.startDirect({ label: evas })]);
+  assert.ok(ben.isDirect && eva.isDirect);
+  for (const one of [ben, eva, ben]) await one.sync();
+  const [toEva, toBen, toAnna] = [await withLabel(ben, evas), await withLabel(eva, bens), await withLabel(ben, "Anna's Mac")];
+  assert.ok(toEva && toBen && toAnna && !toEva.isMine && !toEva.isNearby);
+
+  // Both ways between two browsers, from now on without the server.
+  const [a, b] = [ben.database('direct'), eva.database('direct')];
+  const ids: string[] = [];
+  for (let i = 0; i < 260; i++) ids.push(await a.create({ title: `Ben ${i}` }));
+  const content = crypto.getRandomValues(new Uint8Array(60_000));
+  await a.addFile(ids[0]!, new File(Array(20).fill(content), 'sea.jpg'), { fileName: 'sea.jpg', mimeType: 'image/jpeg' });
+  await b.create({ title: 'Eva' });
+  let changes = 0;
+  b.onChange(() => changes++);
+  const steps: number[] = [];
+  const began = performance.now();
+  const sent = await ben.syncWith(toEva, ['direct'], (p) => steps.push(p.fraction));
+  step(`${sent.sent} sent directly in ${Math.round(performance.now() - began)} ms`);
+  assert.ok(sent.sent > 260 && sent.received === 1 && sent.refused === 0 && steps.length > 0, JSON.stringify(sent));
+  assert.equal((await b.query({ limit: 1000 })).length, 261);
+  assert.equal((await a.query({ limit: 1000 })).length, 261);
+  await until(() => changes > 0, 'the other one hears of it');
+  const [file] = await b.files(ids[0]!);
+  assert.equal((await b.readFile(ids[0]!, file!.id)).length, 1_200_000);
+
+  // Both at the same time, and other calls in between.
+  await Promise.all([a.create({ title: 'A' }), b.create({ title: 'B' })]);
+  const both = Promise.all([ben.syncWith(toEva), eva.syncWith(toBen)]);
+  assert.equal((await a.document(ids[1]!))!.title, 'Ben 1');
+  await both;
+  assert.equal((await b.query({ limit: 1000 })).length, 263);
+  assert.equal((await a.query({ limit: 1000 })).length, 263);
+
+  // With a native program.
+  await knownBy(ben, toAnna);
+  const fromAnna = await ben.syncWith(toAnna, ['notes', 'direct']);
+  assert.ok(fromAnna.received >= 0 && fromAnna.refused === 0);
+  assert.ok((await ben.database('notes').query({})).length >= 3);
+
+  const stopped = ben.syncWith(toAnna);
+  ben.cancelSync();
+  assert.equal((await stopped).cancelled, true);
+  await eva.stopDirect();
+  await assert.rejects(eva.syncWith(toBen), /not connected directly/);
+  await assert.rejects(ben.syncWith(toEva), /closed/);
+  await ben.stopDirect();
+  ben.close();
+  eva.close();
+});
+
+test('directly after another tab', async (dir) => {
+  useRelay(new URLSearchParams(location.search).get('relay')!);
+  const [first, label] = [await anotherTab(), `ben ${Math.random()}`];
+  // The core runs there.
+  await first.tenants.exists(dir);
+  const ben = await member(`${dir}/ben`, 'ben');
+  await ben.startDirect({ label });
+  await ben.sync();
+  const anna = await withLabel(ben, "Anna's Mac");
+  await knownBy(ben, anna);
+  await ben.database('notes').create({ title: 'From another tab' });
+  first.close();
+  const { sent } = await ben.syncWith(anna, ['notes']);
+  assert.ok(ben.isDirect && sent > 0);
+  ben.close();
 });
 
 const server = new URLSearchParams(location.search).get('server');

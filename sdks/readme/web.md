@@ -49,5 +49,8 @@ cd example && npm install && npm run dev
   of the databases come. [Where it is, the format, another password](GUIDE.md#your-data-on-the-device).
 - @SIZE@ MB to download once, compressed. The server has to compress the `.wasm` file, or the page loads three times as much.
 - The page must come from `https` or from `localhost`.
-- One tab at a time has the data open. A second one gets an error that it can show.
-- This is not the package `mindoodb`, which also works in Node.js and shares one database between tabs.
+- Several tabs can have the same data open. It is in one of them, and the others use it there without noticing, also after that one was
+  closed. A change that was under way at that moment fails: it is not known whether it was stored.
+- `startDirect` works here, too, over the internet: a browser reaches other devices only through a relay, which sees who talks to whom, but
+  not what. It loads another module once.
+- This is not the package `mindoodb`, which also works in Node.js.

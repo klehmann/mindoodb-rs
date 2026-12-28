@@ -26,6 +26,7 @@ flowchart TB
     sqlite["sqlite: files, SQLCipher"]
   end
   iroh["iroh: direct connections"]
+  web["iroh-web: the same for browsers"]
   ffi --> app
   dart --> app
   rn --> app
@@ -35,6 +36,7 @@ flowchart TB
   server -.optional.-> iroh
   app --> db & derived & sync
   ffi & dart & rn --> iroh
+  wasm -. on demand .-> web
   derived --> db
   derived --> sqlite
   db --> trust --> store
@@ -226,10 +228,12 @@ module with the same names, over the core in a browser. What the core does not d
 - `person.ts` does the same for everything a tenant knows about its user, over `App::person` (`app/person.rs`): the keys and devices of the
   person, certificates, joining, recovery contacts and paper, shares, sealed values and signatures. After a change, `handOver` in `tenant.ts`
   gives the app's key bag and identity what is new, because the app keeps those.
-- Direct connections stay with Haven, which has them already in the browser and in its native apps. `store.ts` answers for a store
-  everything that another device may ask (`App::ask_store` over `asked.rs`, the same code as `rpc` has), and `is_genuine` and
-  `refuses_from_device` are what Haven checks before it takes an entry. To compare two stores, the original's own code is used, for
-  devices and for servers that the core cannot reach itself.
+- `ways.ts` finds out what a store of the original stands for: a server, also one with a ticket or for somebody else's keys (an
+  administrator's), or another device. The core syncs with all of them itself. For Iroh, Haven keeps its own connection, which it has in
+  the browser and in its native apps: the worker sends the page each frame, and the page the answer (`syncOf` with `carry`). When others
+  ask this device, Haven still answers: `store.ts` has everything that they may ask (`App::ask_store` over `asked.rs`, the same code
+  as `rpc` has), and `is_genuine` and `refuses_from_device` are what Haven checks before it takes an entry. Only for two stores of which
+  the core knows neither, for example in memory, the original's code compares them.
 - `db.ts` and `doc.ts` have databases and documents. Reading, writing and queries use the calls that the packages use, too. The rest goes to
   `App::database` (`app/database.rs`): readers, history, conflicts, text cursors, copies, words and care, with the names and the JSON of
   `MindooDB`. A change with files is one call, `App::write_doc`, so either all of it is stored or nothing. How a database is set up and its
@@ -304,7 +308,13 @@ fields. What is different from the other languages:
   except a change that was under way (one at most): it fails and says that nobody knows whether it was stored. An iPhone stops hidden
   tabs, so there one that is hidden lets go of the files.
 - Workers send with a `BroadcastChannel` but do not listen: WebKit crashes when a worker ends that has just got something this way.
-- Files come and go as `Blob`, which a browser may keep on disk. There are no paths and no direct connections.
+- Files come and go as `Blob`, which a browser may keep on disk. There are no paths.
+- The core cannot wait for an answer over Iroh, and there is no request that blocks. So a call to such an address ends with `NotYet`
+  (`rpc::Later`), the worker takes the question, brings the answer while other calls get their turn, and does the same part of the sync
+  again, with all answers since the last batch at hand. That is harmless for a sync, where everything may happen twice, and only a sync
+  can do it. `src/direct.ts` brings the answers with `crates/iroh-web`, a module of its own that is loaded on demand, in the worker
+  that has the core. Frames of other devices go to `App::reply_to_device`. If the core moves to another tab, the endpoint starts
+  there again.
 
 The notes apps in `bindings` are built the same way:
 

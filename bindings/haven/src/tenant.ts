@@ -9,12 +9,10 @@ import { draftsOver, type RustDraft } from './drafts.ts';
 import { bytesOf } from './keys.ts';
 import { Takeover } from './takeover.ts';
 import { personKeys, personOver } from './person.ts';
+import { noteWay } from './ways.ts';
 import { fromBase64, metaOut, pack, toBase64, unpack, type Meta } from './wire.ts';
 
 export const DIRECTORIES = ['directory', 'userdirectory'];
-const servers = new WeakMap<object, string>();
-/** Its address, if the core can reach it. */
-export const serverOf = (store: object): string | undefined => servers.get(store);
 
 export class RustTenant {
   private constructor(
@@ -354,18 +352,7 @@ export class BaseMindooTenantFactory extends Original {
     const connect = ts.connectToServer.bind(ts);
     ts.connectToServer = async (url: string, db: string, kind?: unknown, o?: Record<string, unknown>) => {
       const store = await connect(url, db, kind, o);
-      if (!/^https?:/.test(url) || o?.authAs || o?.irohTicket) return store;
-      servers.set(store, url);
-      // The core signs in as the person of the tenant. For anybody else, such as an administrator, the original does it.
-      const as = store.setSyncAuthOverride?.bind(store);
-      if (as) {
-        store.setSyncAuthOverride = (who: unknown) => {
-          if (who) servers.delete(store);
-          else servers.set(store, url);
-          as(who);
-        };
-        store.clearSyncAuthOverride = () => store.setSyncAuthOverride(null);
-      }
+      noteWay(store, url, o);
       return store;
     };
     const face = faceOf(ts, { openDB: (db: string, o?: Record<string, unknown>) => openAs(false, db, o) });

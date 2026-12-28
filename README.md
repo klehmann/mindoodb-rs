@@ -14,6 +14,7 @@ which this spike does not change.
 |---|---|
 | `crates/core` | entry layout v1 and signatures, AES-GCM/RSA-OAEP/PBKDF2, Automerge documents, a store interface with SQLite (same tables as TS, encrypted with SQLCipher) and memory behind it, trust decisions from the directory, sync between stores and with sync-v5 servers, `Session` facade |
 | `crates/server` | `mdb-server`: sync-v5 server for the tenants in a Node server's data directory: login, access rules, receipts, purge, remote wipe, change feed, rate limits, administration (`/system`), sync with other servers, time stamp proxy |
+| `crates/iroh-web` | the same for browsers, over relays |
 | `crates/iroh` | direct connections between clients and servers, between servers, and between devices, which find each other in a network by DNS-SD |
 | `crates/sdk` | the crate `mindoodb` for programs in Rust, with an example for the terminal |
 | `crates/cli` | `mdb identity info\|change-password\|export-public` and `mdb add-to-network`; `mdb pull\|push\|verify\|create\|edit\|files` for tests and measurements |
@@ -38,11 +39,6 @@ The RAM figures in `MEASUREMENTS.md` are from the earlier server with one tenant
 
 Fixture files contain the raw keys of throwaway test identities. Never use them
 with a real tenant.
-
-Planned, because the TypeScript version can do it: direct connections in browsers. Iroh itself runs there as WebAssembly, over relays
-only. Missing is a transport in the worker that waits for its answers: the core cannot wait in the middle of a call, and other than for
-HTTP there is no request that blocks. A sync already runs in parts between which answers get in (`transport.rs`, `ahead`); signing in and
-all other calls would have to do the same.
 
 ## Run
 
@@ -353,7 +349,7 @@ request to the same router (`direct.rs`), so rules, limits and answers are those
 pages, guest tickets, join requests and most of the administration go only over HTTP.
 
 By default the relays and name servers of n0 help to find each other. They see who talks to whom, but not what.
-`MINDOODB_IROH_RELAYS=off` does without them, `=local` stays on this machine. The cargo feature `iroh` leaves it out.
+`MINDOODB_IROH_RELAYS=off` does without them, `=local` stays on this machine, and an address such as `https://relay.example.com` is that of a relay of one's own. The cargo feature `iroh` leaves it out.
 
 Two devices of a tenant sync directly after `mdb_iroh::start(&app, reach, label)`: `App::devices` lists the others and
 `App::sync_device` syncs with one. `cargo test -p mdb-iroh -- --ignored` looks for endpoints in the real network.
@@ -381,14 +377,15 @@ Two gaps in the format's rules, found while comparing (access control on, entry 
 
 ## Browser
 
-The same core runs as WebAssembly in a dedicated worker, with SQLite on OPFS and synchronous requests. One tab
-at a time (only one can have the files); a second one gets an error that says so. A tenant gets a directory as elsewhere, for example `/notes`, and
+The same core runs as WebAssembly in a dedicated worker, with SQLite on OPFS and synchronous requests. It
+runs in one tab (only one can have the files), and the others use it there. A tenant gets a directory as elsewhere, for example `/notes`, and
 its files are encrypted with SQLCipher: stores, summary, full text, views, history and activity. After a start they are read, not built
 again. Other places than on a disk: large payloads are in the store itself, and drafts and copies are in memory.
 
 `core::disk` is what the core needs of a file system, and `crates/wasm/src/stores.rs` gives it the browser's private one. `node bindings/web/check.cjs` runs the
 tests of `crates/wasm/src/checks.rs` in Chromium and WebKit, each in its own worker, with a server of this repository.
-`bindings/web/build.sh` makes the npm package, and `node bindings/web/test/run.cjs` tests it: the tests of React Native and some that only a
+Direct connections need `crates/iroh-web`, a module of its own that is only loaded for them. A browser reaches others only through a
+relay. `bindings/web/build.sh` makes the npm package, and `node bindings/web/test/run.cjs` tests it: the tests of React Native and some that only a
 browser can have.
 All of SQLite's files are in one real file there (`crates/drive`): a browser opens files only with waiting, which SQLite cannot do, and
 WebKit has about 250 open ones for a whole site, enough for some 30 databases. Its tests let tabs end and power fail at any moment.

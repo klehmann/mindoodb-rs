@@ -53,6 +53,8 @@ export class Core {
 export interface Watcher {
   changed?: () => void;
   progressed?: (p: SyncProgress) => void;
+  /** Brings what comes back for a frame. */
+  carry?: (address: string, frame: Uint8Array<ArrayBuffer>) => Promise<Uint8Array>;
   /** Tells another core, too, that it wants to know. */
   again?: () => Promise<unknown>;
 }
@@ -152,7 +154,12 @@ function start(): void {
 function heard(data: Answer | News): void {
   if ('id' in data) return core?.heard(data);
   const watcher = watchers.get(data.watch);
-  if (data.progress) watcher?.progressed?.(data.progress);
+  if (data.carry) {
+    const { id, question } = data.carry;
+    const say = (...answer: unknown[]) => void core?.send('carried', [id, ...answer]).catch(() => {});
+    if (!watcher?.carry) say(undefined, 'nobody is there to connect');
+    else watcher.carry(...question).then(say, (e) => say(undefined, e instanceof Error ? e.message : String(e)));
+  } else if (data.progress) watcher?.progressed?.(data.progress);
   else watcher?.changed?.();
 }
 

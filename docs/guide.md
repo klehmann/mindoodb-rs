@@ -245,13 +245,13 @@ const stop = team.database<Item>('shopping').observe({ sortBy: [{ field: 'title'
 The data is in the browser's private files, encrypted, and there without a connection. `/team` is a name in there, no path on the disk.
 Everything runs in a worker, so the page stays smooth. Some things are different from an app:
 
-- **One tab at a time.** In a second one `Tenant.open` fails after five seconds with a message you can show. It works as soon as the
-  first one is closed.
+- **Several tabs** can have the same data open. It is in one of them, and the others use it there, also after that one was closed. You need
+  not do anything for it. Only a change that is under way when that tab is closed fails: nobody knows then whether it was stored.
 - **The password.** A browser has no keychain. Ask for it, or let a passkey protect it. [What it does](#the-password).
 - **Browsers clean up.** They may delete the data of pages that were not used for long. `keepData()` asks to keep it; what was synced
   comes back in any case.
 - **Files** are `Blob`s: `addFile(id, input.files[0], …)` takes one of any size, `fileAsBlob()` gives you one for a picture or a video.
-- **No direct connections** to other devices. The server has to allow the address of your page (`MINDOODB_CORS_ORIGIN`).
+- **The server** has to allow the address of your page (`MINDOODB_CORS_ORIGIN`).
 <!-- end -->
 <!-- for react-native,web -->
 
@@ -817,7 +817,7 @@ If the connection breaks or the app is closed, nothing is lost: the next sync go
 ### Without a server, from device to device
 
 Devices of a tenant can also sync with each other: in the same Wi-Fi without any internet, and over the internet by a direct
-connection. Nobody has to type an address. The devices have to know each other from one earlier sync with the server; after that they
+connection. A browser can only do the second. Nobody has to type an address. The devices have to know each other from one earlier sync with the server; after that they
 do not need it any more.
 
 ```swift
@@ -866,6 +866,22 @@ The firewall of the computer may ask whether the program may accept connections.
 - **Android** needs nothing up to API level 36. An app for level 37 has to
   [ask for `ACCESS_LOCAL_NETWORK`](https://developer.android.com/privacy-and-security/local-network-permission).
 <!-- end -->
+<!-- end -->
+<!-- for web -->
+### Without a server, from device to device
+
+A page can also sync with other devices of the tenant over the internet: browsers, phones and computers. Nobody has to type an address. The
+devices have to know each other from one earlier sync with the server; after that they do not need it any more.
+
+```ts
+await team.startDirect({ label: "Anna's laptop" });
+for (const device of await team.devices()) await team.syncWith(device, ['shopping']);
+```
+
+The rules of the tenant hold here too: a device only hands out what the other person may read, and only takes what they may write.
+Everything goes through a relay, because browsers cannot reach each other without one: by default through those of n0. They see who talks to
+whom, but no content. After `useRelay('https://relay.example.com')` it is your own; all devices have to use the same one. The other device
+must have the page or the app open. Devices in the same network do not find a browser there.
 <!-- end -->
 
 ## What else is in it

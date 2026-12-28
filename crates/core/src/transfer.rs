@@ -546,18 +546,11 @@ impl Run<'_> {
         s: &'s Scope<'s, '_>,
         from: &Head,
         to: &Head,
-        mut cursor: Option<Cursor>,
+        cursor: Option<Cursor>,
         held: Option<(String, u32)>,
     ) -> Result<bool> {
-        let limit = self.o.page.max(1);
-        let look = |at: Option<Cursor>| {
-            if cfg!(target_family = "wasm") {
-                return Job::Later(Box::new(move || self.source.scan(at.as_ref(), limit)));
-            }
-            Job::start(s, move || self.source.scan(at.as_ref(), limit))
-        };
         let known = self.o.known.and_then(|k| k.lock().unwrap().take()).filter(|k| k.epoch == to.epoch);
-        let mut known = match known {
+        let known = match known {
             Some(known) => known,
             None => {
                 // An empty target misses everything.
@@ -569,7 +562,32 @@ impl Run<'_> {
                 Known { epoch: to.epoch.clone(), from: from.clone(), page: None, empty, bloom, sent: HashSet::new() }
             }
         };
-        let mut next = Some(known.page.take().map_or_else(|| look(cursor.clone()), |page| Job::Later(Box::new(|| Ok(page)))));
+        let (first, mut known) = (known.page.clone().filter(|_| self.o.known.is_some()), Some(known));
+        let moved = self.page_by_page(s, from, to, cursor, held, &mut known);
+        if let (Err(_), Some(k), Some(known)) = (&moved, self.o.known, known) {
+            // The next one begins at the same place.
+            *k.lock().unwrap() = Some(Known { page: first, ..known });
+        }
+        moved
+    }
+    fn page_by_page<'s>(
+        &'s self,
+        s: &'s Scope<'s, '_>,
+        from: &Head,
+        to: &Head,
+        mut cursor: Option<Cursor>,
+        held: Option<(String, u32)>,
+        kept: &mut Option<Known>,
+    ) -> Result<bool> {
+        let limit = self.o.page.max(1);
+        let look = |at: Option<Cursor>| {
+            if cfg!(target_family = "wasm") {
+                return Job::Later(Box::new(move || self.source.scan(at.as_ref(), limit)));
+            }
+            Job::start(s, move || self.source.scan(at.as_ref(), limit))
+        };
+        let first = kept.as_mut().expect("the caller has it").page.take();
+        let mut next = Some(first.map_or_else(|| look(cursor.clone()), |page| Job::Later(Box::new(|| Ok(page)))));
         // Set as soon as the place stays in front of a refused entry.
         let mut hold: Option<(Option<Cursor>, (String, u32))> = None;
         let mut after: Option<Job<Result<()>>> = None;
@@ -582,10 +600,10 @@ impl Run<'_> {
             let place = Place { source_epoch: from.epoch.clone(), target_epoch: to.epoch.clone(), cursor, hold };
             self.places.set_place(self.key, Some(&place))
         };
-        let stop = |mut known: Known, cursor, page: Option<Scan>, hold: &_| {
+        let stop = |known: Option<Known>, cursor, page: Option<Scan>, hold: &_| {
             self.out.lock().unwrap().cancelled = true;
             save(cursor, hold)?;
-            if let Some(k) = self.o.known {
+            if let (Some(k), Some(mut known)) = (self.o.known, known) {
                 known.sent.extend(self.sent.lock().unwrap().drain());
                 known.page = page;
                 *k.lock().unwrap() = Some(known);
@@ -595,7 +613,7 @@ impl Run<'_> {
         while let Some(job) = next.take() {
             // The next page may be on its way.
             if page > 0 && self.cancelled() {
-                stop(known, cursor, None, &hold)?;
+                stop(kept.take(), cursor, None, &hold)?;
                 return after.map_or(Ok(()), Job::wait).map(|()| false);
             }
             let mut found = job.wait()?;
@@ -631,7 +649,7 @@ impl Run<'_> {
             } else {
                 vec![]
             };
-            let missing = if self.cancelled() { entries } else { self.missing(entries, &known)? };
+            let missing = if self.cancelled() { entries } else { self.missing(entries, kept.as_ref().expect("it goes at the end"))? };
             let any = !missing.is_empty();
             let mut rejected = vec![];
             for phase in phases(missing) {
@@ -660,7 +678,7 @@ impl Run<'_> {
             drop(out);
             if self.cancelled() {
                 // This page may be incomplete.
-                stop(known, cursor, again, &hold)?;
+                stop(kept.take(), cursor, again, &hold)?;
                 return after.map_or(Ok(()), Job::wait).map(|()| false);
             }
             cursor = end;

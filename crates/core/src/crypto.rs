@@ -33,6 +33,9 @@ pub fn unb64url(s: &str) -> Result<Vec<u8>> {
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
+pub fn sha256(b: &[u8]) -> [u8; 32] {
+    Sha256::digest(b).into()
+}
 pub fn sha256_hex(b: &[u8]) -> String {
     hex(&Sha256::digest(b))
 }
@@ -321,6 +324,10 @@ impl Identity {
     /// The secret key under which other devices of this tenant reach this one.
     pub fn endpoint_key(&self, tenant: &str) -> [u8; 32] {
         hkdf(&self.signing.to_bytes(), &format!("mindoodb-endpoint/v1 {tenant}"))
+    }
+    pub(crate) fn encryption_pkcs8(&self) -> Result<Vec<u8>> {
+        use rsa::pkcs8::EncodePrivateKey as _;
+        Ok(self.encryption.to_pkcs8_der()?.as_bytes().to_vec())
     }
     pub fn encryption_public_pem(&self) -> Result<String> {
         use rsa::pkcs8::EncodePublicKey as _;

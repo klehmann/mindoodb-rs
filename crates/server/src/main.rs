@@ -10,7 +10,7 @@
 //!
 //! With `"iroh": { "enabled": true }` in config.json others can also connect directly,
 //! with the ticket that is in the log. MINDOODB_IROH_RELAYS=off for a closed
-//! network, =local for this machine alone.
+//! network, =local for this machine alone, or the address of a relay of one's own.
 //!
 //! NOT for production yet, see README.
 use anyhow::{bail, Context, Result};
@@ -50,13 +50,15 @@ fn idle_ms(minutes: Option<String>) -> Option<i64> {
 
 #[cfg(feature = "iroh")]
 fn connect_directly(server: &Arc<http::Server>, key: &std::path::Path, rt: tokio::runtime::Handle) -> Result<()> {
+    use mdb_iroh::{IrohEndpoint, Reach};
     use mindoodb_core::rpc::Endpoint;
-    let reach = match env("MINDOODB_IROH_RELAYS").as_deref() {
-        Some("off") => mdb_iroh::Reach::Network,
-        Some("local") => mdb_iroh::Reach::Machine,
-        _ => mdb_iroh::Reach::Everywhere,
+    let (key, relays) = (mdb_iroh::secret_key(key)?, env("MINDOODB_IROH_RELAYS"));
+    let endpoint = match relays.as_deref().map(str::trim) {
+        Some("off") => IrohEndpoint::bind(key, Reach::Network)?,
+        Some("local") => IrohEndpoint::bind(key, Reach::Machine)?,
+        Some(own) if own.starts_with("http") => IrohEndpoint::bind_at(key, own)?,
+        _ => IrohEndpoint::bind(key, Reach::Everywhere)?,
     };
-    let endpoint = mdb_iroh::IrohEndpoint::bind(mdb_iroh::secret_key(key)?, reach)?;
     log!(Info, "direct connections: endpoint {}, ticket {}", endpoint.id(), endpoint.ticket()?);
     mdb_server::direct::start(server, Arc::new(endpoint), rt)
 }

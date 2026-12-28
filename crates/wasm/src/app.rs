@@ -2,7 +2,7 @@
 //! after the other, so a sync is done in parts, and other work gets its turn in between.
 use crate::err;
 use js_sys::{Array, Date, Function, Uint8Array, JSON};
-use mindoodb_core::app::{App, FileReader, Part, SyncProgress, SyncRun, Walk};
+use mindoodb_core::app::{App, Device, FileReader, Part, SyncProgress, SyncRun, Walk, With};
 use mindoodb_core::watch::Watch;
 use serde_json::json;
 use std::cell::RefCell;
@@ -342,6 +342,10 @@ methods! {
     "ownDevices"() = |app| app.own_devices().map(own_devices);
     "removeOwnDevice"(id: String) = |app| app.remove_own_device(&id);
     "decideDevice"(id: String, approve: bool) = |app| app.decide_device(&id, approve);
+    "devices"() = |app| {
+        let one = |d: Device| json!({ "id": d.id, "name": d.name, "label": d.label, "isMine": d.is_mine, "isNearby": d.is_nearby });
+        app.devices().map(|all| all.into_iter().map(one).collect::<serde_json::Value>())
+    };
     "documents"(db: String, request: String) = |app| app.documents(&db, &request);
     "exportDocs"(db: String, docs: Vec<String>) = |app| app.export_docs(&db, &docs);
     "importDocs"(db: String, archive: Vec<u8>) = |app| app.import_docs(&db, &archive);
@@ -410,12 +414,57 @@ impl WebApp {
         self.sync.replace(Some(self.app.start_sync(&dbs).map_err(err)?));
         Ok(())
     }
-    /// One database with one server. The parts are 0 for fetching documents, 1 for sending them, 2 and 3
-    /// the same for files.
-    pub fn start_sync_of(&self, url: &str, db: &str, first: u32, last: u32) {
+    /// One database with one server, as somebody else with `who`, or with a device. The parts are 0 for fetching documents, 1
+    /// for sending them, 2 and 3 the same for files.
+    pub fn start_sync_of(
+        &self,
+        url: Option<String>,
+        who: Option<String>,
+        device: Option<String>,
+        db: &str,
+        first: u32,
+        last: u32,
+    ) -> Js<()> {
         let part = |n: u32| Part { files: n > 1, sending: n % 2 == 1 };
         mindoodb_core::forget_answers();
-        self.sync.replace(Some(self.app.start_sync_of(url, db, part(first), part(last))));
+        let with = match (&url, &who, &device) {
+            (_, _, Some(id)) => With::Device(id),
+            (Some(url), None, _) => With::Server(url),
+            (Some(url), Some(who), _) => With::ServerAs(url, who),
+            _ => return Err(err("with whom?")),
+        };
+        self.sync.replace(Some(self.app.start_sync_of(with, db, part(first), part(last)).map_err(err)?));
+        Ok(())
+    }
+    /// As `start_sync`, with another device.
+    pub fn start_sync_device(&self, id: &str, dbs: Vec<String>) -> Js<()> {
+        let dbs: Vec<&str> = dbs.iter().map(String::as_str).collect();
+        self.sync.replace(Some(self.app.start_sync_device(id, &dbs).map_err(err)?));
+        Ok(())
+    }
+    /// Before the next part: `[address, frame]` for an endpoint. It needs `take_answer`.
+    pub fn question(&self) -> Option<Array> {
+        let q = self.sync.borrow().as_ref()?.question()?;
+        Some(Array::of2(&q.address.into(), &Uint8Array::from(&q.frame[..])))
+    }
+    /// The frame that came back, or why none did.
+    pub fn take_answer(&self, frame: Option<Vec<u8>>, error: Option<String>) {
+        if let Some(run) = &*self.sync.borrow() {
+            run.answer(frame.ok_or_else(|| error.unwrap_or_else(|| "no answer".into())));
+        }
+    }
+    pub fn endpoint_key(&self) -> Vec<u8> {
+        self.app.endpoint_key().to_vec()
+    }
+    /// The endpoint with that key has this id. `reply` answers what others ask it.
+    pub fn start_direct(&self, id: &str, label: &str) -> Js<()> {
+        self.app.start_direct_later(id, label).map_err(err)
+    }
+    pub fn stop_direct(&self) {
+        self.app.stop_direct();
+    }
+    pub fn reply(&self, peer: &str, frame: &[u8]) -> Js<Vec<u8>> {
+        self.app.reply_to_device(peer, frame).map_err(err)
     }
     /// Between two parts: is there when it makes sense to go on, because the server answered.
     pub fn sync_waits(&self) -> Option<js_sys::Promise> {
@@ -427,10 +476,16 @@ impl WebApp {
         if cancel {
             run.cancel();
         }
-        let end = Date::now() + budget;
+        let (end, refusals) = (Date::now() + budget, run.refusals());
         let part = self.app.sync_part(run, &progressed, &|| Date::now() > end).map_err(err)?;
         Ok(match part {
-            Ok(s) => json!({ "received": s.received, "sent": s.sent, "refused": s.refused, "cancelled": s.cancelled }).js(),
+            Ok(s) => {
+                let mut out = json!({ "received": s.received, "sent": s.sent, "refused": s.refused, "cancelled": s.cancelled });
+                if let Some(all) = refusals {
+                    out["refusals"] = json!(&*all.lock().unwrap());
+                }
+                out.js()
+            }
             Err(run) => {
                 self.sync.replace(Some(run));
                 JsValue::UNDEFINED

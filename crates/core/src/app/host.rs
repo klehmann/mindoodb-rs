@@ -12,6 +12,7 @@ use crate::framing::{put_chunk, put_json, Reader as Chunks};
 use crate::keys::{KeyBag, Version, WrappingKey};
 use crate::lock::Mutex;
 use crate::person::{Half, Held};
+use crate::rpc::{connects_later, Line};
 use crate::tenant::{Kind, SharedStore};
 use crate::user::{KeyPair, PrivateUserId};
 use crate::Tenant;
@@ -19,6 +20,26 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::Path;
+use std::sync::Arc;
+
+/// Whom to sync a database with.
+pub enum With<'a> {
+    /// The address.
+    Server(&'a str),
+    /// Not as the person here. JSON with `username`, `signingPublicKey` as PEM, and `signingKey` and `encryptionKey` as PKCS#8 in
+    /// base64. Without the last one it is that of the person here.
+    ServerAs(&'a str, &'a str),
+    /// The id of its endpoint.
+    Device(&'a str),
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct As {
+    username: String,
+    signing_public_key: String,
+    signing_key: String,
+    encryption_key: Option<String>,
+}
 
 /// PEM, and PKCS#8 as base64
 #[derive(Deserialize)]
@@ -144,9 +165,7 @@ impl App {
             syncing: Mutex::default(),
             stop: Default::default(),
             unsettled: Default::default(),
-            #[cfg(not(target_family = "wasm"))]
             direct: Mutex::default(),
-            #[cfg(not(target_family = "wasm"))]
             known: Mutex::default(),
         })
     }
@@ -259,12 +278,25 @@ impl App {
     pub fn take_receipts(&self, db: &str, files: bool, metas: &str) -> Result<()> {
         self.entries_of(db, files)?.lock().unwrap().apply_receipts(&serde_json::from_str::<Vec<_>>(metas)?)
     }
-    /// One database with one server, only the parts from `first` to `last`. Then `sync_part`.
-    pub fn start_sync_of(&self, url: &str, db: &str, first: Part, last: Part) -> SyncRun {
+    /// One database with one other, only the parts from `first` to `last`. Then `sync_part`.
+    pub fn start_sync_of(&self, with: With, db: &str, first: Part, last: Part) -> Result<SyncRun> {
         let step = |p: Part| usize::from(p.files) * 2 + usize::from(p.sending);
-        let (asked, to) = (vec![db.to_string()], Other::Server(url.trim_end_matches('/').into()));
+        let to = match with {
+            With::Server(url) => Other::Server(url.trim_end_matches('/').into(), None),
+            With::ServerAs(url, who) => {
+                let who: As = serde_json::from_str(who).context("this is nobody")?;
+                let mine = || Ok(b64(&self.tenant.who.encryption_pkcs8()?));
+                let encryption = who.encryption_key.map_or_else(mine, anyhow::Ok)?;
+                let who = Identity::from_pkcs8(&who.username, &who.signing_public_key, &unb64(&who.signing_key)?, &unb64(&encryption)?)?;
+                Other::Server(url.trim_end_matches('/').into(), Some(Box::new(who)))
+            }
+            // Whom to trust is up to the program.
+            With::Device(id) if connects_later() => Other::Device(Arc::new(Line::without_endpoint(&format!("iroh:{id}")))),
+            With::Device(id) => Other::Device(self.line_to_device(id)?),
+        };
+        let asked = vec![db.to_string()];
         debug_assert!(step(last) < STEPS);
-        SyncRun {
+        Ok(SyncRun {
             to,
             dbs: asked.clone(),
             asked,
@@ -275,7 +307,8 @@ impl App {
             until: step(last) + 1,
             closed: None,
             known: None,
-        }
+            refusals: Some(Arc::default()),
+        })
     }
 
     /// The documents that changed after a place, without their fields. See `changes_since`.

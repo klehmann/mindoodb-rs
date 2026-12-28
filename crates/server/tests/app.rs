@@ -1472,7 +1472,7 @@ fn another_password() {
 /// An app that has the keys itself, and moves the directories itself.
 #[test]
 fn keys_from_outside() {
-    use mindoodb_core::app::Part;
+    use mindoodb_core::app::{Part, With};
     use mindoodb_core::crypto::{b64, unlock_key};
     let dir = Dir::new("host");
     let [srv, one, two] = ["server", "one", "two"].map(|n| dir.0.join(n));
@@ -1502,7 +1502,9 @@ fn keys_from_outside() {
             assert_eq!(app.take_entries(db, false, &anna.entries(db, false, &new).unwrap()).unwrap(), 0);
         }
         let of = |files, sending| Part { files, sending };
-        let done = app.sync_part(app.start_sync_of(&url, db, of(false, false), of(false, true)), &|_| (), &|| false).unwrap();
+        let done = app
+            .sync_part(app.start_sync_of(With::Server(&url), db, of(false, false), of(false, true)).unwrap(), &|_| (), &|| false)
+            .unwrap();
         done.unwrap_or_else(|_| panic!("it stopped"))
     };
     assert_eq!(fetch(&app, "notes").received, 1);

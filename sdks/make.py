@@ -26,7 +26,7 @@ PHONES = ['aarch64-linux-android', 'armv7-linux-androideabi', 'x86_64-linux-andr
 CRATE = {
     'swift': ('mindoodb-ffi', APPLE), 'android': ('mindoodb-ffi', PHONES), 'jvm': ('mindoodb-ffi', COMPUTERS),
     'flutter': ('mindoodb_dart', APPLE + PHONES),
-    'react-native': ('mindoodb-rn', APPLE[1:] + PHONES), 'web': ('mindoodb-wasm', ['wasm32-unknown-unknown']), 'rust': ('mindoodb', COMPUTERS),
+    'react-native': ('mindoodb-rn', APPLE[1:] + PHONES), 'web': ('mindoodb-wasm,mindoodb-iroh-web', ['wasm32-unknown-unknown']), 'rust': ('mindoodb', COMPUTERS),
 }
 # GitHub takes no larger files.
 LARGEST = 100_000_000
@@ -144,7 +144,7 @@ def rust(to):
     for name, here in crates.items():
         copy(ROOT / 'crates' / name, to / 'crates' / here, 'Cargo.toml', 'src', *(['build.rs', 'examples', 'tests'] if name == 'sdk' else []))
         # What only the tests of this repository need.
-        edited = re.sub(r'\n\[dev-dependencies\]\n(?:[^\[\n].*\n|\n)*', '\n', (to / 'crates' / here / 'Cargo.toml').read_text()) if name != 'sdk' else \
+        edited = re.sub(r'\n(?:#.*\n)*\[(?:target\..*\.)?dev-dependencies\]\n(?:[^\[\n].*\n|\n)*', '\n', (to / 'crates' / here / 'Cargo.toml').read_text()) if name != 'sdk' else \
             (to / 'crates' / here / 'Cargo.toml').read_text().replace('path = "../iroh"', 'path = "../mdb-iroh"')
         (to / 'crates' / here / 'Cargo.toml').write_text(edited.rstrip() + '\n')
     copy(ROOT, to, 'Cargo.toml', '.cargo')

@@ -17,7 +17,7 @@ const body = fs.readFileSync(`${__dirname}/${env.PAGE ?? "page"}.js`, "utf8").re
     await page.goto(`${HAVEN}/favicon.png`);
     // WebKit has one place for all profiles.
     await page.evaluate(async () => { const root = await navigator.storage.getDirectory(); for await (const name of root.keys()) await root.removeEntry(name, { recursive: true }); });
-    const given = { automerge: `/@fs${require("fs").realpathSync(`${__dirname}/../../../../haven-rust/node_modules/@automerge/automerge`)}/dist/mjs/entrypoints/fullfat_base64.js`, sdk: `/@fs${require.resolve("mindoodb-app-sdk", { paths: [`${__dirname}/../../../../haven-rust`] })}`, server: env.MINDOODB_SERVER_URL, admin, password: env.MINDOODB_SERVER_PASSWORD };
+    const given = { automerge: `/@fs${require("fs").realpathSync(`${__dirname}/../../../../haven-rust/node_modules/@automerge/automerge`)}/dist/mjs/entrypoints/fullfat_base64.js`, sdk: `/@fs${require.resolve("mindoodb-app-sdk", { paths: [`${__dirname}/../../../../haven-rust`] })}`, server: env.MINDOODB_SERVER_URL, ticket: env.MINDOODB_SERVER_TICKET, relay: env.MINDOODB_RELAY, direct: `/@fs${path.resolve(__dirname, "../../web/dist/web/src/direct.js")}`, admin, password: env.MINDOODB_SERVER_PASSWORD };
     const over = new Promise((ok) => setTimeout(() => ok({ error: "no end" }), 240_000).unref());
     const out = await Promise.race([page.evaluate(`(${body})(${JSON.stringify(given)})`).catch((e) => ({ error: String(e) })), over]);
     console.log(JSON.stringify(out, null, 1));

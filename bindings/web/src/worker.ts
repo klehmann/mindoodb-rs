@@ -2,6 +2,7 @@
 // A request to the server is waited for here: until it is answered, nothing else happens.
 import init, * as wasm from '../wasm/mindoodb_wasm.js';
 import type { SyncProgress } from './core.ts';
+import { Direct, type Question } from './direct.ts';
 import type { FromHelper, ToHelper } from './helper.ts';
 import type { ToOwn } from './line.ts';
 import { CORE, DIRECTORY, isWrite, PAGE } from './names.ts';
@@ -29,6 +30,8 @@ export interface Crew {
 export interface News {
   watch: number;
   progress?: SyncProgress;
+  /** The page brings the answer itself, and says `carried` with this number. */
+  carry?: { id: number; question: Question };
 }
 
 /** Milliseconds for a part of a sync. One batch is the least. */
@@ -56,6 +59,11 @@ interface Shared {
   /** Whoever knows it can use it, too. */
   secret: string;
   handles: Set<number>;
+  /** Its endpoint, from when it was first needed. */
+  direct?: Promise<Direct>;
+  /** Those that want others to connect. */
+  open: Set<number>;
+  isServed?: true;
 }
 const shared = new Map<string, Shared>();
 const apps = new Map<number, Shared>();
@@ -74,7 +82,7 @@ const watches = new Map<number, Watch>();
 let handles = 0;
 let progressOf: { from: string; number: number } | undefined;
 /** The syncs that run or wait for their turn. */
-const running = new Set<{ on: number; isCancelled: boolean }>();
+const running = new Set<{ on: number; cancel: () => void }>();
 function handle(from: string, of: Shared): number {
   owners.set(++handles, { from, of });
   return handles;
@@ -89,8 +97,10 @@ function forgetHandle(on: number): void {
   if (!s) return;
   apps.delete(on);
   s.handles.delete(on);
+  stopDirect(on, s);
   if (s.handles.size) return;
   if (shared.get(s.dir) === s) shared.delete(s.dir);
+  void s.direct?.then((d) => d.close()).catch(() => {});
   s.app.free();
 }
 function unwatch(from: string, number?: number): void {
@@ -105,7 +115,7 @@ function forget(from: string): void {
   pages.get(from)?.close();
   pages.delete(from);
   unwatch(from);
-  for (const sync of running) if (owners.get(sync.on)?.from === from) sync.isCancelled = true;
+  for (const sync of running) if (owners.get(sync.on)?.from === from) sync.cancel();
   for (const [on, owner] of [...owners]) if (owner.from === from) forgetHandle(on);
 }
 /** Whoever has it open. */
@@ -175,7 +185,7 @@ function opened(from: string, dir: string, secret: string, open: () => wasm.WebA
   if (there?.secret === secret) return use(there, from);
   const app = open();
   if (!app) return undefined;
-  const s: Shared = { app, dir, secret, handles: new Set() };
+  const s: Shared = { app, dir, secret, handles: new Set(), open: new Set() };
   shared.set(dir, s);
   return use(s, from);
 }
@@ -222,6 +232,8 @@ function run({ call, args, on, from }: Call): unknown {
   if (!s) throw new Error('This tenant is closed.');
   const { app } = s;
   switch (call) {
+    case 'stopDirect':
+      return stopDirect(on, s);
     case 'changePassword':
       app.call(call, args);
       s.secret = args[1] as string;
@@ -264,22 +276,42 @@ function run({ call, args, on, from }: Call): unknown {
 
 // ---- syncing
 
-/** One database with one server: 0 fetches documents, 1 sends them, 2 and 3 the same for files. */
+/** One database with one other: 0 fetches documents, 1 sends them, 2 and 3 the same for files. */
 export interface OnePart {
-  url: string;
+  url?: string;
+  /** Somebody else than the person of the tenant. */
+  who?: string;
+  /** Instead of `url`: the id of its endpoint. */
+  device?: string;
   first: number;
   last: number;
+  /** The page connects, also for an address with `iroh:`. */
+  isCarried?: boolean;
 }
+/** Another device, or one database. */
+export type With = { device: string; direct: Connected } | OnePart;
+/** What `startDirect` was told. */
+export type Connected = [label: string, relay?: string];
 const turn = () => new Promise<void>((ok) => setTimeout(ok));
 /** One at a time, and `calls` in between. */
 let syncs: Promise<unknown> = Promise.resolve();
-function sync(from: string, on: number, dbs: string[], number: number, only?: OnePart): Promise<unknown> {
-  const mine = { on, isCancelled: false };
+function sync(from: string, on: number, dbs: string[], number: number, only?: With): Promise<unknown> {
+  let [isCancelled, cancel] = [false, () => {}];
+  const cancelled = new Promise<void>((ok) => (cancel = () => ((isCancelled = true), ok())));
+  const mine = { on, cancel };
   running.add(mine);
   const all = async () => {
-    const app = apps.get(on)?.app;
-    if (!app) throw new Error('This tenant is closed.');
-    await inTurn(() => (only ? app.start_sync_of(only.url, dbs[0]!, only.first, only.last) : app.start_sync(dbs)));
+    const of = apps.get(on);
+    if (!of) throw new Error('This tenant is closed.');
+    const { app } = of;
+    // This core may be a new one.
+    if (only && 'direct' in only && !of.open.has(on)) await startDirect(on, ...only.direct);
+    await inTurn(() => {
+      if (!only) return app.start_sync(dbs);
+      if ('direct' in only) return app.start_sync_device(only.device, dbs);
+      app.start_sync_of(only.url, only.who, only.device, dbs[0]!, only.first, only.last);
+    });
+    const bring = (q: Question) => (only && 'isCarried' in only && only.isCarried ? carry(from, number, q) : endpoint(of).then((d) => d.ask(q)));
     for (;;) {
       // For calls that came meanwhile, and for answers of the server.
       await turn();
@@ -287,16 +319,64 @@ function sync(from: string, on: number, dbs: string[], number: number, only?: On
       const result = await inTurn(() => {
         if (!apps.has(on)) throw new Error('This tenant was closed.');
         progressOf = { from, number };
-        const result = app.sync_part(PART, mine.isCancelled);
+        const result = app.sync_part(PART, isCancelled);
         if (HELPERS > 0) checkAhead();
         return result;
       });
       if (result) return result;
+      const question = apps.has(on) && (app.question() as Question | undefined);
+      if (!question) continue;
+      // Others get their turn until it is there.
+      const [answer, error] = await Promise.race([
+        cancelled.then(() => [undefined, 'cancelled'] as const),
+        bring(question).then((a) => [a, undefined] as const, (e) => [undefined, e instanceof Error ? e.message : String(e)] as const),
+      ]);
+      await inTurn(() => apps.has(on) && app.take_answer(answer, error));
     }
   };
   const done = syncs.then(all, all).finally(() => running.delete(mine));
   syncs = done.catch(() => {});
   return done;
+}
+
+// ---- direct connections
+
+function endpoint(s: Shared, relay?: string): Promise<Direct> {
+  if (!s.direct) {
+    const direct = (s.direct = inTurn(() => s.app.endpoint_key()).then((key) => Direct.start(key, relay)));
+    direct.catch(() => s.direct === direct && (s.direct = undefined));
+  }
+  return s.direct;
+}
+async function startDirect(on: number, label: string, relay?: string): Promise<void> {
+  const s = apps.get(on);
+  if (!s) throw new Error('This tenant is closed.');
+  const direct = await endpoint(s, relay);
+  await inTurn(() => {
+    if (!apps.has(on)) throw new Error('This tenant was closed.');
+    s.app.start_direct(direct.id(), label);
+    s.open.add(on);
+    if (s.isServed) return;
+    s.isServed = true;
+    direct.serve((peer, frame) =>
+      inTurn(() => {
+        if (!s.open.size) throw new Error('This device is not connected directly.');
+        return s.app.reply(peer, frame);
+      }),
+    );
+  });
+}
+/** When nobody wants it any more. The endpoint stays for syncs, but answers nobody. */
+function stopDirect(on: number, s: Shared): void {
+  if (s.open.delete(on) && !s.open.size) s.app.stop_direct();
+}
+const carried = new Map<number, { done: (frame: Uint8Array) => void; failed: (e: Error) => void }>();
+let carries = 0;
+function carry(from: string, watch: number, question: Question): Promise<Uint8Array> {
+  const id = ++carries;
+  const answer = new Promise<Uint8Array>((done, failed) => carried.set(id, { done, failed }));
+  post(from, { watch, carry: { id, question } });
+  return answer.finally(() => carried.delete(id));
 }
 
 // ---- news of the server
@@ -458,8 +538,14 @@ async function answer(data: Call): Promise<void> {
     if (HELPERS > 0 && on !== undefined && READS.includes(call)) await prepare(on, args[0] as string);
     if (isLeaving) return;
     if (call === 'cancelSync') {
-      for (const sync of running) if (sync.on === on) sync.isCancelled = true;
-    } else if (call === 'sync') value = await sync(from, on!, args[0] as string[], args[1] as number, args[2] as OnePart | undefined);
+      for (const sync of running) if (sync.on === on) sync.cancel();
+    } else if (call === 'sync') value = await sync(from, on!, args[0] as string[], args[1] as number, args[2] as With | undefined);
+    else if (call === 'startDirect') await startDirect(on!, ...(args as Connected));
+    else if (call === 'carried') {
+      const [id, frame, error] = args as [number, Uint8Array | undefined, string | undefined];
+      if (frame) carried.get(id)?.done(frame);
+      else carried.get(id)?.failed(new Error(error ?? 'no answer'));
+    }
     else {
       const isIgnored = await inTurn(() => {
         if (isLeaving) return true;

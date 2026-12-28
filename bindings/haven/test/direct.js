@@ -1,5 +1,5 @@
 // Two people's devices that sync without a server, by Haven's own functions for that. The connection is one within the page.
-async ({ server, admin, password }) => {
+async ({ server, admin, password, ticket, relay, direct }) => {
   const [s, iroh, usual] = await Promise.all([import("/src/lib/mindoodb/session.ts"), import("/src/lib/mindoodb/irohPeerListener.ts"), import("/src/lib/mindoodb/irohLoader.ts")]);
   const done = {}, failed = [], check = (what, is) => { if (!is) failed.push(what); };
   const attempt = async (what, f) => { try { return await f(); } catch (e) { failed.push(`${what}: ${String(e?.stack ?? e).slice(0, 500)}`); } };
@@ -80,13 +80,42 @@ async ({ server, admin, password }) => {
     });
     // Both have the original stores of this page for the directory, so nothing is left to send.
     await attempt("directory", async () => { const r = await sync("directory"); done.directory = [r.push.transferredEntries, r.pull.transferredEntries]; check("the policy came", await (await tenants.ben.openDirectory()).isAccessControlActive()); });
-    // A server that the core cannot reach itself, as one with a ticket instead of an address: entries go through the page.
-    await attempt("server", async () => {
-      await online("ada");
-      const via = (who, db) => tenants[who].connectToServer(server, db, "docs", { authAs: { username: ids[who].username, signingPublicKey: ids[who].userSigningKeyPair.publicKey, signingKey: sessions[who].signingKey, encryptionKey: sessions[who].encryptionKey } });
-      await write(ada, 5, "Server"); const r = await ada.pushChangesTo(await via("ada", "notes")); done.server = [r.transferredEntries, r.rejectedEntries.length];
-      const mine = (await ada.getStore().findNewEntries([])).filter((e) => e.createdByPublicKey === ids.ada.userSigningKeyPair.publicKey); check("all have receipts", mine.every((e) => e.receivedAt && e.receivedDateSignature instanceof Uint8Array));
-      await ben.pullChangesFrom(await via("ben", "notes")); check("they arrive", (await titles(ben)).filter((t) => t.startsWith("Server")).length === 5);
+    // Signed in with other keys than those of the tenant, here the same ones.
+    const as = (who) => ({ username: ids[who].username, signingPublicKey: ids[who].userSigningKeyPair.publicKey, signingKey: sessions[who].signingKey, encryptionKey: sessions[who].encryptionKey });
+    const receipts = async () => (await ada.getStore().findNewEntries([])).filter((e) => e.createdByPublicKey === ids.ada.userSigningKeyPair.publicKey).every((e) => e.receivedAt && e.receivedDateSignature instanceof Uint8Array);
+    const through = async (name, o) => {
+      const via = (who) => tenants[who].connectToServer(o.url ?? server, "notes", "docs", o(who));
+      await write(ada, 5, name); const r = await ada.pushChangesTo(await via("ada")); done[name] = [r.transferredEntries, r.rejectedEntries.length];
+      check(`${name}: all have receipts`, await receipts());
+      const got = await ben.pullChangesFrom(await via("ben")); check(`${name}: they arrive`, got.transferredEntries >= 5 && (await titles(ben)).filter((t) => t.startsWith(name)).length === 5);
+    };
+    await online("ada");
+    await attempt("as somebody", () => through("As", (who) => ({ authAs: as(who) })));
+    await attempt("as an administrator", async () => {
+      const { userSigningKeyPair: pair } = ids.boss, bossKeys = await s.decryptIdentityCryptoKeys(ids.boss, "p"), boss = { signingPublicKey: pair.publicKey, signingKey: bossKeys.signingKey, encryptionKey: bossKeys.encryptionKey };
+      await (await tenants.ada.openDirectory()).setDatabaseAccessPolicy("other", { denyDocDelete: true }, ...key);
+      const directory = await tenants.ada.openDB("directory"), remote = await tenants.ada.connectToServer(server, "directory", "docs", { authAs: boss });
+      const r = await directory.pushChangesTo(remote); done.admin = [r.transferredEntries, r.rejectedEntries]; check("the server took them from the administrator", r.transferredEntries > 0 && !r.rejectedEntries.length);
+      const stranger = await s.createUserIdentity("cn=eve/o=test", "p"), keys = await s.decryptIdentityCryptoKeys(stranger, "p");
+      const no = await tenants.ada.connectToServer(server, "notes", "docs", { authAs: { signingPublicKey: stranger.userSigningKeyPair.publicKey, signingKey: keys.signingKey, encryptionKey: keys.encryptionKey } });
+      const said = await ada.pullChangesFrom(no).then(() => "nothing", (e) => String(e.message)); done.stranger = said; check(`a stranger: ${said}`, said !== "nothing");
+      const override = await tenants.ada.connectToServer(server, "directory"); override.setSyncAuthOverride({ username: ids.boss.username, signingKey: bossKeys.signingKey, signingPublicKey: pair.publicKey });
+      const o = await directory.pushChangesTo(override).then((r) => r.transferredEntries, (e) => String(e.message)); done.override = o; override.clearSyncAuthOverride();
+      check("the person again", (await directory.pullChangesFrom(override)).cancelled !== true);
+    });
+    await attempt("refused by the server", async () => {
+      // Ben may not write any more, and this device does not know yet.
+      const d = await tenants.ada.openDirectory(); await write(ben, 1, "Too late"); await d.setDatabaseAccessPolicy("notes", { denyDocCreate: true, denyDocChange: true }, ...key); await online("ada");
+      const r = await ben.pushChangesTo(await tenants.ben.connectToServer(server, "notes")); done.refused = r.rejectedEntries;
+      check("each with its reason", r.rejectedEntries.some((e) => e.rejectionClass === "policy") && r.rejectedEntries.every((e) => e.id && e.reason && /^(policy|purged)$/.test(e.rejectionClass)));
+      await d.setDatabaseAccessPolicy("notes", { denyDocCreate: false, denyDocChange: false }, ...key); await online("ada", "ben");
+    });
+    if (ticket) await attempt("with a ticket", async () => {
+      const { Direct } = await import(direct), endpoint = await Direct.start(crypto.getRandomValues(new Uint8Array(32)), relay), asked = [];
+      const io = { connect: async (t) => { let answer; return { send: async (f) => { asked.push(JSON.parse(new TextDecoder().decode(f)).method); answer = endpoint.ask([`iroh:${t}`, f]); answer.catch(() => {}); }, recv: () => answer, close: async () => {} }; } };
+      const o = (who) => ({ irohTicket: ticket, irohStreamIO: io, ...(who === "ben" && { authAs: as(who) }) }); o.url = "iroh:" + "0".repeat(64);
+      const at = performance.now(); await through("Ticket", o); done.iroh = [asked.length, `${Math.round(performance.now() - at)} ms`]; done.irohMethods = [...new Set(asked)].sort();
+      await endpoint.close();
     });
     listener.stop();
     done.methods = [...new Set(calls.map((c) => c.method))].sort(); done.calls = calls.length; done.refusals = calls.filter((c) => c.errorMessage).length;

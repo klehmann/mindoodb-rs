@@ -66,13 +66,20 @@ fn main() -> Result<()> {
     let invitation =
         anna.tenant().create_invitation(anna.admin().context("no administrator")?, &NewInvitation::new(LinkKind::Open, &url))?;
     // Others get to know her device from the server.
-    mdb_iroh::start(&anna, mdb_iroh::Reach::Network, "Anna's Mac")?;
+    match std::env::var("MINDOODB_RELAY") {
+        Ok(relay) => mdb_iroh::start_at(&anna, &relay, "Anna's Mac")?,
+        Err(_) => mdb_iroh::start(&anna, mdb_iroh::Reach::Network, "Anna's Mac")?,
+    }
     anna.sync(&["notes"])?;
     println!("{}", invitation.link(anna.tenant().id(), None, Some("Team"))?.fragment());
     loop {
         match anna.admit_everyone() {
             Ok(names) => names.iter().for_each(|name| eprintln!("{name} is in")),
             Err(e) => eprintln!("{e:#}"),
+        }
+        // The others say there under which address they can be reached.
+        if let Err(e) = anna.sync(&["notes"]) {
+            eprintln!("{e:#}");
         }
         std::thread::sleep(Duration::from_secs(1));
     }

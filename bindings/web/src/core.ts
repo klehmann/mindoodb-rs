@@ -1,7 +1,7 @@
 // What the other bindings generate for their platform, for browsers: every call goes to a worker, see line.ts, which is the
 // only place where files can be used without waiting, see worker.ts.
-import { ask, Held, type Core, nextNumber, watchers } from './line.ts';
-import type { OnePart } from './worker.ts';
+import { ask, Held, type Core, nextNumber, type Watcher, watchers } from './line.ts';
+import type { Connected, OnePart, With } from './worker.ts';
 
 export interface SyncProgress {
   /** Of all databases, from 0 to 1. */
@@ -23,12 +23,19 @@ export interface SyncResult {
   /** What came goes on being there, and the next sync goes on from here. */
   cancelled: boolean;
 }
-/** Browsers cannot reach other devices directly, so there are none. */
+/** As the original has them. */
+export interface Refusal {
+  id: string;
+  reason: string;
+  rejectionClass: string;
+}
+/** Another device of the tenant that can be reached directly. */
 export interface Device {
   id: string;
   name: string;
   label: string;
   isMine: boolean;
+  /** Never true in a browser, which knows nothing of its network. */
   isNearby: boolean;
 }
 /** A database of which there is something on this device. */
@@ -125,6 +132,7 @@ export class Mindoo {
   isAdmin = (): boolean => this.about.isAdmin;
   deviceCode = (): string => this.about.code;
   uniffiDestroy(): void {
+    this.forgetDirect();
     this.held.close();
   }
 
@@ -212,13 +220,15 @@ export class Mindoo {
   serverChanges = (): Promise<Changes> => Changes.of(this.held, 'serverChanges');
 
   sync(device: string | undefined, dbs: string[]): SyncRun {
-    if (device !== undefined) throw new Error(NOT_DIRECT);
-    const run = new SyncRun(this.held, dbs, () => this.syncing.delete(run));
+    const direct = this.direct?.with;
+    if (device !== undefined && !direct) throw new Error('This device is not connected directly.');
+    const run = new SyncRun(this.held, dbs, () => this.syncing.delete(run), device === undefined ? undefined : { device, direct: direct! });
     this.syncing.add(run);
     return run;
   }
-  syncOf(db: string, only: OnePart): SyncRun {
-    const run = new SyncRun(this.held, [db], () => this.syncing.delete(run), only);
+  /** With `carry` the program connects to an address with `iroh:` itself: it gets the address and a frame for a stream of its own. */
+  syncOf(db: string, only: OnePart, carry?: Watcher['carry']): SyncRun {
+    const run = new SyncRun(this.held, [db], () => this.syncing.delete(run), { ...only, isCarried: !!carry }, carry);
     this.syncing.add(run);
     return run;
   }
@@ -255,12 +265,35 @@ export class Mindoo {
     void this.ask('cancelSync');
   }
 
-  startDirect = async (_: Reach, __: string): Promise<void> => Promise.reject(new Error(NOT_DIRECT));
-  stopDirect = async (): Promise<void> => {};
-  isDirect = (): boolean => false;
-  devices = async (): Promise<Device[]> => [];
+  /** The watcher starts it again when the core runs in another tab. */
+  private direct?: { watcher: number; with: Connected };
+  startDirect = async (reach: Reach, label: string): Promise<void> => {
+    if (reach !== Reach.Everywhere) throw new Error('A browser reaches other devices only over the internet, with a relay.');
+    const how: Connected = [label, relay];
+    const again = () => this.ask<void>('startDirect', ...how);
+    await again();
+    this.forgetDirect();
+    this.direct = { watcher: nextNumber(), with: how };
+    watchers.set(this.direct.watcher, { again });
+  };
+  stopDirect = async (): Promise<void> => {
+    if (this.forgetDirect()) await this.ask('stopDirect');
+  };
+  private forgetDirect(): boolean {
+    const was = this.direct;
+    if (was) watchers.delete(was.watcher);
+    this.direct = undefined;
+    return !!was;
+  }
+  isDirect = (): boolean => this.direct !== undefined;
+  devices = (): Promise<Device[]> => this.ask('devices');
 }
-const NOT_DIRECT = 'Browsers cannot reach other devices directly, only a server.';
+let relay: string | undefined;
+/**
+ * From now on `startDirect` uses this relay, such as `https://relay.example.com`, instead of those of n0. Only devices with
+ * the same one reach each other.
+ */
+export const useRelay = (address: string | undefined): void => void (relay = address);
 const noPaths = (): Promise<never> =>
   Promise.reject(new Error('Browsers have no paths. Use addFile, which takes a File, and openFile or fileAsBlob.'));
 
@@ -320,10 +353,10 @@ export class Changes {
 }
 
 export class SyncRun {
-  constructor(on: Held, dbs: string[], over: () => void, only?: OnePart) {
+  constructor(on: Held, dbs: string[], over: () => void, only?: With, carry?: Watcher['carry']) {
     const number = nextNumber();
-    watchers.set(number, { progressed: (p) => this.steps.put(p) });
-    this.end = ask<SyncResult>('sync', [dbs, number, only], on).finally(() => {
+    watchers.set(number, { progressed: (p) => this.steps.put(p), carry });
+    this.end = ask<SyncResult & { refusals?: Refusal[] }>('sync', [dbs, number, only], on).finally(() => {
       watchers.delete(number);
       this.steps.end();
       over();
@@ -332,11 +365,11 @@ export class SyncRun {
     this.end.catch(() => {});
   }
   private steps = new Latest<SyncProgress>();
-  private end: Promise<SyncResult>;
+  private end: Promise<SyncResult & { refusals?: Refusal[] }>;
   async next(): Promise<SyncProgress | undefined> {
     return (await this.steps.next())?.it;
   }
-  result(): Promise<SyncResult> {
+  result(): Promise<SyncResult & { refusals?: Refusal[] }> {
     return this.end;
   }
   uniffiDestroy(): void {}

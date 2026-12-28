@@ -69,7 +69,8 @@ def texts(package):
 def notices(crate, targets):
     packages = {(p['name'], p['version']): p for p in json.loads(cargo('metadata', '--format-version', '1'))['packages']}
     by_text, same = defaultdict(list), {}
-    for key in sorted(built_in(crate, targets)):
+    # Several with a comma.
+    for key in sorted(set().union(*(built_in(c, targets) for c in crate.split(',')))):
         p = packages[key]
         if p['source'] is None:
             continue

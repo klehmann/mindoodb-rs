@@ -22,3 +22,7 @@ mdns-sd = { version = "0.22", default-features = false }
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "0.21", default-features = false }
 libc = "0.2"
+
+# For examples/relay.rs, with which the tests need nobody else's.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dev-dependencies]
+iroh-relay = { version = "1.7", default-features = false, features = ["server"] }
