@@ -24,6 +24,8 @@ interface Row {
   keyId?: string;
 }
 type Source = { origin: string; db: any; filter?: any; options?: any };
+/** Folders that expressions ask for by `name`. */
+type Filing = { name: string; store: string; db: any; decryptionKeyId?: string };
 type Marks = { all: boolean; others: Set<string> };
 
 /** Nobody closes views and navigators, so this is for when they are gone. */
@@ -80,12 +82,13 @@ class CoreView extends VirtualView {
   constructor(
     columns: any[],
     private sources: Source[],
+    private filing: Filing[],
     private design: string,
   ) {
     super(columns);
   }
   async walkWith(options: object): Promise<ViewWalk> {
-    const [first, ...others] = this.sources.map((s) => (s.db as { tenant: RustTenant }).tenant);
+    const [first, ...others] = [...this.sources, ...this.filing].map((s) => (s.db as { tenant: RustTenant }).tenant);
     for (const t of others) if (t !== first) await t.ready();
     return (await first!.ready()).walk(this.sources[0]!.db.dbId, this.design, JSON.stringify(options));
   }
@@ -98,7 +101,7 @@ class CoreView extends VirtualView {
       this.walk = undefined;
       throw e;
     });
-    for (const s of this.sources) await (s.db as { app(): Promise<unknown> }).app();
+    for (const s of [...this.sources, ...this.filing]) await (s.db as { app(): Promise<unknown> }).app();
     const { added, removed } = JSON.parse(await walk.ask('{"op":"update"}'));
     if (!added && !removed) return;
     this.version++;
@@ -353,6 +356,7 @@ class CoreNavigatorBuilder extends VirtualViewNavigatorBuilder {
 
 class CoreBuilder extends VirtualViewBuilder {
   private asked: Source[] = [];
+  private filing: Filing[] = [];
   private isOther = false;
   override withDB(origin: string, db: any, filter?: any, options?: any): this {
     this.asked.push({ origin, db, filter, options });
@@ -368,24 +372,29 @@ class CoreBuilder extends VirtualViewBuilder {
     return super.withMindooDB(o);
   }
   override withFilingStore(name: string, source: any): this {
-    this.isOther = true;
+    const { db, store, decryptionKeyId } = source.getIndex
+      ? { db: source.getDatabase(), store: source.getName(), decryptionKeyId: source.getDecryptionKeyId() }
+      : source;
+    this.filing.push({ name, store, db, decryptionKeyId });
     return super.withFilingStore(name, source);
   }
   override async build(): Promise<any> {
     return (await this.inCore()) ?? super.build();
   }
   private async inCore(): Promise<CoreView | undefined> {
-    const own = this as unknown as { columns: any[]; categorizationStyle: any };
-    const { asked } = this;
+    const own = this as unknown as { columns: any[]; categorizationStyle: any; filingJoin: any };
+    const { asked, filing } = this;
     if (this.isOther || !asked.length || own.columns.some((c) => c.valueFunction && !c.expression)) return;
+    if (filing.some((f) => !(f.db instanceof RustDB))) return;
     if (asked.some((s) => !(s.db instanceof RustDB) || typeof s.filter === 'function' || s.options?.includeAllDocumentFields)) return;
     const [here, tenants] = [(asked[0]!.db as any).tenant, new Map<string, unknown>()];
-    for (const s of asked) {
+    for (const s of [...asked, ...filing]) {
       const t = (s.db as any).tenant;
       // The core finds others by the id. Two people in one tenant would be the same to it.
       if ((tenants.get(t.ts.getId()) ?? t) !== t) return;
       tenants.set(t.ts.getId(), t);
     }
+    const elsewhere = (db: any) => (db.tenant === here ? undefined : db.tenant.ts.getId());
     const design = {
       columns: own.columns.map((c) => ({
         name: c.name,
@@ -399,14 +408,17 @@ class CoreBuilder extends VirtualViewBuilder {
       categorizationStyle: own.categorizationStyle,
       sources: asked.map((s) => ({
         db: s.db.dbId,
-        tenant: (s.db as any).tenant === here ? undefined : (s.db as any).tenant.ts.getId(),
+        tenant: elsewhere(s.db),
         origin: s.origin,
         filter: s.filter,
         idPrefix: s.options?.idPrefix,
       })),
+      filing: filing.map(({ db, ...f }) => ({ ...f, db: db.dbId, tenant: elsewhere(db) })),
     };
-    const view = new CoreView(own.columns, asked, JSON.stringify(design));
+    const view = new CoreView(own.columns, asked, filing, JSON.stringify(design));
     view.setCategorizationStyle(own.categorizationStyle);
+    // So that it notices changes there, too.
+    view.setFilingJoin(own.filingJoin);
     for (const s of asked) view.setDataSourceInfo(s.origin, { source: 'summary', fallbackReasons: [] });
     try {
       (await view.walkWith({})).uniffiDestroy();

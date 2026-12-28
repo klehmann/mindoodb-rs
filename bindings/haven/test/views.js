@@ -156,6 +156,32 @@ async ({ server, admin, password, sdk }) => {
       if (name === "areas" && !wide && style[0] === "d") kept = { views, navs };
       done.push(`${what}: ${Math.round(performance.now() - at)} ms`);
     }
+    // Folders for documents, in a database of their own.
+    const folders = { core: await tenant.openDB("folders"), usual: await tenant.openDB("folders", { ephemeral: true }), link: await tenant.connectToServer(server, "folders") };
+    const cabinet = folders.core.filing("cabinet"), filed = async () => { await folders.core.pushChangesTo(folders.link); await folders.usual.pullChangesFrom(folders.link); };
+    const box = await cabinet.createFolder({ name: "Box" }), bin = await cabinet.createFolder({ name: "Bin" }), all = await cores[0].getAllDocumentIds(), whole = (docId) => ({ docId, dbId: "main" });
+    for (const [i, id] of all.slice(0, 12).entries()) await cabinet.add(whole(id), i % 3 ? [box.folderId] : [box.folderId, bin.folderId]);
+    await filed();
+    for (const [name, design] of Object.entries({ filed: { columns: [{ name: "folder", title: "Folder", role: "category", sorting: "ascending", expression: x.folders("cabinet") }, title] }, "in a folder": { columns: [title, hours], filter: { mode: "expression", expression: x.inFolder("cabinet", box.folderId) } } })) {
+      const told = [0, 0], views = [];
+      for (const [i, dbs] of [cores, usuals].entries()) {
+        const view = await v.buildDbBridgeView(design, dbs.map((db, k) => ({ origin: names[k], db })), { categorizationStyle: "document_then_category", filingStores: [{ name: "cabinet", store: "cabinet", db: i ? folders.usual : folders.core }] });
+        await view.update(); view.getRoot(); view.onDidUpdate(() => told[i]++); view.bindTo(dbs[0]);
+        views.push(view);
+      }
+      if (!views[0].isSqlBacked()) different.push({ what: `${name} is not in the core` });
+      const rows = async (what) => { const navs = await Promise.all(views.map((view) => v.createBridgeNavigator(view))); navs.forEach((n) => n.expandAll()); const found = await both(`${name} ${what}`, navs, (n) => list(n.entriesForward(), n)); done.push(`${name} ${what}: ${found.length}`); return navs; };
+      await rows("first");
+      await cabinet.move(whole(all[1]), { from: box.folderId, to: bin.folderId }); await cabinet.add(whole(all[20]), [box.folderId]); await cabinet.remove(whole(all[2]));
+      await filed();
+      // Nobody asks the view, it notices.
+      const until = performance.now() + 5000;
+      while (told.includes(0) && performance.now() < until) await new Promise((ok) => setTimeout(ok, 50));
+      if (told.includes(0)) different.push({ what: `${name}: nobody was told ${told}` });
+      await Promise.all(views.map((view) => view.update()));
+      await examine(`${name} moved`, views);
+      await cabinet.add(whole(all[2]), [box.folderId]); await cabinet.move(whole(all[1]), { from: bin.folderId, to: box.folderId }); await cabinet.remove(whole(all[20])); await filed();
+    }
     // Changes arrive while somebody looks.
     const told = [0, 0], { views, navs } = kept;
     const ends = views.map((view, i) => [view.onDidUpdate(() => told[i]++), view.bindTo([cores, usuals][i][0])]);

@@ -253,7 +253,9 @@ module with the same names, over the core in a browser. What the core does not d
 - The core of a person's tenant stays open as long as the app has a tenant object of it that was not closed. With the last one it is
   closed, so its keys leave the worker. `deleteLocalTenant` deletes what is left of one that nobody can open any more.
 - `views.ts` has views and navigators over `app/walk.rs`. Marks are kept in JavaScript, because there they are set without waiting, and
-  sent before the next step. Views with functions or filing stay with the original.
+  sent before the next step. Folders of documents (`withFilingStore`) are part of the design, as `filing`. Views with functions stay with
+  the original: for them only JavaScript knows the values. Haven has these for the views that people make there. They may show databases of
+  several persons, so Haven keeps their rows itself, and only the documents come from the core (`test/own.js`).
 - The tests in `bindings/haven/test` ask both variants the same and compare the answers.
 
 Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs`, `crates/dart/src/api.rs`, `crates/rn/src/lib.rs` and `crates/wasm/src/app.rs`, to the four `Database` or

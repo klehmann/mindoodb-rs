@@ -359,6 +359,32 @@ fn look_up(app: &App) {
     assert_eq!(show(json!({ "category": "France\\Paris" })), ["Abel", "Cleo"]);
 }
 
+/// The folders are in another database, and moving a document there changes the view.
+#[test]
+fn a_view_by_folders() {
+    let dir = Dir::new("app-folders");
+    let app = App::create(&dir.0.join("one"), "Our team", "anna/team", "anna-pass").unwrap();
+    let ids = ["Ada", "Ben", "Cleo"].map(|n| app.create_doc("people", &json!({ "name": n }).to_string()).unwrap());
+    let of = |id: &String| format!("mdbref:/people/{id}");
+    let filing = app.tenant().open_db("folders").unwrap().filing("cabinet").unwrap();
+    filing.add(&of(&ids[0]), &["friends"]).unwrap();
+    filing.add(&of(&ids[1]), &["friends", "team"]).unwrap();
+    let design = json!({ "columns": [{ "name": "in", "isCategory": true, "sorting": "ascending", "expression": mindoodb_core::expr::v::folders("cabinet") },
+        { "name": "name", "sorting": "ascending" }], "filing": [{ "name": "cabinet", "store": "cabinet", "db": "folders" }] });
+    let show = |design: &Value| -> Vec<String> {
+        let page: Value = serde_json::from_str(&app.view("people", &design.to_string(), r#"{ "allOpen": true }"#).unwrap()).unwrap();
+        let rows = page["rows"].as_array().unwrap().iter();
+        rows.map(|r| r["value"].as_str().or(r["values"]["name"].as_str()).unwrap_or("-").to_string()).collect()
+    };
+    assert!(show(&design).join(" ").contains("friends Ada Ben team Ben"));
+    filing.move_to(&of(&ids[0]), Some(&["friends"]), &["team"]).unwrap();
+    assert!(show(&design).join(" ").contains("friends Ben team Ada Ben"));
+
+    let mut without = design;
+    without["filing"] = json!([]);
+    assert!(app.view("people", &without.to_string(), "{}").unwrap_err().to_string().contains("no filing store"));
+}
+
 /// Step by step through a view, up and down, with all that a navigator can do.
 #[test]
 fn a_walk_through_a_view() {
