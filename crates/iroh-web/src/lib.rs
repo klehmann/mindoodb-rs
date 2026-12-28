@@ -4,15 +4,17 @@
 //! A browser only reaches others through a relay, which sees who talks to whom, but not what.
 #![cfg(target_family = "wasm")]
 use anyhow::{anyhow, Context, Result};
+use iroh::address_lookup::{self, AddressLookup, AddressLookupBuilder, AddressLookupBuilderError, Item, PkarrPublisher, PkarrResolver};
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
-use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use iroh_tickets::endpoint::EndpointTicket;
 use js_sys::{Function, Promise, Uint8Array};
-use n0_future::time::timeout;
+use n0_future::{boxed::BoxStream, time::timeout, StreamExt};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
+use url::Url;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 
@@ -39,7 +41,35 @@ fn err(e: anyhow::Error) -> JsError {
     JsError::new(&format!("{e:#}"))
 }
 
-/// Those of n0, but without the dot at the end of their names: WebKit cannot connect to such a name.
+/// Native programs call the relays of n0 by names with a dot at the end. WebKit cannot connect to such a name.
+fn undotted(addr: EndpointAddr) -> EndpointAddr {
+    let addrs = addr.addrs.into_iter().map(|a| match a {
+        TransportAddr::Relay(url) => {
+            let mut plain = Url::from(url.clone());
+            let host = plain.host_str().and_then(|h| h.strip_suffix('.')).map(str::to_owned);
+            TransportAddr::Relay(if host.is_some_and(|h| plain.set_host(Some(&h)).is_ok()) { plain.into() } else { url })
+        }
+        other => other,
+    });
+    EndpointAddr::from_parts(addr.id, addrs)
+}
+/// Where others are, from the name server of n0.
+#[derive(Debug)]
+struct Names;
+#[derive(Debug)]
+struct Found<T>(T);
+impl AddressLookupBuilder for Names {
+    fn into_address_lookup(self, endpoint: &Endpoint) -> Result<impl AddressLookup, AddressLookupBuilderError> {
+        Ok(Found(PkarrResolver::n0_dns().into_address_lookup(endpoint)?))
+    }
+}
+impl<T: AddressLookup> AddressLookup for Found<T> {
+    fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Item, address_lookup::Error>>> {
+        let plain = |i: Item| Item::new(undotted(i.to_endpoint_addr()).into(), i.provenance(), i.last_updated());
+        Some(Box::pin(self.0.resolve(id)?.map(move |found| found.map(plain))))
+    }
+}
+/// Those of n0.
 fn usual_relays() -> Result<RelayMap> {
     let all = ["use1-1", "usw1-1", "euc1-1", "aps1-1"].map(|name| format!("https://{name}.relay.n0.iroh.link/"));
     RelayMap::try_from_iter(all.iter().map(String::as_str)).map_err(|e| anyhow!("{e}"))
@@ -60,7 +90,10 @@ pub async fn bind(key: &[u8], relay: Option<String>) -> Result<WebEndpoint, JsEr
         let relay: Option<RelayUrl> = relay.map(|r| r.parse().with_context(|| format!("{r} is not the address of a relay"))).transpose()?;
         let b = match &relay {
             Some(url) => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Custom(url.clone().into())),
-            None => Endpoint::builder(presets::N0).relay_mode(RelayMode::Custom(usual_relays()?)),
+            None => {
+                let b = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Custom(usual_relays()?));
+                b.address_lookup(PkarrPublisher::n0_dns()).address_lookup(Names)
+            }
         };
         let bound = b.secret_key(SecretKey::from_bytes(&key)).alpns(vec![PROTOCOL.into()]).bind().await;
         let endpoint = bound.map_err(|e| anyhow!("Iroh cannot start: {e:#}"))?;
@@ -171,7 +204,7 @@ impl WebEndpoint {
         let at = address.trim();
         let at = at.strip_prefix("iroh:").unwrap_or(at);
         if let Ok(ticket) = at.parse::<EndpointTicket>() {
-            return Ok(ticket.endpoint_addr().clone());
+            return Ok(undotted(ticket.endpoint_addr().clone()));
         }
         let addr = EndpointAddr::new(at.parse().map_err(|_| anyhow!("{address} is not an address of an endpoint"))?);
         Ok(self.relay.iter().fold(addr, |a, relay| a.with_relay_url(relay.clone())))

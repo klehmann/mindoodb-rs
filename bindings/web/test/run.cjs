@@ -1,5 +1,6 @@
 // Runs page.ts in browsers, each test in a profile of its own, with a server of this repository:
 // node bindings/web/test/run.cjs [chromium] [webkit]. Before: build.sh, and the examples `team` (mdb-server) and `relay` (mdb-iroh). PLAYWRIGHT_DIR as in check.cjs.
+// RELAY=public uses those of n0 instead, over the internet, which let some 50 KB per second through: RELAY=public TEST=irectly node bindings/web/test/run.cjs
 // With interop/joining.sh only the ways into a tenant, at its server.
 const http = require("http"), fs = require("fs"), path = require("path"), os = require("os"), { spawn } = require("child_process");
 const web = path.resolve(__dirname, ".."), root = path.resolve(web, "../.."), names = process.argv.slice(2), env = process.env;
@@ -27,9 +28,9 @@ const types = { ".js": "text/javascript", ".wasm": "application/wasm" };
     await new Promise((ok) => site.listen(0, "127.0.0.1", ok));
     const url = `http://127.0.0.1:${site.address().port}`;
     // Of our own: nobody else is needed for the direct connections either.
-    relay = spawn(relays, { stdio: ["ignore", "pipe", "inherit"] });
-    const relayUrl = await new Promise((ok, no) => (relay.once("exit", () => no(new Error("the relay stopped"))), relay.stdout.once("data", (d) => ok(String(d).trim()))));
-    server = spawn(team, [dir, `http://127.0.0.1:${port}`], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, MINDOODB_CORS_ORIGIN: url, MINDOODB_RELAY: relayUrl } });
+    if (relays !== "public") relay = spawn(relays, { stdio: ["ignore", "pipe", "inherit"] });
+    const relayUrl = relay && await new Promise((ok, no) => (relay.once("exit", () => no(new Error("the relay stopped"))), relay.stdout.once("data", (d) => ok(String(d).trim()))));
+    server = spawn(team, [dir, `http://127.0.0.1:${port}`], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, MINDOODB_CORS_ORIGIN: url, MINDOODB_RELAY: relayUrl ?? "public" } });
     let said = ""; server.stdout.on("data", (d) => (said += d));
     const link = await new Promise((ok, no) => {
       server.once("exit", () => no(new Error("the server stopped")));
@@ -42,8 +43,8 @@ const types = { ".js": "text/javascript", ".wasm": "application/wasm" };
         p.on("console", (m) => m.type() === "error" && log.push(m.text())); 
         let tell; const said = new Promise((ok) => (tell = ok)); await p.exposeFunction("report", (r) => tell(r));
         p.on("pageerror", (e) => tell({ error: String(e) }));
-        const over = new Promise((ok) => setTimeout(() => ok({ error: `no end\n${log.join("\n")}` }), 60_000).unref());
-        await p.goto(`${url}/?${new URLSearchParams({ link, relay: relayUrl, ...(test && { test }), ...(env.MINDOODB_SERVER_URL && { server: env.MINDOODB_SERVER_URL }) })}`);
+        const over = new Promise((ok) => setTimeout(() => ok({ error: `no end\n${log.join("\n")}` }), relay ? 60_000 : 180_000).unref());
+        await p.goto(`${url}/?${new URLSearchParams({ link, ...(relayUrl && { relay: relayUrl }), ...(test && { test }), ...(env.MINDOODB_SERVER_URL && { server: env.MINDOODB_SERVER_URL }) })}`);
         return await Promise.race([said, over]);
       } finally { await ctx.close(); }
     };

@@ -880,7 +880,8 @@ for (const device of await team.devices()) await team.syncWith(device, ['shoppin
 
 The rules of the tenant hold here too: a device only hands out what the other person may read, and only takes what they may write.
 Everything goes through a relay, because browsers cannot reach each other without one: by default through those of n0. They see who talks to
-whom, but no content. After `useRelay('https://relay.example.com')` it is your own; all devices have to use the same one. The other device
+whom, but no content. Those of n0 are for trying things out: they limit each connection, to about 50 KB per second when we measured it. Run your own for real use.
+After `useRelay('https://relay.example.com')` it is your own; all devices have to use the same one. The other device
 must have the page or the app open. Devices in the same network do not find a browser there.
 <!-- end -->
 

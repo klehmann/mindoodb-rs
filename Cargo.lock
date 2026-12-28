@@ -2953,6 +2953,7 @@ dependencies = [
  "iroh-tickets",
  "js-sys",
  "n0-future",
+ "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
 ]

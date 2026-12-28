@@ -350,6 +350,7 @@ pages, guest tickets, join requests and most of the administration go only over 
 
 By default the relays and name servers of n0 help to find each other. They see who talks to whom, but not what.
 `MINDOODB_IROH_RELAYS=off` does without them, `=local` stays on this machine, and an address such as `https://relay.example.com` is that of a relay of one's own. The cargo feature `iroh` leaves it out.
+Those of n0 are for trying things out: they limit each connection, to about 50 KB per second when we measured it. Run your own for real use.
 
 Two devices of a tenant sync directly after `mdb_iroh::start(&app, reach, label)`: `App::devices` lists the others and
 `App::sync_device` syncs with one. `cargo test -p mdb-iroh -- --ignored` looks for endpoints in the real network.

@@ -67,6 +67,7 @@ fn main() -> Result<()> {
         anna.tenant().create_invitation(anna.admin().context("no administrator")?, &NewInvitation::new(LinkKind::Open, &url))?;
     // Others get to know her device from the server.
     match std::env::var("MINDOODB_RELAY") {
+        Ok(public) if public == "public" => mdb_iroh::start(&anna, mdb_iroh::Reach::Everywhere, "Anna's Mac")?,
         Ok(relay) => mdb_iroh::start_at(&anna, &relay, "Anna's Mac")?,
         Err(_) => mdb_iroh::start(&anna, mdb_iroh::Reach::Network, "Anna's Mac")?,
     }

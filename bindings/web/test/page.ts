@@ -250,7 +250,7 @@ const knownBy = (me: Tenant, anna: NonNullable<Awaited<ReturnType<typeof withLab
   until(() => me.syncWith(anna, ['notes']).then(() => true, (e) => (/closed/.test(String(e)) ? false : Promise.reject(e))), 'Anna knows this device');
 
 test('directly with other devices', async (dir) => {
-  useRelay(new URLSearchParams(location.search).get('relay')!);
+  useRelay(new URLSearchParams(location.search).get('relay') ?? undefined);
   const [ben, eva] = [await member(`${dir}/ben`, 'ben'), await member(`${dir}/eva`, 'eva')];
   // In a browser of its own each test has other people, but the server knows them all.
   const [bens, evas] = ['ben', 'eva'].map((name) => `${name} ${Math.random()}`) as [string, string];
@@ -306,7 +306,7 @@ test('directly with other devices', async (dir) => {
 });
 
 test('directly after another tab', async (dir) => {
-  useRelay(new URLSearchParams(location.search).get('relay')!);
+  useRelay(new URLSearchParams(location.search).get('relay') ?? undefined);
   const [first, label] = [await anotherTab(), `ben ${Math.random()}`];
   // The core runs there.
   await first.tenants.exists(dir);
