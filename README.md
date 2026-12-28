@@ -1,12 +1,12 @@
-# mindoodb-rs (internal)
+# MindooDB in Rust
 
 Goal: feature parity with the TypeScript implementation, with every one of its tests
 reimplemented here and passing. `PARITY.md` shows how far that is, `ARCHITECTURE.md` how it is built.
 
-Question: does a Rust core make MindooDB easier to embed in native apps, and does
-it give a predictable memory footprint on small devices (router with 1 GB RAM)?
-The spike answered yes to both. Not published, not production-ready. Reference is `../mindoodb` (TypeScript, 0.5.2),
-which this spike does not change.
+One core for native apps, browsers and servers, with the same data and the same servers as the
+[TypeScript implementation](https://github.com/klehmann/MindooDB), which stays the reference.
+
+> **Early version.** It is for trying out, and names may still change.
 
 ## What is here
 
@@ -80,7 +80,7 @@ cargo test -p mindoodb && python3 sdks/rust_snippets.py           # for Rust; wi
 cd bindings/react-native/example && npm install && (cd ios && pod install) && npm run ios
 ```
 
-The repositories that developers get, `mindoodb-sdk-swift`, `-android`, `-jvm`, `-flutter`, `-react-native`, `-web` and `-rust`, all private:
+The repositories that developers get, `mindoodb-sdk-swift`, `-android`, `-jvm`, `-flutter`, `-react-native`, `-web` and `-rust`:
 
 ```sh
 # after the build.sh of each, without arguments

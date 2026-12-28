@@ -343,7 +343,7 @@ The notes apps in `bindings` are built the same way:
 
 SQLite and SQLCipher are part of the library, compiled in; the app does not link the SQLite of the system.
 
-**What developers get** are private repositories, `mindoodb-sdk-swift`, `-android`, `-jvm`, `-flutter`, `-react-native`, `-web` and `-rust`. Nobody
+**What developers get** are repositories of their own, `mindoodb-sdk-swift`, `-android`, `-jvm`, `-flutter`, `-react-native`, `-web` and `-rust`. Nobody
 works there: `sdks/make.py` puts them together from `bindings`, with the built library, a guide and an example that uses the package like
 any app. `docs/guide.md` is one text for all of them with the code of every language; `sdks/guide.py` leaves in what is for one,
 and writes names in the text the way Rust does. `sdks/rust_snippets.py` compiles all code for Rust in it. Apple's

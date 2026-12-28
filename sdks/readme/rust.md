@@ -23,7 +23,6 @@ LIBSQLITE3_FLAGS = "-DSQLCIPHER_CRYPTO_CUSTOM=mindoodb_cipher_setup"
 ```
 
 Cargo only reads the second file of your own project, so it cannot come with the package. If it is missing, the build says so.
-As long as this repository is private, Cargo has to ask Git for the password: add `[net]` with `git-fetch-with-cli = true` there.
 
 ## First steps
 
