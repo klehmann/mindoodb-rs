@@ -54,6 +54,7 @@ fn check(dir: &Path) {
     std::fs::remove_dir_all(tmp).unwrap();
 }
 
+// ts: RevokedDeviceBackdating › does not count, %s
 #[test]
 fn decisions_match_typescript() {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/trust");

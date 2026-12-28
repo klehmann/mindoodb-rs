@@ -7,22 +7,22 @@ passes is what `cargo test` says.
 
 | Area | Suites | Tests | Ported |
 |---|---|---|---|
-| 1 entries, signatures, stores, codec | 23 | 210 | 200 |
+| 1 entries, signatures, stores, codec | 23 | 211 | 201 |
 | 2 keys, identity, tenant | 41 | 341 | 338 |
 | 3 documents and attachments | 46 | 422 | 415 |
 | 4 directory, access control, quarantine | 79 | 600 | 593 |
-| 5 sync and transport | 35 | 284 | 276 |
+| 5 sync and transport | 35 | 285 | 277 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 86 | 86 |
 | 7 cache, materialization, history | 20 | 227 | 221 |
 | 8 queries, views, full text | 52 | 464 | 459 |
 | 9 server, join, guests, media | 25 | 267 | 267 |
-| other | 2 | 7 | 5 |
+| other | 3 | 8 | 6 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 82 |
-| **Total** | 370 | 3009 | 2942 |
+| **Total** | 371 | 3012 | 2945 |
 
 ## 1 entries, signatures, stores, codec
 
-BasicOnDiskContentAddressedStore 9/12, BinaryEntryFraming 8/8, CompressionMiddleware 5/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 6/10, LayeredContentAddressedStore 3/3, ReceiptValidation 20/20, RpcContentAddressedStore 5/5, ServerSqliteStore 8/8, SqliteContentAddressedStore 8/8, SqliteSchema 5/7, SqliteWitnessSignature 4/4, StoreEntryTime 6/6, StoreMigration 5/6, V2FormatFloor 11/11, V2FormatFloorTenant 4/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 23/23, indexeddb-virtual-view.spec 3/3
+BasicOnDiskContentAddressedStore 9/12, BinaryEntryFraming 8/8, CompressionMiddleware 5/5, ContentAddressedStore 24/24, Ed25519WitnessProvider 6/6, EntrySignatureHardening 15/15, IdGeneration 9/9, IndexedDbStoreBytes 6/10, LayeredContentAddressedStore 3/3, ReceiptValidation 20/20, RpcContentAddressedStore 5/5, ServerSqliteStore 8/8, SqliteContentAddressedStore 8/8, SqliteSchema 5/7, SqliteWitnessSignature 4/4, StoreEntryTime 7/7, StoreMigration 5/6, V2FormatFloor 11/11, V2FormatFloorTenant 4/4, WitnessFieldPersistence 3/3, WitnessReceipt 10/10, indexeddb-store.spec 23/23, indexeddb-virtual-view.spec 3/3
 
 ## 2 keys, identity, tenant
 
@@ -38,7 +38,7 @@ AccessControlAdminApi 12/12, AccessControlSchema 32/32, AccessTimeline 5/5, Admi
 
 ## 5 sync and transport
 
-AuthChallenge 13/13, ChangeFeedEpoch 4/4, ChangefeedIndex 7/7, ChunkedPullIngest 6/6, DemoServerTwoUserSync 2/2, HttpTransport 18/18, IrohChangeFeed 7/7, IrohLiveNetwork 5/5, IrohLivePeerMesh 2/2, IrohMultiStream 3/3, IrohNetworkTransport 6/6, IrohNodeAdapter 1/1, IrohPeerMesh 7/7, IrohRpcArrayArgs 3/3, IrohServerRpc 5/5, LiveChannelHttp 1/1, NetworkSync 49/49, PeerDeviceDocuments 9/9, ReactiveSupport 14/14, RequestScheduler 7/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 22/22, SingleFlight 2/2, SqlRpc 7/12, SqlViewMixedLevelsRpc 0/3, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 10/10, SyncFastPaths 7/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 18/18, TokenExpiryHttp 1/1, UrlSafety 10/10, add-to-network 2/2
+AuthChallenge 13/13, ChangeFeedEpoch 4/4, ChangefeedIndex 7/7, ChunkedPullIngest 6/6, DemoServerTwoUserSync 2/2, HttpTransport 18/18, IrohChangeFeed 7/7, IrohLiveNetwork 5/5, IrohLivePeerMesh 2/2, IrohMultiStream 3/3, IrohNetworkTransport 6/6, IrohNodeAdapter 1/1, IrohPeerMesh 7/7, IrohRpcArrayArgs 3/3, IrohServerRpc 5/5, LiveChannelHttp 1/1, NetworkSync 49/49, PeerDeviceDocuments 10/10, ReactiveSupport 14/14, RequestScheduler 7/7, SealedRecipientNetworkSync 4/4, ServerPeerSync 22/22, SingleFlight 2/2, SqlRpc 7/12, SqlViewMixedLevelsRpc 0/3, Sync 18/18, SyncEpochChangeMidRun 2/2, SyncEvents 10/10, SyncFastPaths 7/7, SyncPurgeRequestOrder 2/2, SyncReceiptOrderVisibilityRace 2/2, TimestampProxy 18/18, TokenExpiryHttp 1/1, UrlSafety 10/10, add-to-network 2/2
 
 ## 6 sealed documents, recovery, purge, wipe
 
@@ -58,7 +58,7 @@ CorsOrigins 4/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 10/1
 
 ## other
 
-AttachmentReadPlanner 3/3, RefusedDeletionLists 2/4
+AttachmentReadPlanner 3/3, RefusedDeletionLists 2/4, RevokedDeviceBackdating 1/1
 
 ## 10 benchmarks, logging, platform adapters
 
