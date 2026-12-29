@@ -16,6 +16,9 @@ case $(uname) in Darwin) L=libmindoodb_rn.dylib ;; *) L=libmindoodb_rn.so ;; esa
 # People read what went wrong, without the name of a class in front.
 for f in "$H/src/generated/mindoodb_rn.ts" "$H/src/node/mindoodb_rn.ts"; do
   perl -0pi -e 's/(super\("MindooError", "Failed", message\);)/$1 this.message = message;/ or die "no MindooError"' "$f"
+  # The stack that replaces the one of the error has only "Error" in front, and that is what Node.js and React Native print.
+  perl -pi -e 's/__error\.stack = __stack;/__error.stack = __stack?.replace(\/^Error(?=\\n)\/, () => String(__error));/' "$f"
+  grep -q 'String(__error)' "$f"
 done
 cp "target/release/$L" "$H/src/node/"
 cd "$H"; npm run -s build

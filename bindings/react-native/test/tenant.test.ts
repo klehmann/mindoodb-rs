@@ -47,7 +47,10 @@ test('wrong password', async () => {
   assert.ok(existsSync(at));
   await assert.rejects(Tenant.open(at, { password: 'wrong' }));
   (await Tenant.open(at, { password: 'secret' })).close();
-  await assert.rejects(Tenant.askToJoin(`${dir}/u`, { link: 'nonsense', name: 'x', password: 'y', device: 'z' }));
+  await assert.rejects(Tenant.askToJoin(`${dir}/u`, { link: 'nonsense', name: 'x', password: 'y', device: 'z' }), (e: Error) => {
+    assert.equal(e.message, 'this is not an invitation link');
+    return e.stack!.startsWith('Error: this is not an invitation link\n'); // what is printed when nobody catches it
+  });
   assert.equal(await Tenant.waitingCode(`${dir}/u`), undefined);
 });
 
