@@ -57,3 +57,6 @@ export function typed(value: unknown): unknown {
   for (const [k, v] of Object.entries(value)) if (v !== undefined) out[k] = typed(v);
   return out;
 }
+
+/** Views and queries of a draft outlive it for a moment, until Haven has moved them to the live data. */
+export const hasEnded = (e: unknown): boolean => / has ended \(committed or discarded\)/.test(String(e));

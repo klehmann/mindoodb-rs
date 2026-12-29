@@ -6,7 +6,7 @@ import { RustDoc, type State } from './doc.ts';
 import { RustStore } from './store.ts';
 import type { RustTenant } from './tenant.ts';
 import { Carrier, wayTo, type Way } from './ways.ts';
-import { fromBase64, pack, packFiles, toBase64, typed, unpackFiles, type Meta } from './wire.ts';
+import { fromBase64, hasEnded, pack, packFiles, toBase64, typed, unpackFiles, type Meta } from './wire.ts';
 
 type Fields = Record<string, any>;
 interface Cursor {
@@ -166,6 +166,8 @@ export class RustDB {
         if (!isOver && (always || result !== seen)) onResult(JSON.parse(result));
         seen = result;
       } catch (e) {
+        // There is nothing more to say about a draft that is gone. Only who asks for the first time hears that.
+        if (hasEnded(e) && seen !== undefined) isOver = true;
         if (!isOver) o?.onError?.(e);
       }
       isRunning = false;
@@ -247,7 +249,10 @@ export class RustDB {
       }
       if (changes.length) for (const f of [...this.listeners]) f({ changes, cursor: this.newest, origin });
     });
-    this.telling = next.catch((e) => console.error('[core] the listeners of', this.dbId, e));
+    this.telling = next.catch((e) => {
+      if (hasEnded(e)) this.watching = false;
+      else console.error('[core] the listeners of', this.dbId, e);
+    });
     return this.telling;
   }
 
