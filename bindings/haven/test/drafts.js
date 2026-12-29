@@ -103,6 +103,24 @@ async ({ server, admin, password }) => {
     check("not on the server before", (await there.getAllDocumentIds()).length === 0);
     await d.commit(); await live.pushChangesTo(link); await there.pullChangesFrom(link);
     check("on the server then", (await there.getDocument(made.getId())).getData().from === "a draft");
+    // What is open over a draft goes on without errors when it ends: Haven moves it to the live data then.
+    const v = await import("/src/features/apps/lib/viewNavigatorRuntime.ts"), design = { columns: [{ name: "from", title: "From", role: "sort" }] };
+    for (const end of ["discard", "commit"]) {
+      const last = await tenant.createDraft(), over = await last.openDB("shared"), errors = [];
+      const one = await over.createDocument();
+      await over.changeDoc(one, (x) => { x.getData().from = end; });
+      const view = await v.buildDbBridgeView(design, [{ origin: "o", db: over }], { categorizationStyle: "document_then_category" });
+      const way = await v.createBridgeNavigator(view);
+      await way.gotoFirst();
+      check(`a view of a draft before its ${end}`, (await way.getCurrentEntry()) !== null);
+      over.addChangeListener(() => {});
+      const query = over.queryLive({}, () => {}, { onError: (e) => errors.push(e) });
+      await new Promise((r) => setTimeout(r, 200));
+      await last[end]();
+      check(`the place in a view after the ${end}`, await way.getCurrentEntry().then(() => true, () => false));
+      await new Promise((r) => setTimeout(r, 200));
+      check(`a live query after the ${end}`, errors.length === 0); query.unsubscribe();
+    }
     done.push(`steps: ${core.length} and ${theirs.length}`);
   } catch (e) { return { error: String(e?.stack ?? e), done, different, failed }; }
   return { count, done, failed, different };

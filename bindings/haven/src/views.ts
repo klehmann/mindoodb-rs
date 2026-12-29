@@ -4,7 +4,7 @@ import { VirtualView, VirtualViewBuilder, VirtualViewFactory as Original, Virtua
 import type { ViewWalk } from '../../web/dist/web/src/core.js';
 import { RustDB } from './db.ts';
 import type { RustTenant } from './tenant.ts';
-import { typed } from './wire.ts';
+import { hasEnded, typed } from './wire.ts';
 
 interface Row {
   origin: string;
@@ -158,7 +158,12 @@ class Asking {
   };
   protected rows = async (request: object): Promise<any[]> => (await this.ask(request)).map((r: Row) => new CoreEntry(r));
   protected go = async (op: string, more: object = {}): Promise<boolean> => (await this.ask({ op, ...more })) !== null;
-  getCurrentEntry = () => this.one({ op: 'current' });
+  /** Haven asks for it to go on at the same place, also when the draft has just ended: then it starts anew. */
+  getCurrentEntry = () =>
+    this.one({ op: 'current' }).catch((e) => {
+      if (hasEnded(e)) return null;
+      throw e;
+    });
   gotoFirst = () => this.go('first');
   gotoLast = () => this.go('last');
   gotoNext = () => this.go('next');
