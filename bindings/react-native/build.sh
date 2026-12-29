@@ -13,6 +13,10 @@ cargo build --release -p mindoodb-rn --lib
 case $(uname) in Darwin) L=libmindoodb_rn.dylib ;; *) L=libmindoodb_rn.so ;; esac
 "$ubrn" generate jsi2 bindings --library --lib-name mindoodb_rn --no-format --ts-dir "$H/src/generated" "target/release/$L"
 "$ubrn" generate napi bindings --library --lib-colocated --no-format --ts-dir "$H/src/node" "target/release/$L"
+# People read what went wrong, without the name of a class in front.
+for f in "$H/src/generated/mindoodb_rn.ts" "$H/src/node/mindoodb_rn.ts"; do
+  perl -0pi -e 's/(super\("MindooError", "Failed", message\);)/$1 this.message = message;/ or die "no MindooError"' "$f"
+done
 cp "target/release/$L" "$H/src/node/"
 cd "$H"; npm run -s build
 if [ "$what" = test ]; then exit; fi

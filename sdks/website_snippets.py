@@ -80,18 +80,6 @@ OWN = {
                  '    show_list(rows?);   // now, and again after every change\n}',
     },
 }
-# For Blood, whose SDK has a guide of its own: out of sdks/blood/snippets_tests.blood, and what it cannot do yet.
-NOT_YET = {
-    'aggregate': 'A view with .Sum columns gives totals for each category.',
-    'related': 'Ask the other database with a query of its own.',
-    'near': '',
-    'map': '',
-    'timeTravel': 'For a single document there is find_after, see "Look at an old version".',
-    'drafts': '',
-    'rights': 'Set them with another SDK; they apply here as well.',
-    'readers': '',
-    'leave': '',
-}
 FILES = {'swift': 'swift', 'kotlin': 'kotlin', 'dart': 'dart', 'react-native': 'reactNative', 'rust': 'rust'}
 
 
@@ -110,13 +98,13 @@ def blocks(text):
 
 
 def blood():
+    # Its SDK has a guide of its own.
     text = (Path(__file__).parent / 'blood/snippets_tests.blood').read_text()
     text = re.sub(r' *// @skip\n.*?// @unskip\n', '', text, flags=re.S)
     found = {m[1]: textwrap.dedent(m[2]).rstrip() for m in re.finditer(r'// @step (\w+)\n(.*?) *// @end', text, re.S)}
     out = {}
     for step in STEPS:
-        assert (step in found) != (step in NOT_YET), step
-        out[step] = found.get(step) or f'// Not in MindooDB for Blood yet. {NOT_YET[step]}'.rstrip()
+        out[step] = found[step]
     return out | {'quickstart': found['quickstart']}
 
 
