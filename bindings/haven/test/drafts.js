@@ -121,6 +121,17 @@ async ({ server, admin, password }) => {
       await new Promise((r) => setTimeout(r, 200));
       check(`a live query after the ${end}`, errors.length === 0); query.unsubscribe();
     }
+    // An app keeps its place in the changes when Haven moves its database between a draft and the live data.
+    const left = await tenant.createDraft(), drafted = await left.openDB("shared");
+    await drafted.changeDoc(await drafted.getDocument(made.getId()), (x) => { x.getData().from = "nobody kept this"; });
+    const since = async (db, cursor) => { const ids = []; let last = cursor; for await (const c of db.iterateChangeMetadataSince(cursor)) { ids.push(c.docId); last = c.cursor; } return { ids, last }; };
+    const inDraft = await since(drafted, null), inLive = await since(live, null);
+    check("the draft has its document in the changes", inDraft.ids.includes(made.getId()));
+    check("nothing new at the place in the draft", (await since(drafted, inDraft.last)).ids.length === 0);
+    check("nothing new at the place in the live data", (await since(live, inLive.last)).ids.length === 0);
+    check("all is new in the draft for a place in the live data", (await since(drafted, inLive.last)).ids.includes(made.getId()));
+    await left.discard();
+    check("all is new in the live data for a place in the draft", (await since(live, inDraft.last)).ids.includes(made.getId()));
     done.push(`steps: ${core.length} and ${theirs.length}`);
   } catch (e) { return { error: String(e?.stack ?? e), done, different, failed }; }
   return { count, done, failed, different };

@@ -25,8 +25,6 @@ interface Listed {
 /** Cursors of the other variant mean nothing here. */
 const EPOCH = 'core';
 const PAGE = 200;
-const cursorOf = (c: Listed): Cursor => ({ changeSeq: c.at, feedEpoch: EPOCH, lastModified: c.lastModified, docId: c.docId });
-const placeOf = (c: Cursor | null | undefined): number => (c?.feedEpoch === EPOCH ? (c.changeSeq ?? 0) : 0);
 const prefixes = (o?: { idPrefix?: string | readonly string[] }): readonly string[] | undefined =>
   o?.idPrefix === undefined ? undefined : typeof o.idPrefix === 'string' ? [o.idPrefix] : o.idPrefix;
 /** `task` stands for `task` and `task_…`, not for `tasks`. */
@@ -76,7 +74,9 @@ for (const n of ['deleteDocument', 'undeleteDocument']) WRITES[n] = 'document li
 for (const n of ['addRecipients', 'removeRecipients', 'setRecipients', 'repairRecipients', 'revealHistory']) WRITES[n] = 'changeDoc';
 
 const wrongQuery = (e: Error): never => {
-  throw /^(Query|Aggregat)/.test(e.message) ? new MindooQueryError(e.message) : e;
+  if (!/^(Query|Aggregat)/.test(e.message)) throw e;
+  // Only the text of an error gets here. By this code an app turns the index on or searches on its own.
+  throw new MindooQueryError(e.message, /full-text indexing is not enabled|is not one of the vectors/.test(e.message) ? 'fulltext-not-enabled' : undefined);
 };
 
 export class RustDB {
@@ -96,6 +96,10 @@ export class RustDB {
   /** What people call it. */
   getName = () => this.dbId.replace(DRAFT, '').replace(PAST, '');
   getDraftId = (): string | null => DRAFT.exec(this.dbId)?.[1] ?? null;
+  /** A draft counts on its own: a place in it says nothing about the live data, and an app keeps its cursor when Haven moves it from one to the other. */
+  private epoch = () => (this.dbId === this.getName() ? EPOCH : `${EPOCH}:${this.dbId.slice(0, -this.getName().length - 1)}`);
+  private cursorOf = (c: Listed): Cursor => ({ changeSeq: c.at, feedEpoch: this.epoch(), lastModified: c.lastModified, docId: c.docId });
+  private placeOf = (c: Cursor | null | undefined): number => (c?.feedEpoch === this.epoch() ? (c.changeSeq ?? 0) : 0);
   getStore = () => new RustStore(this.tenant.open, this.dbId, false, this.told);
   getAttachmentStore = () => new RustStore(this.tenant.open, this.dbId, true, this.told);
 
@@ -197,18 +201,18 @@ export class RustDB {
   getLatestChangeCursor = () => this.newest;
   private async *feed(cursor: Cursor | null, o?: { idPrefix?: string | readonly string[]; docFilter?: (id: string) => boolean }) {
     const [app, p] = [await this.app(), prefixes(o)];
-    for (let at = placeOf(cursor); ; ) {
+    for (let at = this.placeOf(cursor); ; ) {
       const { docs, next, more } = (await app.changedDocs(this.dbId, at, PAGE)) as { docs: Listed[]; next: number; more: boolean };
       for (const c of docs) if (fits(c.docId, p) && (o?.docFilter?.(c.docId) ?? true)) yield c;
       const last = docs.at(-1);
-      if (last && last.at >= placeOf(this.newest)) this.newest = cursorOf(last);
+      if (last && last.at >= this.placeOf(this.newest)) this.newest = this.cursorOf(last);
       if (!more) return;
       at = next;
     }
   }
   async *iterateChangeMetadataSince(cursor: Cursor | null, o?: Fields) {
     for await (const c of this.feed(cursor, o)) {
-      yield { docId: c.docId, lastModified: c.lastModified, isDeleted: c.isDeleted || !c.isReadable, cursor: cursorOf(c) };
+      yield { docId: c.docId, lastModified: c.lastModified, isDeleted: c.isDeleted || !c.isReadable, cursor: this.cursorOf(c) };
     }
   }
   async *iterateChangesSince(cursor: Cursor | null, o?: Fields) {
@@ -216,7 +220,7 @@ export class RustDB {
       const state = c.isReadable ? await this.read(c.docId) : undefined;
       const none = { id: c.docId, deleted: true, createdAt: c.lastModified, lastModified: c.lastModified, keyId: '', heads: [], data: {} };
       const gone: State = { ...none, isAwaitingWitness: false, isWitnessed: false, isUnreadable: !c.isReadable };
-      yield { doc: new RustDoc(this, state?.deleted ? { ...state, data: {} } : (state ?? gone)), cursor: cursorOf(c) };
+      yield { doc: new RustDoc(this, state?.deleted ? { ...state, data: {} } : (state ?? gone)), cursor: this.cursorOf(c) };
     }
   }
 
@@ -444,7 +448,7 @@ export class RustDB {
     let wanted = ids;
     if (o.since && !o.includeUnresolvedFromBefore) {
       const moved = new Set<string>();
-      for await (const c of this.feed({ changeSeq: o.since.changeSeqAsOf, feedEpoch: EPOCH, lastModified: 0, docId: '' })) moved.add(c.docId);
+      for await (const c of this.feed({ changeSeq: o.since.changeSeqAsOf, feedEpoch: this.epoch(), lastModified: 0, docId: '' })) moved.add(c.docId);
       wanted = ids.filter((id) => moved.has(id));
     }
     const [mode, totalDocs] = [o.mode ?? 'quick', wanted.length];

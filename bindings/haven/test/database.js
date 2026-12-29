@@ -266,6 +266,10 @@ async ({ server, admin, password, automerge }) => {
       await run("many", async (a, b) => { const seen = [], r = await a.copyDocumentsTo({ docIds: ["w0", "none", "w3"] }, b, { onProgress: (p) => seen.push(p.phase) }); return { ...clean(r), copiedEntries: 0, copiedDocIds: r.copiedDocIds.length, documents: r.documents.map(clean), failed: r.failed.map((f) => f.docId), end: seen.at(-1) }; });
       await run("by prefix", async (a, b) => (await a.copyDocumentsTo({ idPrefix: "w" }, b)).documents.length);
     });
+    await part("a search without an index", async () => {
+      // By the code of the error an app turns the index on or searches on its own.
+      await compare("search without an index", async (db) => { try { await db.query({ text: { query: "x" } }); return "found"; } catch (e) { return [e.name, e.code]; } }, (await pair("unsearched")).both);
+    });
     await part("archives", async () => {
       const ids = ["task_1", "c0"], files = [];
       await compare("a sealed document in an archive", (db) => db.exportDocumentArchive(["sealed0"]));
