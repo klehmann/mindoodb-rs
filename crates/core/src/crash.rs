@@ -120,13 +120,11 @@ mod tests {
         assert_eq!(caught(|| panic!("no {}", "luck")), format!("no luck ({place})"));
         // Also one of Rust itself, at the line that called it, and only once however deep.
         let empty: Option<u8> = std::hint::black_box(None);
-        let place = format!("{}:{}", file!(), line!() + 1);
-        assert_eq!(
-            caught(|| placed(|| {
-                empty.unwrap();
-            })),
-            format!("called `Option::unwrap()` on a `None` value ({place})")
-        );
+        let place = format!("{}:{}", file!(), line!() + 2);
+        let bad = || {
+            empty.unwrap();
+        };
+        assert_eq!(caught(|| placed(bad)), format!("called `Option::unwrap()` on a `None` value ({place})"));
     }
     #[test]
     fn panics_of_other_threads_do_not_get_mixed_up() {

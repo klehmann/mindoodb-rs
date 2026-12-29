@@ -79,6 +79,11 @@ pub fn enter(dir: &str, password: &str, server: Option<String>) -> Js<Option<Web
 pub fn recover(dir: &str, password: &str, device: &str, help: &str, server: Option<String>) -> Js<Option<WebApp>> {
     App::recover_with(Path::new(dir), password, device, help, server.as_deref()).map(|a| a.map(WebApp::of)).map_err(err)
 }
+/// What guests do with a link, see `App::guest`.
+#[wasm_bindgen]
+pub fn guest(request: &str) -> Js<String> {
+    App::guest(request).map_err(err)
+}
 
 fn join_request(r: mindoodb_core::app::JoinRequest) -> serde_json::Value {
     json!({

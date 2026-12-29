@@ -79,6 +79,7 @@ export const askToJoin = (dir: string, link: string, name: string, password: str
   ask('askToJoin', [dir, link, name, password, device]);
 export const requestToJoin = (dir: string, name: string, password: string, device: string): Promise<string> =>
   ask('requestToJoin', [dir, name, password, device]);
+export const guest = (request: string): Promise<string> => ask('guest', [request]);
 export const waitingRequest = (dir: string): Promise<string | undefined> => ask('waitingRequest', [dir]);
 export const waitingCode = (dir: string): Promise<string | undefined> => ask('waitingCode', [dir]);
 export const secondsToWait = (dir: string): Promise<number | undefined> => ask('secondsToWait', [dir]);

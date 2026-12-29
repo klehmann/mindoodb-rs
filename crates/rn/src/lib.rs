@@ -339,6 +339,11 @@ pub async fn recover(dir: String, password: String, device: String, help: String
     let back = move || App::recover_with(Path::new(&dir), &password, &device, &help, server.as_deref());
     Ok(aside(back).await?.map(Mindoo::of))
 }
+/// What guests do with a link, see `App::guest`.
+#[uniffi::export]
+pub async fn guest(request: String) -> Result<String> {
+    aside(move || App::guest(&request)).await
+}
 
 #[derive(uniffi::Object)]
 pub struct Mindoo(Arc<App>);

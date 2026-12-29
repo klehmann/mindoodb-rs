@@ -1,7 +1,7 @@
 // Tests for every platform of these sources: with Node.js, see tenant.test.ts, and in browsers, see
 // ../../web/test.
 import {
-  Tenant, and, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query, type UnreadFile, type ViewRow,
+  GuestRefused, Guests, Tenant, and, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query, type UnreadFile, type ViewRow,
 } from '../src/index.ts';
 
 export interface Assert {
@@ -546,4 +546,137 @@ export async function waysIn(dir: string, assert: Assert, url: string, user: { f
   assert.deepEqual(await ben.ownDevices(), []);
   await assert.rejects(second.sync(['notes']));
   for (const team of [anna, tablet, ben, second, cleo]) team.close();
+}
+
+/** What administrators can do beyond that, and links for guests. As the last one. */
+export async function moreForAdministrators(dir: string, assert: Assert, url: string, user: { file: string; password: string }): Promise<void> {
+  const anna = await Tenant.create(`${dir}/anna`, { label: 'Our team', name: 'Anna Smith/Acme', password: 'secret' });
+  await anna.publish(url, user);
+  const join = async (at: string, name: string): Promise<Tenant> => {
+    const request = await Tenant.requestToJoin(`${dir}/${at}`, { name, password: 'secret', device: 'Laptop' });
+    await anna.decideRequest(await anna.readRequest(request), true);
+    await anna.sync();
+    for (let i = 0; i < 30; i++) {
+      const team = await Tenant.enter(`${dir}/${at}`, { password: 'secret', server: url });
+      if (team) return team;
+      await new Promise((ok) => setTimeout(ok, 3000));
+    }
+    throw new Error(`nobody let ${name} in`);
+  };
+  const ben = await join('ben', 'Ben Miller/Acme');
+  const cleo = await join('cleo', 'Cleo Jones/Acme');
+  const sync = async (...databases: string[]) => {
+    for (const team of [anna, ben, cleo, anna]) await team.sync(databases);
+  };
+  const { administration, keys, provisioning, guests } = anna;
+
+  // Another administrator.
+  const request = await ben.administration.requestToBeAdmin({ device: 'Laptop', password: 'secret' });
+  const asked = await administration.readAdminRequest(request);
+  assert.deepEqual([asked.name, asked.label, asked.code.length > 3], ['cn=Ben Miller/o=Acme', 'Laptop', true]);
+  await administration.addAdmin(request);
+  await sync();
+  assert.deepEqual([(await ben.adminKey.state()).isFounder, (await anna.adminKey.state()).isFounder], [false, true]);
+  await ben.administration.addToGroup('Sales', ['Cleo Jones/Acme']);
+  const admin = (await administration.admins())[0]!;
+  assert.deepEqual([admin.name, admin.status, admin.until, admin.from.getTime() > 1e12], ['cn=Ben Miller/o=Acme', 'active', undefined, true]);
+  await administration.endAdmin(admin);
+  assert.equal((await administration.admins())[0]!.status, 'ended');
+  await administration.resumeAdmin(admin);
+
+  // A key for some.
+  await keys.create('board', { title: 'The board', people: ['Ben Miller/Acme'] });
+  const secret = await anna.database('notes').create({ title: 'Secret' }, { key: 'board' });
+  await anna.database('notes').create({ title: 'Open' });
+  await sync('notes');
+  const count = async (team: Tenant) => (await team.database('notes').query()).length;
+  assert.deepEqual([await count(ben), await count(cleo)], [2, 1]);
+  const key = (await keys.all())[0]!;
+  assert.deepEqual([key.id, key.title, key.comment, key.people.length, key.isHere], ['board', 'The board', undefined, 2, true]);
+  await keys.share('board', ['Cleo Jones/Acme']);
+  await keys.unshare('board', ['Ben Miller/Acme']);
+  await sync('notes');
+  assert.equal(await count(cleo), 2);
+  await administration.setAccess({ create: true, change: true, delete: true, undelete: true, read: true, readOthers: true });
+  await keys.setForDatabase('minutes', 'board');
+  assert.equal(await keys.ofDatabase('minutes'), 'board');
+  await keys.setForDatabase('minutes', undefined);
+  await keys.delete('board');
+  assert.deepEqual([await keys.all(), await keys.ofDatabase('minutes')], [[], undefined]);
+
+  // Erased everywhere.
+  await administration.purge('notes', [secret], { reason: 'By mistake' });
+  const purge = (await administration.purges())[0]!;
+  assert.deepEqual([purge.documents, purge.reason, purge.date.getTime() > 1e12], [[secret], 'By mistake', true]);
+  await sync('notes');
+  assert.deepEqual([await count(anna), await count(cleo)], [1, 1]);
+
+  // Links for guests.
+  assert.equal(await guests.access(), undefined);
+  await guests.setAccess({ maxDays: 90, maxBytes: 25_000_000 });
+  assert.equal((await guests.access())?.maxDays, 90);
+  const report = await anna.database('notes').create({ title: 'Report' });
+  await anna.database('notes').addFile(report, Uint8Array.from([72, 105]), { fileName: 'a.txt', mimeType: 'text/plain' });
+  const options = { name: 'Anna', pin: '4711', days: 14, limit: 5 };
+  const { link } = await guests.createReadLink('notes', report, options);
+  const info = await Guests.read(`https://example.org/guest#${link}`);
+  assert.deepEqual([info.name, info.isUpload], ['Anna', false]);
+  const refused = await Guests.open(link, { pin: '0000' }).then(
+    () => undefined,
+    (e) => e,
+  );
+  assert.ok(refused instanceof GuestRefused && !refused.isLocked && refused.attemptsLeft! > 0);
+  const content = await Guests.open(link, { pin: '4711' });
+  assert.deepEqual([content.fields.title, content.files[0]!.fileName, [...content.files[0]!.data]], ['Report', 'a.txt', [72, 105]]);
+  const upload = await guests.createUploadLink('gfolders_in', { ...options, readers: ['Ben Miller/Acme'] });
+  const files = [{ fileName: 'b.bin', data: new Uint8Array(100_000).fill(200) }];
+  const sent = await Guests.send(upload.link, { pin: '4711', type: 'application', fields: { title: 'From outside' }, files });
+  await sync('gfolders_in');
+  const inbox = ben.database('gfolders_in');
+  const got = await inbox.document(sent);
+  assert.deepEqual([got?.title, got?.type], ['From outside', 'application']);
+  assert.equal((await inbox.files(sent))[0]!.size, 100_000);
+  const mine = (await guests.links()).find((l) => l.isUpload)!;
+  assert.deepEqual([mine.id, mine.isRevoked, mine.until.getTime() > Date.now()], [upload.id, false, true]);
+  assert.equal((await guests.usage(mine))?.documents, 1);
+  await guests.setPin(mine, '0815');
+  await assert.rejects(Guests.send(upload.link, { pin: '4711', type: 'application', fields: {} }));
+  await guests.revoke(mine);
+  assert.ok((await guests.links()).some((l) => l.isUpload && l.isRevoked));
+
+  // What programs do.
+  const audience = { groups: ['Sales'] };
+  await provisioning.publishApp({ id: 'crm', title: 'Customers', data: { url: 'https://example.org' }, audience });
+  await provisioning.publishSyncSetup({ id: 'sales', databases: ['customers'], isRequired: true, audience });
+  await provisioning.setService('llm', { denyUse: true });
+  await administration.setGroupMail('Sales', 'sales@example.org');
+  const mailbox = await administration.createTeamMailbox('Sales');
+  await sync();
+  assert.deepEqual([(await provisioning.apps())[0]!.data, await provisioning.myApps()], [{ url: 'https://example.org' }, []]);
+  assert.deepEqual((await cleo.provisioning.myApps()).map((a) => a.title), ['Customers']);
+  assert.deepEqual(await cleo.provisioning.myDatabases(), [{ database: 'customers', isRequired: true }]);
+  assert.equal((await cleo.provisioning.service('llm'))?.denyUse, true);
+  assert.deepEqual(await cleo.administration.groupMails(), [{ group: 'sales', address: 'sales@example.org' }]);
+  assert.deepEqual(await cleo.administration.teamMailboxes(), [{ group: 'sales', id: mailbox }]);
+  const setup = (await provisioning.syncSetups())[0]!;
+  await provisioning.publishSyncSetup({ ...setup, isRequired: false });
+  await provisioning.withdrawSyncSetup('sales');
+  await provisioning.withdrawApp('crm');
+  await provisioning.setService('llm', undefined);
+  await administration.setGroupMail('Sales', undefined);
+  await administration.removeTeamMailbox('Sales');
+  assert.deepEqual([await provisioning.apps(), await provisioning.syncSetups(), await administration.teamMailboxes()], [[], [], []]);
+  assert.equal(await provisioning.service('llm'), undefined);
+
+  // Servers and databases.
+  const server = (await administration.trustedServers())[0]!;
+  await administration.distrustServer(server);
+  assert.deepEqual(await administration.trustedServers(), []);
+  await administration.trustServer(url);
+  await administration.setAllowedDatabases(['notes']);
+  assert.deepEqual(await administration.allowedDatabases(), ['notes']);
+  await assert.rejects(anna.database('other').create({}));
+  await administration.setAllowedDatabases(undefined);
+  assert.equal(await administration.allowedDatabases(), undefined);
+  for (const team of [anna, ben, cleo]) team.close();
 }

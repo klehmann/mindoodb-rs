@@ -191,6 +191,10 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
     suspend inline fun <reified T : Any> create(fields: T, readers: List<String>): String = createFor(json.encodeToString(fields), readers)
     @PublishedApi internal suspend fun createFor(fields: String, readers: List<String>): String =
         core.documents(name, DocumentRequest("create", fields = json.decodeFromString(fields), readers = readers))
+    /** A document that only those can read who have this key, see [Tenant.keys]. Returns its id. */
+    suspend inline fun <reified T : Any> create(fields: T, key: String): String = createKeyed(json.encodeToString(fields), key)
+    @PublishedApi internal suspend fun createKeyed(fields: String, key: String): String =
+        core.documents(name, DocumentRequest("create", fields = json.decodeFromString(fields), key = key))
     /** Null if everybody can read it who can read the database. */
     suspend fun readers(id: String): List<Reader>? = core.documents(name, DocumentRequest("readers", id))
     /** They can read all of it from now on, with its history and files. Only for documents that have readers. */

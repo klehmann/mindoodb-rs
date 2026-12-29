@@ -408,6 +408,138 @@ class TenantTest {
         }
     }
 
+    @Test fun moreForAdministrators() = runBlocking {
+        val url = System.getenv("MINDOODB_SERVER_URL")
+        assumeTrue(url != null)
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        try {
+            val anna = Tenant.create(File(dir, "anna"), "Our team", "Anna Smith/Acme", "secret")
+            anna.publish(url!!, File(System.getenv("MINDOODB_SERVER_USER")!!).readText(), System.getenv("MINDOODB_SERVER_PASSWORD")!!)
+            suspend fun join(at: String, name: String): Tenant {
+                anna.decideRequest(anna.readRequest(Tenant.requestToJoin(File(dir, at), name, "secret", "Laptop")), accept = true)
+                anna.sync()
+                return withTimeout(90_000) {
+                    var team = Tenant.enter(File(dir, at), "secret", url)
+                    while (team == null) { delay(3000); team = Tenant.enter(File(dir, at), "secret", url) }
+                    team
+                }
+            }
+            val ben = join("ben", "Ben Miller/Acme")
+            val cleo = join("cleo", "Cleo Jones/Acme")
+            suspend fun sync(vararg databases: String) { for (team in listOf(anna, ben, cleo, anna)) team.sync(*databases) }
+            val administration = anna.administration
+
+            // Another administrator.
+            val request = ben.administration.requestToBeAdmin("Laptop", "secret")
+            val asked = administration.readAdminRequest(request)
+            assertEquals(Triple("cn=Ben Miller/o=Acme", "Laptop", false), Triple(asked.name, asked.label, asked.code.isEmpty()))
+            administration.addAdmin(request)
+            sync()
+            assertEquals(Triple(false, true, true), Triple(ben.adminKey.state().isFounder, anna.adminKey.state().isFounder, ben.isAdmin))
+            ben.administration.addToGroup("Sales", listOf("Cleo Jones/Acme"))
+            val admin = administration.admins().single()
+            assertEquals(Triple("cn=Ben Miller/o=Acme", AdminStatus.ACTIVE, null), Triple(admin.name, admin.status, admin.until))
+            assertTrue(admin.from > Instant.EPOCH.plusSeconds(1_000_000_000))
+            administration.endAdmin(admin)
+            assertEquals(AdminStatus.ENDED, administration.admins().single().status)
+            administration.resumeAdmin(admin)
+
+            // A key for some.
+            val keys = anna.keys
+            keys.create("board", "The board", people = listOf("Ben Miller/Acme"))
+            val secret = anna["notes"].create(fieldsOf("title" to "Secret"), key = "board")
+            anna["notes"].create(fieldsOf("title" to "Open"))
+            sync("notes")
+            suspend fun count(team: Tenant) = team["notes"].query<JsonObject>().size
+            assertEquals(2 to 1, count(ben) to count(cleo))
+            val key = keys.all().single()
+            assertEquals(listOf("board", "The board", null, 2, true), listOf(key.id, key.title, key.comment, key.people.size, key.isHere))
+            keys.share("board", listOf("Cleo Jones/Acme"))
+            keys.unshare("board", listOf("Ben Miller/Acme"))
+            sync("notes")
+            assertEquals(2, count(cleo))
+            administration.setAccess(Access())
+            keys.setForDatabase("minutes", "board")
+            assertEquals("board", keys.ofDatabase("minutes"))
+            keys.setForDatabase("minutes", null)
+            keys.delete("board")
+            assertTrue(keys.all().isEmpty())
+
+            // Erased everywhere.
+            administration.purge("notes", listOf(secret), "By mistake")
+            val purge = administration.purges().single()
+            assertEquals(listOf(secret) to "By mistake", purge.documents to purge.reason)
+            assertTrue(purge.date > Instant.EPOCH.plusSeconds(1_000_000_000))
+            sync("notes")
+            assertEquals(1 to 1, count(anna) to count(cleo))
+
+            // Links for guests.
+            val guests = anna.guests
+            assertNull(guests.access())
+            guests.setAccess(GuestAccess())
+            assertEquals(GuestAccess(), guests.access())
+            val report = anna["notes"].create(fieldsOf("title" to "Report"))
+            anna["notes"].addFile(report, "Hi".toByteArray(), "text/plain", "a.txt")
+            val link = guests.createReadLink("notes", report, name = "Anna", pin = "4711", days = 14, limit = 5).link
+            val info = Guests.read("https://example.org/guest#$link")
+            assertEquals("Anna" to false, info.name to info.isUpload)
+            try { Guests.open(link, "0000"); fail("nothing went wrong") } catch (e: GuestRefused) { assertTrue(!e.isLocked && e.attemptsLeft!! > 0) }
+            val content = Guests.open(link, "4711")
+            assertEquals("Report" to "a.txt", content.fields["title"]!!.jsonPrimitive.content to content.files.single().fileName)
+            assertEquals("Hi", String(content.files.single().data))
+            val upload = guests.createUploadLink("gfolders_in", listOf("Ben Miller/Acme"), name = "Anna", pin = "4711", days = 14, limit = 5)
+            val file = GuestFile("b.bin", data = ByteArray(100_000))
+            val sent = Guests.send(upload.link, "4711", "application", fieldsOf("title" to "From outside"), listOf(file))
+            sync("gfolders_in")
+            val got = ben["gfolders_in"].document<JsonObject>(sent)!!
+            assertEquals("From outside" to "application", got["title"]!!.jsonPrimitive.content to got["type"]!!.jsonPrimitive.content)
+            val mine = guests.links().single { it.isUpload }
+            assertTrue(mine.id == upload.id && !mine.isRevoked && mine.until > Instant.now())
+            assertEquals(1L, guests.usage(mine)!!.documents)
+            guests.setPin(mine, "0815")
+            try { Guests.send(upload.link, "4711", "application", fieldsOf()); fail("nothing went wrong") } catch (_: GuestRefused) {}
+            guests.revoke(mine)
+            assertTrue(guests.links().any { it.isUpload && it.isRevoked })
+
+            // What programs do.
+            val audience = Audience(groups = listOf("Sales"))
+            val provisioning = anna.provisioning
+            provisioning.publishApp(PublishedApp("crm", title = "Customers", data = fieldsOf("url" to "https://example.org"), audience = audience))
+            provisioning.publishSyncSetup(SyncSetup("sales", databases = listOf("customers"), isRequired = true, audience = audience))
+            provisioning.setService(Service.LLM, fieldsOf("denyUse" to true))
+            administration.setGroupMail("Sales", "sales@example.org")
+            val mailbox = administration.createTeamMailbox("Sales")
+            sync()
+            assertEquals("https://example.org", provisioning.apps().single().data.jsonObject["url"]!!.jsonPrimitive.content)
+            assertEquals(0 to "Customers", provisioning.myApps().size to cleo.provisioning.myApps().single().title)
+            assertEquals(listOf(SyncedDatabase("customers", true)), cleo.provisioning.myDatabases())
+            assertEquals(JsonPrimitive(true), cleo.provisioning.service(Service.LLM)!!["denyUse"])
+            assertEquals(listOf(GroupMail("sales", "sales@example.org")), cleo.administration.groupMails())
+            assertEquals(listOf(TeamMailbox("sales", mailbox)), cleo.administration.teamMailboxes())
+            provisioning.publishSyncSetup(provisioning.syncSetups().single().copy(isRequired = false))
+            provisioning.withdrawSyncSetup("sales")
+            provisioning.withdrawApp("crm")
+            provisioning.setService(Service.LLM, null)
+            administration.setGroupMail("Sales", null)
+            administration.removeTeamMailbox("Sales")
+            assertTrue(provisioning.apps().isEmpty() && provisioning.syncSetups().isEmpty() && administration.teamMailboxes().isEmpty())
+            assertNull(provisioning.service(Service.LLM))
+
+            // Servers and databases.
+            administration.distrustServer(administration.trustedServers().single())
+            assertTrue(administration.trustedServers().isEmpty())
+            administration.trustServer(url)
+            administration.setAllowedDatabases(listOf("notes"))
+            assertEquals(listOf("notes"), administration.allowedDatabases())
+            fails { anna["other"].create(fieldsOf()) }
+            administration.setAllowedDatabases(null)
+            assertNull(administration.allowedDatabases())
+            for (team in listOf(anna, ben, cleo)) team.close()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private suspend fun join(name: String, at: File): Tenant {
         Tenant.askToJoin(at, System.getenv("MINDOODB_LINK")!!, "$name ${UUID.randomUUID()}/Acme", "secret", "Mac")
         return withTimeout(40_000) {

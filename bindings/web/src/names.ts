@@ -12,7 +12,7 @@ export const CORE = `${TALK}/core/`;
 export const PAGE = `${TALK}/page/`;
 
 const WRITES = [
-  'createTenant enter recover requestToJoin askToJoin deleteAt createDoc updateDoc changeDoc editDoc writeDoc createDocWith deleteDoc undeleteDoc',
+  'guest createTenant enter recover requestToJoin askToJoin deleteAt createDoc updateDoc changeDoc editDoc writeDoc createDocWith deleteDoc undeleteDoc',
   'createDraft commitDraft discardDraft restoreDoc addFile appendFile removeFile changePassword publish invite decideJoinRequest decideDevice',
   'deleteDatabase deleteTenant addOwnDevice removeOwnDevice importDocs importArchive manage directory person database documents askStore',
 ];

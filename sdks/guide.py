@@ -1,9 +1,9 @@
-"""The guide of one SDK, out of docs/guide.md: python3 sdks/guide.py swift|kotlin|jvm|dart|react-native|web|rust"""
+"""The guide of one SDK, out of docs/guide.md: python3 sdks/guide.py swift|kotlin|jvm|dart|react-native|web|node|rust"""
 import re, sys
 from pathlib import Path
 
-FENCES = {'swift': {'swift'}, 'kotlin': {'kotlin'}, 'jvm': {'kotlin'}, 'dart': {'dart'}, 'react-native': {'ts', 'tsx'}, 'web': {'ts', 'tsx'}, 'rust': {'rust'}}
-COLUMNS = {'swift': 'Swift', 'kotlin': 'Kotlin', 'jvm': 'Kotlin', 'dart': 'Dart', 'react-native': 'TypeScript', 'web': 'TypeScript', 'rust': 'Rust'}
+FENCES = {'swift': {'swift'}, 'kotlin': {'kotlin'}, 'jvm': {'kotlin'}, 'dart': {'dart'}, 'react-native': {'ts', 'tsx'}, 'web': {'ts', 'tsx'}, 'node': {'ts'}, 'rust': {'rust'}}
+COLUMNS = {'swift': 'Swift', 'kotlin': 'Kotlin', 'jvm': 'Kotlin', 'dart': 'Dart', 'react-native': 'TypeScript', 'web': 'TypeScript', 'node': 'TypeScript', 'rust': 'Rust'}
 LANGUAGES = {f for all in FENCES.values() for f in all}
 
 
@@ -69,8 +69,8 @@ def guide(sdk, text):
             out.append(line)
     assert not shown, 'a block has no end'
     text = re.sub(r'\n{3,}', '\n\n', '\n'.join(out)).strip() + '\n'
-    if sdk == 'web':
-        text = text.replace("'mindoodb-react-native", "'mindoodb-web")
+    if sdk in ['web', 'node']:
+        text = text.replace("'mindoodb-react-native", f"'mindoodb-{sdk}")
     if sdk == 'rust':
         for old, new in RUST.items():
             assert old in text, old

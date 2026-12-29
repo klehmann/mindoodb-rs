@@ -1,0 +1,14 @@
+{
+  "extends": "../react-native/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "allowImportingTsExtensions": false,
+    "rewriteRelativeImportExtensions": true,
+    "erasableSyntaxOnly": false,
+    "rootDir": "../react-native/src",
+    "outDir": "dist"
+  },
+  "include": ["../react-native/src/index.ts", "../react-native/src/core/node.ts"],
+  "exclude": []
+}

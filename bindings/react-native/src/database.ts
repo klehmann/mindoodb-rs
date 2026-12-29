@@ -183,10 +183,11 @@ export class Database<T extends object = Fields> {
 
   /**
    * Returns the id of the new document. With `readers` only they and the person at this device can read it, not even
-   * the administrator. They are people of the tenant, by their names.
+   * the administrator. They are people of the tenant, by their names. Or with a `key`, all who have that one: see
+   * `Tenant.keys`.
    */
-  create(fields: { [F in keyof T]: unknown }, { readers }: { readers?: string[] } = {}): Promise<string> {
-    if (readers) return this.ask('create', { fields: JSON.parse(encodeValues(fields)), readers });
+  create(fields: { [F in keyof T]: unknown }, { readers, key }: { readers?: string[]; key?: string } = {}): Promise<string> {
+    if (readers || key) return this.ask('create', { fields: JSON.parse(encodeValues(fields)), readers, key });
     return this.core.createDoc(this.name, encodeValues(fields));
   }
   /** Undefined if there is no such document. */

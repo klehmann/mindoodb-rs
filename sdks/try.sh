@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Uses what make.py made like a developer would: a new project takes the package out of a git repository
 # by its version, runs the first steps of the README, and the example app is built.
-#   sdks/try.sh swift|android|jvm|flutter|react-native|web|rust …
+#   sdks/try.sh swift|android|jvm|flutter|react-native|web|node|rust …
 # Needs Xcode; ANDROID_HOME and JAVA_HOME; flutter; for the web PLAYWRIGHT_DIR, a directory with Playwright.
 set -euo pipefail
 cd "$(dirname "$0")/.."; W=$PWD; T=$W/build/try
@@ -105,6 +105,21 @@ web_() {
   cp -R "$R/example" app; cd app
   npm pkg set "dependencies.mindoodb-web=git+file://$R#$VERSION"; npm install --no-audit --no-fund; npm run build
   node "$W/sdks/try-web.cjs" "$PWD"
+}
+node_() {
+  mkdir app; cd app; npm init -y > /dev/null; npm pkg set type=module
+  npm install --no-audit --no-fund "git+file://$R#$VERSION"
+  # As the README says.
+  (echo "const password = 'secret';"; sed -n '/^```ts$/,/^```$/p' "$R/README.md" | sed '/^```/d') > app.ts
+  mkdir data; node app.ts | tee /dev/stderr | grep -q '^1 Milk$'; node app.ts | grep -q '^2 Milk$'
+  cp -R "$R/example" ../example; cd ../example
+  npm pkg set "dependencies.mindoodb-node=git+file://$R#$VERSION"; npm install --no-audit --no-fund; npm run check
+  TEAM_PASSWORD=secret PORT=4793 node server.ts & service=$!; trap 'kill $service 2> /dev/null || true' EXIT
+  for i in $(seq 50); do curl -sf localhost:4793/items > /dev/null && break; sleep 0.2; done
+  id=$(curl -sf localhost:4793/items -d '{"title":"Milk"}' | sed 's/.*"id":"\([^"]*\)".*/\1/'); curl -sf localhost:4793/items -d '{"title":"Bread"}'
+  curl -sf -X PATCH "localhost:4793/items/$id" -d '{"done":true}'
+  curl -sf 'localhost:4793/items?search=milk' | tee /dev/stderr | grep -q '"done":true'
+  kill $service; wait $service
 }
 rust_() {
   python3 "$W/sdks/rust_snippets.py"

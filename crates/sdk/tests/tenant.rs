@@ -672,6 +672,132 @@ fn all_ways_into_a_tenant() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "needs a server"]
+fn more_for_administrators() -> Result<()> {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is missing"));
+    let url = var("MINDOODB_SERVER_URL");
+    let dir = Dir::new();
+    let anna = Tenant::create(dir.at("anna"), "Our team", "Anna Smith/Acme", "secret")?;
+    anna.publish(&url, Some((&std::fs::read_to_string(var("MINDOODB_SERVER_USER"))?, &var("MINDOODB_SERVER_PASSWORD"))))?;
+    let join = |at: &str, name: &str| -> Result<Tenant> {
+        let request = Tenant::request_to_join(dir.at(at), name, "secret", "Laptop")?;
+        anna.decide_request(&anna.read_request(&request)?, true)?;
+        anna.sync(&[])?;
+        Ok(enter(&dir, at, Some(&url)))
+    };
+    let (ben, cleo) = (join("ben", "Ben Miller/Acme")?, join("cleo", "Cleo Jones/Acme")?);
+    let sync = |databases: &[&str]| [&anna, &ben, &cleo, &anna].iter().for_each(|t| _ = t.sync(databases).unwrap());
+    let administration = anna.administration();
+
+    // Another administrator.
+    let request = ben.administration().request_to_be_admin("Laptop", "secret")?;
+    let asked = administration.read_admin_request(&request)?;
+    assert_eq!((asked.name.as_str(), asked.label.as_str(), asked.code.is_empty()), ("cn=Ben Miller/o=Acme", "Laptop", false));
+    administration.add_admin(&request, None)?;
+    sync(&[]);
+    assert!(ben.is_admin() && !ben.admin_key().state()?.is_founder && anna.admin_key().state()?.is_founder);
+    ben.administration().add_to_group("Sales", &["Cleo Jones/Acme"])?;
+    let admin = administration.admins()?.remove(0);
+    assert_eq!((admin.name.as_str(), admin.status, admin.until), ("cn=Ben Miller/o=Acme", AdminStatus::Active, None));
+    administration.end_admin(&admin, None)?;
+    assert_eq!(administration.admins()?[0].status, AdminStatus::Ended);
+    administration.resume_admin(&admin)?;
+
+    // A key for some.
+    let keys = anna.keys();
+    keys.create("board", Some("The board"), None, &["Ben Miller/Acme"])?;
+    let secret = anna.database("notes").create_with_key("board", &json!({ "title": "Secret" }))?;
+    anna.database("notes").create(&json!({ "title": "Open" }))?;
+    sync(&["notes"]);
+    let count = |team: &Tenant| titles(&team.database("notes")).len();
+    assert_eq!((count(&ben), count(&cleo)), (2, 1));
+    let key = keys.all()?.remove(0);
+    assert_eq!((key.id.as_str(), key.title.as_str(), key.people.len(), key.is_here), ("board", "The board", 2, true));
+    assert!(!cleo.keys().all()?[0].is_here);
+    keys.share("board", &["Cleo Jones/Acme"])?;
+    keys.unshare("board", &["Ben Miller/Acme"])?;
+    sync(&["notes"]);
+    assert_eq!(count(&cleo), 2);
+    administration.set_access(&Access::ALL, None)?;
+    keys.set_for_database("minutes", Some("board"))?;
+    assert_eq!(keys.of_database("minutes")?.as_deref(), Some("board"));
+    keys.set_for_database("minutes", None)?;
+    keys.delete("board")?;
+    assert!(keys.all()?.is_empty());
+
+    // Erased everywhere.
+    administration.purge("notes", &[&secret], Some("By mistake"))?;
+    let purge = administration.purges()?.remove(0);
+    assert_eq!((purge.documents, purge.reason.as_deref()), (vec![secret], Some("By mistake")));
+    sync(&["notes"]);
+    assert_eq!((count(&anna), count(&cleo)), (1, 1));
+
+    // Links for guests.
+    assert_eq!(anna.guests().access()?, None);
+    anna.guests().set_access(Some(&GuestAccess::default()))?;
+    let report = anna.database("notes").create(&json!({ "title": "Report" }))?;
+    anna.database("notes").add_file(&report, "a.txt", "text/plain", b"Hello")?;
+    let options = GuestLinkOptions { name: "Anna", pin: "4711", days: 14, limit: 5 };
+    let link = anna.guests().create_read_link("notes", &report, &options)?.link;
+    let info = Guests::read(&format!("https://example.org/guest#{link}"))?;
+    assert_eq!((info.name.as_str(), info.is_upload), ("Anna", false));
+    let refused = Guests::open(&link, "0000").unwrap_err();
+    assert!(refused.guest_refused().is_some_and(|r| !r.locked && r.attempts_left.is_some()));
+    let content = Guests::open(&link, "4711")?;
+    assert_eq!((title(&content.fields), &content.files[0].data[..]), ("Report", &b"Hello"[..]));
+    let upload = anna.guests().create_upload_link("gfolders_in", &["Ben Miller/Acme"], &options)?.link;
+    let file = GuestFile { file_name: "b.txt".into(), mime_type: "text/plain".into(), data: b"Hi".to_vec() };
+    let sent = Guests::send(&upload, "4711", "application", json!({ "title": "From outside" }).as_object().unwrap().clone(), vec![file])?;
+    sync(&["gfolders_in"]);
+    let got: Object = ben.database("gfolders_in").document(&sent)?.unwrap();
+    assert_eq!((title(&got), &got["type"]), ("From outside", &json!("application")));
+    let mut links = anna.guests().links()?;
+    assert_eq!(links.len(), 2);
+    links.retain(|l| l.is_upload);
+    assert_eq!(anna.guests().usage(&links[0])?.unwrap().documents, 1);
+    anna.guests().set_pin(&links[0], "0815")?;
+    assert!(Guests::open(&upload, "4711").is_err());
+    anna.guests().revoke(&links[0])?;
+    assert!(anna.guests().links()?.iter().any(|l| l.is_upload && l.is_revoked));
+
+    // What programs do.
+    let audience = Audience { groups: vec!["Sales".into()], ..Audience::default() };
+    let app = PublishedApp { title: "Customers".into(), audience: audience.clone(), ..PublishedApp::new("crm") };
+    let setup = SyncSetup { databases: vec!["customers".into()], is_required: true, audience, ..SyncSetup::new("sales") };
+    let provisioning = anna.provisioning();
+    provisioning.publish_app(&app)?;
+    provisioning.publish_sync_setup(&setup)?;
+    provisioning.set_service(Service::Llm, Some(&json!({ "denyUse": true })))?;
+    administration.set_group_mail("Sales", Some("sales@example.org"))?;
+    let mailbox = administration.create_team_mailbox("Sales")?;
+    sync(&[]);
+    assert_eq!((provisioning.apps()?[0].title.as_str(), provisioning.my_apps()?.len()), ("Customers", 0));
+    assert_eq!(cleo.provisioning().my_apps()?[0].id, "crm");
+    assert_eq!(cleo.provisioning().my_databases()?, [SyncedDatabase { database: "customers".into(), is_required: true }]);
+    assert_eq!(cleo.provisioning().service(Service::Llm)?.unwrap()["denyUse"], true);
+    assert_eq!(cleo.administration().group_mails()?[0].address, "sales@example.org");
+    assert_eq!(cleo.administration().team_mailboxes()?[0].id, mailbox);
+    provisioning.withdraw_app("crm")?;
+    provisioning.withdraw_sync_setup("sales")?;
+    provisioning.set_service(Service::Llm, None)?;
+    administration.set_group_mail("Sales", None)?;
+    administration.remove_team_mailbox("Sales")?;
+    assert!(provisioning.apps()?.is_empty() && provisioning.sync_setups()?.is_empty() && administration.team_mailboxes()?.is_empty());
+
+    // Servers and databases.
+    let server = administration.trusted_servers()?.remove(0);
+    administration.distrust_server(&server)?;
+    assert!(administration.trusted_servers()?.is_empty());
+    administration.trust_server(&url)?;
+    administration.set_allowed_databases(Some(&["notes"]))?;
+    assert_eq!(administration.allowed_databases()?, Some(vec!["notes".to_string()]));
+    assert!(anna.database("other").create(&json!({})).is_err());
+    administration.set_allowed_databases(None)?;
+    assert_eq!(administration.allowed_databases()?, None);
+    Ok(())
+}
+
 /// The same way. Two devices of one person, then without the server.
 #[cfg(feature = "direct")]
 #[test]

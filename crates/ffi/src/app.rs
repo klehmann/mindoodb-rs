@@ -225,6 +225,13 @@ pub fn recover(
     Ok(back.map(|a| Arc::new(Mindoo(Arc::new(a)))))
 }
 
+/// What guests do with a link, see `App::guest`.
+#[uniffi::export]
+pub fn guest(request: String) -> Result<String, MindooError> {
+    crash::watch();
+    App::guest(&request).map_err(err)
+}
+
 /// A file that is open for reading anywhere in it.
 #[derive(uniffi::Object)]
 pub struct FileReader(app::FileReader);

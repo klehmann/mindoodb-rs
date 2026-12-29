@@ -253,6 +253,35 @@ Everything runs in a worker, so the page stays smooth. Some things are different
 - **Files** are `Blob`s: `addFile(id, input.files[0], …)` takes one of any size, `fileAsBlob()` gives you one for a picture or a video.
 - **The server** has to allow the address of your page (`MINDOODB_CORS_ORIGIN`).
 <!-- end -->
+<!-- for node -->
+### A program, or a server
+
+```ts
+import { eq, field, Tenant } from 'mindoodb-node';
+
+interface Item {
+  title: string;
+  done: boolean;
+}
+
+const directory = 'data/team';
+const team = (await Tenant.exists(directory))
+  ? await Tenant.open(directory, { password })
+  : await Tenant.create(directory, { label: 'Our shopping', name: 'Anna Smith/Acme', password });
+const list = team.database<Item>('shopping');
+
+const id = await list.create({ title: 'Milk', done: false });
+await list.update(id, { done: true });
+const open = await list.query({ filter: eq(field('done'), false), sortBy: [{ field: 'title' }] });
+
+// As long as the program runs
+list.onChange(() => reindex());
+team.onServerChange(() => team.sync(['shopping']));
+```
+
+All work is done on other threads, so your program goes on answering meanwhile. A server keeps one `Tenant` for each person it works for.
+With TypeScript, `Item` gives results a type; what is in a document is not checked.
+<!-- end -->
 <!-- for react-native,web -->
 
 `useQuery` draws the list again after every change, by whomever. All work is done on other threads, so scrolling stays smooth.
@@ -266,7 +295,7 @@ because rules can apply to a whole organization, `*/o=Acme`. An app for families
 > **Which password?** Make a random one at the first start and keep it in the keychain or keystore. Nobody has to type it. The example
 > app does it this way. [What the password does](#the-password), and how to change it, is at the end.
 <!-- end -->
-<!-- for jvm,rust -->
+<!-- for jvm,rust,node -->
 > **Which password?** In a program for people, ask for it at the start, as the example does, or keep a random one in the keychain of the
 > system. A server gets it from wherever it has its other secrets. [What the password does](#the-password), and how to change it, is at the end.
 <!-- end -->
@@ -972,6 +1001,140 @@ From then on the device gets nothing any more, and nothing new from it counts. W
 tenant when it connects next, and its `sync` fails with a message that says so. A device that never connects again keeps what it has.
 `members()` shows both for each device, also for those that people took back themselves, and `cancelWipe` changes your mind.
 
+### Several administrators
+
+Whoever founded the tenant can make other people administrators, each at one device with a key of its own. They can do all that the founder
+can, but not make others administrators or decide which servers are trusted. Ben asks, and Anna gives it to him:
+
+```swift
+let request = try await ben.administration.requestToBeAdmin(device: "Ben's Mac", password: password)
+
+let asked = try await anna.administration.readAdminRequest(request)      // asked.code: the same as on Ben's screen?
+try await anna.administration.addAdmin(request)
+try await anna.sync()                                                    // and then Ben
+
+if let admin = try await anna.administration.admins().first {
+    try await anna.administration.endAdmin(admin, date: lastDay)         // without a date: at once
+}
+```
+
+```kotlin
+val request = ben.administration.requestToBeAdmin("Ben's laptop", password)
+
+val asked = anna.administration.readAdminRequest(request)                // asked.code: the same as on Ben's screen?
+anna.administration.addAdmin(request)
+anna.sync()                                                              // and then Ben
+
+val admin = anna.administration.admins().first()
+anna.administration.endAdmin(admin, lastDay)                             // without a date: at once
+```
+
+```rust
+let request = ben.administration().request_to_be_admin("Ben's laptop", &password)?;
+
+let asked = anna.administration().read_admin_request(&request)?;         // asked.code: the same as on Ben's screen?
+anna.administration().add_admin(&request, None)?;
+anna.sync(&[])?;                                                        // and then Ben
+
+if let Some(admin) = anna.administration().admins()?.first() {
+    anna.administration().end_admin(admin, Some(last_day))?;             // None: at once
+}
+```
+
+```dart
+final request = await ben.administration.requestToBeAdmin(device: "Ben's laptop", password: password);
+
+final asked = await anna.administration.readAdminRequest(request); // asked.code: the same as on Ben's screen?
+await anna.administration.addAdmin(request);
+await anna.sync(); // and then Ben
+
+final admin = (await anna.administration.admins()).first;
+await anna.administration.endAdmin(admin, lastDay); // without a date: at once
+```
+
+```ts
+const request = await ben.administration.requestToBeAdmin({ device: "Ben's laptop", password });
+
+const asked = await anna.administration.readAdminRequest(request); // asked.code: the same as on Ben's screen?
+await anna.administration.addAdmin(request);
+await anna.sync(); // and then Ben
+
+const [admin] = await anna.administration.admins();
+if (admin) await anna.administration.endAdmin(admin, lastDay); // without a date: at once
+```
+
+What somebody did as administrator stays when their time is over. `resumeAdmin` gives it back. This is not
+[the same key at several devices](#an-administrator-with-more-than-one-device), which is for the founder alone.
+
+### What administrators can do besides
+
+| I want to … | Swift | Kotlin | Dart | TypeScript | Rust |
+|---|---|---|---|---|---|
+| erase documents everywhere | `purge("notes", documents: ids)` | `purge("notes", ids)` | `purge('notes', ids)` | `purge('notes', ids)` | `purge("notes", &ids, None)` |
+| allow only some databases | `setAllowedDatabases(["notes"])` | `setAllowedDatabases(listOf("notes"))` | `setAllowedDatabases(['notes'])` | `setAllowedDatabases(['notes'])` | `set_allowed_databases(Some(&["notes"]))` |
+| trust another server | `trustServer(url)` | `trustServer(url)` | `trustServer(url)` | `trustServer(url)` | `trust_server(url)` |
+
+- **`purge` is for good.** `delete` leaves the history, so that `undelete` works. `purge` erases documents with their history and files, here
+  at once, and on the server and all other devices with their next sync. Nothing brings them back. `purges` has what was erased.
+- **Allowed databases.** Without a list, everybody can start a database by writing to it. With one, everybody, also administrators, can only
+  open and sync those.
+- **Trusted servers** are those whose word counts for when something was written, see
+  [`confirmed`](#as-it-was-and-at-the-same-time). `publish` adds the server of the tenant.
+
+### Apps, databases and services for people
+
+`provisioning` has what administrators decide for the programs of the others. MindooDB Haven follows it, and your program can, too. Here all
+in the group Sales get a database without looking for it:
+
+```swift
+let sales = Audience(groups: ["Sales"])
+try await team.provisioning.publishSyncSetup(SyncSetup(id: "sales", databases: ["customers"], audience: sales))
+
+// At the start, on every device:
+let mine = try await team.provisioning.myDatabases()
+try await team.sync(mine.map(\.database))
+```
+
+```kotlin
+val sales = Audience(groups = listOf("Sales"))
+team.provisioning.publishSyncSetup(SyncSetup("sales", databases = listOf("customers"), audience = sales))
+
+// At the start, on every device:
+val mine = team.provisioning.myDatabases()
+team.sync(*mine.map { it.database }.toTypedArray())
+```
+
+```rust
+let sales = Audience { groups: vec!["Sales".into()], ..Audience::default() };
+let setup = SyncSetup { databases: vec!["customers".into()], audience: sales, ..SyncSetup::new("sales") };
+team.provisioning().publish_sync_setup(&setup)?;
+
+// At the start, on every device:
+let mine = team.provisioning().my_databases()?;
+team.sync(&mine.iter().map(|d| d.database.as_str()).collect::<Vec<_>>())?;
+```
+
+```dart
+const sales = Audience(groups: ['Sales']);
+await team.provisioning.publishSyncSetup(const SyncSetup('sales', databases: ['customers'], audience: sales));
+
+// At the start, on every device:
+final mine = await team.provisioning.myDatabases();
+await team.sync([for (final d in mine) d.database]);
+```
+
+```ts
+const sales = { groups: ['Sales'] };
+await team.provisioning.publishSyncSetup({ id: 'sales', databases: ['customers'], audience: sales });
+
+// At the start, on every device:
+const mine = await team.provisioning.myDatabases();
+await team.sync(mine.map((d) => d.database));
+```
+
+`publishApp` and `myApps` do the same for apps, `setService` and `service` for language models, calls and event pages. No server enforces
+any of this: use [rights](#groups-rights-and-people-who-leave) for what people must not see or do.
+
 ### Sync, and how far it is
 
 Call `sync` when the app starts, when it comes to the front, and when the server says that there is something new. The first sync of
@@ -1021,7 +1184,7 @@ To stop it, cancel the task.
 <!-- for kotlin,jvm -->
 To stop it, cancel the coroutine.
 <!-- end -->
-<!-- for dart,react-native,web -->
+<!-- for dart,react-native,web,node -->
 To stop it, call `team.cancelSync()`.
 <!-- end -->
 <!-- for rust -->
@@ -1029,7 +1192,7 @@ To stop it, call `team.cancelSync()` on another thread, or in the closure for th
 <!-- end -->
 If the connection breaks or the app is closed, nothing is lost: the next sync goes on from there.
 
-<!-- for swift,kotlin,jvm,dart,react-native,rust -->
+<!-- for swift,kotlin,jvm,dart,react-native,rust,node -->
 ### Without a server, from device to device
 
 Devices of a tenant can also sync with each other: in the same Wi-Fi without any internet, and over the internet by a direct
@@ -1070,7 +1233,7 @@ for (const device of (await team.devices()).filter((d) => d.isNearby)) await tea
 The rules of the tenant hold here too: a device only hands out what the other person may read, and only takes what they may write.
 By default, name servers and relays of n0 help devices to find each other over the internet; they see which ones, but no content.
 With the reach `network` nothing leaves the network. The other device must have the app open: phones stop apps in the background.
-<!-- for jvm,rust -->
+<!-- for jvm,rust,node -->
 The firewall of the computer may ask whether the program may accept connections.
 <!-- end -->
 
@@ -1113,7 +1276,8 @@ And in the sections below: [find words](#words), [find what means the same](#nea
 [categories with totals](#categories-and-totals), also
 [across tenants](#across-tenants), [join documents](#documents-that-belong-together),
 [the history of a document](#history), [try out changes](#drafts),
-[documents only for some people](#only-for-some-people), [copies](#copies-and-documents-in-a-file),
+[documents only for some people](#only-for-some-people), [links for guests](#links-for-guests),
+[copies](#copies-and-documents-in-a-file),
 [earlier states and conflicts](#as-it-was-and-at-the-same-time), [attach files](#files-that-travel-with-your-documents),
 [where the data is, and in which format](#your-data-on-the-device), [another password](#the-password).
 
@@ -1371,7 +1535,7 @@ await db.readFiles(async (file) =>
 const hits = await db.search('invoice');
 ```
 
-<!-- for kotlin,jvm,dart,react-native,web,rust -->
+<!-- for kotlin,jvm,dart,react-native,web,rust,node -->
 `wordsOfPdf` stands for a library of your choice.
 
 <!-- end -->
@@ -2562,6 +2726,103 @@ const people = await notes.readers(id); // undefined for a document without read
 Whoever creates it is always one of them, so `readers: []` is for this person alone. `removeReaders` keeps what comes from now on from
 somebody; what they have, they keep. If all readers lose their keys for good, nobody can open the document again.
 
+#### A key for a group of documents
+
+With readers, each document has its own list. If the same people read many documents, give them a key, which has one list for all of them.
+Only administrators can make one, but it stays closed even to them if they are not among the people:
+
+```swift
+try await team.keys.create("board", title: "The board", people: ["Ben Miller/Acme"])
+try await notes.create(["title": "New office"], key: "board")
+try await team.keys.setForDatabase("minutes", "board")           // for all new documents there
+```
+
+```kotlin
+team.keys.create("board", "The board", people = listOf("Ben Miller/Acme"))
+notes.create(fieldsOf("title" to "New office"), key = "board")
+team.keys.setForDatabase("minutes", "board")                     // for all new documents there
+```
+
+```rust
+team.keys().create("board", Some("The board"), None, &["Ben Miller/Acme"])?;
+notes.create_with_key("board", &json!({ "title": "New office" }))?;
+team.keys().set_for_database("minutes", Some("board"))?;                // for all new documents there
+```
+
+```dart
+await team.keys.create('board', title: 'The board', people: ['Ben Miller/Acme']);
+await notes.create({'title': 'New office'}, key: 'board');
+await team.keys.setForDatabase('minutes', 'board'); // for all new documents there
+```
+
+```ts
+await team.keys.create('board', { title: 'The board', people: ['Ben Miller/Acme'] });
+await notes.create({ title: 'New office' }, { key: 'board' });
+await team.keys.setForDatabase('minutes', 'board'); // for all new documents there
+```
+
+The person at this device always has it, too. `share` gives it to somebody else, who can then also read what was written before. `unshare`
+takes it back: their devices delete it, and what the others write from then on has a new one. `setForDatabase` needs limits, see
+[`setAccess`](#groups-rights-and-people-who-leave).
+
+### Links for guests
+
+Somebody who is not in the tenant can read one document, or hand some in, with a link and a PIN. An administrator allows it once:
+
+```swift
+try await team.guests.setAccess(GuestAccess())                   // at most 90 days and 25 MB for a link
+let made = try await team.guests.createReadLink("reports", id, name: "Anna Smith", pin: pin, days: 14, limit: 5)
+
+// The guest, without a tenant:
+let content = try await Guests.open(made.link, pin: pin)
+print(content.fields["title"]?.string ?? "", content.files.count)
+```
+
+```kotlin
+team.guests.setAccess(GuestAccess())                             // at most 90 days and 25 MB for a link
+val made = team.guests.createReadLink("reports", id, name = "Anna Smith", pin = pin, days = 14, limit = 5)
+
+// The guest, without a tenant:
+val content = Guests.open(made.link, pin)
+println("${content.fields["title"]} ${content.files.size}")
+```
+
+```rust
+team.guests().set_access(Some(&GuestAccess { max_days: 90, max_bytes: 25_000_000 }))?;
+let options = GuestLinkOptions { name: "Anna Smith", pin: &pin, days: 14, limit: 5 };
+let made = team.guests().create_read_link("reports", &id, &options)?;
+
+// The guest, without a tenant:
+let content = Guests::open(&made.link, &pin)?;
+println!("{} {}", content.fields["title"], content.files.len());
+```
+
+```dart
+await team.guests.setAccess(const GuestAccess()); // at most 90 days and 25 MB for a link
+final made = await team.guests.createReadLink('reports', id, name: 'Anna Smith', pin: pin, days: 14, limit: 5);
+
+// The guest, without a tenant:
+final content = await Guests.open(made.link, pin: pin);
+print('${content.fields['title']} ${content.files.length}');
+```
+
+```ts
+await team.guests.setAccess({ maxDays: 90, maxBytes: 25_000_000 });
+const made = await team.guests.createReadLink('reports', id, { name: 'Anna Smith', pin, days: 14, limit: 5 });
+
+// The guest, without a tenant:
+const content = await Guests.open(made.link, { pin });
+console.log(content.fields.title, content.files.length);
+```
+
+- **The link has the key**, so the server cannot read what it hands out. Put it after the `#` of an address of yours: browsers do not send
+  that part. Send the PIN another way.
+- **A read link shows a copy** of the document and its files as they are now. Later changes do not get into it.
+- **`createUploadLink`** is for the other direction. What guests hand in with `Guests.send` gets into a database whose name starts with
+  `gfolders_`, readable only for you and the readers you name.
+- **`usage`** asks the server how often a link was used, `revoke` ends it at once. After too many wrong PINs a link is locked until
+  `setPin`. The guest gets `GuestRefused` then, with the attempts that are left.
+
 ### Copies, and documents in a file
 
 `copy` takes a document to another database, also to one of another tenant that is open in the app:
@@ -2866,6 +3127,13 @@ const id = await trips.addFileFrom(trip, picked.uri, { fileName: 'tram.jpg', mim
 await trips.saveFile(trip, id, `${cache}/tram.jpg`); // for <Image source={{ uri: `file://${cache}/tram.jpg` }} />
 ```
 <!-- end -->
+<!-- for node -->
+```ts
+const id = await trips.addFileFrom(trip, 'tram.jpg', { fileName: 'tram.jpg', mimeType: 'image/jpeg' });
+const bytes = await trips.readFile(trip, id);
+await trips.saveFile(trip, id, 'copy.jpg'); // to the disk, not encrypted there
+```
+<!-- end -->
 <!-- for web -->
 ```ts
 const id = await trips.addFile(trip, input.files[0], { fileName: 'tram.jpg', mimeType: 'image/jpeg' });
@@ -2905,6 +3173,12 @@ await trips.addFileStream(trip, response.stream, fileName: 'map.pdf', mimeType: 
 ```
 
 <!-- for web -->
+```ts
+const { body } = await fetch(url);
+await trips.addFileStream(trip, body!, { fileName: 'map.pdf', mimeType: 'application/pdf' });
+```
+<!-- end -->
+<!-- for node -->
 ```ts
 const { body } = await fetch(url);
 await trips.addFileStream(trip, body!, { fileName: 'map.pdf', mimeType: 'application/pdf' });
@@ -2995,6 +3269,15 @@ answer range requests with `read(start, count)`.
 <!-- for react-native -->
 Players take a path or an address. Save the file with `saveFile(trip, id, path)` and delete it afterwards; it is not encrypted there.
 <!-- end -->
+<!-- for node -->
+A server answers a request for a range with only those bytes. `pieces()` can go straight into a response:
+
+```ts
+const film = await trips.openFile(trip, id);
+const part = await film.read(start, end - start);
+await pipeline(Readable.from(film.pieces()), response); // of node:stream and node:stream/promises
+```
+<!-- end -->
 <!-- for web -->
 `fileAsBlob(trips, trip, file)` makes a `Blob`, and `URL.createObjectURL` an address for `<video>`, which can then go to any place in it.
 <!-- end -->
@@ -3034,7 +3317,7 @@ In short: SQLite files with SQLCipher, in a directory of your choice, with keys 
 
 ### Where it is
 
-<!-- for swift,kotlin,jvm,dart,react-native,rust -->
+<!-- for swift,kotlin,jvm,dart,react-native,rust,node -->
 Everything of a tenant is in the directory that you name in `create`, `open` or `askToJoin`, and nowhere else. MindooDB has no place of its
 own. Take one that belongs to your app and that the system does not clean up:
 <!-- end -->
@@ -3046,7 +3329,7 @@ empties, and not `documentsDirectory`, which people may see in Files.
 <!-- for kotlin -->
 `filesDir`, which is `/data/data/<package>/files`. Not `cacheDir`, which the system empties, and not external storage.
 <!-- end -->
-<!-- for jvm,rust -->
+<!-- for jvm,rust,node -->
 `~/Library/Application Support/<app>` on a Mac, `%APPDATA%\<app>` on Windows, `~/.local/share/<app>` or for a service `/var/lib/<app>` on
 Linux. A disk of this computer, not one in the network. Only one process may use the directory at a time, with one `Tenant` object.
 <!-- end -->
@@ -3101,12 +3384,13 @@ a version.
 
 <!-- for rust -->
 `Tenant::choose_storage`, called before `create` or `askToJoin`, can also keep the store without SQLCipher, as `Storage::Plain` or
-`Storage::Files`, so that MindooDB for Node.js can open it too. Documents and files are encrypted then as well, but their ids, times and
+`Storage::Files`, so that programs with the npm package
+`mindoodb` can open it too. Documents and files are encrypted then as well, but their ids, times and
 authors can be read.
 <!-- end -->
-<!-- for swift,kotlin,jvm,dart,react-native -->
-`create` and `askToJoin` can also keep the store without SQLCipher (`storage`, *plain* or *files*), so that MindooDB for Node.js can open it
-too. Documents and files are encrypted then as well, but their ids, times and authors can be read.
+<!-- for swift,kotlin,jvm,dart,react-native,node -->
+`create` and `askToJoin` can also keep the store without SQLCipher (`storage`, *plain* or *files*), so that programs with the npm package
+`mindoodb` can open it too. Documents and files are encrypted then as well, but their ids, times and authors can be read.
 <!-- end -->
 
 ### The password
@@ -3141,7 +3425,7 @@ app is ended in the middle of it, either the old or the new password is right, n
 - **Nobody can reset it.** Without the password the data on this device is lost. If others have the tenant too, delete the directory and
   join again; another device of yours can [let this one in](#another-device-of-your-own). If this was the only device,
   everything is lost, also what is on a server, because nobody else has the keys.
-<!-- for swift,kotlin,jvm,dart,react-native,rust -->
+<!-- for swift,kotlin,jvm,dart,react-native,rust,node -->
 - **When your app makes the password itself**, save the new one next to the old one first, then change it, then delete the old one. After a
   crash try both.
 - **If you want people to type one**, ask for it at the start and give it to `open`, which fails if it is wrong. Better still, keep a random
@@ -3169,7 +3453,7 @@ and could not be opened. So set `android:allowBackup="false"` in the manifest, a
 [another device](#another-device-of-your-own).
 
 <!-- end -->
-<!-- for jvm,rust -->
+<!-- for jvm,rust,node -->
 Copy the directory while no program uses it, so that all files are of the same moment. The copy needs the password. Do not go on with it
 on a second computer at the same time: that one joins as [another device](#another-device-of-your-own).
 <!-- end -->

@@ -154,6 +154,9 @@ public struct Tenant: @unchecked Sendable {
     public func sync(_ databases: String..., progress: (@MainActor @Sendable (SyncProgress) -> Void)? = nil) async throws -> SyncResult {
         try await run(nil, databases, progress)
     }
+    public func sync(_ databases: [String], progress: (@MainActor @Sendable (SyncProgress) -> Void)? = nil) async throws -> SyncResult {
+        try await run(nil, databases, progress)
+    }
     private func run(_ device: Device?, _ databases: [String], _ progress: (@MainActor @Sendable (SyncProgress) -> Void)?) async throws -> SyncResult {
         let result = try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -229,6 +232,12 @@ public struct Tenant: @unchecked Sendable {
     public var administration: Administration { Administration(core: core) }
     public var adminKey: AdminKey { AdminKey(core: core) }
     public var recovery: Recovery { Recovery(core: core) }
+    /// Keys for some people of the tenant.
+    public var keys: Keys { Keys(core: core) }
+    /// Links for people who are not in the tenant.
+    public var guests: Guests { Guests(core: core) }
+    /// Apps, databases and services that administrators set up for others.
+    public var provisioning: Provisioning { Provisioning(core: core) }
     /// For comparing before another device approves this one.
     public var deviceCode: String { core.deviceCode() }
     public func waitingDevices() async throws -> [OwnDevice] { try await inBackground { try core.waitingDevices() } }

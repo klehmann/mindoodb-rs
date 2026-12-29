@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import * as core from '../src/core/node.ts';
 import { Tenant, type Device } from '../src/index.ts';
-import { cases, waysIn, type Assert } from './common.ts';
+import { cases, moreForAdministrators, waysIn, type Assert } from './common.ts';
 
 let dir: string;
 beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), 'mindoodb'))));
@@ -54,6 +54,12 @@ test('wrong password', async () => {
 const server = process.env.MINDOODB_SERVER_URL;
 test('all ways into a tenant', { skip: server ? false : 'no MINDOODB_SERVER_URL, see interop/joining.sh' }, () =>
   waysIn(dir, assert as Assert, server!, {
+    file: readFileSync(process.env.MINDOODB_SERVER_USER!, 'utf8'),
+    password: process.env.MINDOODB_SERVER_PASSWORD!,
+  }),
+);
+test('more for administrators', { skip: server ? false : 'no MINDOODB_SERVER_URL' }, () =>
+  moreForAdministrators(dir, assert as Assert, server!, {
     file: readFileSync(process.env.MINDOODB_SERVER_USER!, 'utf8'),
     password: process.env.MINDOODB_SERVER_PASSWORD!,
   }),

@@ -1,6 +1,9 @@
 import * as core from '#core';
 import { AdminKey } from './adminKey.ts';
 import { Administration } from './administration.ts';
+import { Guests } from './guests.ts';
+import { Keys } from './keys.ts';
+import { Provisioning } from './provisioning.ts';
 import { Recovery, type Help } from './recovery.ts';
 import { Database, toPath } from './database.ts';
 import { Draft } from './draft.ts';
@@ -55,6 +58,9 @@ export class Tenant {
     this.administration = new Administration(core);
     this.adminKey = new AdminKey(core);
     this.recovery = new Recovery(core);
+    this.keys = new Keys(core);
+    this.guests = new Guests(core);
+    this.provisioning = new Provisioning(core);
   }
   private core: core.MindooLike;
   private readonly opened = new Map<string, Database<any>>();
@@ -67,6 +73,12 @@ export class Tenant {
   readonly administration: Administration;
   readonly adminKey: AdminKey;
   readonly recovery: Recovery;
+  /** Keys for some people of the tenant. */
+  readonly keys: Keys;
+  /** Links for people who are not in the tenant. */
+  readonly guests: Guests;
+  /** Apps, databases and services that administrators set up for others. */
+  readonly provisioning: Provisioning;
 
   static exists(directory: string): Promise<boolean> {
     return core.hasTenant(toPath(directory));

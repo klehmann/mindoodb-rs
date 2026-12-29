@@ -1,0 +1,6 @@
+{
+  "extends": "../../react-native/tsconfig.json",
+  "compilerOptions": { "paths": { "mindoodb-node": ["../dist/index.d.ts"] } },
+  "include": ["*.ts"],
+  "exclude": []
+}

@@ -13,6 +13,8 @@ export interface AdminKeyState {
   openUntil?: Date;
   /** The labels of the devices with a part. */
   devices: string[];
+  /** It is the key of whoever founded the tenant, which can make others administrators, and not one of this device alone. */
+  isFounder: boolean;
 }
 export interface AdminKeySheet {
   /** To print, best as a QR code: nobody can show it again. */
@@ -52,8 +54,8 @@ export class AdminKey {
   private core: core.MindooLike;
 
   async state(): Promise<AdminKeyState> {
-    const { access, until, devices } = await manage(this.core, { do: 'adminKey' });
-    return { access, openUntil: until ? new Date(until) : undefined, devices };
+    const { until, ...state } = await manage(this.core, { do: 'adminKey' });
+    return { ...state, openUntil: until ? new Date(until) : undefined };
   }
   /**
    * Gives each device of the person a part, and returns a sheet to print: with it, one device alone can open the key,

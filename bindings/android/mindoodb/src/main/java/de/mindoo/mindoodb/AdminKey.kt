@@ -24,6 +24,8 @@ import uniffi.mindoodb_ffi.Mindoo
     val access: AdminAccess,
     /** The labels of the devices with a part. */
     val devices: List<String>,
+    /** It is the key of whoever founded the tenant, which can make others administrators, and not one of this device alone. */
+    val isFounder: Boolean,
     private val until: Long? = null,
 ) {
     /** If it is open. */

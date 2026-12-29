@@ -199,6 +199,7 @@ const without: Record<string, (from: string, ...args: any[]) => unknown> = {
   askToJoin: (_, dir: string, link: string, name: string, password: string, device: string) =>
     wasm.ask_to_join(dir, link, name, password, device),
   requestToJoin: (_, dir: string, name: string, password: string, device: string) => wasm.request_to_join(dir, name, password, device),
+  guest: (_, request: string) => wasm.guest(request),
   waitingRequest: (_, dir: string) => wasm.waiting_request(dir),
   waitingCode: (_, dir: string) => wasm.waiting_code(dir),
   secondsToWait: (_, dir: string) => wasm.seconds_to_wait(dir),

@@ -2,7 +2,7 @@
 """Puts together the packages that developers get, each as the content of a repository of its own:
 library, sources, guide and example. The build.sh of each binding must have run for all platforms.
 
-    python3 sdks/make.py [swift|android|jvm|flutter|react-native|web|rust …]    into build/sdks/mindoodb-sdk-…
+    python3 sdks/make.py [swift|android|jvm|flutter|react-native|web|node|rust …]    into build/sdks/mindoodb-sdk-…
 
 sdks/try.sh uses them like a developer would, and sdks/push.sh puts them on GitHub."""
 import gzip, json, re, shutil, subprocess, sys
@@ -16,7 +16,7 @@ B = ROOT / 'bindings'
 VERSION = '0.0.7'
 OWNER = 'klehmann'
 PLATFORM = {
-    'swift': 'iOS and macOS', 'android': 'Android', 'jvm': 'desktops and servers with Java', 'flutter': 'Flutter and Dart', 'react-native': 'React Native', 'web': 'browsers', 'rust': 'programs in Rust',
+    'swift': 'iOS and macOS', 'android': 'Android', 'jvm': 'desktops and servers with Java', 'flutter': 'Flutter and Dart', 'react-native': 'React Native', 'web': 'browsers', 'node': 'Node.js', 'rust': 'programs in Rust',
 }
 LANGUAGE = {'android': 'kotlin', 'flutter': 'dart'}
 # What the library of each is made from, and for which platforms.
@@ -26,7 +26,7 @@ PHONES = ['aarch64-linux-android', 'armv7-linux-androideabi', 'x86_64-linux-andr
 CRATE = {
     'swift': ('mindoodb-ffi', APPLE), 'android': ('mindoodb-ffi', PHONES), 'jvm': ('mindoodb-ffi', COMPUTERS),
     'flutter': ('mindoodb_dart', APPLE + PHONES),
-    'react-native': ('mindoodb-rn', APPLE[1:] + PHONES), 'web': ('mindoodb-wasm,mindoodb-iroh-web', ['wasm32-unknown-unknown']), 'rust': ('mindoodb', COMPUTERS),
+    'react-native': ('mindoodb-rn', APPLE[1:] + PHONES), 'web': ('mindoodb-wasm,mindoodb-iroh-web', ['wasm32-unknown-unknown']), 'node': ('mindoodb-rn', COMPUTERS), 'rust': ('mindoodb', COMPUTERS),
 }
 # GitHub takes no larger files.
 LARGEST = 100_000_000
@@ -138,6 +138,18 @@ def web(to):
     return {'SIZE': f'{len(gzip.compress(wasm)) / 1e6:.1f}'}
 
 
+def node(to):
+    for part in ['dist', 'native']:
+        built(B / 'node' / part, to / part)
+    package = json.loads((B / 'node/package.json').read_text()) | {'version': VERSION}
+    (to / 'package.json').write_text(json.dumps(package, indent=2) + '\n')
+    copy(ROOT / 'sdks/node-example', to / 'example', '.')
+    (to / '.gitignore').write_text('node_modules/\nexample/data/\n.DS_Store\n')
+    libraries = [p for p in (to / 'native').rglob('*') if p.is_file()]
+    assert len(libraries) == 5, f'only {libraries}'
+    return {'SIZE': f'{sum(p.stat().st_size for p in libraries) / 1e6:.0f}'}
+
+
 def rust(to):
     """The source, for Cargo builds it with the program."""
     crates = {'sdk': 'mindoodb', 'core': 'mindoodb-core', 'iroh': 'mdb-iroh'}
@@ -178,7 +190,7 @@ def symbols(sdk):
         print(f'    {p.name}: {megabytes(p)} MB')
 
 
-MAKE = {'swift': swift, 'android': android, 'jvm': jvm, 'flutter': flutter, 'react-native': react_native, 'web': web, 'rust': rust}
+MAKE = {'swift': swift, 'android': android, 'jvm': jvm, 'flutter': flutter, 'react-native': react_native, 'web': web, 'node': node, 'rust': rust}
 
 
 def make(sdk):

@@ -1,5 +1,5 @@
 use crate::draft::Info;
-use crate::{AdminKey, Administration, Database, Draft, Error, Help, Recovery, Result};
+use crate::{AdminKey, Administration, Database, Draft, Error, Guests, Help, Keys, Provisioning, Recovery, Result};
 use mindoodb_core::app::App;
 use mindoodb_core::live;
 use std::path::Path;
@@ -202,6 +202,18 @@ impl Tenant {
     }
     pub fn recovery(&self) -> Recovery {
         Recovery(self.0.clone())
+    }
+    /// Keys for some people of the tenant.
+    pub fn keys(&self) -> Keys {
+        Keys(self.0.clone())
+    }
+    /// Links for people who are not in the tenant.
+    pub fn guests(&self) -> Guests {
+        Guests(self.0.clone())
+    }
+    /// Apps, databases and services that administrators set up for others.
+    pub fn provisioning(&self) -> Provisioning {
+        Provisioning(self.0.clone())
     }
     /// A link with which people can ask to join for so many days. `label` is a note for administrators. With `person`,
     /// such as `Ben Miller/Acme`, it is only for them and needs no code: whoever has the link is taken for them.

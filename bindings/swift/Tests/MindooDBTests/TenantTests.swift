@@ -567,3 +567,128 @@ private let serverForAll = ProcessInfo.processInfo.environment["MINDOODB_SERVER_
     #expect(try await ben.ownDevices().isEmpty)
     await #expect(throws: MindooError.self) { try await second.sync("notes") }
 }
+
+@Test(.enabled(if: serverForAll != nil)) func moreForAdministrators() async throws {
+    let environment = ProcessInfo.processInfo.environment, url = serverForAll!
+    let user = try String(contentsOfFile: environment["MINDOODB_SERVER_USER"]!, encoding: .utf8)
+    let dir = directory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let anna = try await Tenant.create(at: dir.appending(path: "anna"), label: "Our team", name: "Anna Smith/Acme", password: "secret")
+    try await anna.publish(to: URL(string: url)!, user: user, password: environment["MINDOODB_SERVER_PASSWORD"]!)
+    func join(_ place: String, _ name: String) async throws -> Tenant {
+        let at = dir.appending(path: place)
+        let request = try await Tenant.requestToJoin(at: at, name: name, password: "secret", device: "Laptop")
+        try await anna.decideRequest(anna.readRequest(request), accept: true)
+        _ = try await anna.sync()
+        for _ in 0..<30 {
+            if let team = try await Tenant.enter(at: at, password: "secret", server: url) { return team }
+            try await Task.sleep(for: .seconds(3))
+        }
+        throw CancellationError()
+    }
+    let ben = try await join("ben", "Ben Miller/Acme"), cleo = try await join("cleo", "Cleo Jones/Acme")
+    func sync(_ databases: String...) async throws { for team in [anna, ben, cleo, anna] { _ = try await team.sync(databases) } }
+    let administration = anna.administration, keys = anna.keys, guests = anna.guests, provisioning = anna.provisioning
+
+    // Another administrator.
+    let request = try await ben.administration.requestToBeAdmin(device: "Laptop", password: "secret")
+    let asked = try await administration.readAdminRequest(request)
+    #expect(asked.name == "cn=Ben Miller/o=Acme" && asked.label == "Laptop" && !asked.code.isEmpty)
+    try await administration.addAdmin(request)
+    try await sync()
+    #expect(try await [ben.adminKey.state().isFounder, anna.adminKey.state().isFounder, ben.isAdmin] == [false, true, true])
+    try await ben.administration.addToGroup("Sales", ["Cleo Jones/Acme"])
+    let admin = try await administration.admins()[0]
+    #expect(admin.name == "cn=Ben Miller/o=Acme" && admin.status == .active && admin.until == nil && admin.from.timeIntervalSince1970 > 1e9)
+    try await administration.endAdmin(admin)
+    #expect(try await administration.admins().map(\.status) == [.ended])
+    try await administration.resumeAdmin(admin)
+
+    // A key for some.
+    try await keys.create("board", title: "The board", people: ["Ben Miller/Acme"])
+    let secret = try await anna["notes"].create(["title": "Secret"], key: "board")
+    try await anna["notes"].create(["title": "Open"])
+    try await sync("notes")
+    func count(_ team: Tenant) async throws -> Int { try await team["notes"].query().count }
+    #expect(try await [count(ben), count(cleo)] == [2, 1])
+    let key = try await keys.all()[0]
+    #expect(key.id == "board" && key.title == "The board" && key.comment == nil && key.people.count == 2 && key.isHere)
+    try await keys.share("board", with: ["Cleo Jones/Acme"])
+    try await keys.unshare("board", with: ["Ben Miller/Acme"])
+    try await sync("notes")
+    #expect(try await count(cleo) == 2)
+    try await administration.setAccess(Access())
+    try await keys.setForDatabase("minutes", "board")
+    #expect(try await keys.ofDatabase("minutes") == "board")
+    try await keys.setForDatabase("minutes", nil)
+    try await keys.delete("board")
+    #expect(try await keys.all().isEmpty)
+
+    // Erased everywhere.
+    try await administration.purge("notes", documents: [secret], reason: "By mistake")
+    let purge = try await administration.purges()[0]
+    #expect(purge.documents == [secret] && purge.reason == "By mistake" && purge.date.timeIntervalSince1970 > 1e9)
+    try await sync("notes")
+    #expect(try await [count(anna), count(cleo)] == [1, 1])
+
+    // Links for guests.
+    #expect(try await guests.access() == nil)
+    try await guests.setAccess(GuestAccess())
+    #expect(try await guests.access() == GuestAccess())
+    let report = try await anna["notes"].create(["title": "Report"])
+    _ = try await anna["notes"].addFile(Data("Hi".utf8), to: report, name: "a.txt", mimeType: "text/plain")
+    let link = try await guests.createReadLink("notes", report, name: "Anna", pin: "4711", days: 14, limit: 5).link
+    let info = try await Guests.read("https://example.org/guest#\(link)")
+    #expect(info.name == "Anna" && !info.isUpload)
+    await #expect { try await Guests.open(link, pin: "0000") } throws: { ($0 as? GuestRefused).map { !$0.isLocked && $0.attemptsLeft! > 0 } ?? false }
+    let content = try await Guests.open(link, pin: "4711")
+    #expect(content.fields["title"] == "Report" && content.files == [GuestFile(fileName: "a.txt", mimeType: "text/plain", data: Data("Hi".utf8))])
+    let upload = try await guests.createUploadLink("gfolders_in", readers: ["Ben Miller/Acme"], name: "Anna", pin: "4711", days: 14, limit: 5)
+    let file = GuestFile(fileName: "b.bin", data: Data(count: 100_000))
+    let sent = try await Guests.send(upload.link, pin: "4711", type: "application", fields: ["title": "From outside"], files: [file])
+    try await sync("gfolders_in")
+    let got: JSON? = try await ben["gfolders_in"].document(sent)
+    #expect(got?["title"] == "From outside" && got?["type"] == "application")
+    let mine = try await guests.links().first { $0.isUpload }!
+    #expect(mine.id == upload.id && !mine.isRevoked && mine.until > Date())
+    #expect(try await guests.usage(mine)?.documents == 1)
+    try await guests.setPin(mine, "0815")
+    await #expect(throws: GuestRefused.self) { try await Guests.send(upload.link, pin: "4711", type: "application", fields: [:]) }
+    try await guests.revoke(mine)
+    #expect(try await guests.links().contains { $0.isUpload && $0.isRevoked })
+
+    // What programs do.
+    let sales = Audience(groups: ["Sales"])
+    try await provisioning.publishApp(PublishedApp(id: "crm", title: "Customers", data: ["url": "https://example.org"], audience: sales))
+    try await provisioning.publishSyncSetup(SyncSetup(id: "sales", databases: ["customers"], isRequired: true, audience: sales))
+    try await provisioning.setService(.llm, ["denyUse": true])
+    try await administration.setGroupMail("Sales", "sales@example.org")
+    let mailbox = try await administration.createTeamMailbox("Sales")
+    try await sync()
+    #expect(try await provisioning.apps()[0].data == ["url": "https://example.org"])
+    #expect(try await provisioning.myApps().isEmpty)
+    #expect(try await cleo.provisioning.myApps().map(\.title) == ["Customers"])
+    let databases = try await cleo.provisioning.myDatabases()
+    #expect(databases.map(\.database) == ["customers"] && databases[0].isRequired)
+    #expect(try await cleo.provisioning.service(.llm)?["denyUse"] == true)
+    #expect(try await cleo.administration.groupMails().map { [$0.group, $0.address] } == [["sales", "sales@example.org"]])
+    #expect(try await cleo.administration.teamMailboxes().map(\.id) == [mailbox])
+    try await provisioning.publishSyncSetup(provisioning.syncSetups()[0])
+    try await provisioning.withdrawSyncSetup("sales")
+    try await provisioning.withdrawApp("crm")
+    try await provisioning.setService(.llm, nil)
+    try await administration.setGroupMail("Sales", nil)
+    try await administration.removeTeamMailbox("Sales")
+    #expect(try await [provisioning.apps().count, provisioning.syncSetups().count, administration.teamMailboxes().count] == [0, 0, 0])
+    #expect(try await provisioning.service(.llm) == nil)
+
+    // Servers and databases.
+    try await administration.distrustServer(administration.trustedServers()[0])
+    #expect(try await administration.trustedServers().isEmpty)
+    try await administration.trustServer(URL(string: url)!)
+    try await administration.setAllowedDatabases(["notes"])
+    #expect(try await administration.allowedDatabases() == ["notes"])
+    await #expect(throws: MindooError.self) { try await anna["other"].create([:] as JSON) }
+    try await administration.setAllowedDatabases(nil)
+    #expect(try await administration.allowedDatabases() == nil)
+}

@@ -34,3 +34,5 @@ bindings/web/wasm
 bindings/jvm/.gradle
 bindings/jvm/**/build
 bindings/jvm/mindoodb/src/main/resources
+bindings/node/dist
+bindings/node/native

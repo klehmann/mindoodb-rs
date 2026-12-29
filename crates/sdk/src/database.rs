@@ -263,6 +263,10 @@ impl Database {
     pub fn create_for(&self, readers: &[&str], fields: &impl Serialize) -> Result<String> {
         self.ask(json!({ "do": "create", "fields": serde_json::to_value(fields)?, "readers": readers }))
     }
+    /// A document that only those can read who have this key, see [`Tenant::keys`](crate::Tenant::keys). Returns its id.
+    pub fn create_with_key(&self, key: &str, fields: &impl Serialize) -> Result<String> {
+        self.ask(json!({ "do": "create", "fields": serde_json::to_value(fields)?, "key": key }))
+    }
     /// None if everybody can read it who can read the database.
     pub fn readers(&self, id: &str) -> Result<Option<Vec<Reader>>> {
         self.ask(json!({ "do": "readers", "id": id }))

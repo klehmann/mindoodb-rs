@@ -168,6 +168,10 @@ pub fn enter(dir: String, password: String, server: Option<String>) -> Result<Op
 pub fn recover(dir: String, password: String, device: String, help: String, server: Option<String>) -> Result<Option<Mindoo>> {
     Ok(App::recover_with(Path::new(&dir), &password, &device, &help, server.as_deref())?.map(Mindoo::of))
 }
+/// What guests do with a link, see `App::guest`.
+pub fn guest(request: String) -> Result<String> {
+    App::guest(&request)
+}
 fn join_request(r: mindoodb_core::app::JoinRequest) -> JoinRequest {
     JoinRequest {
         id: r.id,

@@ -97,6 +97,53 @@ export interface AccessRule {
   idPrefixes?: string[];
 }
 
+/** Somebody whom the founder of the tenant made an administrator, at one device. */
+export interface Admin {
+  id: string;
+  name: string;
+  /** What the device is called. */
+  label: string;
+  /** `scheduled`: the time has not come. `ending`: active, and the end is set. */
+  status: 'scheduled' | 'active' | 'ending' | 'ended';
+  from: Date;
+  until?: Date;
+  isThis: boolean;
+}
+/** Who asks to become an administrator. */
+export interface AdminRequest {
+  name: string;
+  /** What the device is called. */
+  label: string;
+  /** To compare with the one on their screen. */
+  code: string;
+}
+/** Documents that all devices and servers erase. */
+export interface Purge {
+  id: string;
+  database: string;
+  documents: string[];
+  reason?: string;
+  date: Date;
+}
+/** A server that says when it received something. */
+export interface TrustedServer {
+  id: string;
+  /** Undefined if nobody noted it. */
+  url?: string;
+}
+export interface GroupMail {
+  group: string;
+  address: string;
+}
+/**
+ * Its databases are `tmail_<id>` for mail and `tcal_<id>` for appointments, which only the group can read. Others can put
+ * something in.
+ */
+export interface TeamMailbox {
+  group: string;
+  id: string;
+}
+
 export const manage = async (core: core.MindooLike, request: { do: string } & Record<string, unknown>): Promise<any> =>
   JSON.parse(await core.manage(JSON.stringify(request)));
 
@@ -179,5 +226,111 @@ export class Administration {
   }
   async deleteRule(id: string): Promise<void> {
     await manage(this.core, { do: 'deleteRule', id });
+  }
+
+  // ---- further administrators
+
+  /**
+   * Makes this device a key of its own to administer the tenant with. Send the answer to whoever founded the tenant, who
+   * gives it to {@link addAdmin}. It counts after a `sync` there and then here. Asking again gives the same key. `device`
+   * is what people call this device, `password` that of the tenant here.
+   */
+  requestToBeAdmin({ device, password }: { device: string; password: string }): Promise<string> {
+    return manage(this.core, { do: 'requestToBeAdmin', label: device, password });
+  }
+  /** Who asks. Compare the code with the one on their screen before {@link addAdmin}. */
+  readAdminRequest(request: string): Promise<AdminRequest> {
+    return manage(this.core, { do: 'readAdminRequest', request });
+  }
+  /**
+   * They may do all that the founder can, but not make others administrators or decide which servers are trusted.
+   * `from`: not before that time.
+   */
+  async addAdmin(request: string, { from }: { from?: Date } = {}): Promise<void> {
+    await manage(this.core, { do: 'addAdmin', request, from: from?.getTime() });
+  }
+  /** Those whom the founder added, also after their time is over. */
+  async admins(): Promise<Admin[]> {
+    const all: any[] = await manage(this.core, { do: 'admins' });
+    return all.map(({ from, until, ...a }) => ({ ...a, from: new Date(from), until: until == null ? undefined : new Date(until) }));
+  }
+  /** From `date` on, or at once, what they do as administrator does not count any more. What they did stays. */
+  async endAdmin(admin: Admin, date?: Date): Promise<void> {
+    await manage(this.core, { do: 'endAdmin', id: admin.id, at: date?.getTime() });
+  }
+  /** Takes the end back, also one that has passed: then they are administrator again from now on. */
+  async resumeAdmin(admin: Admin): Promise<void> {
+    await manage(this.core, { do: 'resumeAdmin', id: admin.id });
+  }
+
+  // ---- databases and servers
+
+  /**
+   * Erases documents with their history and files, here at once, and on servers and all other devices when they sync.
+   * Nothing brings them back. Returns the id of the order.
+   */
+  purge(database: string, documents: string[], { reason }: { reason?: string } = {}): Promise<string> {
+    return manage(this.core, { do: 'purge', database, documents, reason });
+  }
+  /** What administrators had erased, the latest first. */
+  async purges(): Promise<Purge[]> {
+    const all: any[] = await manage(this.core, { do: 'purges' });
+    return all.map(({ reason, date, ...p }) => ({ ...p, reason: reason ?? undefined, date: new Date(date) }));
+  }
+  /**
+   * For devices and servers that have not done it yet. What is erased stays erased there, but a device that still has a
+   * document brings it back.
+   */
+  async cancelPurge(purge: Purge): Promise<void> {
+    await manage(this.core, { do: 'cancelPurge', id: purge.id });
+  }
+  /** Undefined: everybody in the tenant can start a database. */
+  async allowedDatabases(): Promise<string[] | undefined> {
+    return (await manage(this.core, { do: 'allowedDatabases' })) ?? undefined;
+  }
+  /**
+   * From now on, everybody, also administrators, can only open and sync these databases. What is there already in others
+   * stays where it is. Undefined: all.
+   */
+  async setAllowedDatabases(databases: string[] | undefined): Promise<void> {
+    await manage(this.core, { do: 'setAllowedDatabases', databases });
+  }
+  /**
+   * Those whose word counts for when something was written, see `Database.asOf` with `confirmed`. `publish` adds the server
+   * of the tenant.
+   */
+  async trustedServers(): Promise<TrustedServer[]> {
+    const all: any[] = await manage(this.core, { do: 'trustedServers' });
+    return all.map(({ id, url }) => ({ id, url: url ?? undefined }));
+  }
+  /** Asks the server at this address for its key. Only for whoever founded the tenant. */
+  async trustServer(url: string): Promise<void> {
+    await manage(this.core, { do: 'trustServer', url });
+  }
+  /** Its word does not count any more for what comes from now on. */
+  async distrustServer(server: TrustedServer): Promise<void> {
+    await manage(this.core, { do: 'distrustServer', id: server.id });
+  }
+
+  // ---- mail of groups
+
+  /** Where mail for all members of a group goes. */
+  groupMails(): Promise<GroupMail[]> {
+    return manage(this.core, { do: 'groupMails' });
+  }
+  /** Undefined takes the address away. */
+  async setGroupMail(group: string, address: string | undefined): Promise<void> {
+    await manage(this.core, { do: 'setGroupMail', group, address });
+  }
+  teamMailboxes(): Promise<TeamMailbox[]> {
+    return manage(this.core, { do: 'teamMailboxes' });
+  }
+  /** Gives a group the databases of a {@link TeamMailbox}. Returns the id. One that is there stays. */
+  createTeamMailbox(group: string): Promise<string> {
+    return manage(this.core, { do: 'createTeamMailbox', group });
+  }
+  /** Nobody can read its databases any more. */
+  async removeTeamMailbox(group: string): Promise<void> {
+    await manage(this.core, { do: 'removeTeamMailbox', group });
   }
 }

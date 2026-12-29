@@ -1948,3 +1948,407 @@ fn coming_back_without_a_device() {
     back.remove_recovery_sheets().unwrap();
     assert!(recover("sheet-3", &help(&text, "my first school")).is_err());
 }
+
+/// Four people of a tenant on a server. The first one founded it.
+fn four(dir: &Dir) -> ([App; 4], String, tokio::runtime::Runtime) {
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, running) = serve(&dir.0.join("server"), &boss);
+    let anna = App::create(&dir.0.join("anna"), "Our team", "Anna/Team", "pass").unwrap();
+    anna.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    let link = anna.invite(None, 7, None).unwrap();
+    let [ben, cleo, dora] = ["Ben", "Cleo", "Dora"].map(|name| {
+        let at = dir.0.join(name);
+        App::ask_to_join(&at, &link, &format!("{name}/Team"), "pass", &format!("{name}'s phone")).unwrap();
+        anna.admit_everyone().unwrap();
+        App::enter(&at, "pass", None).unwrap().unwrap()
+    });
+    told(&[&anna, &ben, &cleo, &dora]);
+    ([anna, ben, cleo, dora], url, running)
+}
+
+/// Others administer the tenant too, each with a key of their own.
+#[test]
+fn more_administrators() {
+    use mindoodb_core::app::{AdminAccess, AdminStatus};
+    let dir = Dir::new("app-admins");
+    let ([anna, ben, cleo, _], url, _running) = four(&dir);
+    assert!(anna.admins().unwrap().is_empty() && anna.admin_key().unwrap().is_founder && !ben.admin_key().unwrap().is_founder);
+    assert!(anna.request_to_be_admin("Laptop", "pass").is_err() && ben.request_to_be_admin("Laptop", "wrong").is_err());
+
+    let request = ben.request_to_be_admin("Ben's laptop", "pass").unwrap();
+    assert!(request.starts_with("mdb://admin-request/"));
+    // It has the key, but it does not count yet.
+    assert!(!ben.is_admin() && ben.add_to_group("Editors", &["Ben/Team"]).is_err());
+    let seen = anna.read_admin_request(&request).unwrap();
+    assert_eq!((seen.name.as_str(), seen.label.as_str()), ("cn=Ben/o=Team", "Ben's laptop"));
+    assert_eq!(ben.read_admin_request(&request).unwrap().code, seen.code);
+    assert!(ben.add_admin(&request, None).is_err() && cleo.add_admin(&request, None).is_err());
+    anna.add_admin(&request, None).unwrap();
+    told(&[&anna, &ben, &cleo]);
+    assert!(ben.is_admin() && !cleo.is_admin());
+    let key = ben.admin_key().unwrap();
+    assert_eq!((key.access, key.is_founder), (AdminAccess::Whole, false));
+    let [one] = &anna.admins().unwrap()[..] else { panic!() };
+    assert_eq!((one.name.as_str(), one.label.as_str(), one.status, one.is_this), ("cn=Ben/o=Team", "Ben's laptop", AdminStatus::Active, false));
+    assert!(ben.admins().unwrap()[0].is_this);
+
+    // Ben does what an administrator does, and it counts for everybody.
+    ben.add_to_group("Editors", &["Cleo/Team"]).unwrap();
+    let new = App::request_to_join(&dir.0.join("eve"), "Eve/Team", "pass", "Phone").unwrap();
+    ben.decide_join_request(&new, true).unwrap();
+    let eve = enter_soon(&dir.0.join("eve"), "pass", Some(&url));
+    told(&[&ben, &anna, &cleo, &eve]);
+    for a in [&anna, &cleo, &eve] {
+        assert_eq!(a.groups().unwrap().iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["editors"]);
+        assert!(a.members().unwrap().iter().any(|m| m.name == "cn=Eve/o=Team"));
+    }
+    // But not what is up to the founder.
+    let cleos = cleo.request_to_be_admin("Phone", "pass").unwrap();
+    for refused in [ben.add_admin(&cleos, None), ben.end_admin(&one.id, None), ben.trust_server(&url), ben.share_admin_key().map(|_| ())] {
+        assert!(refused.unwrap_err().to_string().contains("founded"));
+    }
+    // It is still there after a restart, also with another password.
+    ben.change_password("pass", "new-pass").unwrap();
+    drop(ben);
+    let ben = App::open(&dir.0.join("Ben"), "new-pass").unwrap();
+    assert!(ben.is_admin());
+    // Nothing is lost for the tenant when this device goes.
+    assert_eq!(ben.request_to_be_admin("x", "new-pass").unwrap_err().to_string(), "this person is an administrator already");
+
+    // Later, and not any more.
+    let soon = mindoodb_core::now_ms() + 3_600_000;
+    anna.add_admin(&cleos, Some(soon)).unwrap();
+    let status = |a: &App, name: &str| a.admins().unwrap().into_iter().find(|x| x.name.contains(name)).unwrap();
+    assert_eq!((status(&anna, "Cleo").status, status(&anna, "Cleo").from), (AdminStatus::Scheduled, soon));
+    anna.end_admin(&one.id, Some(soon)).unwrap();
+    assert_eq!((status(&anna, "Ben").status, status(&anna, "Ben").until), (AdminStatus::Ending, Some(soon)));
+    anna.resume_admin(&one.id).unwrap();
+    assert_eq!(status(&anna, "Ben").status, AdminStatus::Active);
+    anna.end_admin(&one.id, None).unwrap();
+    assert!(anna.end_admin("nobody", None).is_err());
+    told(&[&anna, &ben, &cleo]);
+    assert!(!ben.is_admin() && !cleo.is_admin() && ben.delete_group("Editors").is_err());
+    assert_eq!((status(&ben, "Ben").status, ben.admin_key().unwrap().access), (AdminStatus::Ended, AdminAccess::None));
+    // What Ben did stays.
+    assert_eq!(cleo.groups().unwrap().len(), 1);
+    anna.resume_admin(&one.id).unwrap();
+    told(&[&anna, &ben]);
+    assert!(ben.is_admin());
+    // Whoever has only such a key may take the tenant off the device.
+    ben.delete_tenant(false).unwrap();
+    assert!(anna.delete_tenant(false).is_err());
+}
+
+/// Keys that some people have, documents erased for good, databases and servers of a tenant.
+#[test]
+fn keys_and_upkeep() {
+    use mindoodb_core::app::Access;
+    let dir = Dir::new("app-upkeep");
+    let ([anna, ben, cleo, _], url, _running) = four(&dir);
+    let ask = |app: &App, request: Value| app.documents("notes", &request.to_string()).map(|a| serde_json::from_str::<Value>(&a).unwrap());
+    let both = || [&anna, &ben, &cleo, &anna, &ben, &cleo].map(|a| a.sync(&["notes"]).unwrap());
+    let create = |app: &App, title: &str, key: &str| ask(app, json!({ "do": "create", "fields": { "title": title }, "key": key }));
+
+    for wrong in ["", " ", "default", "$publicinfos", "$x"] {
+        assert!(anna.create_key(wrong, None, None, &[]).is_err(), "{wrong}");
+    }
+    assert!(ben.create_key("board", None, None, &[]).is_err() && anna.create_key("board", None, None, &["Nobody/Team"]).is_err());
+    assert!(anna.keys().unwrap().is_empty());
+    anna.create_key("board", Some("Board"), Some("For the board"), &["Ben/Team"]).unwrap();
+    assert!(anna.create_key("board", None, None, &[]).is_err());
+    both();
+    let of = |a: &App| a.keys().unwrap().remove(0);
+    let k = of(&ben);
+    assert_eq!((k.id.as_str(), k.title.as_str(), k.comment.as_deref(), k.is_here), ("board", "Board", Some("For the board"), true));
+    assert_eq!(k.people, ["cn=Anna/o=Team", "cn=Ben/o=Team"]);
+    assert!(!of(&cleo).is_here);
+    let first = create(&ben, "Salaries", "board").unwrap();
+    assert!(create(&cleo, "Mine", "board").is_err());
+    assert!(ask(&ben, json!({ "do": "create", "fields": {}, "key": "board", "readers": [] })).is_err());
+    both();
+    assert_eq!((titles(&anna), titles(&cleo)), (vec!["Salaries".to_string()], vec![]));
+
+    // Somebody more sees what was there before too.
+    anna.share_key("board", &["Cleo/Team"]).unwrap();
+    both();
+    assert_eq!(titles(&cleo), ["Salaries"]);
+    assert_eq!(of(&anna).people.len(), 3);
+    // And somebody less nothing of what comes.
+    assert!(anna.unshare_key("board", &["Anna/Team"]).is_err());
+    anna.unshare_key("board", &["Cleo/Team"]).unwrap();
+    both();
+    assert!(!of(&cleo).is_here && of(&anna).people.len() == 2);
+    create(&ben, "Bonus", "board").unwrap();
+    both();
+    assert_eq!(titles(&anna).len(), 2);
+    assert!(!titles(&cleo).contains(&"Bonus".to_string()));
+    drop(cleo);
+    let cleo = App::open(&dir.0.join("Cleo"), "pass").unwrap();
+    assert!(!of(&cleo).is_here);
+    anna.share_key("board", &["Cleo/Team"]).unwrap();
+    [&anna, &ben, &cleo].iter().for_each(|a| assert_eq!(a.sync(&["notes"]).unwrap().refused, 0));
+    assert!(of(&cleo).is_here);
+    // Also what the server kept from Cleo in between.
+    assert_eq!(titles(&cleo), ["Bonus", "Salaries"]);
+    anna.unshare_key("board", &["Cleo/Team"]).unwrap();
+    [&anna, &ben, &cleo].iter().for_each(|a| assert_eq!(a.sync(&["notes"]).unwrap().refused, 0));
+
+    // The key of a database.
+    let open = Access { create: true, change: true, delete: true, undelete: true, read: true, read_others: true };
+    assert!(anna.set_database_key("notes", Some("board")).unwrap_err().to_string().contains("limits"));
+    anna.set_access(None, Some(&open)).unwrap();
+    assert!(anna.set_database_key("notes", Some("other")).is_err() && anna.set_database_key("*", None).is_err());
+    anna.set_database_key("notes", Some("board")).unwrap();
+    [&anna, &ben, &cleo].iter().for_each(|a| assert_eq!(a.sync(&["notes"]).unwrap().refused, 0));
+    assert_eq!((ben.database_key("notes").unwrap().as_deref(), ben.database_key("films").unwrap()), (Some("board"), None));
+    add(&ben, "Plans");
+    [&ben, &anna, &cleo].iter().for_each(|a| assert_eq!(a.sync(&["notes"]).unwrap().refused, 0));
+    assert!(titles(&anna).contains(&"Plans".into()) && !titles(&cleo).contains(&"Plans".into()));
+    anna.set_database_key("notes", None).unwrap();
+    assert_eq!(anna.database_key("notes").unwrap(), None);
+    anna.set_access(None, None).unwrap();
+    anna.delete_key("board").unwrap();
+    assert!(anna.keys().unwrap().is_empty() && anna.delete_key("board").is_err() && titles(&anna).contains(&"Bonus".into()));
+
+    // Erased everywhere, and it does not come back.
+    let all = || [&anna, &ben, &cleo, &anna, &ben, &cleo].map(|a| a.sync(&["notes"]).unwrap());
+    all();
+    let id = first.as_str().unwrap();
+    assert!(ben.purge("notes", &[id], None).is_err() && anna.purge("directory", &[id], None).is_err() && anna.purge("notes", &[], None).is_err());
+    let order = anna.purge("notes", &[id], Some("The law says so")).unwrap();
+    assert!(anna.doc("notes", id).unwrap().is_none());
+    all();
+    assert!(!titles(&anna).contains(&"Salaries".into()) && !titles(&ben).contains(&"Salaries".into()));
+    assert!(ben.doc("notes", id).unwrap().is_none());
+    let [p] = &ben.purges().unwrap()[..] else { panic!() };
+    assert_eq!((&p.id, p.database.as_str(), &p.documents[..], p.reason.as_deref()), (&order, "notes", &[id.to_string()][..], Some("The law says so")));
+    assert!(p.date > 0 && ben.cancel_purge(&order).is_err());
+    anna.cancel_purge(&order).unwrap();
+    assert!(anna.purges().unwrap().is_empty());
+
+    // Which databases there may be.
+    assert_eq!(anna.allowed_databases().unwrap(), None);
+    anna.set_allowed_databases(Some(&["notes"])).unwrap();
+    assert_eq!(anna.access(None).unwrap(), None, "this must not switch limits on");
+    told(&[&anna, &ben]);
+    assert_eq!(ben.allowed_databases().unwrap(), Some(vec!["notes".to_string()]));
+    let film = r#"{"title":"x"}"#;
+    assert!(ben.create_doc("films", film).unwrap_err().to_string().contains("allowed database list"));
+    // Not even whoever decided it.
+    assert!(anna.create_doc("films", film).is_err());
+    add(&ben, "Still");
+    ben.sync(&["notes"]).unwrap();
+    assert!(ben.set_allowed_databases(None).is_err());
+    anna.set_allowed_databases(None).unwrap();
+    told(&[&anna, &ben]);
+    assert_eq!(ben.allowed_databases().unwrap(), None);
+    ben.create_doc("films", film).unwrap();
+    ben.sync(&["films"]).unwrap();
+
+    // Publishing made the server of the tenant a trusted one.
+    let [server] = &ben.trusted_servers().unwrap()[..] else { panic!() };
+    assert_eq!(server.url.as_deref(), Some(url.as_str()));
+    assert!(ben.distrust_server(&server.id).is_err() && anna.distrust_server("x").is_err());
+    anna.distrust_server(&server.id).unwrap();
+    assert!(anna.trusted_servers().unwrap().is_empty());
+    anna.trust_server(&url).unwrap();
+    assert_eq!(anna.trusted_servers().unwrap()[0].id, server.id);
+
+    // As programs in other languages ask.
+    let ask = |request: Value| anna.manage(&request.to_string()).map(|a| serde_json::from_str::<Value>(&a).unwrap());
+    assert_eq!(ask(json!({ "do": "trustedServers" })).unwrap(), json!([{ "id": server.id, "url": url }]));
+    ask(json!({ "do": "createKey", "id": "k2", "members": ["Ben/Team"] })).unwrap();
+    assert_eq!(ask(json!({ "do": "keys" })).unwrap()[0]["isHere"], true);
+    ask(json!({ "do": "setAllowedDatabases", "databases": ["a"] })).unwrap();
+    assert_eq!(ask(json!({ "do": "allowedDatabases" })).unwrap(), json!(["a"]));
+    ask(json!({ "do": "setAllowedDatabases" })).unwrap();
+    assert_eq!(ask(json!({ "do": "purges" })).unwrap(), json!([]));
+    assert_eq!(ask(json!({ "do": "admins" })).unwrap(), json!([]));
+}
+
+/// Links for people without an account.
+#[test]
+fn guests() {
+    use mindoodb_core::app::{GuestAccess, GuestContent, GuestFile, GuestLinkKind, GuestRefused, NewGuestLink};
+    let dir = Dir::new("app-guests");
+    let ([anna, ben, cleo, _], url, _running) = four(&dir);
+    let link = |about, pin: &str| NewGuestLink { about, name: "Anna of the team".into(), pin: pin.into(), days: 7, limit: None };
+    let offer = ben.create_doc("offers", r#"{ "title": "Offer 7", "price": 12 }"#).unwrap();
+    ben.add_file("offers", &offer, "offer.txt", "text/plain", b"cheap").unwrap();
+    let read = GuestLinkKind::Read { database: "offers".into(), id: offer.clone() };
+    // The administrator decides whether there are guests at all.
+    assert!(ben.create_guest_link(&link(read.clone(), "2468")).unwrap_err().to_string().contains("switched off"));
+    assert!(ben.set_guest_access(Some(&GuestAccess::default())).is_err() && ben.guest_access().unwrap().is_none());
+    let most = GuestAccess { max_days: 30, max_bytes: 1 << 20 };
+    anna.set_guest_access(Some(&most)).unwrap();
+    assert!(anna.access(None).unwrap().is_none());
+    told(&[&anna, &ben, &cleo]);
+    assert_eq!(ben.guest_access().unwrap(), Some(most));
+    assert!(ben.create_guest_link(&link(read.clone(), "12")).is_err());
+    assert!(ben.create_guest_link(&NewGuestLink { days: 31, ..link(read.clone(), "2468") }).is_err());
+
+    // To read a document as it is now.
+    let made = ben.create_guest_link(&link(read, "2468")).unwrap();
+    ben.update_doc("offers", &offer, r#"{ "price": 99 }"#).unwrap();
+    let address = format!("https://example.org/offer#{}", made.link);
+    let info = App::read_guest_link(&address).unwrap();
+    assert_eq!((info.name.as_str(), info.is_upload, info.server.as_str()), ("Anna of the team", false, url.as_str()));
+    assert!(App::read_guest_link("https://example.org/#v1.e30").is_err());
+    let e = App::open_guest_link(&address, "0000").unwrap_err().downcast::<GuestRefused>().unwrap();
+    assert_eq!((e.locked, e.attempts_left), (false, Some(4)));
+    let found = App::open_guest_link(&address, "2468").unwrap();
+    assert_eq!(json!(found.fields), json!({ "title": "Offer 7", "price": 12 }));
+    assert_eq!(found.files, [GuestFile { file_name: "offer.txt".into(), mime_type: "text/plain".into(), data: b"cheap".to_vec() }]);
+    assert!(App::open_guest_link(&address, "2468").unwrap_err().to_string().contains("spent"));
+    let [one] = &ben.guest_links().unwrap()[..] else { panic!() };
+    assert_eq!((&one.id, one.is_upload, one.is_revoked), (&made.id, false, false));
+    let used = ben.guest_link_use(&made.id).unwrap().unwrap();
+    assert_eq!((used.sign_ins, used.is_locked), (1, false));
+
+    // To hand something in. Only Ben and Cleo can read it.
+    let wrong = GuestLinkKind::Upload { database: "inbox".into(), readers: vec![] };
+    assert!(ben.create_guest_link(&link(wrong, "abcd")).unwrap_err().to_string().contains("gfolders_"));
+    let about = GuestLinkKind::Upload { database: "gfolders_jobs".into(), readers: vec!["Cleo/Team".into()] };
+    let made = ben.create_guest_link(&NewGuestLink { limit: Some(2), ..link(about, "abcd") }).unwrap();
+    assert!(App::open_guest_link(&made.link, "abcd").is_err());
+    let send = |name: &str, bytes: usize| {
+        let files = vec![GuestFile { file_name: "cv.pdf".into(), mime_type: "application/pdf".into(), data: vec![7; bytes] }];
+        let fields = json!({ "name": name, "type": "wrong" }).as_object().cloned().unwrap();
+        App::send_to_guest_link(&made.link, " AB cd ", "application", &GuestContent { fields, files })
+    };
+    // It allows two, and each sign-in is one use, too.
+    let id = send("Eve", 9).unwrap();
+    assert!(id.starts_with(&format!("memo_t{}", made.id)));
+    for a in [&ben, &cleo, &anna] {
+        a.sync(&["gfolders_jobs"]).unwrap();
+    }
+    for a in [&ben, &cleo] {
+        let v: Value = serde_json::from_str(&a.doc("gfolders_jobs", &id).unwrap().unwrap()).unwrap();
+        assert_eq!((v["name"].as_str(), v["type"].as_str(), v["delivery"]["ticketId"].as_str()), (Some("Eve"), Some("application"), Some(&*made.id)));
+        assert_eq!(v["_attachments"][0]["fileName"], "cv.pdf");
+    }
+    assert!(!matches!(anna.doc("gfolders_jobs", &id), Ok(Some(_))));
+    assert!(ben.guest_link_use(&made.id).unwrap().unwrap().bytes > 9);
+
+    // Five wrong PINs, and it is locked until there is another.
+    for left in (0..5).rev() {
+        let content = GuestContent { fields: Default::default(), files: vec![] };
+        let e = App::send_to_guest_link(&made.link, "nope", "x", &content).unwrap_err().downcast::<GuestRefused>().unwrap();
+        assert_eq!((e.attempts_left, e.locked), (Some(left), left == 0));
+    }
+    assert!(ben.guest_link_use(&made.id).unwrap().unwrap().is_locked && send("Eve", 1).is_err());
+    assert!(cleo.set_guest_link_pin(&made.id, "other").is_err());
+    ben.set_guest_link_pin(&made.id, "ab cd").unwrap();
+    send("Finn", 9).unwrap();
+    assert!(send("Gus", 9).is_err());
+    ben.revoke_guest_link(&made.id).unwrap();
+    assert!(ben.guest_links().unwrap()[0].is_revoked);
+    assert!(send("Hal", 9).unwrap_err().to_string().contains("revoked"));
+
+    // As programs in other languages ask.
+    let ask = |v: Value| App::guest(&v.to_string()).map(|a| serde_json::from_str::<Value>(&a).unwrap());
+    let manage = |v: Value| ben.manage(&v.to_string()).map(|a| serde_json::from_str::<Value>(&a).unwrap());
+    let new = json!({ "about": { "kind": "read", "database": "offers", "id": offer }, "name": "Ben", "pin": "1357", "days": 1 });
+    let made = manage(json!({ "do": "createGuestLink", "new": new })).unwrap();
+    assert_eq!(ask(json!({ "do": "read", "link": made["link"] })).unwrap()["name"], "Ben");
+    let refused = ask(json!({ "do": "open", "link": made["link"], "pin": "9999" })).unwrap();
+    assert_eq!(refused["refused"]["attemptsLeft"], 4);
+    let found = ask(json!({ "do": "open", "link": made["link"], "pin": "1357" })).unwrap();
+    assert_eq!((&found["fields"]["price"], &found["files"][0]["data"]), (&json!(99), &json!("Y2hlYXA=")));
+    let new = json!({ "about": { "kind": "upload", "database": "gfolders_x" }, "name": "Ben", "pin": "1357", "days": 1, "limit": 3 });
+    let made = manage(json!({ "do": "createGuestLink", "new": new })).unwrap();
+    let file = json!({ "fileName": "a.txt", "data": "YQ==" });
+    let id = ask(json!({ "do": "send", "link": made["link"], "pin": "1357", "kind": "note", "fields": { "a": 1 }, "files": [file] })).unwrap();
+    ben.sync(&["gfolders_x"]).unwrap();
+    assert!(ben.doc("gfolders_x", id.as_str().unwrap()).unwrap().is_some());
+
+    // The administrator ends it for all.
+    anna.set_guest_access(None).unwrap();
+    told(&[&anna, &ben]);
+    assert!(ask(json!({ "do": "open", "link": made["link"], "pin": "1357" })).is_err() && ben.guest_access().unwrap().is_none());
+}
+
+/// What administrators decide for the programs of the people.
+#[test]
+fn for_programs() {
+    use mindoodb_core::app::{Audience, PublishedApp, Service, SyncSetup};
+    let dir = Dir::new("app-clients");
+    let ([anna, ben, cleo, _], _, _running) = four(&dir);
+    let all = [&anna, &ben, &cleo];
+    anna.add_to_group("Sales", &["Ben/Team", "Cleo/Team"]).unwrap();
+    let sales = Audience { groups: vec!["Sales".into()], except_people: vec!["Cleo/Team".into()], ..Default::default() };
+    let app = |version: &str, audience: &Audience| PublishedApp {
+        id: "crm".into(),
+        version: version.into(),
+        title: "Customers".into(),
+        comment: None,
+        data: json!({ "url": "https://example.org" }),
+        audience: audience.clone(),
+    };
+    assert!(anna.publish_app(&app("1", &Audience::default())).is_err() && ben.publish_app(&app("1", &sales)).is_err());
+    anna.publish_app(&app("1", &sales)).unwrap();
+    anna.publish_app(&app("2", &sales)).unwrap();
+    let setup = |id: &str, databases: &[&str], is_required, people: &[&str]| SyncSetup {
+        id: id.into(),
+        title: String::new(),
+        comment: Some("For all".into()),
+        databases: databases.iter().map(|d| d.to_string()).collect(),
+        is_required,
+        audience: Audience { people: people.iter().map(|p| p.to_string()).collect(), groups: vec!["Sales".into()], ..Default::default() },
+    };
+    anna.publish_sync_setup(&setup("a", &["customers", "orders"], false, &[])).unwrap();
+    anna.publish_sync_setup(&setup("b", &["orders"], true, &["Anna/Team"])).unwrap();
+    assert!(anna.publish_sync_setup(&setup("c", &[], true, &[])).is_err());
+    told(&all);
+    let [one] = &ben.apps().unwrap()[..] else { panic!() };
+    assert_eq!((one.version.as_str(), &one.data["url"], &one.audience.except_people[..]), ("2", &json!("https://example.org"), &["cn=Cleo/o=Team".to_string()][..]));
+    assert_eq!([&ben, &cleo, &anna].map(|a| a.my_apps().unwrap().len()), [1, 0, 0]);
+    let mine = |a: &App| {
+        let mut all: Vec<_> = a.my_databases().unwrap().into_iter().map(|d| (d.database, d.is_required)).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(mine(&ben), [("customers".to_string(), false), ("orders".into(), true)]);
+    assert_eq!(mine(&anna), [("orders".to_string(), true)]);
+    // What was read can be written again.
+    let read = anna.sync_setups().unwrap().into_iter().find(|s| s.id == "b").unwrap();
+    anna.publish_sync_setup(&read).unwrap();
+    anna.withdraw_sync_setup("b").unwrap();
+    anna.withdraw_app("crm").unwrap();
+    assert_eq!((anna.sync_setups().unwrap().len(), anna.apps().unwrap().len()), (1, 0));
+
+    anna.set_group_mail("Sales", Some("Sales@Example.org")).unwrap();
+    assert!(anna.set_group_mail("Sales", Some("nobody")).is_err() && anna.set_group_mail("Other", None).is_err());
+    let id = anna.create_team_mailbox("Sales").unwrap();
+    assert_eq!(anna.create_team_mailbox("sales").unwrap(), id);
+    told(&all);
+    let [m] = &ben.group_mails().unwrap()[..] else { panic!() };
+    assert_eq!((m.group.as_str(), m.address.as_str()), ("sales", "sales@example.org"));
+    assert_eq!(ben.team_mailboxes().unwrap()[0].id, id);
+    let mail = format!("tmail_{id}");
+    ben.create_doc(&mail, r#"{ "title": "Hello" }"#).unwrap();
+    ben.sync(&[&mail]).unwrap();
+    assert_eq!(cleo.sync(&[&mail]).unwrap().received, 1);
+    assert!(cleo.query(&mail, "{}").unwrap().contains("Hello"));
+    // Others can only drop something there.
+    assert!(!matches!(anna.sync(&[&mail]), Ok(s) if s.received > 0));
+    anna.remove_team_mailbox("Sales").unwrap();
+    anna.set_group_mail("Sales", None).unwrap();
+    assert!(anna.team_mailboxes().unwrap().is_empty() && anna.group_mails().unwrap().is_empty());
+
+    assert_eq!(anna.service(Service::Llm).unwrap(), None);
+    let settings = json!({ "allowedEndpoints": ["https://llm.example.org"], "denyUse": true });
+    anna.set_service(Service::Llm, Some(&settings)).unwrap();
+    assert!(anna.set_service(Service::Media, Some(&json!({ "gatewayUrl": "x" }))).is_err() && ben.set_service(Service::Llm, None).is_err());
+    told(&all);
+    assert_eq!(ben.service(Service::Llm).unwrap().unwrap()["denyUse"], true);
+    assert!(anna.access(None).unwrap().is_none());
+    anna.set_service(Service::Llm, None).unwrap();
+    assert_eq!(anna.service(Service::Llm).unwrap(), None);
+
+    let ask = |v: Value| anna.manage(&v.to_string()).map(|a| serde_json::from_str::<Value>(&a).unwrap());
+    ask(json!({ "do": "publishApp", "app": { "id": "x", "audience": { "people": ["Ben/Team"] } } })).unwrap();
+    assert_eq!(ask(json!({ "do": "apps" })).unwrap()[0]["audience"]["people"], json!(["cn=Ben/o=Team"]));
+    ask(json!({ "do": "setService", "service": "events", "settings": { "gatewayUrl": "https://events.example.org" } })).unwrap();
+    assert_eq!(ask(json!({ "do": "service", "service": "events" })).unwrap()["gatewayUrl"], "https://events.example.org");
+}

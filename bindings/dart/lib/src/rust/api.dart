@@ -82,6 +82,10 @@ Future<Mindoo?> recover({
   server: server,
 );
 
+/// What guests do with a link, see `App::guest`.
+Future<String> guest({required String request}) =>
+    RustLib.instance.api.crateApiGuest(request: request);
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<FileReader>>
 abstract class FileReader implements RustOpaqueInterface {
   Future<Uint8List> read({

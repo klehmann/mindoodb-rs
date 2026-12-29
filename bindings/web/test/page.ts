@@ -1,5 +1,5 @@
 // Runs in a page, see run.cjs. The first tests are those of the other platforms.
-import { cases, waysIn, type Assert } from '../../react-native/test/common.ts';
+import { cases, moreForAdministrators, waysIn, type Assert } from '../../react-native/test/common.ts';
 import { Tenant, fileAsBlob, useRelay } from '../src/index.ts';
 
 /** The order of fields does not matter. */
@@ -325,6 +325,7 @@ test('directly after another tab', async (dir) => {
 const server = new URLSearchParams(location.search).get('server');
 if (server) {
   test('all ways into a tenant', async (dir) => waysIn(dir, assert, server, await (await fetch('/user')).json()));
+  test('more for administrators', async (dir) => moreForAdministrators(dir, assert, server, await (await fetch('/user')).json()));
 }
 
 async function main() {

@@ -239,6 +239,12 @@ class Tenant internal constructor(
     val administration = Administration(core)
     val adminKey = AdminKey(core)
     val recovery = Recovery(core)
+    /** Keys for some people of the tenant. */
+    val keys = Keys(core)
+    /** Links for people who are not in the tenant. */
+    val guests = Guests(core)
+    /** Apps, databases and services that administrators set up for others. */
+    val provisioning = Provisioning(core)
     /** For comparing before another device approves this one. */
     val deviceCode: String get() = core.deviceCode()
     suspend fun waitingDevices(): List<OwnDevice> = inBackground { core.waitingDevices() }

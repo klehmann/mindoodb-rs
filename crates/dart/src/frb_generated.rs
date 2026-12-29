@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1957726634;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1818133383;
 
 // Section: executor
 
@@ -3223,6 +3223,32 @@ fn wire__crate__api__enter_impl(
         },
     )
 }
+fn wire__crate__api__guest_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "guest",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_request = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                    let output_ok = crate::api::guest(api_request)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__has_tenant_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -3908,11 +3934,12 @@ fn pde_ffi_dispatcher_primary_impl(
         81 => wire__crate__api__ask_to_join_impl(port, ptr, rust_vec_len, data_len),
         82 => wire__crate__api__delete_at_impl(port, ptr, rust_vec_len, data_len),
         83 => wire__crate__api__enter_impl(port, ptr, rust_vec_len, data_len),
-        85 => wire__crate__api__recover_impl(port, ptr, rust_vec_len, data_len),
-        86 => wire__crate__api__request_to_join_impl(port, ptr, rust_vec_len, data_len),
-        88 => wire__crate__api__set_storage_impl(port, ptr, rust_vec_len, data_len),
-        89 => wire__crate__api__waiting_code_impl(port, ptr, rust_vec_len, data_len),
-        90 => wire__crate__api__waiting_request_impl(port, ptr, rust_vec_len, data_len),
+        84 => wire__crate__api__guest_impl(port, ptr, rust_vec_len, data_len),
+        86 => wire__crate__api__recover_impl(port, ptr, rust_vec_len, data_len),
+        87 => wire__crate__api__request_to_join_impl(port, ptr, rust_vec_len, data_len),
+        89 => wire__crate__api__set_storage_impl(port, ptr, rust_vec_len, data_len),
+        90 => wire__crate__api__waiting_code_impl(port, ptr, rust_vec_len, data_len),
+        91 => wire__crate__api__waiting_request_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3933,8 +3960,8 @@ fn pde_ffi_dispatcher_sync_impl(
         62 => wire__crate__api__Mindoo_server_impl(ptr, rust_vec_len, data_len),
         68 => wire__crate__api__Mindoo_tenant_id_impl(ptr, rust_vec_len, data_len),
         71 => wire__crate__api__Mindoo_unfollow_impl(ptr, rust_vec_len, data_len),
-        84 => wire__crate__api__has_tenant_impl(ptr, rust_vec_len, data_len),
-        87 => wire__crate__api__seconds_to_wait_impl(ptr, rust_vec_len, data_len),
+        85 => wire__crate__api__has_tenant_impl(ptr, rust_vec_len, data_len),
+        88 => wire__crate__api__seconds_to_wait_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
