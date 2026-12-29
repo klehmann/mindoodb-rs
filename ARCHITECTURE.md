@@ -260,12 +260,24 @@ module with the same names, over the core in a browser. What the core does not d
   several persons, so Haven keeps their rows itself, and only the documents come from the core (`test/own.js`).
 - The tests in `bindings/haven/test` ask both variants the same and compare the answers.
 
-Whoever needs more adds a method to `App`, to `crates/ffi/src/app.rs`, `crates/dart/src/api.rs`, `crates/rn/src/lib.rs` and `crates/wasm/src/app.rs`, to the four `Database` or
+What is not asked for a thousand times a second does not get a function of its own in each binding. `App::manage` (`app/admin.rs`) takes JSON such
+as `{"do":"addToGroup",…}` and answers in JSON: members, groups, rules, administrators, named keys, links for guests, what is published for
+others, recovery. `App::documents` does the same for documents: readers, copies, conflicts, archives. `App::guest` needs no tenant. So a new one of
+these is a line in the core and a method with types in each language, and no library has to be generated again.
+
+All SDKs use the same names, as far as the languages allow: `share` in Swift is `share` in Dart. Streams of changes are nouns where a
+language has streams (`changes`, `serverChanges`) and begin with `on` where it takes callbacks.
+
+Whoever needs more than that adds a method to `App`, to `crates/ffi/src/app.rs`, `crates/dart/src/api.rs`, `crates/rn/src/lib.rs` and `crates/wasm/src/app.rs`, to the four `Database` or
 `Tenant` classes, and to those of `crates/sdk`. Each package has a test that goes through all of it.
 
 The library gets into an app as an xcframework, as an AAR with one `.so` per processor, and for Flutter by `hook/build.dart`, which
 picks the file for the platform out of `native/`. For Java on servers and desktops it is one jar with a library per platform. For React Native it is a library that `@ubjs/react-native` opens; the same TypeScript
 runs in Node with `@ubjs/node`, which is how the tests run.
+
+**Node.js** (`bindings/node`) is that made into a package: `build.sh` compiles the TypeScript of React Native with `#core` for Node, and puts the library
+for macOS, Linux and Windows next to it. `library.js` picks the one that fits. The core works in threads of its own, so a server goes on
+meanwhile. A process ends when nothing listens any more. `sdks/computers.sh` builds the libraries, for this and for Java.
 
 **Java servers and desktops** (`bindings/jvm`). The Kotlin sources and most tests are those of `bindings/android/mindoodb`, because they use
 nothing of Android; only the libraries and the build are different. So whoever changes them runs both builds. What a server does and an app
@@ -282,6 +294,11 @@ fields. What is different from the other languages:
   program. The guide names it, and `crates/sdk/build.rs` says so when it is missing. For the same reason `sdks/try.sh rust` builds outside of
   this directory.
 - What developers get is the source of `crates/sdk`, `core` and `iroh`, not a library.
+
+**Blood** is in a repository of its own, `mindoodb-sdk-blood`, because people work there: its package makes questions in JSON, and never calls anything itself.
+Programs answer them by `mdb-c`, a library with five C functions around `App`, and apps by `npm/ask.js` over the SDK for React Native. Both have to
+read and write the same JSON: `sdks/blood/test.sh` runs the first against a server, `sdks/blood/ask.test.mjs` the second on the core by the
+package for Node.js.
 
 **Browsers** (`bindings/web`). The TypeScript of React Native again, with another `#core`:
 
@@ -343,7 +360,7 @@ The notes apps in `bindings` are built the same way:
 
 SQLite and SQLCipher are part of the library, compiled in; the app does not link the SQLite of the system.
 
-**What developers get** are repositories of their own, `mindoodb-sdk-swift`, `-android`, `-jvm`, `-flutter`, `-react-native`, `-web` and `-rust`. Nobody
+**What developers get** are repositories of their own, `mindoodb-sdk-swift`, `-android`, `-jvm`, `-flutter`, `-react-native`, `-web`, `-node` and `-rust`. Nobody
 works there: `sdks/make.py` puts them together from `bindings`, with the built library, a guide and an example that uses the package like
 any app. `docs/guide.md` is one text for all of them with the code of every language; `sdks/guide.py` leaves in what is for one,
 and writes names in the text the way Rust does. `sdks/rust_snippets.py` compiles all code for Rust in it. Apple's

@@ -65,7 +65,7 @@ const service = createServer(async (request, response) => {
       case 'PATCH': {
         const { done } = (await json(request)) as Partial<Item>;
         if (!id || typeof done !== 'boolean') return answer(400, { error: 'done is missing' });
-        await list.change(id, { done });
+        await list.update(id, { done });
         return answer(204);
       }
       default:
