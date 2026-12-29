@@ -1049,7 +1049,7 @@ await anna.administration.addAdmin(request);
 await anna.sync(); // and then Ben
 
 final admin = (await anna.administration.admins()).first;
-await anna.administration.endAdmin(admin, lastDay); // without a date: at once
+await anna.administration.endAdmin(admin, date: lastDay); // without a date: at once
 ```
 
 ```ts

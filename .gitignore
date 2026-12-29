@@ -36,3 +36,4 @@ bindings/jvm/**/build
 bindings/jvm/mindoodb/src/main/resources
 bindings/node/dist
 bindings/node/native
+bindings/node/node_modules

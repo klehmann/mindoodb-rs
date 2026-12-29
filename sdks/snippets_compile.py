@@ -314,7 +314,9 @@ if __name__ == '__main__':
     sdks = args[1:] or ['typescript', 'swift', 'kotlin', 'jvm', 'dart', 'react-native', 'rust']
     bad = 0
     with ThreadPoolExecutor() as pool:
-        for sdk, code, out in pool.map(lambda s: check(s, args[0]), sdks):
+        # That of Java compiles the tests of Android, too, so not while a snippet is among them.
+        done = [*pool.map(lambda s: check(s, args[0]), [s for s in sdks if s != 'jvm']), *(check(s, args[0]) for s in sdks if s == 'jvm')]
+        for sdk, code, out in done:
             print(f'{sdk}: ' + ('failed' if code else 'all compile'))
             if code:
                 bad = 1

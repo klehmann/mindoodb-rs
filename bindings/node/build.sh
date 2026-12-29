@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the package for Node.js: the TypeScript interface of ../react-native with a library per platform. ../react-native/build.sh
 # must have run, with `test` at least.
+# Then `node --import ./test/setup.js --test test/node.test.ts` in this directory.
 #   ./build.sh [mac mac-intel linux linux-arm windows]   all of them if none is named. See sdks/computers.sh.
 set -euo pipefail
 cd "$(dirname "$0")/../.."; H=$PWD/bindings/node
@@ -11,6 +12,7 @@ put() {
 }
 [ $# -gt 0 ] || set -- mac mac-intel linux linux-arm windows
 rm -rf "${H:?}/dist"
+[ -e "$H/node_modules" ] || ln -s ../react-native/node_modules "$H/node_modules"
 (cd "$H" && ../react-native/node_modules/.bin/tsc -p .)
 cp "$H/library.js" "$H/dist/node/"
 python3 - "$H/dist" <<'E'
