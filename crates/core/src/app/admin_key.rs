@@ -120,8 +120,8 @@ impl App {
         Ok(out)
     }
     /// Splits the key among all devices of the person that have been let in, and makes a sheet with which one of
-    /// them, or a new one, can open it too. From then on no device has it alone. Doing it again makes all earlier
-    /// parts and sheets worthless, which is right after a device was lost: remove that one first.
+    /// them, or a new one, can open it too. From then on no device has it alone. Doing it again gives new
+    /// parts and a new sheet, which is right after a device was lost: remove that one first. The key stays the same.
     pub fn share_admin_key(&self) -> Result<AdminKeySheet> {
         ensure!(!self.is_guest, "the app keeps the keys of this tenant");
         let who = self.need_founder()?;
