@@ -108,7 +108,7 @@ class Tenant internal constructor(
         /**
          * Makes this device one of somebody who has lost all of theirs, with the [help] of two contacts, see
          * [Recovery.help], or with one sheet and its password. [password] is a new one for this device. Null if the server
-         * wants to be left alone: then go on with [enter]. Contacts are renewed: what the two gave is worthless afterwards.
+         * wants to be left alone: then call this again later. Contacts are renewed: what the two gave is worthless afterwards.
          */
         suspend fun recover(
             directory: File, password: String, device: String, help: List<Help>, server: String? = null,

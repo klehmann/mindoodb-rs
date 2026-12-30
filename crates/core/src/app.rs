@@ -77,6 +77,12 @@ const KEYS: &str = "keys.bag";
 const NEXT_KEYS: &str = "keys.next";
 /// Until when servers want to be left alone by those that wait here to be let in.
 static SLOWED: Mutex<BTreeMap<PathBuf, i64>> = Mutex::new(BTreeMap::new());
+/// The server at which the device in `dir` asks wants to be left alone for a while.
+fn slowed(dir: &Path, e: &anyhow::Error) {
+    let wait = e.downcast_ref::<RateLimited>().and_then(|r| r.wait).map_or(60, |w| w.as_secs().max(1));
+    let until = crate::now_ms().saturating_add(i64::try_from(wait).unwrap_or(i64::MAX).saturating_mul(1000));
+    SLOWED.lock().unwrap().insert(dir.into(), until);
+}
 const REQUEST: &str = "request.json";
 const STORAGE: &str = "storage.json";
 
@@ -348,8 +354,7 @@ impl App {
         // Servers answer an address only a few times in a minute.
         let mut found = match discover(&server, &w.user.unlock(password)?) {
             Err(e) if e.is::<RateLimited>() => {
-                let wait = e.downcast_ref::<RateLimited>().and_then(|r| r.wait).map_or(60, |w| w.as_secs().max(1));
-                SLOWED.lock().unwrap().insert(dir.into(), crate::now_ms() + i64::try_from(wait)?.saturating_mul(1000));
+                slowed(dir, &e);
                 vec![]
             }
             found => {

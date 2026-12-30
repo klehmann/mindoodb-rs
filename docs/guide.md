@@ -667,7 +667,9 @@ if ((await tablet.adminKey.state()).access === 'open') {
 
 - **Without the other device**, `adminKey.open` takes the code of the sheet. Alone it opens nothing: it needs a device of the person.
 - **A device that is added while the key is open** gets a part too. Otherwise open the key and call `share` again, with a new sheet.
-- **After a device was lost**, open the key, remove the device, and call `share` again. All earlier parts and sheets are worthless then.
+- **After a device was lost**, open the key, remove the device, call `share` again, and destroy the earlier sheet. The lost device cannot
+  ask the others any more. But it is still the same key: somebody who has the lost device, its password and an earlier sheet, or two lost
+  devices, can open it. So keep the sheet away from the devices.
 - `isAdmin` stays true while the key is locked.
 
 ### When all devices are lost
@@ -752,7 +754,7 @@ const back = await Tenant.recover(directory, {
 ```
 
 She has all her data again, and what the two gave her is worthless from then on. If `recover` returns nothing, the server wants to be left
-alone for a moment: go on with `Tenant.enter`.
+alone for a moment: call it again with the same values, a minute later.
 
 **A sheet of paper** with a password that only the person knows. `recovery.createSheet(password)` returns the text to print, and
 `Tenant.recover` takes it as the only `help`. It works more than once, and a new sheet makes the earlier one worthless.

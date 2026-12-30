@@ -43,6 +43,25 @@ fn serve_with(srv: &std::path::Path, boss: &PrivateUserId, device_requests: u64)
     (url, rt)
 }
 
+/// It is no failure: the same again later goes on.
+#[test]
+fn recovering_too_often() {
+    let dir = Dir::new("app-recover-often");
+    let at = |n: &str| dir.0.join(n);
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve_with(&at("server"), &boss, 12);
+    let anna = App::create(&at("anna"), "Our team", "Anna/Team", "pass").unwrap();
+    anna.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    let text = anna.create_recovery_sheet("my first school").unwrap();
+    App::request_to_join(&at("other"), "Ben/Team", "pass", "Phone").unwrap();
+    for _ in 0..12 {
+        assert!(App::enter(&at("other"), "pass", Some(&url)).unwrap().is_none());
+    }
+    assert!(App::seconds_to_wait(&at("other")).is_some());
+    let help = [mindoodb_core::app::Help { text, password: "my first school".into() }];
+    assert!(App::recover(&at("back"), "new-pass", "New phone", &help, None).unwrap().is_none());
+    assert!(App::seconds_to_wait(&at("back")).is_some_and(|s| (1..=60).contains(&s)) && !App::is_in(&at("back")));
+}
 #[test]
 fn asking_too_often() {
     let dir = Dir::new("app-often");
@@ -1976,6 +1995,12 @@ fn the_key_of_the_administrator_in_parts() {
     assert!(laptop.open_admin_key(&sheet.code).unwrap_err().to_string().contains("not valid any more"));
     laptop.open_admin_key(&next.code).unwrap();
     can(&laptop).unwrap();
+    // It closes by itself.
+    mindoodb_core::clock::fix(Some(mindoodb_core::now_ms() + 4 * 60_000));
+    assert_eq!(access(&laptop), Open);
+    mindoodb_core::clock::fix(Some(mindoodb_core::now_ms() + 5 * 60_000));
+    assert!(access(&laptop) == Locked && can(&laptop).unwrap_err().to_string().contains("locked"));
+    mindoodb_core::clock::fix(Option::None);
     // A new password is only about the person's own keys.
     laptop.change_password("pass", "new-pass").unwrap();
     drop(laptop);
