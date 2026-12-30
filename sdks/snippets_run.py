@@ -78,7 +78,7 @@ if __name__ == '__main__':
     bad = 0
     with ThreadPoolExecutor() as pool:
         for sdk, good, out in pool.map(lambda s: with_server(s, args[0]), args[1:] or list(RUN)):
-            print(f'{sdk}: ' + ('all 34 ran' if good else 'failed'))
+            print(f'{sdk}: ' + ('all ran' if good else 'failed'))
             if not good or '-v' in sys.argv:
                 print(out[-9000:])
             bad |= not good

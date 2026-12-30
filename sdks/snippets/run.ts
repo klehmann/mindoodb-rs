@@ -48,7 +48,7 @@ function draw<T>(component: () => T, shown: (result: T) => void): () => void {
   return () => { ended = true; for (const effect of effects) effect.end?.(); };
 }
 
-test('the snippets', { timeout: 180_000 }, async () => {
+test('the snippets', { timeout: 400_000 }, async () => {
   const server = process.env.MINDOODB_SERVER_URL!;
   const identityFile = readFileSync(process.env.MINDOODB_SERVER_USER!, 'utf8'), identityPassword = process.env.MINDOODB_SERVER_PASSWORD!;
   const root = mkdtempSync(join(tmpdir(), 'mindoodb')), password = 'secret';
@@ -139,6 +139,58 @@ test('the snippets', { timeout: 180_000 }, async () => {
     assert.ok(await back!.isApproved());
     back!.close();
     await team.sync();
+  }
+  {
+    await wait(62_000); // the server lets an address ask ten times in a minute
+    const sheetPassword = 'my first school', printPageAll: string[] = [];
+    let printedCode = theSheet, sheetText = '';
+    const printPage = (code: string) => void printPageAll.push(code);
+    {
+      const anna = team, directory = `${root}/fromSheet`;
+      //@ recoverySheet
+      sheetText = printPageAll.pop()!;
+      assert.ok(await back!.isApproved());
+      back!.close();
+    }
+    await team.sync();
+    // Two came back that nobody uses. `share` would ask about them. The other ones here are the rescue devices.
+    for (const d of await team.ownDevices()) if (d.label.startsWith("Anna's new")) await team.removeOwnDevice(d);
+    const device = async (at: string, label: string) => Tenant.requestToJoin(`${root}/${at}`, { name: 'Anna Smith/Acme', password, device: label });
+    await team.addOwnDevice(await device('tablet2', "Anna's tablet"));
+    const tablet = (await Tenant.enter(`${root}/tablet2`, { password, server }))!;
+    await tablet.sync();
+    {
+      //@ openWithSheet
+      assert.equal((await tablet.adminKey.state()).access, 'locked');
+    }
+    const phone = team;
+    await phone.adminKey.lock();
+    {
+      const request = await device('laptop', "Anna's laptop");
+      //@ laterDevice
+      assert.ok(devices.includes("Anna's laptop") && !devices.includes("Anna's phone") && printPageAll.length === 0);
+    }
+    const laptop = (await Tenant.enter(`${root}/laptop`, { password, server }))!;
+    await laptop.sync();
+    assert.equal((await laptop.adminKey.state()).access, 'locked');
+    await phone.adminKey.lock();
+    {
+      //@ lostDevice
+      assert.ok(sheet.devices.includes("Anna's laptop") && !sheet.devices.includes("Anna's tablet"));
+      printedCode = sheet.code;
+    }
+    await assert.rejects(tablet.sync());
+    {
+      await wait(62_000);
+      const directory = `${root}/lost`;
+      let state = '';
+      //@ adminBack
+      //@@ open(printedCode); ==> open(printedCode);\n  state = (await phone.adminKey.state()).access;\n  phone.close();
+      assert.equal(state, 'open');
+    }
+    tablet.close(); laptop.close();
+    await team.sync();
+    await team.adminKey.open(printedCode);
   }
 
   {

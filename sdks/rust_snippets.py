@@ -38,7 +38,7 @@ fn next_piece() -> Option<Vec<u8>> { None }
 struct Given {
     directory: PathBuf, north_directory: PathBuf, south_directory: PathBuf, password: String, old: String, another: String, link: String,
     identity_file: String, identity_password: String, id: String, trip: String, points: String, request: String,
-    text_of_ben: String, password_of_ben: String, text_of_cleo: String, password_of_cleo: String, pin: String, last_day: mindoodb::Timestamp,
+    text_of_ben: String, password_of_ben: String, text_of_cleo: String, password_of_cleo: String, pin: String, printed_code: String, sheet_text: String, sheet_password: String, last_day: mindoodb::Timestamp,
     anna: Tenant, ben: Tenant, team: Tenant, phone: Tenant, tablet: Tenant, administration: Administration, change: Change, note: Doc<Item>, range: Range<u64>,
     notes: Database, films: Database, db: Database, people: Database, trips: Database, list: Database, yesterday: Database,
     by_country: Value, row: ViewRow, nav: ViewNavigator, numbers: Vec<f32>, question: Vec<f32>, answer: std::fs::File,

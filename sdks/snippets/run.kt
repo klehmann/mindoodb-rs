@@ -37,6 +37,55 @@ class SnippetsRun {
         error("not in time: $what")
     }
 
+    private suspend fun theSheets(team: Tenant, theSheet: String, root: File, password: String, server: String) {
+        delay(62_000) // the server lets an address ask ten times in a minute
+        val sheetPassword = "my first school"; val pages = mutableListOf<String>()
+        fun printPage(code: String) { pages.add(code) }
+        var printedCode = theSheet
+        val sheetText = run {
+            val anna = team; val directory = File(root, "fromSheet")
+            //@ recoverySheet
+            assertTrue(back!!.isApproved())
+            back.close()
+            pages.removeAt(pages.lastIndex)
+        }
+        team.sync()
+        // Two came back that nobody uses. `share` would ask about them. The other ones here are the rescue devices.
+        for (d in team.ownDevices()) if (d.label.startsWith("Anna's new")) team.removeOwnDevice(d)
+        suspend fun device(at: String, label: String) = Tenant.requestToJoin(File(root, at), "Anna Smith/Acme", password, label)
+        team.addOwnDevice(device("tablet2", "Anna's tablet"))
+        val tablet = Tenant.enter(File(root, "tablet2"), password, server)!!
+        tablet.sync()
+        run {
+            //@ openWithSheet
+            assertEquals(AdminAccess.LOCKED, tablet.adminKey.state().access)
+        }
+        val phone = team
+        phone.adminKey.lock()
+        run {
+            val request = device("laptop", "Anna's laptop")
+            //@ laterDevice
+            assertTrue("Anna's laptop" in devices && pages.isEmpty())
+        }
+        phone.adminKey.lock()
+        run {
+            //@ lostDevice
+            assertTrue("Anna's laptop" in sheet.devices && "Anna's tablet" !in sheet.devices)
+            printedCode = sheet.code
+        }
+        assertTrue(runCatching { tablet.sync() }.isFailure)
+        run {
+            delay(62_000)
+            val directory = File(root, "lost"); var access: AdminAccess? = null
+            //@ adminBack
+            //@@ open(printedCode)\n ==> open(printedCode)\n    access = phone.adminKey.state().access; phone.close()\n
+            assertEquals(AdminAccess.OPEN, access)
+        }
+        tablet.close()
+        team.sync()
+        team.adminKey.open(printedCode)
+    }
+
     @Test fun theSnippets() = runBlocking {
         val server = System.getenv("MINDOODB_SERVER_URL")!!
         val identityFile = File(System.getenv("MINDOODB_SERVER_USER")!!).readText()
@@ -127,6 +176,7 @@ class SnippetsRun {
                 back.close()
                 team.sync()
             }
+            theSheets(team, theSheet, root, password, server)
 
             run {
                 //@ write

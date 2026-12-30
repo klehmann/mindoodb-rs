@@ -149,6 +149,60 @@ void main() => test('the snippets', timeout: const Timeout(Duration(minutes: 3))
     back.close();
     await team.sync();
   }
+  {
+    await Future<void>.delayed(const Duration(seconds: 62));
+    const sheetPassword = 'my first school';
+    final pages = <String>[];
+    void printPage(String code) => pages.add(code);
+    var printedCode = theSheet;
+    final String sheetText;
+    {
+      final anna = team, directory = '${root.path}/fromSheet';
+      //@ recoverySheet
+      sheetText = pages.removeLast();
+      expect(await back!.isApproved(), isTrue);
+      back.close();
+    }
+    await team.sync();
+    // Two came back that nobody uses. `share` would ask about them. The other ones here are the rescue devices.
+    for (final d in await team.ownDevices()) {
+      if (d.label.startsWith("Anna's new")) await team.removeOwnDevice(d);
+    }
+    Future<String> device(String at, String label) =>
+        Tenant.requestToJoin('${root.path}/$at', name: 'Anna Smith/Acme', password: password, device: label);
+    final server = environment['MINDOODB_SERVER_URL']!;
+    await team.addOwnDevice(await device('tablet2', "Anna's tablet"));
+    final tablet = (await Tenant.enter('${root.path}/tablet2', password: password, server: server))!;
+    await tablet.sync();
+    {
+      //@ openWithSheet
+      expect((await tablet.adminKey.state()).access, AdminAccess.locked);
+    }
+    final phone = team;
+    await phone.adminKey.lock();
+    {
+      final request = await device('laptop', "Anna's laptop");
+      //@ laterDevice
+      expect(devices.contains("Anna's laptop") && pages.isEmpty, isTrue);
+    }
+    await phone.adminKey.lock();
+    {
+      //@ lostDevice
+      expect(sheet.devices.contains("Anna's laptop") && !sheet.devices.contains("Anna's tablet"), isTrue);
+      printedCode = sheet.code;
+    }
+    await expectLater(tablet.sync(), throwsA(anything));
+    {
+      final directory = '${root.path}/lost';
+      AdminAccess? access;
+      //@ adminBack
+      //@@ open(printedCode); ==> open(printedCode);\n  access = (await phone.adminKey.state()).access;\n  phone.close();
+      expect(access, AdminAccess.open);
+    }
+    tablet.close();
+    await team.sync();
+    await team.adminKey.open(printedCode);
+  }
 
   {
     //@ write

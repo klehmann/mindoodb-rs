@@ -6,6 +6,7 @@ private struct Film: Codable, Sendable { var title: String }
 private struct Item: Codable, Sendable { var title: String }
 /// UIKit is not there on a Mac.
 private struct UIImage { let size: Int; init?(data: Data) { size = data.count } }
+private final class Pages: @unchecked Sendable { var all: [String] = [] }
 @MainActor private final class Shown { var progress: Float = 0; var text: String?; var lists: [Int] = []; var hasButton = false }
 @MainActor private let bar = Shown(), label = Shown(), shown = Shown()
 @MainActor private func showList(_ rows: [Doc<JSON>]) { shown.lists.append(rows.count) }
@@ -109,6 +110,55 @@ private struct Late: Error { let what: String }
         //@ comeBack
         #expect(try await back?.isApproved() == true)
         try await team.sync()
+    }
+    do {
+        try await Task.sleep(for: .seconds(62))
+        let sheetPassword = "my first school", pages = Pages(), root = root
+        @Sendable func printPage(_ code: String) { pages.all.append(code) }
+        var printedCode = theSheet, sheetText = ""
+        do {
+            let anna = team, directory = root.appending(path: "fromSheet")
+            //@ recoverySheet
+            sheetText = pages.all.removeLast()
+            #expect(try await back?.isApproved() == true)
+        }
+        try await team.sync()
+        // Two came back that nobody uses. `share` would ask about them. The other ones here are the rescue devices.
+        for d in try await team.ownDevices() where d.label.hasPrefix("Anna's new") { try await team.removeOwnDevice(d) }
+        func device(_ at: String, _ label: String) async throws -> String {
+            try await Tenant.requestToJoin(at: root.appending(path: at), name: "Anna Smith/Acme", password: password, device: label)
+        }
+        let server = ProcessInfo.processInfo.environment["MINDOODB_SERVER_URL"]!
+        try await team.addOwnDevice(device("tablet2", "Anna's iPad"))
+        let tablet = try #require(try await Tenant.enter(at: root.appending(path: "tablet2"), password: password, server: server))
+        try await tablet.sync()
+        do {
+            //@ openWithSheet
+            #expect(try await tablet.adminKey.state().access == .locked)
+        }
+        let phone = team
+        try await phone.adminKey.lock()
+        do {
+            let request = try await device("laptop", "Anna's laptop")
+            //@ laterDevice
+            #expect(devices.contains("Anna's laptop") && pages.all.isEmpty)
+        }
+        try await phone.adminKey.lock()
+        do {
+            //@ lostDevice
+            #expect(sheet.devices.contains("Anna's laptop") && !sheet.devices.contains("Anna's iPad"))
+            printedCode = sheet.code
+        }
+        await #expect(throws: (any Error).self) { try await tablet.sync() }
+        do {
+            let directory = root.appending(path: "lost")
+            var isOpen = false
+            //@ adminBack
+            //@@ open(printedCode)\n ==> open(printedCode)\n    isOpen = try await phone.adminKey.state().access == .open\n
+            #expect(isOpen)
+        }
+        try await team.sync()
+        try await team.adminKey.open(printedCode)
     }
 
     do {

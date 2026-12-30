@@ -18,3 +18,5 @@ blood check snippets
 blood test -k "the snippets of the Learning Center" --show-output
 sleep 60 # A server lets one address ask only ten times in a minute.
 blood test -k "without any device" --show-output
+sleep 60
+blood test -k "the sheets of the Learning Center" --show-output

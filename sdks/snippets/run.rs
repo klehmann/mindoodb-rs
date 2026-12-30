@@ -123,6 +123,55 @@ fn the_snippets() -> std::result::Result<(), Box<dyn std::error::Error>> {
         team.sync(&[])?;
     }
     {
+        std::thread::sleep(std::time::Duration::from_secs(62));
+        let sheet_password = String::from("my first school");
+        let mut printed_code = sheet.clone();
+        let sheet_text = {
+            let (anna, directory, sheet_password) = (team.clone(), PathBuf::from("fromSheet"), sheet_password.clone());
+            //@ recoverySheet
+            assert!(back.unwrap().is_approved()?);
+            let text = SHEET.lock().unwrap().clone();
+            text
+        };
+        team.sync(&[])?;
+        // Two came back that nobody uses. `share` would ask about them. The other ones here are the rescue devices.
+        for d in team.own_devices()?.into_iter().filter(|d| d.label.starts_with("Anna's new")) {
+            team.remove_own_device(&d)?;
+        }
+        let device = |at: &str, label: &str| Tenant::request_to_join(&PathBuf::from(at), "Anna Smith/Acme", "secret", label);
+        team.add_own_device(&device("tablet2", "Anna's tablet")?)?;
+        let tablet = Tenant::enter(&PathBuf::from("tablet2"), &password, Some(&server))?.unwrap();
+        tablet.sync(&[])?;
+        {
+            //@ openWithSheet
+            assert_eq!(tablet.admin_key().state()?.access, AdminAccess::Locked);
+        }
+        let phone = team.clone();
+        phone.admin_key().lock();
+        {
+            let request = device("laptop", "Anna's laptop")?;
+            //@ laterDevice
+            assert!(devices.iter().any(|d| d == "Anna's laptop"));
+        }
+        phone.admin_key().lock();
+        {
+            //@ lostDevice
+            assert!(sheet.devices.iter().any(|d| d == "Anna's laptop") && !sheet.devices.iter().any(|d| d == "Anna's tablet"));
+            printed_code = sheet.code;
+        }
+        assert!(tablet.sync(&[]).is_err());
+        {
+            std::thread::sleep(std::time::Duration::from_secs(62));
+            let (directory, printed_code) = (PathBuf::from("lost"), printed_code.clone());
+            let mut access = None;
+            //@ adminBack
+            //@@ open(&printed_code)?; ==> open(&printed_code)?;\n    access = Some(phone.admin_key().state()?.access);
+            assert_eq!(access, Some(AdminAccess::Open));
+        }
+        team.sync(&[])?;
+        team.admin_key().open(&printed_code)?;
+    }
+    {
         //@ write
         let now = notes.document::<Object>(&id)?.unwrap();
         assert_eq!((&now["title"], &now["done"]), (&json!("Milk"), &json!(true)));

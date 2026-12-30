@@ -508,6 +508,8 @@ The tablet can add the next device in turn. `ownDevices` lists those that were a
 on it gets nothing any more, and what it has it keeps. **If it was stolen, the administrator has to remove it**, because it can add devices
 itself, and can have the tenant deleted from it. Then have the person look at the devices that are left: a thief may have added some, which
 stay until they are removed as well. For an administrator it says at each one in `administration.members` who added it.
+The [contacts and the sheet for recovery](#when-all-devices-are-lost) are in the list too, as "Rescue device" and "Paper rescue device": if one
+of these is removed, that way back is gone.
 
 ```swift
 for device in try await phone.ownDevices() where device.label == "Anna's iPad" { try await phone.removeOwnDevice(device) }
@@ -683,7 +685,7 @@ if ((await tablet.adminKey.state()).access === 'open') {
 2. Look at the person's own `devices` in `administration.members`. `addedBy` names the device that added one. Remove the lost device with
    `administration.removeMember` and its `device`, and so every device that the person does not know: a thief may have added some.
 3. Call `share` again, and print the new sheet. If a device that was removed had added some of those that are left, `share` fails and wants
-   to be told: pass the `devices` that shall have a part.
+   to be told: pass the `devices` that shall have a part. That can also concern a device that came back by a recovery.
 4. Destroy the earlier sheet, and print a new one with `recovery.createSheet` as well. The earlier recovery sheet is worthless from then on.
 
 It is still the same key: somebody who has the lost device, its password and an earlier sheet of `share`, or two lost devices, can open it.

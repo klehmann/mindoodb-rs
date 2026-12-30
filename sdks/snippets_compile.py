@@ -25,6 +25,7 @@ private func userConfirmed(_ device: String, _ code: String) -> Bool { true }
 private func showList(_ rows: [Doc<JSON>]) {}
 private func showEditButton() {}
 private func printPage(_ code: String) {}
+private let request = "", printedCode = "", sheetText = "", sheetPassword = ""
 private let textOfBen = "", passwordOfBen = "", textOfCleo = "", passwordOfCleo = ""
 '''
 KOTLIN = '''package de.mindoo.mindoodb.snippets
@@ -60,6 +61,7 @@ val phone: Tenant get() = TODO()
 val tablet: Tenant get() = TODO()
 val anna: Tenant get() = TODO()
 val ben: Tenant get() = TODO()
+val request = ""; val printedCode = ""; val sheetText = ""; val sheetPassword = ""
 val textOfBen = ""; val passwordOfBen = ""; val textOfCleo = ""; val passwordOfCleo = ""
 fun printPage(code: String) {}
 val administration: Administration get() = TODO()
@@ -141,6 +143,10 @@ Tenant get phone => throw 0;
 Tenant get tablet => throw 0;
 Tenant get anna => throw 0;
 Tenant get ben => throw 0;
+String get request => throw 0;
+String get printedCode => throw 0;
+String get sheetText => throw 0;
+String get sheetPassword => throw 0;
 String get textOfBen => throw 0;
 String get passwordOfBen => throw 0;
 String get textOfCleo => throw 0;
@@ -164,6 +170,7 @@ REACT_NATIVE = '''import type { Change, Database, Doc } from '../src/index.ts';
 declare const directory: string, password: string, link: string, identityFile: string, identityPassword: string, id: string, run: string, trip: string, cache: string;
 declare const numbers: Float32Array, question: Float32Array, picked: { uri: string }, change: Change, note: Doc<{ title: string }>;
 type Db = Database<Record<string, unknown>>;
+declare const request: string, printedCode: string, sheetText: string, sheetPassword: string;
 declare const textOfBen: string, passwordOfBen: string, textOfCleo: string, passwordOfCleo: string;
 declare function printPage(code: string): void;
 declare const team: Tenant, phone: Tenant, tablet: Tenant, anna: Tenant, ben: Tenant, administration: Tenant['administration'];
@@ -189,7 +196,7 @@ declare function showEditButton(): void;
 def of_website(website, name):
     text = (Path(website) / f'src/data/snippets/{name}.ts').read_text()
     found = re.findall(r'^\t(\w+): `((?:\\.|[^`\\])*)`,$', text, re.M | re.S)
-    assert len(found) == 38 + (name == 'blood'), (name, len(found))
+    assert len(found) == 43 + (name == 'blood'), (name, len(found))
     return {k: re.sub(r'\\([`$\\])', r'\1', v) for k, v in found}
 
 
