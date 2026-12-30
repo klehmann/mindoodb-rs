@@ -23,6 +23,8 @@ import uniffi.mindoodb_ffi.Mindoo
     /** It shall delete the tenant when it connects next. */
     val shallWipe: Boolean,
     val isThis: Boolean,
+    /** The [id] of the device that added it. Null if an administrator let it in. */
+    val addedBy: String? = null,
 )
 @Serializable data class MemberGroup(val name: String, val members: List<String>)
 /** What a rule is about. */
@@ -97,6 +99,7 @@ import uniffi.mindoodb_ffi.Mindoo
     val code: String? = null,
     val allow: Boolean? = null,
     val password: String? = null,
+    val devices: List<String>? = null,
 )
 private val requests = kotlinx.serialization.json.Json { encodeDefaults = true; explicitNulls = false }
 internal suspend inline fun <reified T> Mindoo.ask(request: ManageRequest): T = json.decodeFromString(order(request))

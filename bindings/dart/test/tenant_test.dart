@@ -337,7 +337,11 @@ void main() {
 
     // The administrator's key in parts.
     expect((await anna.adminKey.state()).access, AdminAccess.whole);
-    final sheet = await anna.adminKey.share();
+    final own = (await anna.administration.members()).singleWhere((m) => m.isMe).devices;
+    final phone = own.singleWhere((d) => d.isThis);
+    expect((own.singleWhere((d) => !d.isThis).addedBy, phone.addedBy), (phone.id, null));
+    await expectLater(anna.adminKey.share(devices: []), throwsA(anything));
+    final sheet = await anna.adminKey.share(devices: own);
     expect((sheet.devices.length, sheet.devices.contains('Tablet')), (2, true));
     await anna.adminKey.lock();
     expect(((await anna.adminKey.state()).access, anna.isAdmin), (AdminAccess.locked, true));

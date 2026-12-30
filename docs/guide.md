@@ -505,8 +505,9 @@ const tablet = await Tenant.enter(directory, { password, server: 'https://db.exa
 ```
 
 The tablet can add the next device in turn. `ownDevices` lists those that were added like this, and one can be removed: from the next sync
-on it gets nothing any more, and what it has it keeps. If it was stolen, the administrator has to remove it, because it can add devices
-itself, and can have the tenant deleted from it.
+on it gets nothing any more, and what it has it keeps. **If it was stolen, the administrator has to remove it**, because it can add devices
+itself, and can have the tenant deleted from it. Then have the person look at the devices that are left: a thief may have added some, which
+stay until they are removed as well. For an administrator it says at each one in `administration.members` who added it.
 
 ```swift
 for device in try await phone.ownDevices() where device.label == "Anna's iPad" { try await phone.removeOwnDevice(device) }
@@ -548,8 +549,10 @@ program can let somebody in without this right. Then `canAddDevices` is false, a
 
 Whoever founds the tenant has the administrator's key, and only on that device. If it is lost, nobody can let people in any more, and if it
 is stolen, the thief is administrator. With a second device you can do better: `share` splits the key, so that each device has a part and
-**any two of them open it together**. It also returns a sheet to print, which stands in for the second device. Call it once, after the
-second device was added:
+**any two of them open it together**. It also returns a sheet to print, which stands in for the second device.
+
+**This never happens by itself.** Your app has to call `share`, and the best moment is right after the founder's second device was added.
+With only one device it fails: add one first.
 
 ```swift
 let sheet = try await phone.adminKey.share()
@@ -666,10 +669,24 @@ if ((await tablet.adminKey.state()).access === 'open') {
 ```
 
 - **Without the other device**, `adminKey.open` takes the code of the sheet. Alone it opens nothing: it needs a device of the person.
-- **A device that is added while the key is open** gets a part too. Otherwise open the key and call `share` again, with a new sheet.
-- **After a device was lost**, open the key, remove the device, call `share` again, and destroy the earlier sheet. The lost device cannot
-  ask the others any more. But it is still the same key: somebody who has the lost device, its password and an earlier sheet, or two lost
-  devices, can open it. So keep the sheet away from the devices.
+- **A device that is added while the key is open** gets a part too. One that is added while it is locked gets none: open the key and call
+  `share` again, with a new sheet. `adminKey.state` lists the `devices` with a part, so your app can remind the person.
+- **Keep the sheet away from the devices**, not in the same bag. Whoever has one of the devices with its password, and the sheet, is
+  administrator.
+- **An administrator needs two sheets.** This one opens the administrator's key, but it does not bring back the data. The one of
+  `recovery.createSheet` brings back the data, but not the administrator's key. After all devices were lost, the person first enters a new
+  device with the recovery sheet, and then opens the administrator's key there with the other one.
+
+**After a device was lost**, the person does this on one that is left. Let your app lead through it:
+
+1. Open the administrator's key, with another device or the sheet.
+2. Look at the person's own `devices` in `administration.members`. `addedBy` names the device that added one. Remove the lost device with
+   `administration.removeMember` and its `device`, and so every device that the person does not know: a thief may have added some.
+3. Call `share` again, and print the new sheet. If a device that was removed had added some of those that are left, `share` fails and wants
+   to be told: pass the `devices` that shall have a part.
+4. Destroy the earlier sheet, and print a new one with `recovery.createSheet` as well. The earlier recovery sheet is worthless from then on.
+
+It is still the same key: somebody who has the lost device, its password and an earlier sheet of `share`, or two lost devices, can open it.
 - `isAdmin` stays true while the key is locked.
 
 ### When all devices are lost
@@ -760,7 +777,8 @@ alone for a moment: call it again with the same values, a minute later.
 `Tenant.recover` takes it as the only `help`. It works more than once, and a new sheet makes the earlier one worthless.
 
 `recovery.protection()` says what a person has of all this, which is a good reason to remind them: `isProtected` is false as long as losing
-this device would lose everything. The administrator's key is not part of it. That is what the sheet of `adminKey.share` is for.
+this device would lose everything. **An administrator needs a second sheet**: the administrator's key is not part of this one. That is what
+`adminKey.share` is for.
 
 ### Without a link, or with the administrator's help
 

@@ -662,7 +662,11 @@ fn all_ways_into_a_tenant() -> Result<()> {
     // The administrator's key in parts.
     let access = |team: &Tenant| team.admin_key().state().unwrap().access;
     assert_eq!(access(&anna), AdminAccess::Whole);
-    let sheet = anna.admin_key().share()?;
+    let own = anna.administration().members()?.into_iter().find(|m| m.is_me).unwrap().devices;
+    let phone = own.iter().find(|d| d.is_this).unwrap();
+    assert_eq!((own.len(), own.iter().find_map(|d| d.added_by.as_ref()), &phone.added_by), (2, Some(&phone.id), &None));
+    assert!(anna.admin_key().share_with(&[]).is_err());
+    let sheet = anna.admin_key().share_with(&own)?;
     assert!(sheet.devices.len() == 2 && sheet.devices.contains(&"Tablet".to_string()));
     anna.admin_key().lock();
     assert!(access(&anna) == AdminAccess::Locked && anna.is_admin());

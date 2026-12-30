@@ -10,6 +10,7 @@ use crate::{ids, names, Identity};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +33,8 @@ pub struct MemberDevice {
     /// It shall delete the tenant when it connects next.
     pub shall_wipe: bool,
     pub is_this: bool,
+    /// The `id` of the device that added it. None if an administrator let it in.
+    pub added_by: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -193,21 +196,29 @@ impl App {
     /// Everybody who was let in, also those who were removed.
     pub fn members(&self) -> Result<Vec<Member>> {
         let (me, groups) = (self.tenant.my_name()?, self.groups()?);
+        let added_by = self.added_by()?;
         let one = |name: String| {
             let hashes = self.tenant.name_hashes(&name);
             let is_in = |g: &&Group| g.members.iter().any(|m| hashes.contains(&self.tenant.name_hash(m)));
             Ok(Member {
                 is_me: names::equal(&name, &me),
                 groups: groups.iter().filter(is_in).map(|g| g.name.clone()).collect(),
-                devices: self.devices_of(&name)?.into_iter().map(|(d, wipe)| self.row(&d, wipe)).collect(),
+                devices: self.devices_of(&name)?.into_iter().map(|(d, wipe)| self.row(&d, wipe, &added_by)).collect(),
                 name,
             })
         };
         self.tenant.usernames()?.into_iter().map(one).collect()
     }
-    fn row(&self, d: &Device, shall_wipe: bool) -> MemberDevice {
+    /// The `id` of devices that people added themselves, with that of the one that did.
+    pub(super) fn added_by(&self) -> Result<HashMap<String, String>> {
+        let all = self.tenant.device_certificates()?.into_iter().rev();
+        Ok(all.map(|c| (device_id(&c.signing_public_key), device_id(&c.written_by))).collect())
+    }
+    fn row(&self, d: &Device, shall_wipe: bool, added_by: &HashMap<String, String>) -> MemberDevice {
+        let id = device_id(&d.signing_public_key);
         MemberDevice {
-            id: device_id(&d.signing_public_key),
+            added_by: added_by.get(&id).cloned(),
+            id,
             label: d.label.clone().unwrap_or_default(),
             is_removed: d.revoked,
             shall_wipe,
@@ -451,7 +462,7 @@ impl App {
             Request::SetRule { rule } => json(self.set_rule(&rule)?),
             Request::DeleteRule { id } => json(self.delete_rule(&id)?),
             Request::AdminKey => json(self.admin_key()?),
-            Request::ShareAdminKey => json(self.share_admin_key()?),
+            Request::ShareAdminKey { devices } => json(self.share_admin_key(devices.as_deref())?),
             Request::AskForAdminKey { reason } => json(self.ask_for_admin_key(&reason)?),
             Request::OpenAdminKey { code } => json(self.open_admin_key(&code)?),
             Request::LockAdminKey => {
@@ -535,7 +546,10 @@ enum Request {
     SetRule { rule: AccessRule },
     DeleteRule { id: String },
     AdminKey,
-    ShareAdminKey,
+    ShareAdminKey {
+        #[serde(default)]
+        devices: Option<Vec<String>>,
+    },
     AskForAdminKey { reason: String },
     OpenAdminKey { code: String },
     LockAdminKey,

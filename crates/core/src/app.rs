@@ -486,7 +486,11 @@ impl App {
     /// For what only an administrator may do. None on devices that joined, and where the key is locked, see
     /// `App::admin_key`.
     pub fn admin(&self) -> Option<Arc<Identity>> {
-        let who = self.admin.lock().unwrap().open()?;
+        let who = {
+            let mut state = self.admin.lock().unwrap();
+            state.close_if_over();
+            state.open()?
+        };
         // A key of one's own counts as long as the founder says so.
         let counts = || self.tenant.directory().is_ok_and(|d| d.is_admin_at(&who.signing_public_pem, HEAD));
         (self.is_founder(&who) || counts()).then_some(who)

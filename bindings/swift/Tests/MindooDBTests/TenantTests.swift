@@ -561,7 +561,11 @@ private let serverForAll = ProcessInfo.processInfo.environment["MINDOODB_SERVER_
 
     // The administrator's key in parts.
     #expect(try await anna.adminKey.state().access == .whole)
-    let sheet = try await anna.adminKey.share()
+    let own = try await anna.administration.members().first { $0.isMe }!.devices
+    let phone = own.first { $0.isThis }!
+    #expect(own.filter { !$0.isThis }.map(\.addedBy) == [phone.id] && phone.addedBy == nil)
+    await #expect(throws: (any Error).self) { try await anna.adminKey.share(devices: []) }
+    let sheet = try await anna.adminKey.share(devices: own)
     #expect(sheet.devices.count == 2 && sheet.devices.contains("Tablet"))
     try await anna.adminKey.lock()
     #expect(try await anna.adminKey.state().access == .locked && anna.isAdmin)

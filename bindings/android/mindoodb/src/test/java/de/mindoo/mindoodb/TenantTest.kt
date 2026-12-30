@@ -336,7 +336,11 @@ class TenantTest {
 
             // The administrator's key in parts.
             assertEquals(AdminAccess.WHOLE, anna.adminKey.state().access)
-            val sheet = anna.adminKey.share()
+            val own = anna.administration.members().single { it.isMe }.devices
+            val phone = own.single { it.isThis }
+            assertEquals(phone.id to null, own.single { !it.isThis }.addedBy to phone.addedBy)
+            assertTrue(runCatching { anna.adminKey.share(emptyList()) }.isFailure)
+            val sheet = anna.adminKey.share(own)
             assertTrue(sheet.devices.size == 2 && "Tablet" in sheet.devices)
             anna.adminKey.lock()
             assertTrue(anna.adminKey.state().access == AdminAccess.LOCKED && anna.isAdmin)

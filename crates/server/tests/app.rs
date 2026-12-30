@@ -1928,13 +1928,13 @@ fn the_key_of_the_administrator_in_parts() {
     let can = |a: &App| a.add_to_group("Editors", &["Anna/Team"]);
     assert_eq!((access(&phone), phone.is_admin()), (Whole, true));
     // It needs a second device, and that one is no administrator.
-    assert!(phone.share_admin_key().unwrap_err().to_string().contains("second device"));
+    assert!(phone.share_admin_key(Option::None).unwrap_err().to_string().contains("second device"));
     let tablet = add_device(&phone, &at("tablet"), "Tablet", &url);
     assert_eq!((access(&tablet), tablet.is_admin()), (None, false));
     assert!(can(&tablet).unwrap_err().to_string().contains("only an administrator"));
-    assert!(tablet.share_admin_key().is_err() && tablet.ask_for_admin_key("").is_err());
+    assert!(tablet.share_admin_key(Option::None).is_err() && tablet.ask_for_admin_key("").is_err());
     // Before, a server or a contact of somebody else sees nothing of it.
-    let sheet = phone.share_admin_key().unwrap();
+    let sheet = phone.share_admin_key(Option::None).unwrap();
     assert_eq!(sheet.devices.len(), 2);
     assert!(sheet.devices.contains(&"Tablet".to_string()));
     assert!(access(&phone) == Open && phone.admin_user().is_none());
@@ -1989,7 +1989,7 @@ fn the_key_of_the_administrator_in_parts() {
     assert!(phone.open_admin_key("mdb://admin-key/e30").is_err());
     phone.open_admin_key(&sheet.code).unwrap();
     phone.remove_own_device(&lost.id).unwrap();
-    let next = phone.share_admin_key().unwrap();
+    let next = phone.share_admin_key(Option::None).unwrap();
     assert!(next.devices.len() == 2 && !next.devices.contains(&"Tablet".to_string()) && next.code != sheet.code);
     told(&[&laptop]);
     assert!(laptop.open_admin_key(&sheet.code).unwrap_err().to_string().contains("not valid any more"));
@@ -2150,7 +2150,7 @@ fn more_administrators() {
     }
     // But not what is up to the founder.
     let cleos = cleo.request_to_be_admin("Phone", "pass").unwrap();
-    for refused in [ben.add_admin(&cleos, None), ben.end_admin(&one.id, None), ben.trust_server(&url), ben.share_admin_key().map(|_| ())] {
+    for refused in [ben.add_admin(&cleos, None), ben.end_admin(&one.id, None), ben.trust_server(&url), ben.share_admin_key(Option::None).map(|_| ())] {
         assert!(refused.unwrap_err().to_string().contains("founded"));
     }
     // It is still there after a restart, also with another password.
@@ -2511,4 +2511,135 @@ fn for_programs() {
     assert_eq!(ask(json!({ "do": "apps" })).unwrap()[0]["audience"]["people"], json!(["cn=Ben/o=Team"]));
     ask(json!({ "do": "setService", "service": "events", "settings": { "gatewayUrl": "https://events.example.org" } })).unwrap();
     assert_eq!(ask(json!({ "do": "service", "service": "events" })).unwrap()["gatewayUrl"], "https://events.example.org");
+}
+
+/// A stolen device that has not been removed yet.
+#[test]
+fn a_stolen_device_gets_no_second_part_of_the_administrators_key() {
+    let dir = Dir::new("app-stolen-part");
+    let at = |n: &str| dir.0.join(n);
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve(&at("server"), &boss);
+    let phone = App::create(&at("phone"), "Our team", "Anna/Team", "pass").unwrap();
+    phone.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    let stolen = add_device(&phone, &at("stolen"), "Tablet", &url);
+    let laptop = add_device(&phone, &at("laptop"), "Laptop", &url);
+    phone.share_admin_key(Option::None).unwrap();
+    phone.lock_admin_key();
+    told(&[&stolen, &laptop]);
+
+    // It puts its own key into what the phone asks, so that the answer would be for it.
+    phone.ask_for_admin_key("Let Ben in").unwrap();
+    told(&[&stolen]);
+    let db = stolen.tenant().open_db("userdirectory").unwrap();
+    let mut request = db.get(&stolen.tenant().admin_part_requests().unwrap()[0].id).unwrap();
+    let own = stolen.tenant().user().user_encryption_public_key.clone();
+    db.change(&mut request, &[("answerTo", json!(own))]).unwrap();
+    told(&[&stolen, &laptop]);
+    assert_eq!(laptop.admin_key_requests().unwrap(), []);
+    assert!(laptop.answer_admin_key_request(&request.id, true).is_err());
+
+    // It adds others, and those add more.
+    let one = add_device(&stolen, &at("one"), "Phone", &url);
+    let _two = add_device(&one, &at("two"), "Phone 2", &url);
+    phone.sync(&[]).unwrap();
+    phone.ask_for_admin_key("The tablet is gone").unwrap();
+    told(&[&laptop]);
+    laptop.answer_admin_key_request(&laptop.admin_key_requests().unwrap()[0].id, true).unwrap();
+    told(&[&phone]);
+    assert_eq!(phone.admin_key().unwrap().access, mindoodb_core::app::AdminAccess::Open);
+    let devices = || phone.members().unwrap().into_iter().find(|m| m.is_me).unwrap().devices;
+    let id = |label: &str| devices().into_iter().find(|d| d.label == label).unwrap().id;
+    let by = |label: &str| devices().into_iter().find(|d| d.label == label).unwrap().added_by;
+    let founder = devices().into_iter().find(|d| d.is_this).unwrap();
+    assert_eq!(founder.added_by, None);
+    assert_eq!((by("Laptop"), by("Phone"), by("Phone 2")), (Some(founder.id), Some(id("Tablet")), Some(id("Phone"))));
+    phone.remove_member("Anna/Team", Some(&id("Tablet")), false).unwrap();
+    let why = phone.share_admin_key(Option::None).unwrap_err().to_string();
+    assert!(why.contains("Phone, Phone 2") || why.contains("Phone 2, Phone"), "{why}");
+    assert!(!why.contains("Laptop"), "{why}");
+    assert!(phone.share_admin_key(Some(&["00:11".into()])).is_err());
+    assert!(phone.share_admin_key(Some(&[])).is_err());
+    // The one that shares it is always among them.
+    assert_eq!(phone.share_admin_key(Some(&[id("Laptop")])).unwrap().devices, ["First device", "Laptop"]);
+    told(&[&one]);
+    assert!(one.ask_for_admin_key("").is_err());
+    for d in ["Phone", "Phone 2"] {
+        phone.remove_member("Anna/Team", Some(&id(d)), false).unwrap();
+    }
+    assert_eq!(phone.share_admin_key(Option::None).unwrap().devices, ["First device", "Laptop"]);
+}
+
+/// The administrator comes back with both sheets, and the device that the first one stood for is withdrawn afterwards.
+#[test]
+fn an_administrator_comes_back_with_two_sheets() {
+    use mindoodb_core::app::Help;
+    let dir = Dir::new("app-two-sheets");
+    let at = |n: &str| dir.0.join(n);
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve(&at("server"), &boss);
+    let phone = App::create(&at("phone"), "Our team", "Anna/Team", "pass").unwrap();
+    phone.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    let _tablet = add_device(&phone, &at("tablet"), "Tablet", &url);
+    let code = phone.share_admin_key(Option::None).unwrap().code;
+    let text = phone.create_recovery_sheet("password-1").unwrap();
+    let help = [Help { text, password: "password-1".into() }];
+    let back = App::recover(&at("back"), "pass", "New phone", &help, Option::None).unwrap();
+    let back = back.unwrap_or_else(|| enter_soon(&at("back"), "pass", Option::None));
+    back.sync(&[]).unwrap();
+    back.open_admin_key(&code).unwrap();
+    let id = |label: &str| {
+        let me = back.members().unwrap().into_iter().find(|m| m.is_me).unwrap();
+        me.devices.into_iter().find(|d| d.label == label).unwrap().id
+    };
+    for lost in ["First device", "Tablet"] {
+        back.remove_member("Anna/Team", Some(&id(lost)), false).unwrap();
+    }
+    back.create_recovery_sheet("password-2").unwrap();
+    assert!(back.share_admin_key(Option::None).is_err(), "one device is not enough");
+    let _laptop = add_device(&back, &at("laptop"), "Laptop", &url);
+    let mut devices = back.share_admin_key(Option::None).unwrap().devices;
+    devices.sort();
+    assert_eq!(devices, ["Laptop", "New phone"]);
+}
+
+/// Of a device that has been removed since, by an administrator or by the person.
+#[test]
+fn a_recovery_sheet_of_a_lost_device_can_be_taken_back() {
+    use mindoodb_core::app::Help;
+    let dir = Dir::new("app-lost-sheet");
+    let at = |n: &str| dir.0.join(n);
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve(&at("server"), &boss);
+    let phone = App::create(&at("phone"), "Our team", "Anna/Team", "pass").unwrap();
+    phone.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    let _laptop = add_device(&phone, &at("laptop"), "Laptop", &url);
+    for by_admin in [true, false] {
+        let label = format!("Tablet {by_admin}");
+        let tablet = add_device(&phone, &at(&label), &label, &url);
+        let old = tablet.create_recovery_sheet("password-1").unwrap();
+        phone.sync(&[]).unwrap();
+        let me = phone.members().unwrap().into_iter().find(|m| m.is_me).unwrap();
+        if by_admin {
+            phone.remove_member("Anna/Team", me.devices.iter().find(|d| d.label == label).map(|d| d.id.as_str()), false).unwrap();
+        } else {
+            let own = phone.own_devices().unwrap().into_iter().find(|d| d.label == label).unwrap();
+            phone.remove_own_device(&own.id).unwrap();
+        }
+        phone.sync(&[]).unwrap();
+        assert!(phone.recovery_protection().unwrap().has_sheet, "it still works");
+        assert_eq!(phone.tenant().rescue_signing_keys().unwrap().len(), 1);
+        assert_eq!(phone.share_admin_key(Option::None).unwrap().devices, ["First device", "Laptop"], "the sheet is no device");
+        if by_admin {
+            phone.create_recovery_sheet("password-2").unwrap();
+        } else {
+            phone.remove_recovery_sheets().unwrap();
+        }
+        let recover = |text: String, password: &str| {
+            App::recover(&at(&format!("{label} {password}")), "pass", "Back", &[Help { text, password: password.into() }], Option::None)
+        };
+        let back = recover(old, "password-1");
+        assert!(back.is_err(), "by an administrator: {by_admin}");
+    }
+    assert!(!phone.recovery_protection().unwrap().has_sheet);
 }
