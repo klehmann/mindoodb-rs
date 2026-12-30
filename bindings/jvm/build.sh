@@ -7,10 +7,11 @@
 # Ubuntu 20.04, RHEL 9). Windows needs cargo-xwin.
 set -euo pipefail
 cd "$(dirname "$0")/../.."; into=bindings/jvm/mindoodb/src/main/resources
+[ "${1:-}" = test ] || . sdks/symbols.sh jvm
 . sdks/computers.sh
 put() { # where JNA looks
   local at; case $2 in mac) at=darwin-aarch64 ;; mac-intel) at=darwin-x86-64 ;; linux) at=linux-x86-64 ;; linux-arm) at=linux-aarch64 ;; windows) at=win32-x86-64 ;; esac
-  mkdir -p "$into/$at"; cp "$1" "$into/$at/"; python3 sdks/no_paths.py "$into/$at"/*; ls -l "$into/$at"/* | awk '{ print $5, $9 }'
+  mkdir -p "$into/$at"; cp "$1" "$into/$at/"; [ -z "${SYMBOLS:-}" ] || computer_symbols "$2" "$at" "$into/$at/${1##*/}"; python3 sdks/no_paths.py "$into/$at"/*; ls -l "$into/$at"/* | awk '{ print $5, $9 }'
 }
 cargo build -q --release -p mindoodb-ffi
 cargo run -q --release -p mindoodb-ffi --bin uniffi-bindgen -- generate --library target/release/libmindoodb_ffi.dylib --language kotlin \

@@ -5,10 +5,11 @@
 #   ./build.sh [mac mac-intel linux linux-arm windows]   all of them if none is named. See sdks/computers.sh.
 set -euo pipefail
 cd "$(dirname "$0")/../.."; H=$PWD/bindings/node
+. sdks/symbols.sh node
 . sdks/computers.sh
 put() {
   local at; case $2 in mac) at=darwin-arm64 ;; mac-intel) at=darwin-x64 ;; linux) at=linux-x64 ;; linux-arm) at=linux-arm64 ;; windows) at=win32-x64 ;; esac
-  mkdir -p "$H/native/$at"; cp "$1" "$H/native/$at/"; python3 sdks/no_paths.py "$H/native/$at"/*; ls -l "$H/native/$at"/* | awk '{ print $5, $9 }'
+  mkdir -p "$H/native/$at"; cp "$1" "$H/native/$at/"; computer_symbols "$2" "$at" "$H/native/$at/${1##*/}"; python3 sdks/no_paths.py "$H/native/$at"/*; ls -l "$H/native/$at"/* | awk '{ print $5, $9 }'
 }
 [ $# -gt 0 ] || set -- mac mac-intel linux linux-arm windows
 rm -rf "${H:?}/dist"

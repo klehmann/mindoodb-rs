@@ -54,6 +54,21 @@ cd example && ./gradlew run
 
 With another directory it runs a second time, as another person: `./gradlew run --args="/tmp/ben/team"`.
 
+## When a program crashes
+
+An error inside of the library names its place in the source and comes to the program as an error like any other. Something worse, such as too little memory,
+ends the process, and a report has only addresses of this library. The files that turn them into functions, files and lines are at the
+[release](@URL@/releases/tag/@VERSION@), one for each system. They fit only this version.
+
+Java writes `hs_err_pid….log` into the working directory. Take the lines of this library: in it they look like `C  [jna123456.tmp+0x4a1b2c]`,
+because JNA gives the library another name when it unpacks it.
+
+- **Linux:** `mindoodb-jvm-@VERSION@-linux-debug-symbols.zip`, then
+  `addr2line -Cfi -e linux-x86-64/libmindoodb_ffi.so 0x4a1b2c`.
+- **macOS:** `mindoodb-jvm-@VERSION@-macos-debug-symbols.zip`, then
+  `atos -i -o darwin-aarch64/libmindoodb_ffi.dylib.dSYM/Contents/Resources/DWARF/libmindoodb_ffi -arch arm64 -offset 0x4a1b2c`.
+- **Windows:** `mindoodb-jvm-@VERSION@-windows-debug-symbols.zip` has the `.pdb` for WinDbg and Visual Studio.
+
 ## Good to know
 
 - The data is in the directory you name, as SQLite with SQLCipher. The password protects the private keys, from which the keys of

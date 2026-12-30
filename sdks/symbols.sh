@@ -16,11 +16,26 @@ apple_symbols() {
   rm "${parts[@]}" "${parts[@]/%.dwarf/.log}"
   python3 sdks/no_paths.py "$at/Contents/Resources/DWARF/$name"
 }
-# android_symbols BIN ABI LIBRARY    the library is without them afterwards. BIN is that of the NDK.
-android_symbols() {
-  mkdir -p "$SYMBOLS/android/$2"
+# elf_symbols BIN DIR LIBRARY    the library is without them afterwards. BIN has the tools of LLVM.
+elf_symbols() {
+  mkdir -p "$SYMBOLS/$2"
   python3 sdks/no_paths.py "$3"
   "$1/llvm-readelf" -n "$3" | grep -q 'Build ID' || { echo "$3 has no build id"; return 1; }
-  "$1/llvm-objcopy" --only-keep-debug --compress-debug-sections=zlib "$3" "$SYMBOLS/android/$2/${3##*/}"
+  "$1/llvm-objcopy" --only-keep-debug --compress-debug-sections=zlib "$3" "$SYMBOLS/$2/${3##*/}"
   "$1/llvm-strip" --strip-all "$3"
+}
+# android_symbols BIN ABI LIBRARY    BIN is that of the NDK.
+android_symbols() { elf_symbols "$1" "android/$2" "$3"; }
+# computer_symbols PLATFORM DIR LIBRARY    for macOS, Linux and Windows, the platforms of computers.sh. DIR is that of the package, and
+# LIBRARY is the one in the package, which is without them afterwards. For macOS it keeps the names of its functions: programs there are
+# no apps to be small, and a report has at least these then.
+computer_symbols() {
+  local name=${3##*/} ndk
+  case $1 in
+    mac*) apple_symbols "macos/$2/$name" "$3"; strip -S "$3" ;;
+    linux*)
+      ndk=$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/ndk/*/toolchains/llvm/prebuilt/*/bin | sort -V | tail -1)
+      elf_symbols "$ndk" "linux/$2" "$3" ;;
+    windows) mkdir -p "$SYMBOLS/windows/$2"; cp "target/x86_64-pc-windows-msvc/release/${name%.dll}.pdb" "$SYMBOLS/windows/$2/"; python3 sdks/no_paths.py "$SYMBOLS/windows/$2"/* ;;
+  esac
 }

@@ -40,6 +40,21 @@ curl localhost:3000/items -d '{"title":"Milk"}' && curl localhost:3000/items
 
 With `TEAM_SERVER` it asks to join the tenant of others at that server, and then syncs with it.
 
+## When a program crashes
+
+An error inside of the library names its place in the source and comes to the program as an error like any other. Something worse, such as too little memory,
+ends the process, and a report has only addresses of this library. The files that turn them into functions, files and lines are at the
+[release](@URL@/releases/tag/@VERSION@), one for each system. They fit only this version.
+
+Node.js writes nothing itself when that happens; the system does.
+
+- **Linux:** `coredumpctl info` (systemd) lists lines such as `(libmindoodb_rn.so + 0x4a1b2c)`. Take
+  `mindoodb-node-@VERSION@-linux-debug-symbols.zip`, then `addr2line -Cfi -e linux-x64/libmindoodb_rn.so 0x4a1b2c`.
+- **macOS:** the report is in `~/Library/Logs/DiagnosticReports`. Take `mindoodb-node-@VERSION@-macos-debug-symbols.zip` and the `imageOffset` of
+  the lines of this library, then
+  `atos -i -o darwin-arm64/libmindoodb_rn.dylib.dSYM/Contents/Resources/DWARF/libmindoodb_rn -arch arm64 -offset $(printf '0x%x ' 4856620)`.
+- **Windows:** `mindoodb-node-@VERSION@-windows-debug-symbols.zip` has the `.pdb` for WinDbg and Visual Studio.
+
 ## Good to know
 
 - The data is in the directory you name, as SQLite with SQLCipher. The password protects the private keys, from which the keys of

@@ -239,6 +239,7 @@ library is a dynamic framework, because the static one has 250 MB for each proce
 only the message to whoever catches it. Every binding adds it, so the error in the app ends with `(crates/core/src/….rs:77)`: `sdks/panics.py` changes the
 Swift and Kotlin that UniFFI writes, `dart/src/handler.rs` and `rn/src/lib.rs` do it in Rust, and the browser asks for `last_panic`. On phones the
 line is in the log of the system as well, without what a message quotes from the data. Crashes that are no panic leave only addresses. For them `sdks/symbols.sh` builds with
-line numbers and moves these into files of their own, dSYM for Apple and `.so` for Android, so the libraries stay as small as before. `make.py`
-packs them and `push.sh` puts them at the release, since they fit only the very build they come from. `CRASH=1` builds the libraries for
+line numbers and moves these into files of their own, dSYM for Apple, `.so` for Android and Linux, `.pdb` for Windows, so the libraries stay as small as before.
+`make.py` packs them and `push.sh` puts them at the release, since they fit only the very build they come from. Blood links the library into the program,
+so there it is a second form of the library that `dsymutil` can read, see `pack.sh` of that repository. `CRASH=1` builds the libraries for
 Swift and Android with a function that crashes on purpose; never release those.

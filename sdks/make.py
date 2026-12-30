@@ -206,11 +206,19 @@ def blood(to):
 
 def symbols(sdk):
     """What turns the addresses in a crash report into functions, files and lines. Too much for a repository, so it goes into the release."""
-    if sdk not in ['swift', 'android', 'flutter', 'react-native']:
+    if sdk not in ['swift', 'android', 'flutter', 'react-native', 'jvm', 'node']:
         return
     at, to = ROOT / 'build/symbols' / sdk, ROOT / 'build/sdks/symbols' / sdk
     shutil.rmtree(to, ignore_errors=True)
     to.mkdir(parents=True)
+    if sdk in ['jvm', 'node']:
+        for system, what, count in [('macos', '*/*.dSYM', 2), ('linux', '*/*.so', 2), ('windows', '*/*.pdb', 1)]:
+            found = sorted(p.relative_to(at / system) for p in (at / system).glob(what))
+            assert len(found) == count, f'{at / system}: {found}'
+            subprocess.run(['zip', '-qr', to / f'mindoodb-{sdk}-{VERSION}-{system}-debug-symbols.zip', *found], cwd=at / system, check=True)
+        for p in sorted(to.iterdir()):
+            print(f'    {p.name}: {megabytes(p)} MB')
+        return
     apple = sorted({p.relative_to(at) for p in at.rglob('*.dSYM')})
     phones = sorted(p.relative_to(at / 'android') for p in at.glob('android/*/*.so'))
     assert len(apple) == {'swift': 3, 'android': 0, 'flutter': 5, 'react-native': 2}[sdk], f'{at}: {apple}'
