@@ -63,7 +63,7 @@ OWN = {
         '@create': "await Tenant.load();\nfinal directory = '${(await getApplicationSupportDirectory()).path}/team';\n"
                    "final team = await Tenant.create(directory, label: 'Our shopping', name: 'Anna Smith/Acme', password: password);",
         '@open': 'if (Tenant.exists(directory)) {\n  final team = await Tenant.open(directory, password: password);\n}',
-        '@live': "final subscription = notes.observe(where: field('done').equals(false), sortBy: const [Sort.ascending('title')]).listen((rows) {\n"
+        '@live': "final subscription = notes.observe(where: field('done').eq(false), sortBy: const [Sort.ascending('title')]).listen((rows) {\n"
                  '  showList(rows); // now, and again after every change\n});\n// later\nawait subscription.cancel();',
     },
     'react-native': {

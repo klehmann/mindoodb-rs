@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as React from 'react';
-import { Tenant, and, contains, eq, field, gt, type Database, type Doc } from '../src/index.ts';
+import { Tenant, and, atomic, contains, eq, field, gt, type Database, type Doc } from '../src/index.ts';
 import { useQuery } from '../src/react.ts';
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
