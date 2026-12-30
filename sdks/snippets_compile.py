@@ -195,7 +195,7 @@ def of_website(website, name):
 
 def quickstart(website, sdk):
     """The samples of the quickstart pages. `second`: the four steps of the second person, as one text."""
-    run = "import(process.argv[1]).then((m) => console.log(JSON.stringify({ ...m.nativeSdks, typescript: m.typescript })))"
+    run = "import(process.argv[1]).then((m) => console.log(JSON.stringify({ ...m.nativeSdks, node: m.nodeSdk, web: m.webSdk })))"
     out = subprocess.run(['node', '--experimental-strip-types', '--disable-warning=ExperimentalWarning', '-e', run, str((Path(website) / 'src/data/nativeSdks.ts').resolve())], capture_output=True, text=True, check=True).stdout
     return json.loads(out)[{'kotlin': 'android', 'dart': 'flutter'}.get(sdk, sdk)]
 
@@ -280,6 +280,10 @@ val team: Tenant get() = TODO()
         text += f"import {{ {', '.join(modules.pop('mindoodb-react-native/react'))} }} from '../src/react.ts';\n"
         assert not modules, modules
         text += REACT_NATIVE + ''.join(f'export async function snippet_{k}() {{\n{v}\n}}\n' for k, v in code.items())
+        # Those of Node.js and browsers have the same interface. They are JavaScript, which does not mind what may be missing.
+        for name in ('node', 'web'):
+            quick = {k: re.sub(r'(TEAM_PASSWORD|prompt\("Password"\)|querySelector\("#app"\))', r'\1!', v) for k, v in quickstart(website, name).items()}
+            text += ''.join(f'export async function {name}_{k}() {{\n{without_imports(quick[k])}\n}}\n' for k in ('write', 'publish', 'ask', 'approve', 'enter'))
     else:
         # One program from top to bottom. What is written for another device stands in a block of its own.
         folder = Path(env['MINDOODB_DIR']).resolve()
@@ -288,8 +292,6 @@ val team: Tenant get() = TODO()
         assert list(modules) == ['mindoodb']
         text = f"import {{ {', '.join(sorted((modules['mindoodb'] - {'MindooTenant', 'PrivateUserId'}) | {'type MindooDB', 'type MindooTenant', 'type PrivateUserId'}))} }} from './dist/node/index.js';\n" + TYPESCRIPT
         text += ''.join(f'{{\n{v}\n}}\n' if k == 'request' else f'{v}\n' for k, v in code.items())
-        quick = quickstart(website, sdk)
-        text += '{\n' + without_imports(quick['write']) + '\n' + without_imports(quick['second']) + '\n}\n'
         end = [str(ROOT / 'bindings/react-native/node_modules/.bin/tsc'), '--ignoreConfig', '--noEmit', '--target', 'esnext', '--module', 'nodenext', '--moduleResolution', 'nodenext',
                '--moduleDetection', 'force', '--skipLibCheck', '--lib', 'esnext,dom', '--types', '', '--strict', 'false', at.name]
         text += 'export {};\n'
