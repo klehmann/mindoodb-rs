@@ -7,7 +7,7 @@ plugins {
     `maven-publish`
 }
 group = "de.mindoo"
-version = "0.0.7"
+version = "0.0.8"
 val shared = rootProject.file("../android/mindoodb/src")
 java {
     withSourcesJar()

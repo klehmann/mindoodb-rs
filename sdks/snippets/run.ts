@@ -182,6 +182,15 @@ test('the snippets', { timeout: 180_000 }, async () => {
     assert.equal(readFileSync(`${cache}/tram.jpg`, 'utf8'), 'a picture');
   }
   {
+    const id = await team.database('deals').create({ state: atomic('open'), amount: 2000 });
+    const run = 'r1';
+    //@ agents
+    assert.deepEqual(changes.map((c) => c.agent), [undefined, agent]);
+    //@ fieldHistory
+    assert.deepEqual([rows.length, values.length, transitions.length, points.at(-1)!.totals.sum, stats[0]!.changes], [0, 2, 2, 2000, 1]);
+    assert.deepEqual((await deals.agentRuns()).runs.map((r) => r.runId), ['r1']);
+  }
+  {
     const id = await team.database('products').create({ title: 'Pen', price: 10 });
     //@ drafts
     assert.equal((await team.database('products').document(id))?.price, 12);

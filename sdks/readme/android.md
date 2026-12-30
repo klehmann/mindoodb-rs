@@ -37,7 +37,7 @@ list.create(Item("Milk"))
 list.observe<Item>(sortBy = listOf(Sort.ascending("title"))).collect { println(it.size) }   // now and after every change
 ```
 
-**[The guide](GUIDE.md)** goes on from here: a list in Compose, a second person, sync, search, views, files, drafts.
+**[The guide](GUIDE.md)** goes on from here: a list in Compose, a second person, sync, search, views, files, drafts, history, agents.
 
 ## The example
 

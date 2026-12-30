@@ -23,6 +23,8 @@ struct Site { open: bool = false, lat: f64 = 0.0, lng: f64 = 0.0 }
 @derive(Eq, Show, std.Json)
 struct Price { price: u64 }
 @derive(Eq, Show, std.Json)
+struct Deal { state: mindoodb.Tagged, amount: u64 = 2000 }
+@derive(Eq, Show, std.Json)
 struct Cells { country: str = "", name: str = "", age: f64 = 0.0 }
 
 priv fn run<T: std.Json>(ask: mindoodb.Ask<T>) -> T needs { mindoodb_direct.Library } fails { mindoodb.Failed } { mindoodb_direct.run(ask)? }
@@ -352,6 +354,39 @@ priv fn time_travel(db: mindoodb.Database, id: str, one_day_ago: i64) needs { mi
     // @end
     assert then.len() == 1 && then[0].id == id && then[0].fields.title == "Milk"
 }
+priv fn agents(team: mindoodb.Tenant, id: str) needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
+    // @step agents
+    // @derive(std.Json) struct Deal { state: mindoodb.Tagged }
+    // run_id: the same for one request
+    let agent = mindoodb.Agent { via: "mcp", tool: .Some("close_deal"), model: .Some("large-1"), run_id: .Some("7f3a") }
+    let deals = team.database("deals")
+    let _ = run(deals.as_agent(agent).update(id, Deal { state: mindoodb.atomic("won") }))?
+
+    for change in run(deals.history(id))?.changes {
+        let who = if change.agent is .Some(a) { a.via.clone() } else { "" }
+        print("${change.date} ${change.by} $who")
+    }
+    // @end
+}
+priv fn field_history(team: mindoodb.Tenant, march: i64, now: i64) needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
+    // @step fieldHistory
+    let deals = team.database("deals")
+    let _ = run(deals.set_history_setup(.Some(mindoodb.HistorySetup { fields: ["state", "amount"] })))?
+
+    // Times are milliseconds since 1970.
+    let rich = mindoodb.gt("amount", 1000u64)
+    let then = run(deals.query_history(mindoodb.HistoryQuery { time: .AsOf(march), fields: .Some(["state"]), filter: .Some(rich) }))?
+    for row in then.rows { print("${row.id} ${row.value} ${row.valid_from} ${row.by}") }
+
+    let range = mindoodb.HistoryRange { from: march, to: now }
+    let times = run(deals.durations("state", range))? // total_ms, avg_ms, median_ms … for each state
+    let ways = run(deals.transitions("state", range))? // from "open" to "won": 12
+    let people = run(deals.change_stats(.Author, range))? // who changed how much
+    let runs = run(deals.agent_runs())?.runs // what agents did
+    // @end
+    assert then.rows.is_empty() && times.values.len() == 2 && ways.transitions.len() == 2 && people.stats[0].changes == 1
+    assert runs.len() == 1 && runs[0].run_id == .Some("7f3a")
+}
 priv fn drafts(team: mindoodb.Tenant, id: str) needs { mindoodb_direct.Library, std.sys.Stdio } fails { mindoodb.Failed } {
     // @step drafts
     // @derive(std.Json) struct Price { price: u64 }
@@ -564,6 +599,10 @@ test "the snippets of the Learning Center" {
             let _ = run(team.database("sites").create(Site { open, lat, lng: 13.4 }))?
         }
         map(team.database("sites"))?
+        let deal = run(team.database("deals").create(Deal { state: mindoodb.atomic("open") }))?
+        agents(team, deal)?
+        let last = run(team.database("deals").history(deal))?.changes[1].date
+        field_history(team, last - 90 * 86400000, last + 1)?
         let cheap = run(team.database("products").create(Price { price: 10 }))?
         drafts(team, cheap)?
         assert run(team.database("products").document<Price>(cheap))? == .Some(Price { price: 12 })

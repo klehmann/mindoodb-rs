@@ -33,7 +33,7 @@ const stop = list.observe({ sortBy: [{ field: 'title' }] }, (items) => console.l
 
 With React, `useQuery` of `mindoodb-web/react` does the same in a component.
 
-**[The guide](GUIDE.md)** goes on from here: what is different in a browser, a second person, sync, search, views, files, drafts.
+**[The guide](GUIDE.md)** goes on from here: what is different in a browser, a second person, sync, search, views, files, drafts, history, agents.
 
 ## The example
 

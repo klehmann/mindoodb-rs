@@ -397,12 +397,14 @@ impl App {
     /// it is about any document, and no rule with conditions applies.
     pub fn can(&self, what: Operation, db: &str, id: Option<&str>, given: Option<Map<String, Value>>) -> Result<Decision> {
         let doc = |id: &str| self.db(db)?.load(id, None);
+        // As the rules name it, also in a draft.
+        let base = &super::draft::base(db);
         match (what, id) {
             (Operation::UseAi, _) => self.tenant.can_use_llm(),
             (Operation::UseVoice, _) => self.tenant.can_use_voice(),
             (Operation::ReadOthers, _) => {
                 let who = self.tenant.who(&self.tenant.who.signing_public_pem, HEAD, false)?;
-                Ok(self.tenant.directory()?.rules_at(HEAD).decide_read_all(db, &who))
+                Ok(self.tenant.directory()?.rules_at(HEAD).decide_read_all(base, &who))
             }
             (Operation::Create, _) if given.is_some() => {
                 self.db(db)?.can_create(&crate::db::NewDoc { values: given.unwrap_or_default(), ..Default::default() })
@@ -425,7 +427,7 @@ impl App {
             _ => {
                 let who = self.tenant.who(&self.tenant.who.signing_public_pem, HEAD, what == Operation::Create)?;
                 let none = Content::Known { before: None, after: None };
-                Ok(self.tenant.directory()?.rules_at(HEAD).decide(what.name(), db, &who, none))
+                Ok(self.tenant.directory()?.rules_at(HEAD).decide(what.name(), base, &who, none))
             }
         }
     }

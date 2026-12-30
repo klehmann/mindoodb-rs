@@ -36,6 +36,8 @@ STEPS = {
     'restore': [('History', 2)],
     'timeTravel': [('As it was, and at the same time', 0)],
     'bringBack': [('As it was, and at the same time', 1)],
+    'agents': [('What agents did', 0)],
+    'fieldHistory': [('What fields had, and for how long', 0), ('What fields had, and for how long', 1)],
     'drafts': [('Drafts', 0)],
     'rights': [('Groups, rights, and people who leave', 0)],
     'readers': [('Only for some people', 0)],

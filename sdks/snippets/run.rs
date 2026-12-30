@@ -168,6 +168,14 @@ fn the_snippets() -> std::result::Result<(), Box<dyn std::error::Error>> {
         assert_eq!(trips.files(&trip)?[0].file_name, "tram.jpg");
     }
     {
+        let id = team.database("deals").create(&json!({ "state": Atomic("open"), "amount": 2000 }))?;
+        //@ agents
+        assert_eq!(deals.history(&id, 0, 50)?.changes[1].agent.as_ref(), Some(&agent));
+        //@ fieldHistory
+        assert_eq!((times.values.len(), ways.transitions.len(), people.stats[0].changes, weeks.points.last().unwrap().count), (2, 2, 1, 1));
+        assert_eq!(deals.agent_runs(&AgentRunsQuery::default())?.runs[0].run_id.as_deref(), Some("7f3a"));
+    }
+    {
         let id = team.database("products").create(&json!({ "title": "Pen", "price": 10 }))?;
         //@ drafts
         assert_eq!(team.database("products").document::<Object>(&id)?.unwrap()["price"], 12);

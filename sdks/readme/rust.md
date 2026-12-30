@@ -48,7 +48,7 @@ fn main() -> Result<()> {
 }
 ```
 
-**[The guide](GUIDE.md)** goes on from here: async programs, a second person, sync, search, views, files, drafts. `cargo doc --open -p mindoodb`
+**[The guide](GUIDE.md)** goes on from here: async programs, a second person, sync, search, views, files, drafts, history, agents. `cargo doc --open -p mindoodb`
 has every call.
 
 ## The example

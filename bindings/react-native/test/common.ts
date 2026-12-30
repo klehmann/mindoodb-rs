@@ -339,6 +339,77 @@ test('more with documents', async (dir, assert: Assert) => {
   assert.equal(await Tenant.exists(`${dir}/t`), false);
 });
 
+test('agents and history', async (dir, assert: Assert) => {
+  const team = await Tenant.create(`${dir}/t`, { label: 'Our team', name: 'anna/team', password: 'secret' });
+  const deals = team.database('deals');
+  assert.equal(await deals.historySetup(), undefined);
+  await assert.rejects(deals.agentRuns());
+  await deals.setHistorySetup({ fields: ['state', 'amount'], coalesceAgentRuns: true, retentionDays: 30 });
+  const setup = (await deals.historySetup())!;
+  assert.deepEqual([setup.fields, setup.confirmed, setup.coalesceAgentRuns, setup.retentionDays], [['state', 'amount'], false, true, 30]);
+
+  const pause = () => new Promise((r) => setTimeout(r, 5));
+  const from = new Date();
+  const id = await deals.create({ state: atomic('open'), amount: 5 }, { idPrefix: 'deal' });
+  await deals.create({ state: atomic('open') });
+  assert.ok(id.startsWith('deal_'));
+  await assert.rejects(deals.create({}, { idPrefix: 'Deal!' }));
+  assert.deepEqual((await deals.query({ idPrefix: 'deal' })).map((d) => d.id), [id]);
+  await pause();
+  const agent = { via: 'mcp', tool: 'deals/close', model: 'large', runId: 'r1' };
+  const draft = await team.createDraft();
+  await draft.database('deals').asAgent(agent).edit(id, (d) => d.set('state', atomic('won')));
+  await draft.commit();
+  await pause();
+  await deals.asAgent({ via: 'mcp', confirmed: true }).update(id, { amount: 7 });
+  await assert.rejects(deals.asAgent({ via: '' }).create({}));
+  const { changes } = await deals.history(id);
+  assert.deepEqual(changes.map((c) => c.agent), [undefined, agent, { via: 'mcp', confirmed: true }]);
+
+  const to = new Date(Date.now() + 1);
+  const found = await deals.queryHistory({ docId: id, fields: ['state'] });
+  assert.deepEqual([found.total, found.coverage, found.rows.map((r) => r.value)], [2, 'partial', ['open', 'won']]);
+  const [open, won] = found.rows;
+  assert.deepEqual([open!.validTo!.getTime(), won!.validTo, won!.agent], [won!.validFrom.getTime(), undefined, agent]);
+  assert.equal(won!.by, 'cn=anna/o=team');
+  const then = await deals.queryHistory({ time: { asOf: won!.validFrom }, docId: id, fields: ['state'] });
+  assert.deepEqual(then.rows.map((r) => r.value), ['open']);
+  const byAgents = await deals.queryHistory({ byAgent: true, newestFirst: true });
+  assert.deepEqual(byAgents.rows.map((r) => r.value), [7, 'won']);
+
+  const last = await deals.agentRuns({ limit: 1 });
+  assert.deepEqual([last.runs[0]!.confirmed, last.runs[0]!.runId, last.runs.length], [true, undefined, 1]);
+  const before = await deals.agentRuns({ after: last.next, from });
+  assert.deepEqual(before.runs.map((r) => [r.runId, r.model, r.by, r.docs[0]!.docId]), [['r1', 'large', 'cn=anna/o=team', id]]);
+  assert.equal(before.next, undefined);
+  assert.ok(before.runs[0]!.from >= from && before.runs[0]!.docs[0]!.fields.includes('state'));
+
+  const range = { from, to, idPrefix: 'deal' };
+  const { values } = await deals.durations('state', range);
+  assert.deepEqual(values.map((v) => [v.value, v.count, v.docs, v.totalMs > 0]).sort(), [['open', 1, 1, true], ['won', 1, 1, true]]);
+  const { transitions } = await deals.transitions('state', range);
+  assert.ok(transitions.some((t) => t.from === 'open' && t.to === 'won' && t.count === 1 && t.avgAfterMs! > 0));
+  const trend = await deals.trend({
+    ...range, filter: eq(field('state'), 'won'), bucket: 'day', groupBy: 'state', totals: { sum: { op: 'sum', field: 'amount' } },
+  });
+  const point = trend.points.at(-1)!;
+  assert.deepEqual([point.key, point.count, point.totals.sum, point.end.getTime()], ['won', 1, 7, to.getTime()]);
+  const { stats } = await deals.changeStats('agent', range);
+  assert.deepEqual([stats[0]!.key, stats[0]!.changes], ['agent', 2]);
+  assert.equal((await deals.changeStats('author', { ...range, limit: 1 })).stats[0]!.key, 'cn=anna/o=team');
+
+  const first = await deals.scanEntries({ limit: 1 });
+  const [entry] = first.entries;
+  assert.deepEqual([first.more, entry!.by, entry!.receivedAt, entry!.author.includes('PUBLIC KEY')], [true, 'cn=anna/o=team', undefined, true]);
+  const rest = await deals.scanEntries({ since: first.next });
+  const mine = rest.entries.concat(first.entries).filter((e) => e.docId === id);
+  assert.ok(!rest.more && mine.length === 3 && mine.every((e) => e.date >= from));
+  assert.deepEqual((await deals.scanEntries({ since: rest.next })).entries, []);
+  await deals.setHistorySetup(null);
+  assert.equal(await deals.historySetup(), undefined);
+  team.close();
+});
+
 test('vectors', async (dir, assert: Assert) => {
   const films = (await Tenant.create(`${dir}/t`, { label: 'Our team', name: 'anna/team', password: 'secret' })).database('films');
   await films.create({ title: 'Cat', year: 1990, meaning: Float32Array.of(1, 0, 0.1) });

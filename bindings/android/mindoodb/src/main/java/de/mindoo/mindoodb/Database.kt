@@ -43,8 +43,10 @@ import uniffi.mindoodb_ffi.Mindoo
 @Serializable data class ChangedDocuments<T>(val docs: List<ChangedDocument<T>>, val next: String, val more: Boolean)
 /** A file of a document. */
 @Serializable data class Attachment(@SerialName("attachmentId") val id: String, val fileName: String, val mimeType: String, val size: Long)
-/** A change of a document. [by] is empty if the device is not known here. */
-@Serializable data class Change(val id: String, val kind: String, private val at: Long, val by: String, val deleted: Boolean) {
+/** A change of a document. [by] is empty if the device is not known here. [agent] wrote it for them, see [Database.asAgent]. */
+@Serializable data class Change(
+    val id: String, val kind: String, private val at: Long, val by: String, val deleted: Boolean, @SerialName("attribution") val agent: Agent? = null,
+) {
     val date: Instant get() = Instant.ofEpochMilli(at)
 }
 /** [next]: where the next page starts. */
@@ -195,6 +197,14 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
     suspend inline fun <reified T : Any> create(fields: T, key: String): String = createKeyed(json.encodeToString(fields), key)
     @PublishedApi internal suspend fun createKeyed(fields: String, key: String): String =
         core.documents(name, DocumentRequest("create", fields = json.decodeFromString(fields), key = key))
+    /**
+     * A document whose id starts with [idPrefix] and `_`: small letters and digits, a letter first, at most ten. For databases
+     * with several kinds of documents, see `idPrefix` of [query]. With [readers] or a [key] as above. Returns its id.
+     */
+    suspend inline fun <reified T : Any> create(fields: T, idPrefix: String, readers: List<String>? = null, key: String? = null): String =
+        createNamed(json.encodeToString(fields), idPrefix, readers, key)
+    @PublishedApi internal suspend fun createNamed(fields: String, idPrefix: String, readers: List<String>?, key: String?): String =
+        core.documents(name, DocumentRequest("create", fields = json.decodeFromString(fields), readers = readers, key = key, idPrefix = idPrefix))
     /** Null if everybody can read it who can read the database. */
     suspend fun readers(id: String): List<Reader>? = core.documents(name, DocumentRequest("readers", id))
     /** They can read all of it from now on, with its history and files. Only for documents that have readers. */
@@ -323,6 +333,85 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
         inBackground { core.docAfter(name, id, change.id)?.let { json.decodeFromString<T>(it) } }
     /** The document reads as it did after a change. What came in between stays in its history. */
     suspend fun restore(id: String, change: Change) = inBackground { core.restoreDoc(name, id, change.id) }
+
+    /**
+     * The same database for an agent that acts for the person at this device: all that is written with it says so, also files
+     * and what is deleted. Others see it in the [history]. Works with a database of a draft, too. It says what your program
+     * claims; the signature is still that of this device.
+     * ```
+     * deals.asAgent(Agent("mcp", model = "large-1", runId = run)).update(id, fieldsOf("state" to "won"))
+     * ```
+     */
+    fun asAgent(agent: Agent) = Database(core, "agent:${markOf(agent)}/$name")
+
+    // ---- history of all documents
+
+    /** Null if there is no history index. */
+    suspend fun historySetup(): HistorySetup? = core.documents<RawSetup?>(name, DocumentRequest("historySetup"))?.run {
+        HistorySetup(fields, timeBasis == "trusted", coalesceSeconds, coalesceAgentRuns, retentionDays, idPrefixes)
+    }
+    /**
+     * Says which fields have a history index, for everybody and also for what was written before: each device builds its own
+     * when somebody asks. What follows here needs it. Null removes it.
+     */
+    suspend fun setHistorySetup(setup: HistorySetup?) = order(DocumentRequest("setHistorySetup", setup = setup?.run {
+        RawSetup(fields, if (confirmed) "trusted" else "author", coalesceSeconds, coalesceAgentRuns, retentionDays, idPrefixes)
+    }))
+    private suspend inline fun <reified T> ask(what: String, query: JsonObject): T = core.documents(name, DocumentRequest(what, query = query))
+    /**
+     * The values that fields had, with who set them and how long they were there. Without [fields] all of the setup. [where] is
+     * about the document when the value was set, and knows only the fields of the setup. [byAgent]: only what an agent set, or
+     * only the rest.
+     */
+    suspend fun queryHistory(
+        time: HistoryTime = HistoryTime.all, docId: String? = null, fields: List<String>? = null, where: Filter? = null, idPrefix: String? = null,
+        byAgent: Boolean? = null, newestFirst: Boolean = false, limit: Int? = null, offset: Int = 0,
+    ): HistoryRows = ask("queryHistory", given(
+        "time" to time.json, "docId" to docId, "fields" to fields, "filter" to where?.json, "idPrefix" to idPrefix, "agent" to byAgent,
+        "direction" to if (newestFirst) "descending" else "ascending", "limit" to limit, "offset" to offset,
+    ))
+    /**
+     * What agents did, one entry for each request. Finds those that were marked with [asAgent]. [from] counts, [to] not any
+     * more. [limit] is at most 1000, and [after] the `next` of the page before.
+     */
+    suspend fun agentRuns(
+        from: Instant? = null, to: Instant? = null, docId: String? = null, idPrefix: String? = null, via: String? = null, app: String? = null,
+        limit: Int = 100, after: String? = null,
+    ): AgentRuns {
+        // The first and the last moment that dates have everywhere.
+        val end = 8_640_000_000_000_000
+        val range = if (from == null && to == null) null else listOf(from?.toEpochMilli() ?: -end, to?.toEpochMilli() ?: end)
+        return ask("agentRuns", given(
+            "range" to range, "docId" to docId, "idPrefix" to idPrefix, "via" to via, "app" to app, "limit" to limit, "after" to after,
+        ))
+    }
+    /** For how long the field had each of its values. */
+    suspend fun durations(field: String, from: Instant, to: Instant, where: Filter? = null, idPrefix: String? = null): Durations =
+        ask("durations", within(from, to, where, idPrefix, "field" to field))
+    /** From which value to which others the field went. */
+    suspend fun transitions(field: String, from: Instant, to: Instant, where: Filter? = null, idPrefix: String? = null): Transitions =
+        ask("transitions", within(from, to, where, idPrefix, "field" to field))
+    /**
+     * How many documents there were at the end of each day, week or longer. [utcOffsetMinutes] says where days begin: 60 for one
+     * hour ahead of UTC. [totals] by name, as in [aggregate]: `fieldsOf("sum" to fieldsOf("op" to "sum", "field" to "amount"))`.
+     */
+    suspend fun trend(
+        bucket: Bucket, from: Instant, to: Instant, where: Filter? = null, idPrefix: String? = null, groupBy: String? = null,
+        totals: JsonObject = JsonObject(emptyMap()), utcOffsetMinutes: Int = 0,
+    ): Trend = ask("trend", within(
+        from, to, where, idPrefix, "bucket" to bucket.json, "groupBy" to groupBy, "totals" to totals, "utcOffsetMinutes" to utcOffsetMinutes,
+    ))
+    /** How often fields were changed. Without [fields] all of the setup. */
+    suspend fun changeStats(
+        by: ChangesBy, from: Instant, to: Instant, fields: List<String>? = null, where: Filter? = null, idPrefix: String? = null, limit: Int? = null,
+    ): ChangeStats = ask("changeStats", within(from, to, where, idPrefix, "groupBy" to by.json, "fields" to fields, "limit" to limit))
+    /**
+     * The signed changes that came to this device since the last time, in the order they came, for a log or a check of your
+     * own. Keep `next` for the next time; it is only good for the database on this device. One comes again when a server has
+     * confirmed it, now with [Entry.receivedAt].
+     */
+    suspend fun scanEntries(since: String? = null, limit: Int = 200): Entries =
+        core.documents(name, DocumentRequest("scanEntries", limit = limit.coerceAtLeast(1), since = since))
 
     // ---- files
 

@@ -172,6 +172,16 @@ class SnippetsRun {
                 assertEquals(listOf("tram.jpg"), trips.files(trip).map { it.fileName })
             }
             run {
+                val id = team["deals"].create(fieldsOf("state" to atomic("open"), "amount" to 2000)); val run = "r1"
+                //@ agents
+                assertEquals(listOf(null, agent), team["deals"].history(id).changes.map { it.agent })
+                //@ fieldHistory
+                assertEquals(listOf(0, 2, 2), listOf(then.rows.size, times.values.size, ways.transitions.size))
+                assertEquals("2000.0", weeks.points.last().totals["sum"]!!.jsonPrimitive.content.toDouble().toString())
+                assertEquals(listOf(1), people.stats.map { it.changes })
+                assertEquals(listOf("r1"), deals.agentRuns().runs.map { it.runId })
+            }
+            run {
                 val id = team["products"].create(fieldsOf("title" to "Pen", "price" to 10))
                 //@ drafts
                 assertEquals("12", team["products"].document<JsonObject>(id).text("price"))

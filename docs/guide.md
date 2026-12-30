@@ -1402,6 +1402,40 @@ await db.enableQueries(['address.city'], { indexes: [['state', 'date']] });
 
 Whatever else [the queries of MindooDB](https://github.com/klehmann/MindooDB/blob/main/docs/adhoc-queries.md) can do, `query` takes as JSON.
 
+#### Several kinds in one database
+
+Many apps keep all kinds of documents in one database and have a field that says which kind it is. If the id says it as well, a query for
+one kind does not look at the others at all:
+
+```swift
+let id = try await db.create(["name": "Ada"], idPrefix: "person")       // person_01J…
+let people = try await db.query(where: .field("country") == "DE", idPrefix: "person")
+```
+
+```kotlin
+val id = db.create(fieldsOf("name" to "Ada"), idPrefix = "person")         // person_01J…
+val people = db.query<JsonObject>(field("country") eq "DE", idPrefix = "person")
+```
+
+```rust
+let person = Creating { id_prefix: Some("person"), ..Default::default() };
+let id = db.create_with(&json!({ "name": "Ada" }), &person)?;           // person_01J…
+let people = db.query::<Object>(Query::from(field("country").eq("DE")).id_prefix("person"))?;
+```
+
+```dart
+final id = await db.create({'name': 'Ada'}, idPrefix: 'person'); // person_01J…
+final people = await db.query(where: field('country').eq('DE'), idPrefix: 'person');
+```
+
+```ts
+const id = await db.create({ name: 'Ada' }, { idPrefix: 'person' }); // person_01J…
+const people = await db.query({ filter: eq(field('country'), 'DE'), idPrefix: 'person' });
+```
+
+It has small letters and digits, a letter first, and at most ten of them. A document keeps its id, so this is a decision for when it is
+created.
+
 ### Count and add up
 
 Without a list: how many there are of each kind, with the sum, average, smallest or largest of a field.
@@ -2947,6 +2981,261 @@ for (const { field, values } of await db.conflicts(id)) console.log(field, value
 ```
 
 Setting the field again decides, and the conflict is gone.
+
+### What agents did
+
+A program that acts for somebody, such as an assistant with a language model, signs with the key of that person's device. `asAgent` is the
+same database for it: everything written there says that an agent did it, also in a draft, and all members can see that.
+
+```swift
+let agent = Agent(via: "mcp", tool: "close_deal", model: "large-1", runId: run)    // run: the same for one request
+try await team["deals"].asAgent(agent).update(id, ["state": "won"])
+
+for change in try await team["deals"].history(of: id).changes {
+    print(change.date, change.by, change.agent.map { "with \($0.model ?? $0.via)" } ?? "")
+}
+```
+
+```kotlin
+val agent = Agent("mcp", tool = "close_deal", model = "large-1", runId = run)      // run: the same for one request
+team["deals"].asAgent(agent).update(id, fieldsOf("state" to "won"))
+
+for (change in team["deals"].history(id).changes) {
+    println("${change.date} ${change.by} ${change.agent?.let { "with ${it.model ?: it.via}" } ?: ""}")
+}
+```
+
+```rust
+// run_id: the same for one request
+let agent = Agent { tool: Some("close_deal".into()), model: Some("large-1".into()), run_id: Some("7f3a".into()), ..Agent::new("mcp") };
+let deals = team.database("deals");
+deals.as_agent(&agent).update(&id, &json!({ "state": "won" }))?;
+
+for change in deals.history(&id, 0, 50)?.changes {
+    println!("{} {} {:?}", change.date, change.by, change.agent.and_then(|a| a.model));
+}
+```
+
+```dart
+final agent = Agent('mcp', tool: 'close_deal', model: 'large-1', runId: run); // run: the same for one request
+await team['deals'].asAgent(agent).update(id, {'state': 'won'});
+
+for (final change in (await team['deals'].history(id)).changes) {
+  print('${change.date} ${change.by} ${change.agent?.model ?? ''}');
+}
+```
+
+```ts
+const agent = { via: 'mcp', tool: 'close_deal', model: 'large-1', runId: run }; // run: the same for one request
+await team.database('deals').asAgent(agent).update(id, { state: 'won' });
+
+const { changes } = await team.database('deals').history(id);
+for (const change of changes) console.log(change.date, change.by, change.agent?.model ?? '');
+```
+
+These are short labels, never what somebody asked or what was written. They are what your program says about itself: the signature proves the
+device, not the agent. `confirmed` says that the person agreed to this step before.
+
+With a [history of fields](#what-fields-had-and-for-how-long), `agentRuns` lists what agents did in the whole database, one entry for each
+request, with the documents and fields it changed:
+
+```swift
+let page = try await team["deals"].agentRuns(from: Date.now.addingTimeInterval(-7 * 86_400))
+for run in page.runs { print(run.from, run.by, run.model ?? run.via, run.docs.map(\.docId)) }     // the last one first
+```
+
+```kotlin
+val page = team["deals"].agentRuns(from = Instant.now().minus(Duration.ofDays(7)))
+for (run in page.runs) println("${run.from} ${run.by} ${run.model ?: run.via} ${run.docs.map { it.docId }}")   // the last one first
+```
+
+```rust
+let week = Timestamp::from(SystemTime::now() - Duration::from_secs(7 * 24 * 3600));
+let page = team.database("deals").agent_runs(&AgentRunsQuery { range: Some((week, Timestamp::now())), ..Default::default() })?;
+for run in page.runs {
+    println!("{} {} {:?} {}", run.from, run.by, run.model, run.docs.len());                       // the last one first
+}
+```
+
+```dart
+final page = await team['deals'].agentRuns(from: DateTime.now().subtract(const Duration(days: 7)));
+for (final run in page.runs) {
+  print('${run.from} ${run.by} ${run.model ?? run.via} ${[for (final d in run.docs) d.docId]}'); // the last one first
+}
+```
+
+```ts
+const { runs, next } = await team.database('deals').agentRuns({ from: new Date(Date.now() - 7 * 86_400_000) });
+for (const run of runs) console.log(run.from, run.by, run.model ?? run.via, run.docs.map((d) => d.docId)); // the last one first
+```
+
+### What fields had, and for how long
+
+How long was a request open? Who set the price, and what was it in March? For such questions a database has a history index. It is set up
+once, for all devices, and also knows what was written before:
+
+```swift
+try await team["deals"].setHistorySetup(HistorySetup(fields: ["state", "amount"]))
+```
+
+```kotlin
+team["deals"].setHistorySetup(HistorySetup(listOf("state", "amount")))
+```
+
+```rust
+team.database("deals").set_history_setup(Some(&HistorySetup::of(&["state", "amount"])))?;
+```
+
+```dart
+await team['deals'].setHistorySetup(const HistorySetup(['state', 'amount']));
+```
+
+```ts
+await team.database('deals').setHistorySetup({ fields: ['state', 'amount'] });
+```
+
+`queryHistory` has the values, each with when it came and went and who set it. A time says which ones: all, those of a moment, or those of
+a span.
+
+```swift
+let deals = team["deals"]
+let march = Date.now.addingTimeInterval(-90 * 86_400)
+let then = try await deals.queryHistory(.asOf(march), fields: ["state"], where: .field("amount") > 1000)
+for row in then.rows { print(row.docId, row.value, row.validFrom, row.by) }
+
+let times = try await deals.durations(of: "state", from: march, to: .now)          // totalMs, avgMs, medianMs … for each state
+let ways = try await deals.transitions(of: "state", from: march, to: .now)         // from "open" to "won": 12
+let weeks = try await deals.trend(.week, from: march, to: .now, groupBy: "state", totals: ["sum": ["op": "sum", "field": "amount"]])
+let people = try await deals.changeStats(by: .author, from: march, to: .now)       // who changed how much
+```
+
+```kotlin
+val deals = team["deals"]
+val march = Instant.now().minus(Duration.ofDays(90))
+val then = deals.queryHistory(HistoryTime.asOf(march), fields = listOf("state"), where = field("amount") gt 1000)
+for (row in then.rows) println("${row.docId} ${row.value} ${row.validFrom} ${row.by}")
+
+val times = deals.durations("state", march, Instant.now())                         // totalMs, avgMs, medianMs … for each state
+val ways = deals.transitions("state", march, Instant.now())                        // from "open" to "won": 12
+val sum = fieldsOf("sum" to fieldsOf("op" to "sum", "field" to "amount"))
+val weeks = deals.trend(Bucket.week, march, Instant.now(), groupBy = "state", totals = sum)
+val people = deals.changeStats(ChangesBy.AUTHOR, march, Instant.now())             // who changed how much
+```
+
+```rust
+let deals = team.database("deals");
+let march = Timestamp::from(SystemTime::now() - Duration::from_secs(90 * 24 * 3600));
+let query = HistoryQuery { time: HistoryTime::AsOf(march), filter: Some(field("amount").gt(1000)), ..Default::default() };
+for row in deals.query_history(&query)?.rows {
+    println!("{} {} {} {}", row.doc_id, row.value, row.valid_from, row.by);
+}
+
+let range = HistoryRange::new(march, Timestamp::now());
+let times = deals.durations("state", &range)?;                          // total_ms, avg_ms, median_ms … for each state
+let ways = deals.transitions("state", &range)?;                         // from "open" to "won": 12
+let people = deals.change_stats(ChangesBy::Author, &range, None, None)?;            // who changed how much
+let weeks = deals.trend(&TrendQuery { group_by: Some("state".into()), ..TrendQuery::new(range, Bucket::Week) })?;
+```
+
+```dart
+final deals = team['deals'];
+final march = DateTime.now().subtract(const Duration(days: 90));
+final then = await deals.queryHistory(time: HistoryTime.asOf(march), fields: ['state'], where: field('amount') > 1000);
+for (final row in then.rows) {
+  print('${row.docId} ${row.value} ${row.validFrom} ${row.by}');
+}
+
+final to = DateTime.now();
+final times = await deals.durations('state', from: march, to: to); // totalMs, avgMs, medianMs … for each state
+final ways = await deals.transitions('state', from: march, to: to); // from 'open' to 'won': 12
+final weeks = await deals.trend(Bucket.week, from: march, to: to, groupBy: 'state');
+final people = await deals.changeStats(ChangesBy.author, from: march, to: to); // who changed how much
+```
+
+```ts
+const deals = team.database('deals');
+const march = new Date(Date.now() - 90 * 86_400_000);
+const { rows } = await deals.queryHistory({ time: { asOf: march }, fields: ['state'], filter: gt(field('amount'), 1000) });
+for (const row of rows) console.log(row.docId, row.value, row.validFrom, row.by);
+
+const range = { from: march, to: new Date() };
+const { values } = await deals.durations('state', range); // totalMs, avgMs, medianMs … for each state
+const { transitions } = await deals.transitions('state', range); // from 'open' to 'won': 12
+const totals = { sum: { op: 'sum', field: 'amount' } };
+const { points } = await deals.trend({ ...range, bucket: 'week', groupBy: 'state', totals });
+const { stats } = await deals.changeStats('author', range); // who changed how much
+```
+
+Filters know only the fields of the setup, and count for the document at that time. The first question reads the whole database once, later
+ones only what is new. Times are those of the devices; with `confirmed` in the setup they are those of the server, and what it has not received
+yet is missing. Each answer has a `coverage`: `partial` says that there is something the index does not know, such as a time before it
+begins.
+
+### Every signed change, for a log
+
+`scanEntries` gives what was written in the order it came to this device, without contents: who signed it, when, and when a server received
+it. It is for a program that keeps a log or checks what happens. Keep `next`, and go on there the next time:
+
+```swift
+var place = UserDefaults.standard.string(forKey: "log")
+while true {
+    let page = try await db.scanEntries(since: place)
+    for entry in page.entries { print(entry.date, entry.kind, entry.docId, entry.by, entry.receivedAt as Any) }
+    place = page.next
+    UserDefaults.standard.set(place, forKey: "log")
+    if !page.more { break }
+}
+```
+
+```kotlin
+var place = settings.getString("log", null)
+do {
+    val page = db.scanEntries(place)
+    for (entry in page.entries) println("${entry.date} ${entry.kind} ${entry.docId} ${entry.by} ${entry.receivedAt}")
+    place = page.next
+    settings.edit().putString("log", place).apply()
+} while (page.more)
+```
+
+```rust
+let mut place = std::fs::read_to_string("log-place").ok();
+loop {
+    let page = db.scan_entries(place.as_deref(), 200)?;
+    for entry in &page.entries {
+        println!("{} {} {} {} {:?}", entry.date, entry.kind, entry.doc_id, entry.by, entry.received_at);
+    }
+    std::fs::write("log-place", &page.next)?;
+    place = Some(page.next);
+    if !page.more {
+        break;
+    }
+}
+```
+
+```dart
+var place = settings.getString('log');
+for (var more = true; more;) {
+  final page = await db.scanEntries(since: place);
+  for (final entry in page.entries) {
+    print('${entry.date} ${entry.kind} ${entry.docId} ${entry.by} ${entry.receivedAt}');
+  }
+  await settings.setString('log', place = page.next);
+  more = page.more;
+}
+```
+
+```ts
+let place = settings.getItem('log') ?? undefined;
+for (let more = true; more; ) {
+  const page = await db.scanEntries({ since: place });
+  for (const entry of page.entries) console.log(entry.date, entry.kind, entry.docId, entry.by, entry.receivedAt);
+  settings.setItem('log', (place = page.next));
+  more = page.more;
+}
+```
+
+An entry without the time of a server comes again when it has one. To pass on the documents themselves, take
+[what changed](#what-changed-since).
 
 ## Values that merge
 

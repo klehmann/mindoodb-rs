@@ -27,7 +27,7 @@ const items = await list.query({ sortBy: [{ field: 'title' }] });
 console.log(items.length, items[0]?.fields.title);
 ```
 
-**[The guide](GUIDE.md)** goes on from here: a second person, sync, search, views, files, drafts.
+**[The guide](GUIDE.md)** goes on from here: a second person, sync, search, views, files, drafts, history, agents.
 
 ## The example
 

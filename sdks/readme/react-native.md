@@ -37,7 +37,7 @@ const { rows } = useQuery(list, { sortBy: [{ field: 'title' }] });
 
 `directory` is a path in the files of the app, for example `${DocumentDirectoryPath}/team` of `@dr.pogodin/react-native-fs`.
 
-**[The guide](GUIDE.md)** goes on from here: a second person, sync, search, views, files, drafts.
+**[The guide](GUIDE.md)** goes on from here: a second person, sync, search, views, files, drafts, history, agents.
 
 ## The example
 

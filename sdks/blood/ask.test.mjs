@@ -86,6 +86,13 @@ test('the module answers what the Blood package reads', async () => {
   await order('discard_draft', { draft: second.id, name: null, ids: null })
   const { changes: past } = await ask('history', { db: 'products', id, from: 0, limit: 50 })
   assert.equal(await ask('doc', { db: `past:${past[0].at ?? past[0].date}/products`, id }), null)
+  const agent = `agent:${JSON.stringify({ kind: 'agent', via: 'mcp', model: 'large' })}/products`
+  await order('update_doc', { db: agent, id, fields: { title: 'Lake' } })
+  const last = (await ask('history', { db: 'products', id, from: 0, limit: 50 })).changes.at(-1)
+  assert.deepEqual([past.some((c) => c.attribution), last.attribution], [false, { via: 'mcp', model: 'large' }])
+  await order('documents', { db: 'products', request: { do: 'setHistorySetup', setup: { fields: ['title'], timeBasis: 'author' } } })
+  const { rows } = await ask('documents', { db: 'products', request: { do: 'queryHistory', query: { time: { all: true }, docId: id, fields: ['title'] } } })
+  assert.deepEqual([rows.map((r) => r.value), rows[1].agent.model], [['Sea', 'Lake'], 'large'])
   await ask('create', { tenant: 'two', label: 'Two', name: 'Ben/Other', password: 'p' })
   const copy = await ask('documents', { db: 'products', other: 'two', request: { do: 'copy', id, to: 'products', sameId: false, history: false, readers: [] } })
   assert.equal((await ask('doc', { tenant: 'two', db: 'products', id: copy })).price, 12)

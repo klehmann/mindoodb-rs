@@ -1742,6 +1742,124 @@ fn administration() {
     assert!(ask(json!({ "do": "nothing" })).is_err() && ask(json!({ "do": "removeMember", "name": "Ben/Sales/Acme" })).is_err());
 }
 
+/// Marks, the history index and the entries, on two devices.
+#[test]
+fn agents_and_history() {
+    let dir = Dir::new("app-agents");
+    let ([anna, ben], _, _running) = team(&dir, [Arc::new(Loopback::default()), Arc::new(Loopback::default())]);
+    let ask =
+        |app: &App, db: &str, request: Value| -> Value { serde_json::from_str(&app.documents(db, &request.to_string()).unwrap()).unwrap() };
+    let agent =
+        |run: &str| format!("agent:{}/", json!({ "kind": "agent", "via": "mcp", "app": "crm", "tool": "a/b", "model": "m", "runId": run }));
+    let bot = agent("run-1") + "notes";
+    ask(&anna, "notes", json!({ "do": "setHistorySetup", "setup": { "fields": ["state"], "timeBasis": "author" } }));
+    let setup = ask(&anna, &bot, json!({ "do": "historySetup" }));
+    assert!(setup["enabled"] == true && setup["fields"] == json!(["state"]) && setup["timeBasis"] == "author", "{setup}");
+
+    let id = ask(&anna, &bot, json!({ "do": "create", "fields": { "state": "new" }, "idPrefix": "task" })).as_str().unwrap().to_string();
+    assert!(id.starts_with("task_"), "{id}");
+    let bad = json!({ "do": "create", "fields": {}, "idPrefix": "No good" }).to_string();
+    assert!(anna.documents("notes", &bad).is_err());
+    // Two changes in the same millisecond are one version.
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(3));
+    wait();
+    anna.update_doc("notes", &id, r#"{ "state": "open" }"#).unwrap();
+    wait();
+    let steps = json!([{ "do": "set", "field": "state", "value": "done" }]).to_string();
+    anna.edit_doc(&bot, &id, &steps, None).unwrap();
+    anna.add_file(&bot, &id, "a.txt", "text/plain", b"words").unwrap();
+    anna.delete_doc(&bot, &id).unwrap();
+    anna.undelete_doc(&bot, &id).unwrap();
+    // In a draft, whichever name comes first.
+    let draft = anna.create_draft(None).unwrap();
+    anna.update_doc(&format!("{}draft:{draft}/notes", agent("run-2")), &id, r#"{ "state": "sold" }"#).unwrap();
+    anna.update_doc(&format!("draft:{draft}/{}notes", agent("run-3")), &id, r#"{ "title": "Car" }"#).unwrap();
+    anna.commit_draft(&draft, None, None::<&[&str]>).unwrap();
+    let changes: Value = serde_json::from_str(&anna.history("notes", &id, 0, 50).unwrap()).unwrap();
+    let runs: Vec<_> = changes["changes"].as_array().unwrap().iter().map(|c| c["attribution"]["runId"].as_str().unwrap_or("-")).collect();
+    assert_eq!(runs, ["run-1", "-", "run-1", "run-1", "run-1", "run-1", "run-2", "run-3"], "{changes}");
+    let last = changes["changes"][6]["id"].as_str().unwrap();
+    anna.restore_doc(&(agent("run-4") + "notes"), &id, last).unwrap();
+    // Reading does not depend on who reads, and neither do the rules.
+    let design = r#"{ "columns": [{ "name": "state", "sorting": "ascending" }] }"#;
+    assert_eq!(anna.view(&bot, design, "{}").unwrap(), anna.view("notes", design, "{}").unwrap());
+    assert_eq!(anna.query(&bot, "{}").unwrap(), anna.query("notes", "{}").unwrap());
+    let past = format!("past:{}/{bot}", mindoodb_core::now_ms() + 1);
+    assert!(anna.doc(&past, &id).unwrap().is_some() && anna.update_doc(&past, &id, "{}").is_err());
+    let before = anna.doc_ids("notes", false).unwrap();
+    for bad in [r#"agent:{"kind":"agent"}/notes"#, r#"agent:{"kind":"robot","via":"x"}/notes"#, "agent:notes"] {
+        assert!(anna.create_doc(bad, "{}").is_err(), "{bad}");
+    }
+    assert_eq!(anna.doc_ids("notes", false).unwrap(), before);
+
+    let sync = |all: &[&App]| all.iter().for_each(|app| _ = app.sync(&["notes"]).unwrap());
+    sync(&[&anna, &ben, &anna]);
+    ben.update_doc("notes", &id, r#"{ "state": "paid" }"#).unwrap();
+    sync(&[&ben, &anna]);
+    let end = mindoodb_core::now_ms() + 1000;
+    for app in [&anna, &ben] {
+        let ask = |request: Value| ask(app, "notes", request);
+        let found = ask(json!({ "do": "queryHistory", "query": { "time": { "all": true }, "docId": id, "idPrefix": "task" } }));
+        let rows = found["rows"].as_array().unwrap();
+        let values: Vec<_> = rows.iter().map(|r| r["value"].as_str().unwrap()).collect();
+        // It was deleted in between.
+        assert_eq!(values, ["new", "open", "done", "done", "sold", "paid"], "{found}");
+        assert!(rows[0]["by"] == "cn=Anna/o=Team" && rows[0]["agent"]["runId"] == "run-1", "{found}");
+        assert!(rows[5]["by"] == "cn=Ben/o=Team" && rows[5]["agent"].is_null() && rows[5]["validTo"].is_null(), "{found}");
+        let runs = ask(json!({ "do": "agentRuns", "query": {} }));
+        let ids: Vec<_> = runs["runs"].as_array().unwrap().iter().map(|r| r["runId"].as_str().unwrap()).collect();
+        assert!(ids.len() == 4 && ids.contains(&"run-3") && runs["runs"][0]["by"] == "cn=Anna/o=Team", "{runs}");
+        let page = ask(json!({ "do": "agentRuns", "query": { "limit": 1, "via": "mcp", "app": "crm" } }));
+        assert!(page["runs"].as_array().unwrap().len() == 1 && page["nextCursor"].is_string(), "{page}");
+        let of_state = json!({ "field": "state", "range": [0, end] });
+        let times = ask(json!({ "do": "durations", "query": of_state }));
+        assert!(times["values"].as_array().unwrap().len() == 5, "{times}");
+        let ways = ask(json!({ "do": "transitions", "query": of_state }));
+        let way = |from: &str, to: &str| ways["transitions"].as_array().unwrap().iter().any(|t| t["from"] == from && t["to"] == to);
+        assert!(way("new", "open") && way("sold", "paid") && !way("new", "paid"), "{ways}");
+        let trend = ask(json!({ "do": "trend", "query": { "range": [end - 60_000, end], "bucket": "year", "groupBy": "state" } }));
+        assert!(trend["points"].as_array().unwrap().iter().any(|p| p["key"] == "paid" && p["count"] == 1), "{trend}");
+        let by = |group: &str| ask(json!({ "do": "changeStats", "query": { "range": [0, end], "groupBy": group } }))["stats"].clone();
+        let people: Vec<_> = by("_author").as_array().unwrap().iter().map(|s| s["key"].clone()).collect();
+        assert_eq!(people, ["cn=Anna/o=Team", "cn=Ben/o=Team"]);
+        assert!(by("_agent").as_array().unwrap().len() == 2);
+    }
+
+    // The entries, page by page.
+    let page = |since: Option<&str>, limit: usize| ask(&ben, "notes", json!({ "do": "scanEntries", "since": since, "limit": limit }));
+    let (mut since, mut all) = (None::<String>, vec![]);
+    loop {
+        let p = page(since.as_deref(), 3);
+        all.extend(p["entries"].as_array().unwrap().clone());
+        since = p["next"].as_str().map(String::from);
+        if p["more"] == false {
+            break;
+        }
+    }
+    let one = page(None, 1000);
+    assert_eq!(json!(all), one["entries"]);
+    let mine: Vec<_> = all.iter().filter(|e| e["docId"] == id.as_str()).collect();
+    assert!(mine[0]["kind"] == "doc_create" && mine[0]["by"] == "cn=Anna/o=Team" && mine[0]["receivedAt"].is_i64(), "{}", mine[0]);
+    assert!(mine[0]["author"].as_str().unwrap().contains("PUBLIC KEY") && mine[1]["dependsOn"][0] == mine[0]["id"]);
+    let nothing = page(since.as_deref(), 10);
+    assert!(nothing["entries"] == json!([]) && nothing["next"] == json!(since) && nothing["more"] == false, "{nothing}");
+    ben.update_doc("notes", &id, r#"{ "state": "sent" }"#).unwrap();
+    let new = page(since.as_deref(), 10);
+    assert!(new["entries"].as_array().unwrap().len() == 1 && new["entries"][0]["receivedAt"].is_null(), "{new}");
+    // Now the server has it, too.
+    ben.sync(&["notes"]).unwrap();
+    let again = page(new["next"].as_str(), 10);
+    assert!(again["entries"][0]["id"] == new["entries"][0]["id"] && again["entries"][0]["receivedAt"].is_i64(), "{again}");
+    let scan = json!({ "do": "scanEntries", "limit": 10 }).to_string();
+    assert!(ben.documents(&past, &scan).unwrap_err().to_string().contains("past"));
+    assert!(ben.documents("notes", r#"{ "do": "scanEntries", "since": "x", "limit": 1 }"#).is_err());
+
+    // Off again, for everyone.
+    ask(&anna, "notes", json!({ "do": "setHistorySetup", "setup": null }));
+    assert!(ask(&anna, "notes", json!({ "do": "historySetup" })).is_null());
+    assert!(anna.documents("notes", r#"{ "do": "agentRuns", "query": {} }"#).is_err());
+}
+
 /// Names as people write them, and what the other device sees.
 #[test]
 fn documents_for_some_people() {
@@ -1989,7 +2107,10 @@ fn more_administrators() {
     let key = ben.admin_key().unwrap();
     assert_eq!((key.access, key.is_founder), (AdminAccess::Whole, false));
     let [one] = &anna.admins().unwrap()[..] else { panic!() };
-    assert_eq!((one.name.as_str(), one.label.as_str(), one.status, one.is_this), ("cn=Ben/o=Team", "Ben's laptop", AdminStatus::Active, false));
+    assert_eq!(
+        (one.name.as_str(), one.label.as_str(), one.status, one.is_this),
+        ("cn=Ben/o=Team", "Ben's laptop", AdminStatus::Active, false)
+    );
     assert!(ben.admins().unwrap()[0].is_this);
 
     // Ben does what an administrator does, and it counts for everybody.
@@ -2114,14 +2235,21 @@ fn keys_and_upkeep() {
     let all = || [&anna, &ben, &cleo, &anna, &ben, &cleo].map(|a| a.sync(&["notes"]).unwrap());
     all();
     let id = first.as_str().unwrap();
-    assert!(ben.purge("notes", &[id], None).is_err() && anna.purge("directory", &[id], None).is_err() && anna.purge("notes", &[], None).is_err());
+    assert!(
+        ben.purge("notes", &[id], None).is_err()
+            && anna.purge("directory", &[id], None).is_err()
+            && anna.purge("notes", &[], None).is_err()
+    );
     let order = anna.purge("notes", &[id], Some("The law says so")).unwrap();
     assert!(anna.doc("notes", id).unwrap().is_none());
     all();
     assert!(!titles(&anna).contains(&"Salaries".into()) && !titles(&ben).contains(&"Salaries".into()));
     assert!(ben.doc("notes", id).unwrap().is_none());
     let [p] = &ben.purges().unwrap()[..] else { panic!() };
-    assert_eq!((&p.id, p.database.as_str(), &p.documents[..], p.reason.as_deref()), (&order, "notes", &[id.to_string()][..], Some("The law says so")));
+    assert_eq!(
+        (&p.id, p.database.as_str(), &p.documents[..], p.reason.as_deref()),
+        (&order, "notes", &[id.to_string()][..], Some("The law says so"))
+    );
     assert!(p.date > 0 && ben.cancel_purge(&order).is_err());
     anna.cancel_purge(&order).unwrap();
     assert!(anna.purges().unwrap().is_empty());
@@ -2224,7 +2352,10 @@ fn guests() {
     }
     for a in [&ben, &cleo] {
         let v: Value = serde_json::from_str(&a.doc("gfolders_jobs", &id).unwrap().unwrap()).unwrap();
-        assert_eq!((v["name"].as_str(), v["type"].as_str(), v["delivery"]["ticketId"].as_str()), (Some("Eve"), Some("application"), Some(&*made.id)));
+        assert_eq!(
+            (v["name"].as_str(), v["type"].as_str(), v["delivery"]["ticketId"].as_str()),
+            (Some("Eve"), Some("application"), Some(&*made.id))
+        );
         assert_eq!(v["_attachments"][0]["fileName"], "cv.pdf");
     }
     assert!(!matches!(anna.doc("gfolders_jobs", &id), Ok(Some(_))));
@@ -2258,7 +2389,8 @@ fn guests() {
     let new = json!({ "about": { "kind": "upload", "database": "gfolders_x" }, "name": "Ben", "pin": "1357", "days": 1, "limit": 3 });
     let made = manage(json!({ "do": "createGuestLink", "new": new })).unwrap();
     let file = json!({ "fileName": "a.txt", "data": "YQ==" });
-    let id = ask(json!({ "do": "send", "link": made["link"], "pin": "1357", "kind": "note", "fields": { "a": 1 }, "files": [file] })).unwrap();
+    let id =
+        ask(json!({ "do": "send", "link": made["link"], "pin": "1357", "kind": "note", "fields": { "a": 1 }, "files": [file] })).unwrap();
     ben.sync(&["gfolders_x"]).unwrap();
     assert!(ben.doc("gfolders_x", id.as_str().unwrap()).unwrap().is_some());
 
@@ -2301,7 +2433,10 @@ fn for_programs() {
     assert!(anna.publish_sync_setup(&setup("c", &[], true, &[])).is_err());
     told(&all);
     let [one] = &ben.apps().unwrap()[..] else { panic!() };
-    assert_eq!((one.version.as_str(), &one.data["url"], &one.audience.except_people[..]), ("2", &json!("https://example.org"), &["cn=Cleo/o=Team".to_string()][..]));
+    assert_eq!(
+        (one.version.as_str(), &one.data["url"], &one.audience.except_people[..]),
+        ("2", &json!("https://example.org"), &["cn=Cleo/o=Team".to_string()][..])
+    );
     assert_eq!([&ben, &cleo, &anna].map(|a| a.my_apps().unwrap().len()), [1, 0, 0]);
     let mine = |a: &App| {
         let mut all: Vec<_> = a.my_databases().unwrap().into_iter().map(|d| (d.database, d.is_required)).collect();

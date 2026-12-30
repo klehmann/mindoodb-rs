@@ -23,6 +23,7 @@ mod show;
 mod team;
 mod upkeep;
 mod walk;
+pub use crate::guest::GuestRefused;
 pub use admin::{Access, AccessRule, Group, Member, MemberDevice, Operation};
 pub use admins::{Admin, AdminRequest, AdminStatus};
 pub use clients::{Audience, GroupMail, PublishedApp, Service, SyncSetup, SyncedDatabase, TeamMailbox};
@@ -30,10 +31,7 @@ pub use direct::Device;
 pub use files::FileReader;
 #[cfg(not(target_family = "wasm"))]
 pub use files::FileWriter;
-pub use guests::{
-    GuestAccess, GuestContent, GuestFile, GuestLink, GuestLinkInfo, GuestLinkKind, GuestLinkUse, NewGuestLink, NewLink,
-};
-pub use crate::guest::GuestRefused;
+pub use guests::{GuestAccess, GuestContent, GuestFile, GuestLink, GuestLinkInfo, GuestLinkKind, GuestLinkUse, NewGuestLink, NewLink};
 pub use host::{Part, With};
 pub use local::{LocalDatabase, OnlyHere, Wiped};
 pub use named_keys::NamedKey;
@@ -596,7 +594,7 @@ impl App {
         // One that cannot be opened may be there later.
         dbs.iter().filter_map(|db| self.db(db).ok()).for_each(|db| watch.add(&db));
         // A draft also shows what comes into the live ones.
-        dbs.iter().filter_map(|db| self.db(draft::live(db)?).ok()).for_each(|db| watch.add(&db));
+        dbs.iter().filter_map(|db| self.db(&draft::live(db)?).ok()).for_each(|db| watch.add(&db));
         Ok(watch)
     }
 

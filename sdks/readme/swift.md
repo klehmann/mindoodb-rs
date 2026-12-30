@@ -28,7 +28,7 @@ try await list.create(["title": "Milk", "done": false])
 for try await items in list.observe(sortBy: ["title"]) { print(items.count) }   // now and after every change
 ```
 
-**[The guide](GUIDE.md)** goes on from here: a list in SwiftUI, a second person, sync, search, views, files, drafts.
+**[The guide](GUIDE.md)** goes on from here: a list in SwiftUI, a second person, sync, search, views, files, drafts, history, agents.
 
 ## The example
 

@@ -23,6 +23,10 @@ export type {
 } from './administration.ts';
 export * from './database.ts';
 export * from './draft.ts';
+export type {
+  Agent, AgentRun, AgentRuns, AgentRunsQuery, ChangesBy, ChangeStat, Entries, Entry, HistoryCoverage, HistoryQuery, HistoryRange, HistoryRow,
+  HistoryRows, HistorySetup, HistoryTime, Transition, TrendPoint, TrendQuery, ValueDuration,
+} from './history.ts';
 export { MergedList, ViewNavigator, type RowKeys, type RowMarks, type ViewUpdate } from './navigator.ts';
 export * from './query.ts';
 export * from './tenant.ts';

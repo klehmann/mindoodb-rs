@@ -33,7 +33,7 @@ await list.create({'title': 'Milk', 'done': false});
 list.observe(sortBy: const [Sort.ascending('title')]).listen((items) => print(items.length)); // now and after every change
 ```
 
-**[The guide](GUIDE.md)** goes on from here: a list of widgets, a second person, sync, search, views, files, drafts.
+**[The guide](GUIDE.md)** goes on from here: a list of widgets, a second person, sync, search, views, files, drafts, history, agents.
 
 ## The example
 

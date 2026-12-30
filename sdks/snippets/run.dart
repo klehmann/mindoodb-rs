@@ -187,6 +187,16 @@ void main() => test('the snippets', timeout: const Timeout(Duration(minutes: 3))
     expect(String.fromCharCodes(await trips.readFile(trip, id)), 'a picture');
   }
   {
+    final id = await team['deals'].create({'state': atomic('open'), 'amount': 2000});
+    const run = 'r1';
+    //@ agents
+    expect([for (final c in (await team['deals'].history(id)).changes) c.agent], [null, agent]);
+    //@ fieldHistory
+    expect((then.rows.length, times.values.length, ways.transitions.length, weeks.points.last.count), (0, 2, 2, 1));
+    expect(people.stats.single.changes, 1);
+    expect((await deals.agentRuns()).runs.single.runId, 'r1');
+  }
+  {
     final id = await team['products'].create({'title': 'Pen', 'price': 10});
     //@ drafts
     expect((await team['products'].document(id))?['price'], 12);

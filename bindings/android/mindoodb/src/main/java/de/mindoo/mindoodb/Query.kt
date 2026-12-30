@@ -74,9 +74,10 @@ class Geo private constructor(internal val json: JsonObject) {
     }
 }
 
-@PublishedApi internal fun queryOf(where: Filter?, sortBy: List<Sort>, text: String?, near: Near?, geo: Geo?, limit: Int?, offset: Int, more: JsonObject): JsonObject {
+@PublishedApi internal fun queryOf(where: Filter?, sortBy: List<Sort>, text: String?, near: Near?, geo: Geo?, limit: Int?, offset: Int, more: JsonObject, idPrefix: String?): JsonObject {
     val all: Map<String, JsonElement> = fieldsOf(
         "filter" to where?.json, "sortBy" to sortBy.map { it.json }, "text" to text?.let { fieldsOf("query" to it) }, "near" to near?.json, "geo" to geo?.json, "limit" to limit, "offset" to offset,
+        "idPrefix" to idPrefix,
     )
     return JsonObject(all.filterValues { it !is kotlinx.serialization.json.JsonNull } + more)
 }
@@ -85,14 +86,15 @@ class Geo private constructor(internal val json: JsonObject) {
  * val films = db.query<Film>(where = field("likes") gt 10, sortBy = listOf(Sort.descending("likes")), limit = 20)
  * ```
  * [text] searches for words, [near] for vectors; see [Database.enableSearch]. [geo] finds places. [more] is for
- * the rest that queries of MindooDB can do, such as `include` and `related`.
+ * the rest that queries of MindooDB can do, such as `include` and `related`. [idPrefix]: only documents whose
+ * ids start so, see [Database.create].
  */
 suspend inline fun <reified T> Database.query(
     where: Filter? = null, sortBy: List<Sort> = emptyList(), text: String? = null, near: Near? = null, geo: Geo? = null, limit: Int? = null, offset: Int = 0,
-    more: JsonObject = JsonObject(emptyMap()),
-): List<Doc<T>> = query(queryOf(where, sortBy, text, near, geo, limit, offset, more))
+    more: JsonObject = JsonObject(emptyMap()), idPrefix: String? = null,
+): List<Doc<T>> = query(queryOf(where, sortBy, text, near, geo, limit, offset, more, idPrefix))
 /** The result now and after every change, for a list on the screen. */
 inline fun <reified T> Database.observe(
     where: Filter? = null, sortBy: List<Sort> = emptyList(), text: String? = null, near: Near? = null, geo: Geo? = null, limit: Int? = null, offset: Int = 0,
-    more: JsonObject = JsonObject(emptyMap()),
-): kotlinx.coroutines.flow.Flow<List<Doc<T>>> = observe(queryOf(where, sortBy, text, near, geo, limit, offset, more))
+    more: JsonObject = JsonObject(emptyMap()), idPrefix: String? = null,
+): kotlinx.coroutines.flow.Flow<List<Doc<T>>> = observe(queryOf(where, sortBy, text, near, geo, limit, offset, more, idPrefix))

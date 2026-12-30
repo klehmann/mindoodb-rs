@@ -200,6 +200,14 @@ with the names of the TypeScript variant, for a client that has its interface.
 opens it. So everything that takes a name works there. Names in a query or a design are those of the draft, too, and whoever watches also
 hears of changes in the live database, which show in a draft. A sync takes no such name.
 
+**Agents** work the same way: what is written to `agent:JSON/NAME` carries the attribution in that JSON, for each call that writes, and
+NAME can be one of a draft, or the draft can be around it. Reading, watching, views and rules drop the mark (`draft::unmarked`,
+`draft::base`), so runs of an agent do not get a cache of their own each.
+
+**Questions about the whole history** (`queryHistory`, `agentRuns`, `durations`, `transitions`, `trend`, `changeStats`), its setup, and the
+scan of entries are requests of `App::documents`, JSON in and out, as are readers, copies and conflicts. No binding had to be generated
+anew for them. This layer adds the names of people to the keys in the answers (`show::Names`) and puts the devices of a person together.
+
 **Device to device** (`app/direct.rs`). `start_direct` takes an `Endpoint`, publishes its id with a label in `userdirectory`, and answers
 others. The key of the endpoint is derived from the signing key of the device and the id of the tenant, so there is no file for it. A
 sync goes through the same steps as with a server (`Other::Server`, `Other::Device`). But a device is no server whose word counts:

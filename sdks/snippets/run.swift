@@ -153,6 +153,15 @@ private struct Late: Error { let what: String }
         #expect(image?.size == jpeg.count)
     }
     do {
+        let id = try await team["deals"].create(["state": .atomic("open"), "amount": 2000]), run = "r1"
+        //@ agents
+        #expect(try await team["deals"].history(of: id).changes.map(\.agent) == [nil, agent])
+        //@ fieldHistory
+        #expect(then.rows.isEmpty && times.values.map(\.docs) == [1, 1] && ways.transitions.count == 2 && weeks.points.last?.totals["sum"] == 2000)
+        #expect(people.stats.map(\.changes) == [1])
+        #expect(try await deals.agentRuns().runs.map(\.runId) == ["r1"])
+    }
+    do {
         let id = try await team["products"].create(["title": "Pen", "price": 10])
         //@ drafts
         print(difference)

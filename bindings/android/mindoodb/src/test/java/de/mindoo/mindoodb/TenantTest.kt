@@ -628,6 +628,72 @@ class TenantTest {
         Unit
     }
 
+    @Test fun agentsAndHistory() = runBlocking {
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        try {
+            val team = Tenant.create(File(dir, "t"), "Our team", "anna/team", "secret")
+            val deals = team["deals"]
+            assertEquals(null, deals.historySetup())
+            assertTrue(runCatching { deals.agentRuns() }.isFailure)
+            val setup = HistorySetup(listOf("state", "amount"), coalesceAgentRuns = true, retentionDays = 30.0)
+            deals.setHistorySetup(setup)
+            assertEquals(setup, deals.historySetup())
+
+            val start = java.time.Instant.now()
+            val id = deals.create(fieldsOf("state" to atomic("open"), "amount" to 5), idPrefix = "deal")
+            deals.create(fieldsOf("state" to atomic("open")))
+            assertTrue(id.startsWith("deal_"))
+            assertTrue(runCatching { deals.create(fieldsOf(), idPrefix = "Deal!") }.isFailure)
+            assertEquals(listOf(id), deals.query<JsonObject>(idPrefix = "deal").map { it.id })
+            delay(5)
+            val agent = Agent("mcp", tool = "deals/close", model = "large", runId = "r1")
+            val draft = team.createDraft()
+            draft["deals"].asAgent(agent).edit(id) { set("state", atomic("won")) }
+            assertTrue(draft.commit())
+            delay(5)
+            val confirmed = Agent("mcp", confirmed = true)
+            deals.asAgent(confirmed).update(id, fieldsOf("amount" to 7))
+            assertTrue(runCatching { deals.asAgent(Agent("")).create(fieldsOf()) }.isFailure)
+            assertEquals(listOf(null, agent, confirmed), deals.history(id).changes.map { it.agent })
+
+            val end = java.time.Instant.now().plusMillis(2)
+            fun values(rows: HistoryRows) = rows.rows.map { it.value.jsonPrimitive.content }
+            val found = deals.queryHistory(docId = id, fields = listOf("state"))
+            assertEquals(Triple(2, HistoryCoverage.PARTIAL, listOf("open", "won")), Triple(found.total, found.coverage, values(found)))
+            val won = found.rows.last()
+            assertEquals(listOf(won.validFrom, null), found.rows.map { it.validTo })
+            assertEquals(agent to "cn=anna/o=team", won.agent to won.by)
+            assertEquals(listOf("open"), values(deals.queryHistory(HistoryTime.asOf(won.validFrom), id, listOf("state"))))
+            assertEquals(listOf("7", "won"), values(deals.queryHistory(byAgent = true, newestFirst = true)))
+
+            val last = deals.agentRuns(limit = 1)
+            assertTrue(last.runs.single().confirmed && last.runs.single().runId == null)
+            val before = deals.agentRuns(from = start, after = last.next)
+            assertEquals(Triple("r1", id, null), Triple(before.runs.single().runId, before.runs.single().docs.single().docId, before.next))
+
+            val times = deals.durations("state", start, end, idPrefix = "deal").values
+            assertEquals(setOf(JsonPrimitive("open"), JsonPrimitive("won")), times.map { it.value }.toSet())
+            assertTrue(times.all { it.count == 1 && it.docs == 1 && it.totalMs > 0 })
+            val ways = deals.transitions("state", start, end).transitions
+            assertTrue(ways.any { it.from == JsonPrimitive("open") && it.to == JsonPrimitive("won") && it.avgAfterMs!! > 0 })
+            val sum = fieldsOf("sum" to fieldsOf("op" to "sum", "field" to "amount"))
+            val point = deals.trend(Bucket.day, start, end, where = field("state") eq "won", groupBy = "state", totals = sum).points.last()
+            assertEquals(Triple(JsonPrimitive("won"), 1, 7.0), Triple(point.key, point.count, point.totals["sum"]!!.jsonPrimitive.content.toDouble()))
+            val stats = deals.changeStats(ChangesBy.AGENT, start, end, idPrefix = "deal").stats
+            assertEquals("agent" to 2, stats[0].key to stats[0].changes)
+
+            val first = deals.scanEntries(limit = 1)
+            assertEquals(Triple(true, "cn=anna/o=team", null), Triple(first.more, first.entries[0].by, first.entries[0].receivedAt))
+            val rest = deals.scanEntries(first.next)
+            assertTrue(!rest.more && (first.entries + rest.entries).count { it.docId == id } == 3)
+            assertTrue(deals.scanEntries(rest.next).entries.isEmpty())
+            deals.setHistorySetup(null)
+            assertEquals(null, deals.historySetup())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun moreWithDocuments() = runBlocking {
         val dir = Files.createTempDirectory("mindoodb").toFile()
         try {

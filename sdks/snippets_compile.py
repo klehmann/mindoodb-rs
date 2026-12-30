@@ -15,7 +15,7 @@ private struct Item: Codable, Sendable { var title: String }
 private struct UIImage { init?(data: Data) { nil } }
 @MainActor private final class Shown { var progress: Float = 0; var text: String? }
 @MainActor private let bar = Shown(), label = Shown()
-private let password = "", link = "", identityFile = "", identityPassword = "", id = ""
+private let password = "", link = "", identityFile = "", identityPassword = "", id = "", run = ""
 private let jpeg = Data(), numbers: [Float] = [], question: [Float] = []
 private let directory = URL.temporaryDirectory, url = URL(string: "https://db.example.com")!
 private nonisolated(unsafe) var team: Tenant! = nil, phone: Tenant! = nil, tablet: Tenant! = nil, anna: Tenant! = nil, ben: Tenant! = nil, change: Change! = nil, administration: Administration! = nil, note: Doc<Item>! = nil
@@ -51,6 +51,7 @@ val link: String get() = TODO()
 val identityFile: String get() = TODO()
 val identityPassword: String get() = TODO()
 val id: String get() = TODO()
+val run: String get() = TODO()
 val trip: String get() = TODO()
 val numbers: FloatArray get() = TODO()
 val question: FloatArray get() = TODO()
@@ -131,6 +132,7 @@ String get link => throw 0;
 String get identityFile => throw 0;
 String get identityPassword => throw 0;
 String get id => throw 0;
+String get run => throw 0;
 String get trip => throw 0;
 Float32List get numbers => throw 0;
 Float32List get question => throw 0;
@@ -159,7 +161,7 @@ void showList(List<Doc> rows) {}
 void showEditButton() {}
 '''
 REACT_NATIVE = '''import type { Change, Database, Doc } from '../src/index.ts';
-declare const directory: string, password: string, link: string, identityFile: string, identityPassword: string, id: string, trip: string, cache: string;
+declare const directory: string, password: string, link: string, identityFile: string, identityPassword: string, id: string, run: string, trip: string, cache: string;
 declare const numbers: Float32Array, question: Float32Array, picked: { uri: string }, change: Change, note: Doc<{ title: string }>;
 type Db = Database<Record<string, unknown>>;
 declare const textOfBen: string, passwordOfBen: string, textOfCleo: string, passwordOfCleo: string;
@@ -172,7 +174,7 @@ declare function setBar(part: number): void;
 declare function showEditButton(): void;
 '''
 TYPESCRIPT = '''declare const adminPassword: string, annaPassword: string, benPassword: string, tabletPassword: string, serverAdminPassword: string;
-declare const serverAdmin: PrivateUserId, jpegBytes: Uint8Array, productId: string, change: { entryId: string }, orders: MindooDB, people: MindooDB;
+declare const serverAdmin: PrivateUserId, jpegBytes: Uint8Array, productId: string, dealId: string, runId: string, deals: MindooDB, change: { entryId: string }, orders: MindooDB, people: MindooDB;
 declare const model: { embed(text: string): Promise<Float32Array> };
 declare const bens: MindooTenant, printedCode: string, newPassword: string, textOfCarla: string, passwordOfCarla: string;
 declare function showCode(code: string): void;
@@ -187,7 +189,7 @@ declare function showEditButton(): void;
 def of_website(website, name):
     text = (Path(website) / f'src/data/snippets/{name}.ts').read_text()
     found = re.findall(r'^\t(\w+): `((?:\\.|[^`\\])*)`,$', text, re.M | re.S)
-    assert len(found) == 36 + (name == 'blood'), (name, len(found))
+    assert len(found) == 38 + (name == 'blood'), (name, len(found))
     return {k: re.sub(r'\\([`$\\])', r'\1', v) for k, v in found}
 
 
