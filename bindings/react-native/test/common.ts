@@ -550,11 +550,11 @@ export async function waysIn(dir: string, assert: Assert, url: string, user: { f
 
   // The administrator's key in parts.
   assert.equal((await anna.adminKey.state()).access, 'whole');
-  const own = (await anna.administration.members()).find((m) => m.isMe)!.devices;
-  const phone = own.find((d) => d.isThis)!;
-  assert.deepEqual([own.filter((d) => !d.isThis).map((d) => d.addedBy), phone.addedBy ?? null], [[phone.id], null]);
+  const mine = (await anna.administration.members()).find((m) => m.isMe)!.devices;
+  const phone = mine.find((d) => d.isThis)!;
+  assert.deepEqual([mine.filter((d) => !d.isThis).map((d) => d.addedBy), phone.addedBy ?? null], [[phone.id], null]);
   await assert.rejects(anna.adminKey.share([]));
-  const sheet = await anna.adminKey.share(own);
+  const sheet = await anna.adminKey.share(mine);
   assert.ok(sheet.devices.length === 2 && sheet.devices.includes('Tablet'));
   await anna.adminKey.lock();
   assert.ok((await anna.adminKey.state()).access === 'locked' && anna.isAdmin);
