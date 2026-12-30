@@ -71,6 +71,9 @@ def guide(sdk, text):
     text = re.sub(r'\n{3,}', '\n\n', '\n'.join(out)).strip() + '\n'
     if sdk in ['web', 'node']:
         text = text.replace("'mindoodb-react-native", f"'mindoodb-{sdk}")
+    if sdk in ['web', 'node', 'react-native']:
+        assert '`team["shopping"]`' in text
+        text = text.replace('`team["shopping"]`', "`team.database('shopping')`")
     if sdk == 'rust':
         for old, new in RUST.items():
             assert old in text, old

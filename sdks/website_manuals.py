@@ -7,7 +7,7 @@ from pathlib import Path
 from guide import guide
 
 ROOT = Path(__file__).resolve().parent.parent
-SDKS = {'swift': 'swift', 'android': 'kotlin', 'jvm': 'jvm', 'flutter': 'dart', 'react-native': 'react-native', 'rust': 'rust'}
+SDKS = {'swift': 'swift', 'android': 'kotlin', 'jvm': 'jvm', 'flutter': 'dart', 'react-native': 'react-native', 'web': 'web', 'node': 'node', 'rust': 'rust'}
 # Only true as long as the repositories are private.
 PRIVATE = [r'^> \*\*Not public yet\.\*\*.*\n\n', r'^As long as this repository is private,.*\n', r' Xcode has to be signed in to a GitHub\n\s*account that may see this repository \(Settings › Accounts\)\.',
            r'^`flutter pub get` needs a git that may read this repository\. ', r'^Git has to be able to read this repository\. ', r'^## While this repository is private\n.*?(?=^## )']
@@ -22,6 +22,8 @@ def one(readme, text, repository):
     out = f'# Set up\n\n{readme.strip()}\n\n# Guide\n\n{text.strip()}\n'
     out = out.replace('**[The guide](GUIDE.md)**', '**The guide** below').replace('[The guide](GUIDE.md)', 'The guide below').replace('](GUIDE.md#', '](#').replace('[README](README.md)', 'setup above')
     out = re.sub(r'\]\((?!https?:|#)([^)]+)\)', rf']({repository}/blob/main/\1)', out)
+    out = out.replace('Add the package as the README says', 'Add the package as described above')
+    out = re.sub(r'^`example`(?= is )', f'`example` in the [repository]({repository})', out, flags=re.M)
     names = {re.sub(r'[^\w\- ]', '', h.lower()).replace(' ', '-') for h in re.findall(r'^#+ (.*)$', out, re.M)}
     for link in re.findall(r'\]\(#([^)]+)\)', out):
         assert link in names, f'{repository}: #{link}'

@@ -228,7 +228,7 @@ function Shopping({ list }: { list: Database<Item> }) {
 <!-- for web -->
 ### In a browser
 
-The same calls and hooks as for React Native, with another import. Any framework works; `useQuery` is for React.
+Any framework works; `useQuery` is a hook for React.
 
 ```tsx
 import { keepData, Tenant, type Database } from 'mindoodb-web';
@@ -289,7 +289,8 @@ With TypeScript, `Item` gives results a type; what is in a document is not check
 
 The *label* is what people read; only members can. The *id* of the tenant, `team.id`, is made by the SDK and is unique, so two teams may
 have the same label. The *name* is the person with their organization, short as here or as `cn=Anna Smith/o=Acme`. It cannot be left out,
-because rules can apply to a whole organization, `*/o=Acme`. An app for families can put its own word there.
+because rules can apply to a whole organization, `*/o=Acme`. An app for families can put its own word there. You can pass both forms, and get
+the long one back.
 
 <!-- for swift,kotlin,dart,react-native -->
 > **Which password?** Make a random one at the first start and keep it in the keychain or keystore. Nobody has to type it. The example
@@ -398,8 +399,9 @@ for (const request of await team.joinRequests()) {
 }
 ```
 
-**4. Ben gets in.** `enter` returns nothing until Anna has decided, so ask again every 15 seconds while he waits, and when he opens the app. A server answers only a few times in a minute, and devices behind one address on the internet share that. `Tenant.secondsToWait` says how long it wants to be left alone, if it does: until then `enter` returns nothing even if Ben is in.
-More often is of no use: servers answer an address only five times in a minute.
+**4. Ben gets in.** `enter` returns nothing until Anna has let him in, so ask again every 15 seconds while he waits, and when he opens the
+app. More often is of no use: a server answers an address only a few times in a minute, and devices behind one address on the internet share
+that. `Tenant.secondsToWait` says how long it wants to be left alone, if it does: until then `enter` returns nothing even if Ben is in.
 
 ```swift
 if let team = try await Tenant.enter(at: directory, password: password) { try await team.sync("shopping") }
@@ -424,6 +426,10 @@ await team?.sync(['shopping']);
 const team = await Tenant.enter(directory, { password });
 await team?.sync(['shopping']);
 ```
+
+While he waits, `Tenant.exists` is false and `Tenant.waitingCode` returns his code, also after the app was closed. So look at both when the
+app starts, before it offers to found a tenant or to join one. If Anna says no, Ben's app does not learn of it: `enter` goes on returning
+nothing. Tell him to ask her, and let him ask to join again.
 
 ### Another device of your own
 
@@ -775,7 +781,7 @@ const back = await Tenant.recover(directory, {
 She has all her data again, and what the two gave her is worthless from then on. If `recover` returns nothing, the server wants to be left
 alone for a moment: call it again with the same values, a minute later.
 
-**A sheet of paper** with a password that only the person knows. `recovery.createSheet(password)` returns the text to print, and
+**A sheet of paper** with a password that only the person knows. `recovery.createSheet` takes the password and returns the text to print, and
 `Tenant.recover` takes it as the only `help`. It works more than once, and a new sheet makes the earlier one worthless.
 
 `recovery.protection()` says what a person has of all this, which is a good reason to remind them: `isProtected` is false as long as losing
@@ -1214,6 +1220,12 @@ To stop it, call `team.cancelSync()` on another thread, or in the closure for th
 <!-- end -->
 If the connection breaks or the app is closed, nothing is lost: the next sync goes on from there.
 
+- **There is no sync in the background.** Changes stay on the device until you call `sync`.
+- **Name a database on a new device.** `sync` without names takes the databases that this device has already.
+- **Before `publish` there is no server:** `server` returns nothing, `sync` fails, and listening to the server ends with an error. So begin to
+  listen when the tenant is on a server. `publish` also sends the documents that are there already.
+- **`refused`** in the result says how many changes the server did not take, because the person may not make them.
+
 <!-- for swift,kotlin,jvm,dart,react-native,rust,node -->
 ### Without a server, from device to device
 
@@ -1306,7 +1318,8 @@ And in the sections below: [find words](#words), [find what means the same](#nea
 ### Write, read, change, delete
 
 A database is there as soon as something is written to it. `update` sets the fields it names and leaves the others alone. Something inside
-of an object, a list or a text is better changed with [`edit`](#values-that-merge).
+of an object, a list or a text is better changed with [`edit`](#values-that-merge). `document` returns the fields themselves, while the rows
+of a query have an `id` and the `fields`.
 
 ```swift
 let notes = team["notes"]
@@ -2699,8 +2712,12 @@ for (let more = true; more; ) {
 }
 ```
 
-A place is only good for the database on this device. And there is a call that tells when it is
-time to look again: `changes`, in TypeScript `onChange`.
+<!-- for swift,kotlin,jvm,dart -->
+A place is only good for the database on this device. `changes` tells when it is time to look again.
+<!-- end -->
+<!-- for react-native,web,node,rust -->
+A place is only good for the database on this device. `onChange` tells when it is time to look again.
+<!-- end -->
 
 ### Drafts
 
