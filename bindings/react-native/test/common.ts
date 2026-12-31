@@ -269,6 +269,11 @@ test('drafts', async (dir, assert: Assert) => {
   const films = team.database('films');
   const alien = await films.create({ title: 'Alien', year: 1979 });
   const cats = await films.create({ title: 'Cats' });
+  const seen = { set: { seen: true } };
+  const many = await films.changeAll([{ id: alien, update: seen }, { id: 'none', update: seen }, { id: cats, update: seen }]);
+  assert.deepEqual(many, { changed: [alien, cats], skipped: ['none'] });
+  await films.delete(cats);
+  assert.deepEqual(await films.undeleteAll([alien, cats]), { changed: [cats], skipped: [alien] });
   const draft = await team.createDraft('Clean up');
   assert.equal(draft.label, 'Clean up');
   const changed = draft.database('films');

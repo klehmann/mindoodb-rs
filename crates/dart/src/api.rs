@@ -336,6 +336,9 @@ impl Mindoo {
     pub fn change_doc(&self, db: String, id: String, update: String) -> Result<()> {
         self.0.change_doc(&db, &id, &update)
     }
+    pub fn change_docs(&self, db: String, updates: String) -> Result<String> {
+        self.0.change_docs(&db, &updates)
+    }
     pub fn delete_doc(&self, db: String, id: String) -> Result<()> {
         self.0.delete_doc(&db, &id)
     }
@@ -376,6 +379,9 @@ impl Mindoo {
     }
     pub fn undelete_doc(&self, db: String, id: String) -> Result<()> {
         self.0.undelete_doc(&db, &id)
+    }
+    pub fn undelete_docs(&self, db: String, ids: String) -> Result<String> {
+        self.0.undelete_docs(&db, &ids)
     }
     pub fn query(&self, db: String, query: String) -> Result<String> {
         self.0.query(&db, &query)

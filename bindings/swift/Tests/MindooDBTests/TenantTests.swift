@@ -294,6 +294,12 @@ private let invitation = ProcessInfo.processInfo.environment["MINDOODB_LINK"]
     let films = team["films"]
     let alien = try await films.create(["title": "Alien", "year": 1979])
     let cats = try await films.create(["title": "Cats"])
+    let many = try await films.changeAll([(alien, ["set": ["seen": true]]), ("none", ["set": ["seen": true]]), (cats, ["set": ["seen": false]])])
+    #expect(many.changed == [alien, cats] && many.skipped == ["none"])
+    try await films.delete(cats)
+    let back = try await films.undeleteAll([alien, cats])
+    #expect(back.changed == [cats] && back.skipped == [alien])
+    #expect(try await films.query(sortBy: ["title"]).map { $0.fields["seen"]?.bool } == [true, false])
     let draft = try await team.createDraft(label: "Clean up")
     #expect(draft.label == "Clean up" && abs(draft.created.timeIntervalSinceNow) < 60)
     let new = draft["films"]

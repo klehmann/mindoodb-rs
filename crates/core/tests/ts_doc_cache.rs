@@ -137,6 +137,23 @@ fn with_something_new() {
     assert_eq!((value(&db, id, "idx"), how(&db)), (json!("v2"), (1, 0, 0)));
 }
 
+// ts: DocCacheL2 › undeletes many documents after a restart
+#[test]
+fn many_back_after_a_restart() {
+    let (t, store) = with_docs(4);
+    let db = t.open_db("bulkundelete").unwrap();
+    let ids = create(&db, 140);
+    let all: Vec<&str> = ids.iter().map(String::as_str).collect();
+    db.delete_all(&all).unwrap();
+    t.save_caches().unwrap();
+    restart(&t, &store);
+    let done = db.undelete_all(&all).unwrap();
+    assert_eq!((done.changed, done.skipped), (ids.clone(), vec![]));
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(value(&db, id, "idx"), json!(i));
+    }
+}
+
 // ts: DocCacheL2 › falls through to full materialization when there is no L2 record
 #[test]
 fn never_written() {

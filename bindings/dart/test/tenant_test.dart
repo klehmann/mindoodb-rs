@@ -647,6 +647,16 @@ void main() {
     final films = team['films'];
     final alien = await films.create({'title': 'Alien', 'year': 1979});
     final cats = await films.create({'title': 'Cats'});
+    final many = await films.changeAll([
+      (alien, {'set': {'seen': true}}),
+      ('none', {'set': {'seen': true}}),
+      (cats, {'set': {'seen': false}}),
+    ]);
+    expect(many.changed, [alien, cats]);
+    expect(many.skipped, ['none']);
+    await films.delete(cats);
+    final back = await films.undeleteAll([alien, cats]);
+    expect((back.changed.single, back.skipped.single), (cats, alien));
     final draft = await team.createDraft('Clean up');
     expect(draft.label, 'Clean up');
     final changed = draft['films'];

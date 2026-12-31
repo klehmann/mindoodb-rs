@@ -4,12 +4,17 @@
 mod common;
 use automerge::{AutoCommit, ReadDoc};
 use common::*;
-use mindoodb_core::db::{Db, NewDoc};
-use mindoodb_core::doc::Gone;
+use mindoodb_core::attribution::Attribution;
+use mindoodb_core::db::{Db, NewDoc, StoppedInPart};
+use mindoodb_core::doc::{Gone, Snapshots};
+use mindoodb_core::edit::{DocumentUpdate, Draft};
 use mindoodb_core::keys::{DEFAULT_KEY, PUBLIC_INFOS_KEY};
+use mindoodb_core::tenant::Kind;
+use mindoodb_core::watch::Watch;
 use mindoodb_core::{EntryMeta, Tenant};
 use serde_json::{json, Map, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -378,6 +383,196 @@ fn delete_many() {
     assert_eq!(read(&db, ids[0]), json!({ "n": 0 }));
 }
 
+// ts: BulkDocumentChanges › changes more documents than the cache holds, one write per part
+// ts: BulkDocumentChanges › skips missing and deleted documents
+// ts: BulkDocumentChanges › applies repeated ids in the given order
+// ts: BulkDocumentChanges › leaves the same history as single changes
+#[test]
+fn change_many() {
+    let t = tenant();
+    let db = main_db(&t);
+    let docs = db.create_docs(&(0..25).map(|i| with(json!({ "n": i }))).collect::<Vec<_>>()).unwrap();
+    let ids: Vec<&str> = docs.iter().map(|d| d.id.as_str()).collect();
+    let done = db.change_all_with(&people().me.unlock(PW).unwrap(), &ids, 10, |i, d| d.set("square", i * i)).unwrap();
+    assert_eq!((done.changed, done.skipped), (ids.iter().map(|s| s.to_string()).collect(), vec![]));
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(read(&db, id), json!({ "n": i, "square": i * i }));
+        assert_eq!(metas(&db, id).len(), 2);
+    }
+
+    db.delete(ids[1]).unwrap();
+    let missing = "00000000-0000-0000-0000-000000000000";
+    let done = db.change_all(&[ids[0], ids[1], missing, ids[2]], |_, d| d.set("done", true)).unwrap();
+    assert_eq!((done.changed, done.skipped), (vec![ids[0].into(), ids[2].into()], vec![ids[1].into(), missing.into()]));
+
+    let trail = |i: usize, d: &mut Draft| {
+        let old = d.get("trail")?.and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+        d.set("trail", format!("{old}{i}"))
+    };
+    assert_eq!(db.change_all(&[ids[3], ids[4], ids[3], ids[3]], trail).unwrap().changed, [ids[3], ids[4]]);
+    assert_eq!(read(&db, ids[3])["trail"], json!("023"));
+    assert_eq!(metas(&db, ids[3]).len(), 5);
+    assert_eq!(db.change_all(&[], |_, _| Ok(())).unwrap(), Default::default());
+
+    // The same entries as one by one, with the author and who acted for them.
+    let agent = db.attributed(&Attribution::agent("Test")).unwrap();
+    agent.edit(&mut db.get(ids[5]).unwrap(), |d| d.set("a", 1)).unwrap();
+    agent.change_all(&[ids[6]], |_, d| d.set("a", 1)).unwrap();
+    let last = |id: &str| {
+        let e = db.history(id).unwrap().last().unwrap().unwrap();
+        (e.entry.entry_type, e.entry.created_by_public_key, e.entry.decryption_key_id, e.attribution)
+    };
+    assert_eq!(last(ids[5]), last(ids[6]));
+}
+
+// ts: BulkDocumentChanges › writes nothing when a callback of the first part throws
+// ts: BulkDocumentChanges › names what is already changed when a later part fails
+// ts: BulkDocumentChanges › removes attachments uploaded by a part that fails
+#[test]
+fn change_many_stops() {
+    let t = tenant();
+    let db = main_db(&t);
+    let docs = db.create_docs(&(0..9).map(|i| with(json!({ "n": i }))).collect::<Vec<_>>()).unwrap();
+    let ids: Vec<&str> = docs.iter().map(|d| d.id.as_str()).collect();
+    let stop = |i: usize, d: &mut Draft| {
+        d.set("touched", true)?;
+        d.add_attachment("a.bin", "application/octet-stream", &[7u8; 100][..])?;
+        anyhow::ensure!(i != 7, "no");
+        Ok(())
+    };
+    let e = db.change_all(&ids, stop).unwrap_err();
+    assert!(e.to_string() == "no" && e.downcast_ref::<StoppedInPart>().is_none());
+    assert!(ids.iter().all(|id| metas(&db, id).len() == 1));
+    let chunks = || t.store("main", Kind::Attachments).unwrap().lock().unwrap().all_ids().unwrap().len();
+    assert_eq!(chunks(), 0);
+
+    let e = db.change_all_with(&people().me.unlock(PW).unwrap(), &ids, 3, stop).unwrap_err();
+    let stopped = e.downcast_ref::<StoppedInPart>().unwrap();
+    assert_eq!(
+        (&stopped.done.changed[..], stopped.cause.to_string().as_str()),
+        (&ids[..6].iter().map(|s| s.to_string()).collect::<Vec<_>>()[..], "no")
+    );
+    assert_eq!(chunks(), 6);
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(db.get(id).unwrap().get("touched").unwrap().is_some(), i < 6);
+    }
+}
+
+// ts: BulkDocumentChanges › keeps a change made while the part was prepared, cached or evicted
+#[test]
+fn change_many_meanwhile() {
+    let t = tenant();
+    let db = main_db(&t);
+    let docs = db.create_docs(&(0..3).map(|i| with(json!({ "n": i }))).collect::<Vec<_>>()).unwrap();
+    let ids: Vec<&str> = docs.iter().map(|d| d.id.as_str()).collect();
+    let done = db.change_all(&ids, |i, d| {
+        if i == 2 {
+            db.change(&mut db.get(ids[0])?, &[("single", json!(true))])?;
+            db.delete(ids[1])?;
+        }
+        d.set("bulk", true)
+    });
+    let done = done.unwrap();
+    assert_eq!((done.changed, done.skipped), (vec![ids[0].into(), ids[2].into()], vec![ids[1].into()]));
+    assert_eq!(read(&db, ids[0]), json!({ "n": 0, "single": true, "bulk": true }));
+    assert!(db.get(ids[1]).is_err());
+}
+
+// ts: BulkDocumentChanges › sends one change event per part and reaches the changefeed
+#[test]
+fn change_many_is_one_event() {
+    let t = tenant();
+    let db = main_db(&t);
+    let docs = db.create_docs(&(0..20).map(|i| with(json!({ "n": i }))).collect::<Vec<_>>()).unwrap();
+    let mut ids: Vec<&str> = docs.iter().map(|d| d.id.as_str()).collect();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let mut events = db
+        .listen(Watch::with_waker(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }))
+        .unwrap();
+    db.change_all_with(&people().me.unlock(PW).unwrap(), &ids, 10, |_, d| d.set("x", 1)).unwrap();
+    let news = events.next(Duration::from_secs(5)).unwrap().unwrap();
+    let mut seen: Vec<&str> = news.changes.iter().map(|c| c.doc_id.as_str()).collect();
+    seen.sort();
+    ids.sort();
+    assert_eq!((seen, news.own.len(), calls.load(Ordering::SeqCst)), (ids, 20, 2));
+}
+
+// ts: BulkDocumentChanges › undeletes many documents, one write and one event per part
+#[test]
+fn undelete_many() {
+    let t = tenant();
+    let db = main_db(&t);
+    let docs = db.create_docs(&(0..300).map(|i| with(json!({ "n": i }))).collect::<Vec<_>>()).unwrap();
+    let ids: Vec<&str> = docs.iter().map(|d| d.id.as_str()).collect();
+    db.delete_all(&ids[1..]).unwrap();
+    db.purge(ids[1]).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let _events = db
+        .listen(Watch::with_waker(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }))
+        .unwrap();
+    let asked: Vec<&str> = ids.iter().copied().chain([ids[5], "missing"]).collect();
+    let done = db.undelete_all(&asked).unwrap();
+    assert_eq!(
+        (&done.changed[..], &done.skipped[..]),
+        (&ids[2..].iter().map(|s| s.to_string()).collect::<Vec<_>>()[..], &[ids[0].to_string(), ids[1].into(), "missing".into()][..])
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    for (i, id) in ids.iter().enumerate().skip(2) {
+        assert_eq!(read(&db, id), json!({ "n": i }));
+        assert_eq!(metas(&db, id).len(), 3);
+    }
+}
+
+// ts: BulkDocumentChanges › ends a part when its changes get large
+// ts: BulkDocumentChanges › writes a snapshot when the history has grown
+#[test]
+fn change_many_large() {
+    let t = tenant();
+    let db = main_db(&t).with_snapshots(Snapshots { min_changes: 3, cooldown_ms: 0 });
+    let docs = db.create_docs(&(0..6).map(|i| with(json!({ "n": i }))).collect::<Vec<_>>()).unwrap();
+    let ids: Vec<&str> = docs.iter().map(|d| d.id.as_str()).collect();
+    // Does not get smaller, and the last one fails: what is before it was written because the part was full.
+    let noise = |seed: usize| {
+        (0..1_000_000u64).map(|i| char::from(33 + ((i * i * 7919 + i * seed as u64 * 104_729) >> 7) as u8 % 90)).collect::<String>()
+    };
+    let e =
+        db.change_all(&ids, |i, d| if i == 5 { anyhow::bail!("full") } else { d.set("big", mindoodb_core::value::atomic(noise(i + 1))) });
+    let e = e.unwrap_err();
+    assert!(!e.downcast_ref::<StoppedInPart>().unwrap().done.changed.is_empty());
+    for i in 0..6 {
+        db.change_all(&ids[5..], |_, d| d.set("i", i)).unwrap();
+    }
+    assert!(metas(&db, ids[5]).iter().any(|m| m.entry_type == "doc_snapshot"));
+}
+
+// ts: BulkDocumentChanges › applies document updates like applyDocumentUpdate
+#[test]
+fn update_many() {
+    let t = tenant();
+    let db = main_db(&t);
+    let docs = db.create_docs(&(0..3).map(|i| with(json!({ "n": i }))).collect::<Vec<_>>()).unwrap();
+    let ids: Vec<&str> = docs.iter().map(|d| d.id.as_str()).collect();
+    db.delete(ids[1]).unwrap();
+    let heads = db.get(ids[2]).unwrap().heads();
+    db.change(&mut db.get(ids[2]).unwrap(), &[("title", json!("later"))]).unwrap();
+    let update = |v: Value| serde_json::from_value::<DocumentUpdate>(v).unwrap();
+    let done = db.update_all(&[
+        (ids[0], update(json!({ "set": { "title": "A" }, "unset": ["n"] }))),
+        (ids[1], update(json!({ "set": { "title": "x" } }))),
+        (ids[2], update(json!({ "json": { "baseHeads": heads, "set": [{ "path": ["m"], "value": { "deep": 1 } }] } }))),
+    ]);
+    let done = done.unwrap();
+    assert_eq!((done.changed, done.skipped), (vec![ids[0].into(), ids[2].into()], vec![ids[1].into()]));
+    assert_eq!(read(&db, ids[0]), json!({ "title": "A" }));
+    assert_eq!(read(&db, ids[2]), json!({ "n": 2, "title": "later", "m": { "deep": 1 } }));
+}
+
 // ts: DocumentLifecycle › deletes non-destructively and restores the same body on undelete
 // ts: DocumentLifecycle › supports repeated delete and undelete cycles
 // ts: DocumentLifecycle › is idempotent when undeleting a live document
@@ -500,6 +695,31 @@ fn edit_against_delete() {
     }
 }
 
+// ts: ConcurrentChangeDelete › a bulk undelete keeps what another device changed or undeleted meanwhile
+#[test]
+fn undelete_many_on_two_devices() {
+    let t = tenant();
+    let b = second_device(&t);
+    let (here, there) = (main_db(&t), main_db(&b));
+    let docs = here.create_docs(&vec![with(json!({ "title": "Original" })); 3]).unwrap();
+    let ids: Vec<&str> = docs.iter().map(|d| d.id.as_str()).collect();
+    pull(&there, &here);
+    here.delete_all(&ids).unwrap();
+    // The other device has not seen the delete yet.
+    there.change(&mut there.get(ids[0]).unwrap(), &[("title", json!("Edited"))]).unwrap();
+    pull(&there, &here);
+    pause();
+    there.undelete(ids[1]).unwrap();
+    pull(&here, &there);
+
+    let done = here.undelete_all(&ids).unwrap();
+    assert_eq!((done.changed, done.skipped), (vec![ids[0].into(), ids[2].into()], vec![ids[1].into()]));
+    pull(&there, &here);
+    for db in [&here, &there] {
+        assert_eq!(ids.iter().map(|id| read(db, id)["title"].clone()).collect::<Vec<_>>(), ["Edited", "Original", "Original"]);
+    }
+}
+
 // ts: ChangeDocOptions › signs with the current user's key when options are omitted or empty
 // ts: ChangeDocOptions › signs with signingKeyPair from the options
 // ts: ChangeDocOptions › deprecated changeDocWithSigningKey signs like changeDoc with options
@@ -537,6 +757,7 @@ fn who_signs_a_change() {
 }
 
 // ts: ChangeDocOptions › does not build the next change on a change that failed to persist
+// ts: BulkDocumentChanges › undelete leaves everything deleted when its write fails
 #[test]
 fn a_failed_write_leaves_no_trace() {
     let dir = TempDir::new();
@@ -546,6 +767,9 @@ fn a_failed_write_leaves_no_trace() {
     t.register_user(&people().admin_key, &people().me.to_public(), None).unwrap();
     let db = main_db(&t);
     let mut doc = db.create_doc(with(json!({ "title": "start" }))).unwrap();
+    let gone = db.create_docs(&vec![with(json!({ "n": 1 })); 3]).unwrap();
+    let gone: Vec<&str> = gone.iter().map(|d| d.id.as_str()).collect();
+    db.delete_all(&gone).unwrap();
     // The disk refuses.
     let files = walk(&dir.0);
     let file =
@@ -556,7 +780,10 @@ fn a_failed_write_leaves_no_trace() {
     assert!(db.edit(&mut doc, |d| d.set("title", "never persisted")).is_err());
     assert!(db.delete(&doc.id).is_err());
     assert_eq!(doc.heads(), base);
+    assert!(db.undelete_all(&gone).is_err());
+    assert_eq!(deleted_ids(&db).len(), 3);
     raw.execute_batch("DROP TRIGGER full").unwrap();
+    assert_eq!(db.undelete_all(&gone).unwrap().changed, gone);
 
     db.edit(&mut doc, |d| d.set("other", "persisted")).unwrap();
     let entries = metas(&db, &doc.id);

@@ -436,6 +436,39 @@ fn over_a_restart() {
     assert_eq!(t.drafts().unwrap().into_iter().map(|i| i.id).collect::<Vec<_>>(), [drafts[1].clone()]);
 }
 
+// ts: Drafts › changes many documents in a draft and leaves the live database alone until commit
+#[test]
+fn many_in_a_draft() {
+    let t = tenant();
+    let live = t.open_db("crm").unwrap();
+    let all = seed(&live, 6);
+    let ids: Vec<&str> = all.iter().map(String::as_str).collect();
+    let draft = t.create_draft(None).unwrap();
+    let mine = draft.open_db("crm").unwrap();
+    assert_eq!(mine.change_all(&ids, |i, d| d.set("stage", format!("bulk-{i}"))).unwrap().changed, all);
+    assert_eq!(with_stage(&mine, "bulk-3"), [all[3].clone()]);
+    assert_eq!(field(&live, &all[0], "stage"), "lead");
+    assert!(draft.commit(Part::All).unwrap().finished);
+    all.iter().enumerate().for_each(|(i, id)| assert_eq!(field(&live, id, "stage"), format!("bulk-{i}")));
+}
+
+// ts: Drafts › undeletes many documents in a draft and leaves the live database alone until commit
+#[test]
+fn many_back_in_a_draft() {
+    let t = tenant();
+    let live = t.open_db("crm").unwrap();
+    let all = seed(&live, 6);
+    let ids: Vec<&str> = all.iter().map(String::as_str).collect();
+    live.delete_all(&ids).unwrap();
+    let draft = t.create_draft(None).unwrap();
+    let mine = draft.open_db("crm").unwrap();
+    assert_eq!(mine.undelete_all(&ids).unwrap().changed, all);
+    assert_eq!(field(&mine, &all[0], "stage"), "lead");
+    assert!(ids.iter().all(|id| live.get(id).is_err()));
+    assert!(draft.commit(Part::All).unwrap().finished);
+    assert!(ids.iter().all(|id| live.get(id).is_ok()));
+}
+
 // ts: Drafts › keeps parallel drafts apart and commits them one after the other
 #[test]
 fn two_drafts() {

@@ -39,6 +39,12 @@ export interface ChangedDocuments<T = Fields> {
   /** There are more right now. */
   more: boolean;
 }
+/** What {@link Database.changeAll} did, by id. */
+export interface BulkChange {
+  changed: string[];
+  /** Missing, deleted, or encrypted with a key that is not here. */
+  skipped: string[];
+}
 /** A file of a document. */
 export interface Attachment {
   id: string;
@@ -234,11 +240,22 @@ export class Database<T extends object = Fields> {
   change(id: string, update: object): Promise<void> {
     return this.core.changeDoc(this.name, id, JSON.stringify(update));
   }
+  /**
+   * The same for many documents, by id, much faster than one by one. They are written in parts, in this order; of a part
+   * where one fails nothing is written.
+   */
+  async changeAll(updates: { id: string; update: object }[]): Promise<BulkChange> {
+    return JSON.parse(await this.core.changeDocs(this.name, JSON.stringify(updates)));
+  }
   delete(id: string): Promise<void> {
     return this.core.deleteDoc(this.name, id);
   }
   undelete(id: string): Promise<void> {
     return this.core.undeleteDoc(this.name, id);
+  }
+  /** The same for many documents, written like in {@link changeAll}. Skipped are also those that are not deleted. */
+  async undeleteAll(ids: string[]): Promise<BulkChange> {
+    return JSON.parse(await this.core.undeleteDocs(this.name, JSON.stringify(ids)));
   }
   /**
    * Whether the person at this device may do it, without doing it: for a button that is missing otherwise. `create`

@@ -448,6 +448,10 @@ impl Mindoo {
     pub fn change_doc(&self, db: String, id: String, update: String) -> Result<(), MindooError> {
         self.0.change_doc(&db, &id, &update).map_err(err)
     }
+    /// The same for many documents, with few writes: `[{ "id": .., "update": .. }]`. Returns `{ "changed": .., "skipped": .. }`.
+    pub fn change_docs(&self, db: String, updates: String) -> Result<String, MindooError> {
+        self.0.change_docs(&db, &updates).map_err(err)
+    }
     /// Several steps as one change, a list of `{ "do": "set", "field": .., .. }`. `since` is the
     /// version of a `text` that somebody had on the screen.
     pub fn edit_doc(&self, db: String, id: String, steps: String, since: Option<String>) -> Result<(), MindooError> {
@@ -488,6 +492,10 @@ impl Mindoo {
     }
     pub fn undelete_doc(&self, db: String, id: String) -> Result<(), MindooError> {
         self.0.undelete_doc(&db, &id).map_err(err)
+    }
+    /// For many documents: a JSON list of their ids. Returns the same as `change_docs`.
+    pub fn undelete_docs(&self, db: String, ids: String) -> Result<String, MindooError> {
+        self.0.undelete_docs(&db, &ids).map_err(err)
     }
     /// Totals by groups.
     pub fn aggregate(&self, db: String, query: String) -> Result<String, MindooError> {

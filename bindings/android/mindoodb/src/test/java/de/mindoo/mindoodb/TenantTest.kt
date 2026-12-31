@@ -625,6 +625,10 @@ class TenantTest {
             val films = team["films"]
             val alien = films.create(fieldsOf("title" to "Alien", "year" to 1979))
             val cats = films.create(fieldsOf("title" to "Cats"))
+            val seen = fieldsOf("set" to mapOf("seen" to true))
+            assertEquals(BulkChange(listOf(alien, cats), listOf("none")), films.changeAll(listOf(alien to seen, "none" to seen, cats to seen)))
+            films.delete(cats)
+            assertEquals(BulkChange(listOf(cats), listOf(alien)), films.undeleteAll(listOf(alien, cats)))
             val draft = team.createDraft("Clean up")
             assertEquals("Clean up", draft.label)
             val changed = draft["films"]

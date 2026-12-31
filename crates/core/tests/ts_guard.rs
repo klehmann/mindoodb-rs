@@ -3,7 +3,7 @@
 //! QuarantineCascade and InboundQuarantineLog, and AuthorGrantLevel.
 use mindoodb_core::access::Decision;
 use mindoodb_core::crypto::{sha256_hex, Witness};
-use mindoodb_core::db::{Db, NewDoc};
+use mindoodb_core::db::{Db, NewDoc, StoppedInPart};
 use mindoodb_core::doc::{Document, Snapshots};
 use mindoodb_core::edit::DocumentUpdate;
 use mindoodb_core::guard::{AccessDenied, Quarantined};
@@ -154,6 +154,58 @@ fn changing_asks_about_the_state_before() {
     db.edit_with(lab.alice, &mut doc, |d| d.set("myeditors", json!([]))).unwrap();
     assert_eq!(field(&db, &doc.id, "myeditors"), json!([]));
     denied(db.edit_with(lab.alice, &mut old, |d| d.set("rev", 4)));
+}
+
+// ts: WriteAccessPrecheck › changeDocs and applyDocumentUpdates check every document before writing any
+#[test]
+fn changing_many_asks_about_each() {
+    let lab = Lab::crm();
+    let db = lab.db();
+    let mut ids = vec![];
+    for n in 0..4 {
+        let mut doc = create(&db, lab.alice, json!({ "form": "CRMContact", "myeditors": [lab.alice_name], "rev": 1 })).unwrap();
+        // Nobody may change the third one any more.
+        if n == 2 {
+            db.edit_with(lab.alice, &mut doc, |d| d.set("myeditors", json!([]))).unwrap();
+        }
+        ids.push(doc.id);
+    }
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let revs = || ids.iter().map(|id| field(&db, id, "rev").as_i64().unwrap()).collect::<Vec<_>>();
+    let change = |ids: &[&str], part: usize| db.change_all_with(lab.alice, ids, part, |_, d| d.set("rev", 2));
+
+    assert_eq!(denied(change(&ids, 200)).op, "doc_change");
+    assert_eq!(revs(), [1, 1, 1, 1]);
+    let e = change(&ids, 2).unwrap_err();
+    let stopped = e.downcast_ref::<StoppedInPart>().unwrap();
+    assert_eq!(stopped.done.changed, ids[..2]);
+    assert!(stopped.cause.is::<AccessDenied>());
+    assert_eq!(revs(), [2, 2, 1, 1]);
+    // An id that comes again is judged by what its first change left.
+    denied(db.change_all_with(lab.alice, &[ids[3], ids[3]], 200, |_, d| d.set("myeditors", json!([]))));
+    assert_eq!(change(&[ids[0], ids[1], ids[3]], 200).unwrap().changed, [ids[0], ids[1], ids[3]]);
+}
+
+// ts: WriteAccessPrecheck › undeleteDocuments checks every document before writing any
+#[test]
+fn undeleting_many_asks_about_each() {
+    let lab = Lab::crm();
+    let db = lab.db();
+    // Only the author may undelete, and the third one is Bob's.
+    let by = |n| if n == 2 { lab.bob } else { lab.alice };
+    let bob_name = lab.t.who(&lab.bob.signing_public_pem, HEAD, false).unwrap().username;
+    let mut ids = vec![];
+    for n in 0..4 {
+        ids.push(create(&db, by(n), json!({ "form": "CRMContact", "myeditors": [lab.alice_name, bob_name] })).unwrap().id);
+        db.delete_as(by(n), &ids[n]).unwrap();
+    }
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let there = || ids.iter().map(|id| db.get(id).is_ok()).collect::<Vec<_>>();
+    assert_eq!(denied(db.undelete_all_with(lab.alice, &ids, 200)).op, "doc_undelete");
+    assert_eq!(there(), [false; 4]);
+    let e = db.undelete_all_with(lab.alice, &ids, 2).unwrap_err();
+    assert_eq!(e.downcast_ref::<StoppedInPart>().unwrap().done.changed, ids[..2]);
+    assert_eq!(there(), [true, true, false, false]);
 }
 
 // ts: WriteAccessPrecheck › deleteDocument is allowed for the creator ($author) and denied for others

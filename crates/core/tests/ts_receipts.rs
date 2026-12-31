@@ -280,7 +280,7 @@ fn provisional_entries() {
     assert!(!entry(json!({})).is_provisional());
     assert!(entry(json!({ "entryVersion": 2 })).is_provisional());
 }
-// ts: StoreEntryTime › still counts as written in the witness era if its metadata is signed
+// ts: StoreEntryTime › counts as written in the witness era
 #[test]
 fn whose_version_was_taken_off() {
     let stripped = entry(json!({ "createdAt": 1000, "metadataSignature": "AQ==" }));
