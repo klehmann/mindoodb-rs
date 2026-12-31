@@ -529,7 +529,12 @@ test "without any device, of the Learning Center" {
         let _ = run(cleos.sync([]))?
         assert run(bens.recovery().people_to_help())? == ["cn=Anna Smith/o=Acme"]
         assert run(team.recovery().protection())?.has_contacts
-        come_back(bens, cleos, mindoodb.tenant(dir.join("back")?), password)?
+        let back = mindoodb.tenant(dir.join("back")?)
+        come_back(bens, cleos, back, password)?
+        let named = run(back.recovery().contacts())?
+        assert named is .Some(c) && c.names.len() == 2 && c.is_active && c.since > 0
+        let _ = run(back.recovery().remove_contacts())?
+        assert run(back.recovery().contacts())?.is_none()
 
         // Between devices, without the server.
         let _ = run(team.start_direct("Anna's computer", .Machine))?
@@ -711,6 +716,10 @@ test "the sheets of the Learning Center" {
         let next = lost_device(team, code)?
         assert (try run(tablet.sync([]))).is_err()
         let text = recovery_sheet(team, mindoodb.tenant(dir.join("one")?), "my first school", password)?
-        admin_back(mindoodb.tenant(dir.join("two")?), text, "my first school", next, password)?
+        let again = mindoodb.tenant(dir.join("two")?)
+        admin_back(again, text, "my first school", next, password)?
+        assert run(again.recovery().protection())?.has_sheet
+        let _ = run(again.recovery().remove_sheets())?
+        assert !run(again.recovery().protection())?.has_sheet
     }
 }

@@ -420,9 +420,15 @@ class TenantTest {
             val contacts = back.recovery.contacts()!!
             assertTrue(contacts.names.size == 2 && contacts.isActive && contacts.date.toEpochMilli() > System.currentTimeMillis() - 600_000)
             back.recovery.removeContacts()
-            assertTrue(back.recovery.createSheet("my first school").isNotEmpty())
+            assertEquals(null, back.recovery.contacts())
+            // All devices are lost again, and there is a sheet of paper.
+            val printed = Help(back.recovery.createSheet("my first school"), "my first school")
             assertTrue(back.recovery.protection().hasSheet)
-            back.recovery.removeSheets()
+            val paper = Tenant.recover(File(dir, "paper"), "secret", "By paper", listOf(printed)) ?: enter("paper")
+            assertEquals(listOf("A", "B", "C", "D"), titles(paper))
+            paper.recovery.removeSheets()
+            assertTrue(!paper.recovery.protection().hasSheet)
+            paper.close()
             back.close()
 
             // Groups and rights.
