@@ -303,9 +303,13 @@ the long one back.
 
 ## Now with a second person
 
-You need a [MindooDB server](https://github.com/klehmann/MindooDB). It passes on encrypted entries and cannot read them. Setting one up
-makes an identity file for its administrator, with a password. `publish` takes the content of that file as text, not its path. Keep both out of
-the apps that you give to others: whoever has them can put tenants on your server.
+You need a MindooDB server. It passes on encrypted entries and cannot read them. There are two ways to one:
+
+- **To test, take ours:** `https://demo-server1.mindoodb.com` is open for developers. Everybody may put a tenant on it, without an account. Use it
+  for test data only, which may be deleted.
+- **Your own:** [Install a MindooDB server](https://github.com/klehmann/mindoodb-rs/blob/main/README-server.md) tells how, on your computer or on the
+  internet. Setting one up makes an identity file for its administrator, with a password. `publish` takes the content of that file as text, not its
+  path. Keep both out of the apps that you give to others: whoever has them can put tenants on your server.
 
 **1. Anna, who founded the tenant, puts it on the server and makes a link.** She sends it as she likes, or shows it as a QR code. This one
 is for everybody. With `person`, such as `Ben Miller/Acme`, a link is only for that person.
@@ -333,6 +337,28 @@ final link = await team.invite();
 ```ts
 await team.publish('https://db.example.com', { file: identityFile, password: identityPassword });
 const link = await team.invite();
+```
+
+On the demo server, `publish` needs only the address:
+
+```swift
+try await team.publish(to: URL(string: "https://demo-server1.mindoodb.com")!)
+```
+
+```kotlin
+team.publish("https://demo-server1.mindoodb.com")
+```
+
+```rust
+team.publish("https://demo-server1.mindoodb.com", None)?;
+```
+
+```dart
+await team.publish('https://demo-server1.mindoodb.com');
+```
+
+```ts
+await team.publish('https://demo-server1.mindoodb.com');
 ```
 
 `invite` returns the part of the link that belongs behind the `#`. Put the address of your app or website in front of it, for example

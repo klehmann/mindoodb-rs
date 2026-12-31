@@ -74,6 +74,7 @@ This core is meant to replace the TypeScript implementation over time. Until the
 
 ## Read on
 
+- [`README-server.md`](README-server.md): installing, opening and updating a server
 - [`ARCHITECTURE.md`](ARCHITECTURE.md): the words and ideas, how the core is built, and which Rust practices it follows
 - [`crates/core/README.md`](crates/core/README.md): the core, function by function
 - [`bindings/ARCHITECTURE.md`](bindings/ARCHITECTURE.md): how the core gets into each language
@@ -87,55 +88,24 @@ cargo build --release -p mdb-server -p mdb
 ./test.sh
 ```
 
-## A server on the internet
+## Run a server
 
-The same two scripts as for MindooDB for Node.js and the Mindoo gateways, on a fresh Debian or Ubuntu server, as root in a checkout:
+`mdb-server` is the sync server. On a fresh Debian or Ubuntu server, as root in a checkout:
 
 ```sh
 ./serversetup.sh           # WireGuard (10.12.0.0/24), SSH only over the tunnel, firewall, updates, Docker
-./install.sh               # the server and Caddy with a certificate; --dry-run shows what it would do
+./install.sh               # the server, and Caddy with a certificate for HTTPS; --dry-run shows what it would do
 ./install.sh update        # pull, build, restart; back to the old image if the new one does not get healthy
 ./install.sh backup        # everything into <data>/backups
 ```
 
-On the first run, `install.sh` also creates the server's identity (its name and keys) and offers to create a system administrator, so nothing else is needed.
+**[`README-server.md`](README-server.md)** has the steps in detail: a server on your own computer, one on the internet, a demo server on which everybody may create tenants,
+updates, backups, and all settings.
 
-**HTTPS is included:** `install.sh` runs Caddy next to the server, which gets a certificate from Let's Encrypt and renews it. You only enter the host name
-at your DNS provider; the script shows the records and waits until they are right. Port 443 has to be reachable from the internet, and no access to
-the DNS provider is needed. With a proxy of your own, set `PROXY=none` and forward to `127.0.0.1:1661`.
-
-**Data of a Node.js server:** `DATA_DIR=<directory> ./install.sh` goes on with it. The Node.js server must be stopped. Its password file
-`.server_unlock` is expected beside `server/`.
-
-**Without `install.sh`:** `mdb` is the command line tool of this repository, a Rust program from [`crates/cli`](crates/cli). It is also in the Docker image,
-next to the server. Its command `init` creates the identity and a `config.json` in a new data directory. Then the server can start:
-
-```sh
-cargo build --release -p mdb-server -p mdb
-export MINDOODB_SERVER_PASSWORD_FILE=<file>                      # protects the identity
-target/release/mdb init --name server1/acme --data-dir <data>    # once
-target/release/mdb-server <data> 1661
-```
+To test an app you need no server of your own: `https://demo-server1.mindoodb.com` is open for developers.
 
 **The scripts are tested in containers** by `test/serversetup/renumber.sh` and `MINDOODB_DIR=DIR test/deploy/run.sh`. The image is built from `Dockerfile`:
 static programs on Alpine.
-
-### Environment variables
-
-`install.sh` creates `server.env` for these. After a change: `docker compose up -d`.
-
-| Variable | For |
-|---|---|
-| `MINDOODB_CORS_ORIGIN` | web pages that may use the server |
-| `MINDOODB_ADMIN_ALLOWED_IPS` | addresses from which the server may be administered |
-| `MINDOODB_TRUST_PROXY` | proxies whose word about a client's address counts |
-| `MINDOODB_JSON_BODY_LIMIT` | the largest request, `5mb` if not set |
-| `MINDOODB_TENANT_IDLE_MINUTES` | after how long an unused tenant is closed |
-| `MINDOODB_DEFAULT_STORE_TYPE` | how new tenants are stored: `sqlite`, `file` or `inmemory` |
-| `MINDOODB_ENCRYPT_STORES` | `on` encrypts the stores with SQLCipher; a Node.js server cannot open them then |
-| `MINDOODB_IROH_RELAYS` | for direct connections: `off`, `local`, or the address of your own relay |
-
-The first lines of [`crates/server/src/main.rs`](crates/server/src/main.rs) name all of them.
 
 ## License
 

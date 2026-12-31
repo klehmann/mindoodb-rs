@@ -35,7 +35,7 @@
 # and the update settings stay as that gateway's serversetup.sh made them.
 # This script then only checks that its firewall lets 80/443 in and prints the
 # command for that script if not, and installs Docker if missing. SSH to the
-# host keeps going over the existing tunnel. See README.md, "A server on the internet".
+# host keeps going over the existing tunnel. See README-server.md, "On the internet".
 #
 # Settings (environment; kept for the next run):
 #   CO_LOCATED=auto               auto | yes | no (no: set up as if alone)

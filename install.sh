@@ -344,7 +344,7 @@ if [ "$PROXY" = caddy ] && [ "$DRY_RUN" != yes ] && ! { [ $INSTALLED = yes ] && 
        - the gateway's Caddy passes this name through: run its install.sh with
          TLS_PASSTHROUGH=\"$SERVER_HOSTNAME=127.0.0.1:8444\", and this one with
          BIND_ADDRESS=127.0.0.1 HTTPS_PORT=8444 HTTP_REDIRECT=no BEHIND_FRONT=yes
-       See README.md, \"A server on the internet\"."
+       See README-server.md, \"On the internet\"."
   done
 fi
 
@@ -386,7 +386,7 @@ if [ "$DRY_RUN" != yes ]; then
 fi
 if [ ! -f server.env ] && [ "$DRY_RUN" != yes ]; then
   cat >server.env <<'EOF'
-# More settings of the server, see "Environment Variables" in README.md.
+# More settings of the server, see "Settings" in README-server.md.
 # After a change: docker compose up -d
 #MINDOODB_CORS_ORIGIN=https://haven.mindoodb.com
 #MINDOODB_ADMIN_ALLOWED_IPS=203.0.113.7
