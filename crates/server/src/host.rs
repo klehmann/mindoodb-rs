@@ -19,7 +19,8 @@ use mindoodb_core::rights::{JOIN_REQUESTS_DB, USER_DIRECTORY_DB};
 use mindoodb_core::sealed::Block;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::transfer::{Ack, Class, Rejected, PURGE_REQUEST_PREFIX};
-use mindoodb_core::trust::{Directory, DIRECTORY_DB, HEAD};
+use mindoodb_core::trust::{DIRECTORY_DB, HEAD};
+use mindoodb_core::visible::{Creators, Visible};
 use mindoodb_core::{now_ms, Entry, EntryMeta, Store, Tenant};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -63,12 +64,9 @@ const CHAT_LIMITS: Limits = Limits { docs: 2000, uses: 0, bytes: 200 << 20 };
 pub struct View {
     /// None for a device to be erased.
     access: Option<Access>,
-    /// Document keys the user has lost.
-    revoked: HashSet<String>,
+    seen: Visible,
     /// A device to be erased sees at most the document that says so.
     only: Option<Option<String>>,
-    /// Only documents of the user's own.
-    own: Option<Own>,
     guest: Option<Guest>,
 }
 enum Guest {
@@ -95,26 +93,14 @@ impl ChatView {
         Ok(self.creators.of(store, doc)?.is_some_and(|(_, at)| chat.may_read(a.read_from, doc, at)))
     }
 }
-/// Attachments name their document, which is in the other store. That one is always
-/// locked second.
-struct Creators(Option<Arc<Mutex<Store>>>);
-impl Creators {
-    /// `store`: where the entry in question is.
-    fn of(&self, store: &Store, doc: &str) -> Result<Option<(String, i64)>> {
-        match &self.0 {
-            Some(docs) => docs.lock().unwrap().creator(doc),
-            None => store.creator(doc),
-        }
-    }
-}
 impl View {
     pub fn is_open(&self) -> bool {
-        self.knows_all() && self.own.is_none()
+        self.knows_all() && !self.seen.is_limited_to_own()
     }
-    /// Without `own`: for questions about ids the device has already. Would the answer
+    /// Without the limit to documents of one's own: for questions about ids the device has already. Would the answer
     /// be no, it would offer the entries again and again.
     pub fn knows_all(&self) -> bool {
-        self.revoked.is_empty() && self.only.is_none() && self.chat().is_none()
+        !self.seen.has_revoked() && self.only.is_none() && self.chat().is_none()
     }
     fn chat(&self) -> Option<&ChatView> {
         match &self.guest {
@@ -127,39 +113,16 @@ impl View {
         Ok(self.admits(m) && self.chat().map_or(Ok(true), |c| c.has(store, &m.doc_id))?)
     }
     fn admits(&self, m: &EntryMeta) -> bool {
-        self.only.as_ref().is_none_or(|doc| doc.as_deref() == Some(&m.doc_id)) && !self.revoked.contains(&m.decryption_key_id)
+        self.only.as_ref().is_none_or(|doc| doc.as_deref() == Some(&m.doc_id)) && !self.seen.is_revoked(m)
     }
     /// `store` is the one the entry is in.
     pub fn shows(&self, store: &Store, m: &EntryMeta) -> Result<bool> {
-        Ok(self.knows(store, m)? && self.own.as_ref().map_or(Ok(true), |o| o.has(store, &m.doc_id))?)
+        Ok(self.knows(store, m)? && self.seen.shows(store, m)?)
     }
     /// Another one for a limited view. When the limit goes, clients start over instead
     /// of missing what they were not shown.
     pub fn epoch(&self, store: &Store) -> String {
-        format!("{}{}", store.epoch, if self.own.is_some() { ":scope:own" } else { "" })
-    }
-}
-
-/// Which documents belong to the person behind a device (`docReadScope: "own"`).
-struct Own {
-    key: String,
-    directory: Arc<Directory>,
-    creators: Creators,
-    decided: Mutex<HashMap<String, bool>>,
-}
-impl Own {
-    fn is_mine(&self, creator: (&str, i64)) -> bool {
-        self.directory.is_same_person(creator, (&self.key, HEAD))
-    }
-    /// No for a document whose first entry is not here.
-    fn has(&self, store: &Store, doc: &str) -> Result<bool> {
-        if let Some(known) = self.decided.lock().unwrap().get(doc) {
-            return Ok(*known);
-        }
-        let creator = self.creators.of(store, doc)?;
-        let mine = creator.is_some_and(|(key, at)| self.is_mine((&key, at)));
-        self.decided.lock().unwrap().insert(doc.into(), mine);
-        Ok(mine)
+        format!("{}{}", store.epoch, if self.seen.is_limited_to_own() { ":scope:own" } else { "" })
     }
 }
 
@@ -349,11 +312,8 @@ impl Host {
         });
         let Some(info) = info else { return no("an admitted guest opens no documents here") };
         let mode = if info.admission.may(GuestRight::ChatWrite) { Mode::Read } else { Mode::WriteOnly(vec![]) };
-        let guest = Guest::Chat(Box::new(ChatView { info, creators: self.creators(db, kind)? }));
+        let guest = Guest::Chat(Box::new(ChatView { info, creators: Creators::new(&self.tenant, db, kind)? }));
         Ok(Ok(View { access: Some(Access::new(mode, "guest in a chat")), guest: Some(guest), ..Default::default() }))
-    }
-    fn creators(&self, db: &str, kind: Kind) -> Result<Creators> {
-        Ok(Creators(if kind == Kind::Attachments { Some(self.store(db, Kind::Docs)?) } else { None }))
     }
     fn enter_as_member(&self, who: &Token, db: &str, kind: Kind) -> Result<View, Refused> {
         let key = &who.device_signing_key;
@@ -369,12 +329,12 @@ impl Host {
         if let Some(why) = access.refusal(db) {
             return Err(Refused::Denied(why));
         }
-        let revoked = if db == DIRECTORY_DB { HashSet::new() } else { self.tenant.revoked_keys(key)? };
-        let limited = access.reads() && self.tenant.is_limited_to_own(key, db)?;
-        let own = limited.then(|| -> Result<Own> {
-            Ok(Own { key: key.clone(), directory: self.tenant.directory()?, creators: self.creators(db, kind)?, decided: Mutex::default() })
-        });
-        Ok(View { access: Some(access), revoked, own: own.transpose()?, ..Default::default() })
+        let mut seen = self.tenant.visible_to(key, db, kind)?;
+        if !access.reads() {
+            // Who only drops documents there sees none anyway.
+            seen = seen.of_anybody();
+        }
+        Ok(View { access: Some(access), seen, ..Default::default() })
     }
 
     /// What a device on a grant needs to open the tenant.
@@ -605,7 +565,7 @@ struct Check<'a> {
 impl Check<'_> {
     /// Holds for entries the server has as well.
     fn before_known(&self, e: &Entry, purges: &Purges) -> Why {
-        if self.view.revoked.contains(&e.meta.decryption_key_id) {
+        if self.view.seen.is_revoked(&e.meta) {
             return Some((Class::RevokedKey, "carries a revoked decryptionKeyId and may not be pushed".into()));
         }
         let purged = purges.has(self.db, &e.meta.doc_id);
@@ -720,12 +680,10 @@ impl Check<'_> {
         if !may.allowed {
             return no(Class::Policy, &format!("denied by Tier 1 policy: {}", may.reason));
         }
-        if let Some(own) = &self.view.own {
-            // A file may arrive before its document: then its own author decides.
-            let creator = if m.entry_type == "doc_create" { None } else { created };
-            if !own.is_mine(creator.unwrap_or((author, judged_at))) {
-                return no(Class::Policy, "writes into a document outside the principal's read scope");
-            }
+        // A file may arrive before its document: then its own author decides.
+        let creator = if m.entry_type == "doc_create" { None } else { created };
+        if !self.view.seen.is_mine(creator.unwrap_or((author, judged_at))) {
+            return no(Class::Policy, "writes into a document outside the principal's read scope");
         }
         Ok(None)
     }

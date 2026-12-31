@@ -216,6 +216,23 @@ fn only_their_own_documents() {
     assert_eq!(t.open_db(DB).unwrap().get(&doc.id).unwrap().get("title").unwrap(), Some(json!("mine")));
 }
 
+/// Whoever lost a key may still have it, and can write with it.
+#[test]
+fn with_a_key_that_was_taken_away() {
+    let t = tenant();
+    let b = second_device(&t);
+    b.keys().create(T, "secret", None).unwrap();
+    let versions = b.key_versions("secret");
+    let theirs = b.open_db(DB).unwrap();
+    theirs.create(None, &[("title", json!("open"))]).unwrap();
+    let open = entries(&b, DB);
+    theirs.create_doc(NewDoc { key_id: Some("secret"), ..Default::default() }).unwrap();
+    let all = entries(&b, DB);
+    let pull = vec![people().other.username.clone()];
+    t.publish_key(admin(), &Share { key_id: "secret", versions, pull, ..Default::default() }).unwrap();
+    refused(&offer(&t, DB, all.clone()), all.len() - open.len(), Class::RevokedKey, "taken away from its author");
+}
+
 /// The other direction: who gets something from a device.
 #[test]
 fn who_gets_a_database() {
@@ -236,13 +253,14 @@ fn who_gets_a_database() {
         ..Default::default()
     };
     t.publish_key(admin(), &share(&[&people().other.username])).unwrap();
-    no(DB, "key was taken away");
-    assert_eq!((why("without"), why("directory")), (None, None));
+    let seen = || t.visible_to(b, DB, Kind::Docs).unwrap();
+    // It gets the rest: what is left out is decided for each entry.
+    assert!(why(DB).is_none() && seen().has_revoked() && !seen().is_limited_to_own());
     t.publish_key(admin(), &share(&[])).unwrap();
-    assert_eq!(why(DB), None);
+    assert!(why(DB).is_none() && seen().is_all());
 
     policy(&t, &[("docReadScope", json!("own"))]);
-    no(DB, "sees only some documents");
+    assert!(why(DB).is_none() && seen().is_limited_to_own() && !seen().has_revoked());
     let me = [people().me.username.as_str()];
     t.set_rule(admin(), &Rule { id: "me", op: "doc_read", db: DB, users: &me, ..Default::default() }).unwrap();
     policy(&t, &[("docReadScope", json!("all")), ("denyDocRead", json!(true))]);

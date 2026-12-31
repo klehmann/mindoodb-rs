@@ -8,6 +8,7 @@ use mindoodb_core::server_admin::ServerAdmin;
 use mindoodb_core::store::Storage;
 use mindoodb_core::user::PrivateUserId;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -1215,6 +1216,97 @@ fn directly_only_what_is_allowed() {
         assert_eq!(stored, 1);
         ben.sync_device(&other(&ben), &[], &|_| ()).unwrap();
     }
+}
+
+/// A device leaves out what a server would leave out, and gives the rest.
+#[test]
+fn directly_the_part_one_may_see() {
+    use mindoodb_core::db::NewDoc;
+    use mindoodb_core::distribution::Share;
+    use mindoodb_core::rights::Rule;
+    use mindoodb_core::tenant::Kind;
+    let dir = Dir::new("app-direct-part");
+    let ends = [Arc::new(Loopback::default()), Arc::new(Loopback::default())];
+    let ([anna, ben], _, _running) = team(&dir, [ends[0].clone(), ends[1].clone()]);
+    let (t, admin) = (anna.tenant(), &anna.admin().unwrap());
+    let from_anna = |kind| PeerStore::new(ends[1].clone(), ends[0].id(), t.id(), "notes", kind);
+    let get = |kind, method: &str, args: Value| from_anna(kind).call(method, args).unwrap();
+    let ids = |app: &App, kind| {
+        let all = app.tenant().open_db("notes").unwrap().peer(kind).unwrap().lock().unwrap().all_ids().unwrap();
+        all.into_iter().collect::<BTreeSet<String>>()
+    };
+    let sync = |app: &Arc<App>| app.sync_device(&other(app), &["notes"], &|_| ()).unwrap();
+    // Nothing that is asked tells of these entries.
+    let hidden = |kind, doc: &str, hidden: &BTreeSet<String>| {
+        assert!(!hidden.is_empty());
+        for (method, args) in [
+            ("getAllIds", json!([])),
+            ("getEntries", json!([hidden])),
+            ("findNewEntries", json!([[]])),
+            ("findNewEntriesForDoc", json!([[], doc])),
+            ("findEntries", json!(["doc_create", null, null])),
+            ("scanEntriesSince", json!([null, 1000])),
+            ("scanEntriesSince", json!([null, 1])),
+            ("planDocumentMaterialization", json!([doc])),
+            ("planDocumentMaterializationBatch", json!([[doc]])),
+        ] {
+            let got = get(kind, method, args).to_string();
+            assert!(!hidden.iter().any(|id| got.contains(&format!("\"{id}\""))), "{method}: {got}");
+        }
+        for id in hidden {
+            assert_eq!(get(kind, "getEntryMetadata", json!([id])), Value::Null);
+            assert_eq!(get(kind, "resolveDependencies", json!([id, {}])), json!([]));
+        }
+    };
+
+    t.set_policy(admin, None, &[("disableAllAccessChecksAndPolicies", json!(false))]).unwrap();
+    t.set_policy(admin, Some("notes"), &[("docReadScope", json!("own"))]).unwrap();
+    // Anna sees all, or she could not change his.
+    let all = Rule { id: "anna", op: "doc_read_all", db: "notes", users: &["cn=Anna/o=Team"], ..Default::default() };
+    t.set_rule(admin, &all).unwrap();
+    let hers = anna.create_doc("notes", &json!({ "title": "Anna's" }).to_string()).unwrap();
+    anna.add_file("notes", &hers, "a.txt", "text/plain", b"what is in it").unwrap();
+    let hers_ids = [Kind::Docs, Kind::Attachments].map(|k| ids(&anna, k));
+    let his = ben.create_doc("notes", &json!({ "title": "Ben's" }).to_string()).unwrap();
+    ben.add_file("notes", &his, "b.txt", "text/plain", b"of Ben").unwrap();
+    assert_eq!(sync(&ben).refused, 0);
+    anna.update_doc("notes", &his, &json!({ "title": "Ben's, seen by Anna" }).to_string()).unwrap();
+    sync(&ben);
+    assert_eq!((titles(&anna).len(), titles(&ben)), (2, vec!["Ben's, seen by Anna".to_string()]));
+    for (kind, all) in [Kind::Docs, Kind::Attachments].into_iter().zip(&hers_ids) {
+        hidden(kind, &hers, all);
+        assert!(ids(&ben, kind).is_disjoint(all));
+    }
+    // It is told what it has, or it would send that again each time.
+    assert_eq!(get(Kind::Docs, "hasEntries", json!([hers_ids[0]])).as_array().unwrap().len(), hers_ids[0].len());
+    let again = sync(&ben);
+    assert_eq!((again.sent, again.received, again.refused), (0, 0, 0));
+    // With the right it starts over and gets what it was not shown.
+    t.set_policy(admin, Some("notes"), &[("docReadScope", json!("all"))]).unwrap();
+    sync(&ben);
+    assert_eq!(titles(&ben), ["Anna's", "Ben's, seen by Anna"]);
+    assert!([Kind::Docs, Kind::Attachments].iter().zip(&hers_ids).all(|(k, all)| ids(&ben, *k).is_superset(all)));
+
+    // The same for a document key.
+    t.keys().create(t.id(), "secret", None).unwrap();
+    let share = |pull: &[&str]| {
+        let pull = pull.iter().map(|p| p.to_string()).collect();
+        t.publish_key(admin, &Share { key_id: "secret", versions: t.key_versions("secret"), pull, ..Default::default() }).unwrap();
+    };
+    share(&["cn=Ben/o=Team"]);
+    let before = ids(&anna, Kind::Docs);
+    let db = t.open_db("notes").unwrap();
+    let secret = db.create_doc(NewDoc { key_id: Some("secret"), ..Default::default() }).unwrap();
+    let secrets: BTreeSet<String> = ids(&anna, Kind::Docs).difference(&before).cloned().collect();
+    anna.create_doc("notes", &json!({ "title": "For all" }).to_string()).unwrap();
+    sync(&ben);
+    assert_eq!(titles(&ben), ["Anna's", "Ben's, seen by Anna", "For all"]);
+    hidden(Kind::Docs, &secret.id, &secrets);
+    assert_eq!(get(Kind::Docs, "hasEntries", json!([secrets])), json!([]));
+    assert!(ids(&ben, Kind::Docs).is_disjoint(&secrets));
+    share(&[]);
+    sync(&ben);
+    assert!(ids(&ben, Kind::Docs).is_superset(&secrets));
 }
 
 #[test]

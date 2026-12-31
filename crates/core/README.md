@@ -235,7 +235,7 @@ By default the relays and name servers of n0 help to find each other. They see w
 Those of n0 are for trying things out: they limit each connection, to about 50 KB per second when we measured it. Run your own for real use.
 
 Two devices of a tenant sync directly after `mdb_iroh::start(&app, reach, label)`: `App::devices` lists the others and
-`App::sync_device` syncs with one. `cargo test -p mdb-iroh -- --ignored` looks for endpoints in the real network.
+`App::sync_device` syncs with one. Each gives the other what a server would give it: `Tenant::visible_to` leaves out the rest. `cargo test -p mdb-iroh -- --ignored` looks for endpoints in the real network.
 
 ## Trust
 

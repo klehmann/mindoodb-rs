@@ -15,6 +15,7 @@ use crate::person::{Half, Held};
 use crate::rpc::{connects_later, Line};
 use crate::tenant::{Kind, SharedStore};
 use crate::user::{KeyPair, PrivateUserId};
+use crate::visible::Visible;
 use crate::Tenant;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -244,7 +245,7 @@ impl App {
         let allowed: Vec<&str> = STORE_METHODS.into_iter().filter(|m| !ELSEWHERE.contains(m)).collect();
         let args: Vec<Value> = serde_json::from_str(args).context("the arguments are not valid")?;
         let store = self.entries_of(db, files)?;
-        let mut out = answer_here(method, &args, db, &store, &*store, &allowed)?;
+        let mut out = answer_here(method, &args, db, (&store, &Visible::default()), &*store, &allowed)?;
         plain(&mut out);
         Ok(out.to_string())
     }
