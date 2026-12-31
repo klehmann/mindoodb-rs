@@ -439,8 +439,15 @@ impl<'a> FullText<'a> {
         loop {
             let select = Select { order: Some("seq".into()), limit: Some(batch), offset: 0 };
             let page = summary.read().all(&Condition::since(at), &select)?;
-            let read = parallel::map(&page, |e| self.read(&e.doc_id, config)).into_iter().collect::<Result<Vec<_>>>()?;
-            let is_last = page.len() < batch;
+            let mut read = vec![];
+            for part in page.chunks(o.tick()) {
+                read.extend(parallel::map(part, |e| self.read(&e.doc_id, config)).into_iter().collect::<Result<Vec<_>>>()?);
+                if o.is_over() {
+                    break;
+                }
+            }
+            let is_last = page.len() < batch && read.len() == page.len();
+            let page = &page[..read.len()];
             {
                 let mut index = self.index();
                 index.write(|index| {
@@ -457,8 +464,7 @@ impl<'a> FullText<'a> {
             *done += page.len();
             let origin = self.db.origin();
             let p = Progress { processed: *done, total: total.max(*done), origin: &origin, what: "fulltext" };
-            let go_on = o.progress.is_none_or(|f| f(p));
-            if is_last || !go_on {
+            if !o.goes_on(p) || is_last {
                 return Ok(is_last);
             }
         }

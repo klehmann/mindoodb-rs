@@ -490,7 +490,7 @@ fn reads_only_the_members() {
         true
     };
     view.update_with(&UpdateOptions { progress: Some(&note), ..Default::default() }).unwrap();
-    assert_eq!((rows(&view), read.take()), (vec!["- > m3".to_string(), "- > m7".into()], 0), "no other row was read");
+    assert_eq!((rows(&view), read.take()), (vec!["- > m3".to_string(), "- > m7".into()], 2), "no other row was read");
     f.move_to(&ids[3], Some(&["small"]), &["other"]).unwrap();
     f.add(&ids[20], &["small"]).unwrap();
     view.update().unwrap();

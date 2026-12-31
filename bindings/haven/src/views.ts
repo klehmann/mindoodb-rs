@@ -29,6 +29,15 @@ type Filing = { name: string; store: string; db: any; decryptionKeyId?: string }
 type Marks = { all: boolean; others: Set<string> };
 
 /** Nobody closes views and navigators, so this is for when they are gone. */
+/** As `VirtualViewUpdateOptions` of the TypeScript variant. */
+interface UpdateOptions {
+  applyBatchSize?: number;
+  onProgress?: (progress: { processed: number; total: number; origin: string; phase: 'summary' | 'fulltext' | 'view' }) => boolean | void;
+  signal?: AbortSignal;
+}
+/** So long the core works before others have a turn. */
+const STEP = 50;
+
 const forgotten = new FinalizationRegistry<ViewWalk>((walk) => walk.uniffiDestroy());
 
 const listOf = (v: unknown) => (Array.isArray(v) ? v : [v]);
@@ -92,8 +101,10 @@ class CoreView extends VirtualView {
     for (const t of others) if (t !== first) await t.ready();
     return (await first!.ready()).walk(this.sources[0]!.db.dbId, this.design, JSON.stringify(options));
   }
-  override async update(): Promise<void> {
-    this.walk ??= this.walkWith({}).then((walk) => {
+  /** In steps, so that others can ask the core meanwhile. Whoever stops it can go on with the next call. */
+  override async update({ applyBatchSize, onProgress, signal }: UpdateOptions = {}): Promise<void> {
+    if (signal?.aborted) return;
+    this.walk ??= this.walkWith({ asIs: true }).then((walk) => {
       forgotten.register(this, walk);
       return walk;
     });
@@ -102,8 +113,24 @@ class CoreView extends VirtualView {
       throw e;
     });
     for (const s of [...this.sources, ...this.filing]) await (s.db as { app(): Promise<unknown> }).app();
-    const { added, removed } = JSON.parse(await walk.ask('{"op":"update"}'));
-    if (!added && !removed) return;
+    // All at once, or in steps.
+    const documents = Number.isFinite(applyBatchSize) ? applyBatchSize : undefined;
+    const request = JSON.stringify({ op: 'update', ...(applyBatchSize === Infinity ? {} : { milliseconds: STEP, documents }) });
+    let [added, removed] = [0, 0];
+    try {
+      for (let isOver = false; !isOver; ) {
+        const step = JSON.parse(await walk.ask(request));
+        added += step.added;
+        removed += step.removed;
+        const { processed = 0, total = 0, source: origin = '', phase = 'view', done = true } = step;
+        const isStopped = onProgress?.({ processed, total, origin, phase }) === false || signal?.aborted;
+        isOver = done || isStopped;
+      }
+    } finally {
+      if (added || removed) this.changed(added, removed);
+    }
+  }
+  private changed(added: number, removed: number): void {
     this.version++;
     const listeners = (this as unknown as { updateListeners: Set<(s: object) => void> }).updateListeners;
     for (const f of [...listeners]) f({ addedCount: added, removedCount: removed });
@@ -135,7 +162,7 @@ class Asking {
   /** One after the other: each starts where the last one stopped. */
   protected ask(request: object): Promise<any> {
     const next = this.turn.then(async () => {
-      this.opened ??= this.view.walkWith({ ...this.options, detail: true }).then((walk) => {
+      this.opened ??= this.view.walkWith({ ...this.options, detail: true, asIs: true }).then((walk) => {
         forgotten.register(this, walk);
         this.seen = this.view.version;
         return walk;
@@ -144,7 +171,7 @@ class Asking {
       const say = async (r: object) => JSON.parse(await walk.ask(JSON.stringify(r)));
       if (this.seen !== this.view.version) {
         this.seen = this.view.version;
-        await say({ op: 'update' });
+        await say({ op: 'update', asIs: true });
       }
       await this.before(say);
       return say(request);

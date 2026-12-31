@@ -170,6 +170,7 @@ impl App {
             stream: Default::default(),
             direct: Mutex::default(),
             known: Mutex::default(),
+            steps: std::sync::Arc::default(),
         })
     }
     /// Takes `[{ "id", "key", "createdAt", "addedAt" }]` of this tenant.

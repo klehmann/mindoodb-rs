@@ -77,6 +77,15 @@ test('everything on one device', async (dir, assert: Assert) => {
       { name: 'age', totalMode: 'sum' },
     ],
   };
+  assert.equal((await people.view(design, { asIs: true })).rows.length, 0);
+  const stopped = new AbortController();
+  stopped.abort();
+  assert.equal(await people.fillView(design, { signal: stopped.signal }), undefined);
+  const told: boolean[] = [];
+  const last = await people.fillView(design, { onProgress: (s) => told.push(s.done) });
+  assert.deepEqual([last?.phase, last?.processed, last?.total, last?.done], ['view', 3, 3, true]);
+  assert.equal(told.filter(Boolean).length, 1);
+  assert.equal((await people.view(design, { asIs: true })).rows.length, 2);
   const closed = await people.view(design);
   assert.deepEqual(closed.rows.map((r) => r.value), ['France', 'Spain']);
   assert.equal(closed.rows[1]?.totals.age, 76);
@@ -633,9 +642,16 @@ export async function waysIn(dir: string, assert: Assert, url: string, user: { f
   const contacts = await back.recovery.contacts();
   assert.ok(contacts!.names.length === 2 && contacts!.isActive && Date.now() - contacts!.date.getTime() < 600_000);
   await back.recovery.removeContacts();
-  assert.ok(await back.recovery.createSheet({ password: 'my first school' }));
+  assert.equal(await back.recovery.contacts(), undefined);
+  // All devices are lost again, and there is a sheet of paper.
+  const printed = [{ text: await back.recovery.createSheet({ password: 'my first school' }), password: 'my first school' }];
   assert.ok((await back.recovery.protection()).hasSheet);
-  await back.recovery.removeSheets();
+  const byPaper = { password: 'secret', device: 'By paper', help: printed };
+  const paper = (await Tenant.recover(`${dir}/paper`, byPaper)) ?? (await enter(`${dir}/paper`));
+  assert.deepEqual(await titles(paper), ['A', 'B', 'C', 'D']);
+  await paper.recovery.removeSheets();
+  assert.ok(!(await paper.recovery.protection()).hasSheet);
+  paper.close();
   back.close();
 
   // Groups and rights.

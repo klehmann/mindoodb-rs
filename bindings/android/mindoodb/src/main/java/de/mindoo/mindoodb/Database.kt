@@ -81,7 +81,29 @@ import uniffi.mindoodb_ffi.Mindoo
     /** [ViewRows.next] of the page before. */
     val after: String? = null,
     val count: Int = 50,
+    /** What the view shows already, without reading what changed since: while [Database.viewUpdates] fills it. */
+    val asIs: Boolean = false,
 )
+/** How far a view is. */
+@Serializable data class ViewProgress(
+    val phase: Phase,
+    /** Which source of the view, or while documents are read, their database. */
+    val source: String,
+    /** Documents of this phase, over all calls until the view is complete. */
+    val processed: Int,
+    val total: Int,
+    /** The view is complete. */
+    val done: Boolean,
+) {
+    @Serializable enum class Phase {
+        /** Reading the fields of new and changed documents. */
+        @SerialName("summary") SUMMARY,
+        /** Reading their words, for a view with a search. */
+        @SerialName("fulltext") FULLTEXT,
+        /** Making the rows. */
+        @SerialName("view") VIEW,
+    }
+}
 @Serializable data class ViewRow(
     /** The database of a document, unless the design has another name for it. */
     val origin: String,
@@ -319,6 +341,22 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
      */
     suspend fun view(design: JsonObject, page: ViewPage = ViewPage()): ViewRows =
         inBackground { json.decodeFromString(core.view(name, design.toString(), json.encodeToString(page))) }
+    /**
+     * Brings a view up to date for about so many milliseconds and tells how far it is. The next call goes on
+     * from there, also after a restart, so an app can fill a large view in between other things. Each call does
+     * something, even with no time at all, and it looks at the clock after every 8 documents. It cannot stop
+     * while it scores the hits of a search, reads the folders, copies the rows for a draft or writes down what
+     * it did. [view] completes the view, unless its page says `asIs`.
+     */
+    suspend fun updateView(design: JsonObject, milliseconds: Int = 50): ViewProgress =
+        inBackground { json.decodeFromString(core.updateView(name, design.toString(), milliseconds.coerceAtLeast(0).toUInt())) }
+    /** The same until the view is complete. It stops when nobody collects it any more. */
+    fun viewUpdates(design: JsonObject, milliseconds: Int = 50): Flow<ViewProgress> = flow {
+        do {
+            val step = updateView(design, milliseconds)
+            emit(step)
+        } while (!step.done)
+    }
     /** The page now and after every change, for a list on the screen. */
     fun observeView(design: JsonObject, page: ViewPage = ViewPage()): Flow<ViewRows> =
         changes(andNow = true) { core.watchView(name, design.toString(), it) }.map { view(design, page) }

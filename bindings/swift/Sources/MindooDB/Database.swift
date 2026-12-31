@@ -95,12 +95,14 @@ public struct ViewPage: Encodable, Sendable {
     /// `next` of the page before.
     public var after: String?
     public var count: Int
+    /// What the view shows already, without reading what changed since: while `viewUpdates` fills it.
+    public var asIs = false
     public init(toggled: Set<EntryId> = [], allOpen: Bool = false, openLevels: Int = 0, category: String? = nil, keys: ViewKeys? = nil,
-                ids: [String]? = nil, after: String? = nil, count: Int = 50) {
+                ids: [String]? = nil, after: String? = nil, count: Int = 50, asIs: Bool = false) {
         (self.toggled, self.allOpen, self.openLevels, self.category) = (toggled, allOpen, openLevels, category)
-        (self.keys, self.ids, self.after, self.count) = (keys, ids, after, count)
+        (self.keys, self.ids, self.after, self.count, self.asIs) = (keys, ids, after, count, asIs)
     }
-    enum CodingKeys: String, CodingKey { case toggled, allOpen, openLevels, category, ids, after, count, key, from, to, startsWith }
+    enum CodingKeys: String, CodingKey { case toggled, allOpen, openLevels, category, ids, after, count, asIs, key, from, to, startsWith }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(toggled, forKey: .toggled)
@@ -110,6 +112,7 @@ public struct ViewPage: Encodable, Sendable {
         try c.encodeIfPresent(ids, forKey: .ids)
         try c.encodeIfPresent(after, forKey: .after)
         try c.encode(count, forKey: .count)
+        try c.encode(asIs, forKey: .asIs)
         switch keys {
         case nil: break
         case .exactly(let key): try c.encode(key, forKey: .key)
@@ -119,6 +122,25 @@ public struct ViewPage: Encodable, Sendable {
             try c.encodeIfPresent(to, forKey: .to)
         }
     }
+}
+/// How far a view is.
+public struct ViewProgress: Decodable, Sendable, Equatable {
+    public enum Phase: String, Decodable, Sendable {
+        /// Reading the fields of new and changed documents.
+        case summary
+        /// Reading their words, for a view with a search.
+        case fulltext
+        /// Making the rows.
+        case view
+    }
+    public let phase: Phase
+    /// Which source of the view, or while documents are read, their database.
+    public let source: String
+    /// Documents of this phase, over all calls until the view is complete.
+    public let processed: Int
+    public let total: Int
+    /// The view is complete.
+    public let done: Bool
 }
 /// Looks up rows by the value of a category, or by the first sorted column of documents. Texts compare
 /// without case and accents, dates are texts such as `2026-01-31T00:00:00.000Z`.
@@ -291,6 +313,28 @@ public struct Database: @unchecked Sendable {
     public func view(_ design: ViewDesign, page: ViewPage = ViewPage()) async throws -> ViewRows {
         try await inBackground { try read(core.view(db: name, design: write(design.definition), page: write(page))) }
     }
+    /// Brings a view up to date for about so many milliseconds and tells how far it is. The next call goes on from
+    /// there, also after a restart, so an app can fill a large view in between other things. Each call does
+    /// something, even with no time at all, and it looks at the clock after every 8 documents. It cannot stop while
+    /// it scores the hits of a search, reads the folders, copies the rows for a draft or writes down what it did.
+    /// `view` completes the view, unless its page says `asIs`.
+    public func updateView(_ design: ViewDesign, milliseconds: Int = 50) async throws -> ViewProgress {
+        try await inBackground {
+            try read(core.updateView(db: name, design: write(design.definition), milliseconds: UInt32(clamping: milliseconds)))
+        }
+    }
+    /// The same until the view is complete. It stops when nobody listens or the task is cancelled.
+    public func viewUpdates(_ design: ViewDesign, milliseconds: Int = 50) -> AsyncThrowingStream<ViewProgress, Error> {
+        let state = Filling()
+        return AsyncThrowingStream {
+            if state.isOver { return nil }
+            try Task.checkCancellation()
+            let step = try await updateView(design, milliseconds: milliseconds)
+            state.isOver = step.done
+            return step
+        }
+    }
+    private final class Filling: @unchecked Sendable { var isOver = false }
     /// The page now and after every change, for a list on the screen.
     public func observeView(_ design: ViewDesign, page: ViewPage = ViewPage()) -> AsyncThrowingStream<ViewRows, Error> {
         following({ try core.watchView(db: name, design: write(design.definition), listener: $0) }) {

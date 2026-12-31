@@ -116,6 +116,20 @@ export interface ViewPage {
   /** `next` of the page before. */
   after?: string | null;
   count?: number;
+  /** What the view shows already, without reading what changed since: while {@link Database.fillView} fills it. */
+  asIs?: boolean;
+}
+/** How far a view is. */
+export interface ViewProgress {
+  /** Reading the fields of new and changed documents, reading their words for a search, or making the rows. */
+  phase: 'summary' | 'fulltext' | 'view';
+  /** Which source of the view, or while documents are read, their database. */
+  source: string;
+  /** Documents of this phase, over all calls until the view is complete. */
+  processed: number;
+  total: number;
+  /** The view is complete. */
+  done: boolean;
 }
 export interface ViewRow {
   /** For {@link ViewPage.toggled}. */
@@ -425,6 +439,31 @@ export class Database<T extends object = Fields> {
   /** The documents of several categories as one list, sorted as in the view: `[['Spain'], ['France', 'Paris']]`. */
   async merge(design: object, categories: unknown[][], { ids }: { ids?: string[] } = {}): Promise<MergedList> {
     return new MergedList(await this.core.walk(this.name, JSON.stringify(design), JSON.stringify({ merge: categories, ids })));
+  }
+  /**
+   * Brings a view up to date for about so many milliseconds and tells how far it is. The next call goes on from
+   * there, also after a restart, so an app can fill a large view in between other things. Each call does
+   * something, even with no time at all, and it looks at the clock after every 8 documents. It cannot stop while
+   * it scores the hits of a search, reads the folders, copies the rows for a draft or writes down what it did.
+   * `view` completes the view, unless its page says `asIs`.
+   */
+  async updateView(design: object, milliseconds = 50): Promise<ViewProgress> {
+    return JSON.parse(await this.core.updateView(this.name, JSON.stringify(design), Math.max(0, Math.round(milliseconds))));
+  }
+  /**
+   * The same until the view is complete, or until `signal` ends it. Then the last result is not `done`, and the
+   * next time goes on from there.
+   */
+  async fillView(
+    design: object,
+    { onProgress, signal, milliseconds }: { onProgress?: (step: ViewProgress) => void; signal?: AbortSignal; milliseconds?: number } = {},
+  ): Promise<ViewProgress | undefined> {
+    let step: ViewProgress | undefined;
+    while (!step?.done && !signal?.aborted) {
+      step = await this.updateView(design, milliseconds);
+      onProgress?.(step);
+    }
+    return step;
   }
   /** The page now and after every change, until somebody calls what this returns. Easier: `useView`. */
   observeView(design: object, page: ViewPage, show: (page: ViewRows) => void, failed?: (e: unknown) => void): Stop {

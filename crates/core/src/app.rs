@@ -226,6 +226,8 @@ pub struct App {
     stream: OnceLock<String>,
     direct: Mutex<Option<Arc<direct::Direct>>>,
     known: Mutex<direct::Known>,
+    /// How far views are that are filled in steps.
+    steps: Arc<show::Steps>,
 }
 
 impl App {
@@ -301,6 +303,7 @@ impl App {
             stream: OnceLock::new(),
             direct: Mutex::default(),
             known: Mutex::default(),
+            steps: Arc::default(),
         })
     }
     fn new_user(dir: &Path, name: &str, password: &str) -> Result<PrivateUserId> {
@@ -410,6 +413,7 @@ impl App {
             stream: OnceLock::new(),
             direct: Mutex::default(),
             known: Mutex::default(),
+            steps: Arc::default(),
         };
         app.save_keys()?;
         crate::disk::replace_durably(&dir.join(ACCOUNT), &json)?;

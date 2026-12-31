@@ -77,6 +77,11 @@ class TenantTest {
 
             val design = obj("""{ "columns": [{ "name": "country", "isCategory": true, "sorting": "ascending" },
                 { "name": "name", "sorting": "ascending" }, { "name": "age", "totalMode": "sum" }] }""")
+            assertEquals(0, people.view(design, ViewPage(asIs = true)).rows.size)
+            val steps = people.viewUpdates(design).toList()
+            assertEquals(ViewProgress(ViewProgress.Phase.VIEW, steps.last().source, 3, 3, true), steps.last())
+            assertEquals(1, steps.count { it.done })
+            assertEquals(2, people.view(design, ViewPage(asIs = true)).rows.size)
             val closed = people.view(design)
             assertEquals(listOf("France", "Spain"), closed.rows.map { it.value!!.jsonPrimitive.content })
             assertEquals(76.0, closed.rows[1].totals["age"]!!, 0.0)
@@ -415,9 +420,15 @@ class TenantTest {
             val contacts = back.recovery.contacts()!!
             assertTrue(contacts.names.size == 2 && contacts.isActive && contacts.date.toEpochMilli() > System.currentTimeMillis() - 600_000)
             back.recovery.removeContacts()
-            assertTrue(back.recovery.createSheet("my first school").isNotEmpty())
+            assertEquals(null, back.recovery.contacts())
+            // All devices are lost again, and there is a sheet of paper.
+            val printed = Help(back.recovery.createSheet("my first school"), "my first school")
             assertTrue(back.recovery.protection().hasSheet)
-            back.recovery.removeSheets()
+            val paper = Tenant.recover(File(dir, "paper"), "secret", "By paper", listOf(printed)) ?: enter("paper")
+            assertEquals(listOf("A", "B", "C", "D"), titles(paper))
+            paper.recovery.removeSheets()
+            assertTrue(!paper.recovery.protection().hasSheet)
+            paper.close()
             back.close()
 
             // Groups and rights.

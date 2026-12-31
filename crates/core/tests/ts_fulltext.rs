@@ -132,7 +132,7 @@ fn follows_the_documents() {
         late.borrow_mut().get_or_insert_with(|| create(&db, json!({ "body": "late roadmap" })));
         true
     };
-    f.update_with(&UpdateOptions { batch: 1, progress: Some(&progress) }).unwrap();
+    f.update_with(&UpdateOptions { batch: 1, progress: Some(&progress), until: None }).unwrap();
     assert_eq!(found(&f, "roadmap"), sorted(vec![two, three, late.take().unwrap()]));
 }
 
@@ -143,7 +143,7 @@ fn stops_and_goes_on() {
     (0..10).for_each(|i| _ = create(&db, json!({ "body": format!("note {i}") })));
     let f = db.fulltext_with(TextConfig::on()).unwrap();
     let stop = |p: Progress| p.what != "fulltext" || p.processed < 4;
-    assert!(!f.update_with(&UpdateOptions { batch: 2, progress: Some(&stop) }).unwrap());
+    assert!(!f.update_with(&UpdateOptions { batch: 2, progress: Some(&stop), until: None }).unwrap());
     assert_eq!((f.len().unwrap(), f.coverage()), (4, Coverage::Rebuilding));
     assert_eq!(read_by(&f), 6);
     assert_eq!((f.len().unwrap(), f.coverage()), (10, Coverage::Full));
@@ -248,7 +248,7 @@ fn another_configuration() {
         }
         true
     };
-    f.update_with(&UpdateOptions { batch: 1, progress: Some(&progress) }).unwrap();
+    f.update_with(&UpdateOptions { batch: 1, progress: Some(&progress), until: None }).unwrap();
     assert_eq!((found(&f, "kiwi"), found(&f, "title"), f.coverage()), (sorted(ids), vec![], Coverage::Full));
 }
 

@@ -475,6 +475,10 @@ aside! {
     /// next page is quick. `{ "rows": [..], "next": place or null }`
     view(db: String, design: String, page: String) -> String =
         |app| app.view(&db, &design, &page);
+    /// Brings a view up to date for about so many milliseconds and tells how far it is: `{ "phase", "source", "processed",
+    /// "total", "done" }`. The next call goes on, also after a restart.
+    update_view(db: String, design: String, milliseconds: u32) -> String =
+        |app| app.update_view(&db, &design, milliseconds);
     /// `options` is `{}` or has `category`, `only`, `ids` or `merge`.
     walk(db: String, design: String, options: String) -> Arc<ViewWalk> =
         |app| app.walk(&db, &design, &options).map(|w| Arc::new(ViewWalk(Arc::new(w))));
