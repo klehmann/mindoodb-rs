@@ -4,6 +4,7 @@
 use super::{read, Account, App, ACCOUNT};
 use crate::admin_parts::{self, Answer, Asked, Request, Shared};
 use crate::crypto::fingerprint;
+use crate::error::NoServer;
 use crate::lock::Mutex;
 use crate::people::Device;
 use crate::trust::norm;
@@ -135,7 +136,7 @@ impl App {
         let chosen = devices;
         ensure!(!self.is_guest, "the app keeps the keys of this tenant");
         let who = self.need_founder()?;
-        ensure!(self.server().is_some(), "no server is set");
+        ensure!(self.server().is_some(), NoServer::SET);
         self.sync(&[])?;
         let rescue: Vec<String> = self.tenant.rescue_signing_keys()?.into_iter().map(|(_, k)| norm(&k)).collect();
         let mut devices = self.tenant.devices_with_user_key()?;
@@ -266,7 +267,7 @@ impl App {
         let shared = self.shared_admin()?.context("the key was shared anew")?;
         let mine = self.tenant.my_admin_part(&shared)?.context("this device has no part of the administrator's key")?;
         let secret = admin_parts::combine(&[mine, part])?;
-        let who = Arc::new(shared.admin.unlock(&secret)?);
+        let who = Arc::new(shared.admin.unlock(&secret).ok().context("the parts do not open the key")?);
         Ok(AdminState::Open { who, until: clock::now() + OPEN_MS, secret })
     }
     /// The same with the code of the sheet, also on a device without a part.
