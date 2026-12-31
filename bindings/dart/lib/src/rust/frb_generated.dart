@@ -3436,7 +3436,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooUpdateViewConstMeta,
         argValues: [that, db, design, milliseconds],
