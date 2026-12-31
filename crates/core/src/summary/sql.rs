@@ -57,7 +57,7 @@ impl Condition {
         let sql = useful.iter().map(|p| format!("({})", p.sql)).collect::<Vec<_>>().join(" AND ");
         Self { nullable, ..Self::new(sql, useful.into_iter().flat_map(|p| p.params).collect(), exact) }
     }
-    fn any(parts: Vec<Condition>) -> Self {
+    pub(crate) fn any(parts: Vec<Condition>) -> Self {
         let exact = parts.iter().all(|p| p.exact);
         if parts.is_empty() {
             return Self::never();

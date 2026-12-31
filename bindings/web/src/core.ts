@@ -166,6 +166,7 @@ export class Mindoo {
   changesSince = (db: string, after: string | undefined, limit: number): Promise<string> => this.ask('changesSince', db, after, limit);
   aggregate = (db: string, query: string): Promise<string> => this.ask('aggregate', db, query);
   view = (db: string, design: string, page: string): Promise<string> => this.ask('view', db, design, page);
+  updateView = (db: string, design: string, milliseconds: number): Promise<string> => this.ask('updateView', db, design, milliseconds);
   walk = (db: string, design: string, options: string): Promise<ViewWalk> => ViewWalk.of(this.held, [db, design, options]);
   setFields = (db: string, config: string): Promise<void> => this.ask('setFields', db, config);
   setSearch = (db: string, config: string): Promise<void> => this.ask('setSearch', db, config);

@@ -249,7 +249,7 @@ fn a_database_that_is_not_ready() {
     s.invoices.summary().unwrap().update().unwrap();
     let q = invoices().with("customer", customer(&s));
     let stop = |p: mindoodb_core::summary::Progress| !p.origin.ends_with("customers-db");
-    let o = QueryOptions { full_scan: false, update: UpdateOptions { batch: 1, progress: Some(&stop) } };
+    let o = QueryOptions { full_scan: false, update: UpdateOptions { batch: 1, progress: Some(&stop), until: None } };
     let r = s.invoices.query_with(&q, &o).unwrap();
     assert_eq!((r.coverage, one(row(&r, "inv_4"), "customer")), (Coverage::Rebuilding, None));
     assert_eq!(s.invoices.query(&q).unwrap().coverage, Coverage::Full);
@@ -975,7 +975,7 @@ fn sources_have_names() {
         asked.set(asked.get() + 1);
         true
     };
-    query_across(&[(&dbs[2]).into()], &Query::default(), &UpdateOptions { batch: 100, progress: Some(&count) }).unwrap();
+    query_across(&[(&dbs[2]).into()], &Query::default(), &UpdateOptions { batch: 100, progress: Some(&count), until: None }).unwrap();
     assert!(asked.get() >= 3, "it is told how far the summary is");
 }
 

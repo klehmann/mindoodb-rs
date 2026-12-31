@@ -72,7 +72,7 @@ pub use recovery::{Help, Recovery, RecoveryContacts, RecoveryProtection};
 pub use tenant::Reach;
 pub use tenant::{Device, JoinRequest, LocalDatabase, OwnDevice, ServerSubscription, Storage, SyncProgress, SyncResult, Tenant};
 pub use values::{Atomic, Bytes, Counter, Timestamp, Vector};
-pub use view::{EntryId, ViewPage, ViewRow, ViewRows};
+pub use view::{EntryId, ViewPage, ViewPhase, ViewProgress, ViewRow, ViewRows};
 
 /// The JSON this library speaks, in the version it uses.
 pub use serde_json::{self, json, Value};

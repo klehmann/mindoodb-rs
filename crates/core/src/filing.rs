@@ -9,7 +9,7 @@ use crate::doc::{Document, Gone};
 use crate::edit::Draft;
 use crate::lock::{Mutex, MutexGuard};
 use crate::summary::sql::Condition;
-use crate::summary::{Position, Select, Summary, SummaryConfig, SummaryEntry};
+use crate::summary::{Position, Select, Summary, SummaryConfig, SummaryEntry, UpdateOptions};
 use crate::{ids, plan, value, EntryMeta, Tenant};
 use anyhow::{anyhow, bail, ensure, Result};
 use hmac::{Hmac, KeyInit, Mac};
@@ -351,6 +351,10 @@ impl<'a> Filing<'a> {
 
     // ---- reading
 
+    /// Whether it is complete. Stopping is possible while it reads documents.
+    pub(crate) fn update_with(&self, o: &UpdateOptions) -> Result<bool> {
+        Ok(self.summary.update_with(o)? && self.update().map(|_| true)?)
+    }
     /// Reads what changed. All other functions do it, too.
     pub fn update(&self) -> Result<()> {
         if self.follow()? && self.options.auto_prune && self.db.until.is_none() {

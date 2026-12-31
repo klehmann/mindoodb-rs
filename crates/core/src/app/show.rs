@@ -6,7 +6,7 @@ use crate::filing::FilingOptions;
 use crate::fulltext::{TextConfig, TextSearch};
 use crate::history::Event;
 use crate::query::{Aggregate, Filter};
-use crate::summary::SummaryConfig;
+use crate::summary::{Progress, SummaryConfig, UpdateOptions};
 use crate::tenant::Tenant;
 use crate::view::{split, Column, Entry, EntryId, Marks, Navigator, Read, Stats, View, ViewSource};
 use anyhow::{bail, ensure, Context, Result};
@@ -78,6 +78,8 @@ struct Page {
     /// The `place` of the row before the first one.
     after: Option<String>,
     count: usize,
+    /// What the view shows already, without reading what changed since.
+    as_is: bool,
 }
 impl Default for Page {
     fn default() -> Self {
@@ -93,6 +95,7 @@ impl Default for Page {
             ids: None,
             after: None,
             count: 50,
+            as_is: false,
         }
     }
 }
@@ -243,6 +246,21 @@ pub(super) fn databases(here: &str, db: &str, design: &str) -> BTreeSet<(Option<
     let one = |s: Source| if s.is_elsewhere(here) { (s.tenant, s.db) } else { (None, super::draft::beside(db, &s.db)) };
     sources.into_iter().map(one).collect()
 }
+/// How far a view is.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    /// What it does: `summary`, reading documents, `fulltext`, their words, or `view`, making the rows.
+    phase: &'static str,
+    /// Of which source of the view. While documents are read, their database as `tenant/database`.
+    source: String,
+    /// Documents of this phase, over all steps until the view is complete.
+    processed: usize,
+    total: usize,
+    done: bool,
+}
+/// The last one of each view that is not complete.
+pub(super) type Steps = std::sync::Mutex<std::collections::HashMap<String, Step>>;
 #[derive(Deserialize)]
 struct OneUpdate {
     id: String,
@@ -256,7 +274,19 @@ impl App {
     /// open here; its rows are kept with the key of this one. Returns `{ "rows": [..], "next": place or null }`.
     pub fn view(&self, db: &str, design: &str, page: &str) -> Result<String> {
         let page: Page = serde_json::from_str(page).context("the page is not valid")?;
+        if page.as_is {
+            return made_view(&self.tenant, db, design, |view, _| page.show(&view));
+        }
         open_view(&self.tenant, db, design, |view, _| page.show(view))
+    }
+    /// Brings a view up to date for about so long and tells how far it is: `{ "phase", "source", "processed", "total",
+    /// "done" }`. The next call goes on from there, also after a restart, so an app can fill a large view in between
+    /// other things, and stop at any time. Each call does something, even with no time at all. It looks at the clock
+    /// after every 8 documents. It cannot stop while it scores the hits of a search, reads the folders, copies the
+    /// rows for a draft or writes down what it did.
+    pub fn update_view(&self, db: &str, design: &str, ms: u32) -> Result<String> {
+        let step = open_for(&self.tenant, &self.steps, db, design, (ms, None), |_, _, step| Ok(step))?;
+        Ok(serde_json::to_string(&step)?)
     }
     /// Totals by groups, as `aggregate` of the TypeScript variant.
     pub fn aggregate(&self, db: &str, query: &str) -> Result<String> {
@@ -386,6 +416,48 @@ fn shown<'a>(here: &'a Tenant, db: &str, elsewhere: Option<&'a Arc<Tenant>>, nam
 }
 /// A view that is up to date. Its rows stay on this device.
 pub(super) fn open_view<T>(here: &Tenant, db: &str, design: &str, f: impl FnOnce(&View, Stats) -> Result<T>) -> Result<T> {
+    made_view(here, db, design, |mut view, _| {
+        let stats = view.update()?;
+        f(&view, stats)
+    })
+}
+/// After an update that takes about so many milliseconds, and stops after so many documents.
+pub(super) fn open_for<T>(
+    here: &Tenant,
+    steps: &Steps,
+    db: &str,
+    design: &str,
+    (ms, documents): (u32, Option<usize>),
+    f: impl FnOnce(&View, Stats, Step) -> Result<T>,
+) -> Result<T> {
+    let until = crate::now_ms().saturating_add(i64::from(ms));
+    let last = std::cell::RefCell::new(Step { phase: "view", ..Default::default() });
+    let note = |p: Progress| {
+        *last.borrow_mut() = Step { phase: p.what, source: p.origin.into(), processed: p.processed, total: p.total, done: false };
+        documents.is_none_or(|n| p.processed < n)
+    };
+    let batch = documents.map_or(UpdateOptions::default().batch, |n| n.max(1));
+    let o = UpdateOptions { batch, until: Some(until), progress: Some(&note) };
+    made_view(here, db, design, |mut view, id| {
+        let (stats, done) = view.update_with(&o)?;
+        let mut step = last.take();
+        step.done = done;
+        let mut steps = steps.lock().unwrap();
+        if let Some(before) = steps.remove(&id).filter(|b| (b.phase, &b.source) == (step.phase, &step.source)) {
+            // Somebody else may have done some of it meanwhile, and more may have come.
+            let left = step.total - step.processed;
+            step.total = before.total.max(before.processed + step.total);
+            step.processed = step.total - left;
+        }
+        if !done {
+            steps.insert(id, step.clone());
+        }
+        drop(steps);
+        f(&view, stats, step)
+    })
+}
+/// As the last update left it, and the name its rows have here.
+pub(super) fn made_view<T>(here: &Tenant, db: &str, design: &str, f: impl FnOnce(View, String) -> Result<T>) -> Result<T> {
     // Whoever reads it sees the same.
     let db = &*super::draft::unmarked(db);
     let mut made: Value = serde_json::from_str(design).context("the view is not valid")?;
@@ -424,9 +496,8 @@ pub(super) fn open_view<T>(here: &Tenant, db: &str, design: &str, f: impl FnOnce
     }
     made.sort_all_objects();
     let views = here.views()?;
-    let mut view = view.stored(&views, &views.automatic(&json!([db, made]).to_string())?, "2").build()?;
-    let stats = view.update()?;
-    f(&view, stats)
+    let id = views.automatic(&json!([db, made]).to_string())?;
+    f(view.stored(&views, &id, "2").build()?, id)
 }
 pub(super) fn row(e: &Entry, is_open: bool) -> Row<'_> {
     Row {

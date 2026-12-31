@@ -107,6 +107,11 @@ fn everything_on_one_device() -> Result<()> {
         { "name": "name", "sorting": "ascending" },
         { "name": "age", "totalMode": "sum" },
     ] });
+    assert!(people.view(&design, &ViewPage { as_is: true, ..Default::default() })?.rows.is_empty());
+    let steps = people.view_updates(&design).collect::<mindoodb::Result<Vec<_>>>()?;
+    let last = steps.last().unwrap();
+    assert_eq!((last.phase, last.processed, last.total, last.done), (ViewPhase::View, 3, 3, true));
+    assert_eq!(people.view(&design, &ViewPage { as_is: true, ..Default::default() })?.rows.len(), 2);
     let closed = people.view(&design, &ViewPage::default())?;
     assert_eq!(labels(&closed.rows), ["France", "Spain"]);
     assert_eq!(closed.rows[1].totals["age"], 76.0);

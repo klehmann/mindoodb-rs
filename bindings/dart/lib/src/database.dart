@@ -151,6 +151,7 @@ class ViewPage {
     this.ids,
     this.after,
     this.count = 50,
+    this.asIs = false,
   });
 
   /// The [ViewRow.entry] of the categories somebody opened, or with [allOpen] those they closed.
@@ -181,6 +182,9 @@ class ViewPage {
   final String? after;
   final int count;
 
+  /// What the view shows already, without reading what changed since: while [Database.viewUpdates] fills it.
+  final bool asIs;
+
   Json _json() => {
     'toggled': [for (final e in toggled) {'origin': e.origin, 'id': e.id}],
     'allOpen': allOpen,
@@ -193,8 +197,17 @@ class ViewPage {
     'ids': ids,
     'after': after,
     'count': count,
+    'asIs': asIs,
   };
 }
+
+/// What a view does: reading the fields of new and changed documents, reading their words for a search, or
+/// making the rows.
+enum ViewPhase { summary, fulltext, view }
+
+/// How far a view is. [source] is a source of the view, or while documents are read, their database.
+/// [processed] and [total] are documents of this phase, over all calls until the view is complete: [done].
+typedef ViewProgress = ({ViewPhase phase, String source, int processed, int total, bool done});
 
 typedef EntryId = ({String origin, String id});
 
@@ -501,6 +514,31 @@ class Database {
   Future<ViewRows> view(Json design, {ViewPage page = const ViewPage()}) async {
     final r = jsonDecode(await _core.view(db: name, design: jsonEncode(design), page: jsonEncode(page._json()))) as Json;
     return (rows: _list(r['rows'], ViewRow._), next: r['next'] as String?);
+  }
+
+  /// Brings a view up to date for about so many milliseconds and tells how far it is. The next call goes on
+  /// from there, also after a restart, so an app can fill a large view in between other things. Each call does
+  /// something, even with no time at all, and it looks at the clock after every 8 documents. It cannot stop
+  /// while it scores the hits of a search, reads the folders, copies the rows for a draft or writes down what
+  /// it did. [view] completes the view, unless its page says `asIs`.
+  Future<ViewProgress> updateView(Json design, {int milliseconds = 50}) async {
+    final r = jsonDecode(await _core.updateView(db: name, design: jsonEncode(design), milliseconds: milliseconds)) as Json;
+    return (
+      phase: ViewPhase.values.byName(r['phase'] as String),
+      source: r['source'] as String,
+      processed: r['processed'] as int,
+      total: r['total'] as int,
+      done: r['done'] as bool,
+    );
+  }
+
+  /// The same until the view is complete. It stops when nobody listens any more.
+  Stream<ViewProgress> viewUpdates(Json design, {int milliseconds = 50}) async* {
+    for (var done = false; !done;) {
+      final step = await updateView(design, milliseconds: milliseconds);
+      done = step.done;
+      yield step;
+    }
   }
 
   /// The page now and after every change, for a list on the screen.

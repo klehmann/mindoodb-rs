@@ -93,8 +93,12 @@ pub(super) struct State {
     documents: bool,
     /// Rows may stand for documents that are not there any more.
     prune: bool,
-    /// Documents that are in other folders now.
+    /// Documents that are in other folders now, and those an update stopped before.
     again: BTreeSet<String>,
+    /// While the view is filled for the first time: up to here only what matches the filter was read, and what does
+    /// not is not in the view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sifted: Option<i64>,
     /// Those with the words, as they were scored the last time.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     scores: BTreeMap<String, f64>,
@@ -329,6 +333,8 @@ impl<'a> Source<'a> {
             state.position = Some(Position { seq: 0, ..now.clone() });
             state.again.clear();
             state.scores.clear();
+            // Nothing is in the view that would have to leave it.
+            state.sifted = (!state.prune && !documents).then_some(now.seq);
         }
         if let Some(hits) = &look.hits {
             let scores: BTreeMap<String, f64> = hits.iter().map(|(id, s)| (id.clone(), look.score(*s))).collect();
@@ -352,30 +358,56 @@ impl<'a> Source<'a> {
             again.extend(view.index.doc_keys(&self.origin)?.into_iter().map(|(id, _)| id));
             state.position = Some(now.clone());
         }
-        for id in again {
-            match summary.get(&id)? {
-                Some(e) => self.look(view, &look, &e, &mut change)?,
-                None => change.removed.push(id),
-            }
-        }
         let mut conditions = vec![Condition::id_prefixes(&self.prefixes)];
-        if is_new && !state.prune && !documents {
-            // Nothing is in the view that would have to leave it.
-            conditions.extend(self.filter.as_ref().map(|f| sql::compile(f, look.config)));
+        if let (Some(to), Some(f)) = (state.sifted, &self.filter) {
+            conditions.push(Condition::any(vec![sql::compile(f, look.config), Condition::since(to)]));
         }
         let batch = o.batch.max(1);
         let after = |seq| Condition::all(conditions.iter().cloned().chain([Condition::since(seq)]).collect());
         let from = state.position.as_ref().map_or(0, |p| p.seq);
-        let total = if o.progress.is_some() { summary.count(&after(from))? } else { 0 };
+        let total = if o.progress.is_some() { again.len() + summary.count(&after(from))? } else { 0 };
         let mut done = 0;
+        let tell = |done: usize| o.goes_on(Progress { processed: done, total: total.max(done), origin: &self.origin, what: "view" });
+        // Those that must be looked at again are not in the order of the summary, so what is left of them is kept with
+        // the rows. That costs something for each of them, so there are only a few steps, unless the time is limited.
+        let step = batch.max(again.len() / 20);
+        while !again.is_empty() {
+            let mut n = 0;
+            while let Some(id) = again.pop_first() {
+                match summary.get(&id)? {
+                    Some(e) => self.look(view, &look, &e, &mut change)?,
+                    None => change.removed.push(id),
+                }
+                n += 1;
+                if n == step || n % o.tick() == 0 && o.is_over() {
+                    break;
+                }
+            }
+            done += n;
+            if again.is_empty() {
+                // They are written with the first ones of the others.
+                break;
+            }
+            state.again.clone_from(&again);
+            *stats += view.index.apply(&std::mem::replace(&mut change, Change::of(&self.origin)), Some(&save(state)))?;
+            if !tell(done) {
+                return Ok(false);
+            }
+        }
+        state.again.clear();
         loop {
             let from = state.position.as_ref().map_or(0, |p| p.seq);
             let page = summary.read().all(&after(from), &Select { order: Some("seq".into()), limit: Some(batch), offset: 0 })?;
+            let mut n = 0;
             for e in &page {
                 self.look(view, &look, e, &mut change)?;
+                n += 1;
+                if n % o.tick() == 0 && n < page.len() && o.is_over() {
+                    break;
+                }
             }
-            done += page.len();
-            let is_last = page.len() < batch;
+            done += n;
+            let is_last = page.len() < batch && n == page.len();
             if is_last && std::mem::take(&mut state.prune) {
                 let mut last = String::new();
                 loop {
@@ -389,12 +421,13 @@ impl<'a> Source<'a> {
                     }
                 }
             }
-            let at = page.last().map_or(from, |e| e.seq);
+            if is_last {
+                state.sifted = None;
+            }
+            let at = page[..n].last().map_or(from, |e| e.seq);
             state.position = Some(Position { seq: if is_last { at.max(now.seq) } else { at }, ..now.clone() });
             *stats += view.index.apply(&std::mem::replace(&mut change, Change::of(&self.origin)), Some(&save(state)))?;
-            let go_on =
-                o.progress.is_none_or(|f| f(Progress { processed: done, total: total.max(done), origin: &self.origin, what: "view" }));
-            if is_last || !go_on {
+            if !tell(done) || is_last {
                 return Ok(is_last);
             }
         }

@@ -320,6 +320,7 @@ methods! {
     "changesSince"(db: String, after: Option<String>, limit: u32) = |app| app.changes_since(&db, after.as_deref(), limit as usize);
     "aggregate"(db: String, query: String) = |app| app.aggregate(&db, &query);
     "view"(db: String, design: String, page: String) = |app| app.view(&db, &design, &page);
+    "updateView"(db: String, design: String, milliseconds: u32) = |app| app.update_view(&db, &design, milliseconds);
     "walk"(db: String, design: String, options: String) = |app| app.walk(&db, &design, &options).map(WebWalk);
     "setFields"(db: String, config: String) = |app| app.set_fields(&db, &config);
     "setSearch"(db: String, config: String) = |app| app.set_search(&db, &config);

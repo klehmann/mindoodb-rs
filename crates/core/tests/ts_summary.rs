@@ -37,7 +37,7 @@ fn all(s: &Summary) -> Value {
 }
 /// Stops after the first batch.
 fn first_batch(s: &Summary, batch: usize) {
-    assert!(!s.update_with(&UpdateOptions { batch, progress: Some(&|_| false) }).unwrap());
+    assert!(!s.update_with(&UpdateOptions { batch, progress: Some(&|_| false), until: None }).unwrap());
 }
 
 // ts: DocumentSummaryStore › auto-includes scalar and scalar-array top-level fields
@@ -369,7 +369,7 @@ fn a_change_of_configuration_while_reading_again() {
         }
         true
     };
-    s.update_with(&UpdateOptions { batch: 1, progress: Some(&change) }).unwrap();
+    s.update_with(&UpdateOptions { batch: 1, progress: Some(&change), until: None }).unwrap();
     assert_eq!(s.coverage(), Coverage::Full);
     for e in s.entries().unwrap() {
         assert_eq!(e.fields.keys().collect::<Vec<_>>(), ["secret"]);

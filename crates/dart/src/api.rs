@@ -420,6 +420,9 @@ impl Mindoo {
     pub fn view(&self, db: String, design: String, page: String) -> Result<String> {
         self.0.view(&db, &design, &page).map_err(err)
     }
+    pub fn update_view(&self, db: String, design: String, milliseconds: u32) -> Result<String> {
+        self.0.update_view(&db, &design, milliseconds)
+    }
     pub fn set_fields(&self, db: String, config: String) -> Result<()> {
         self.0.set_fields(&db, &config).map_err(err)
     }

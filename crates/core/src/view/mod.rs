@@ -259,7 +259,9 @@ impl<'a> View<'a> {
     }
     fn run(&mut self, only: Option<&str>, o: &UpdateOptions) -> Result<(Stats, bool)> {
         for (name, f) in &self.filing {
-            f.update()?;
+            if !f.update_with(o)? {
+                return Ok((Stats::default(), false));
+            }
             let changed = f.changed_since(self.state.filing.get(name))?;
             for s in &self.sources {
                 self.state.sources.entry(s.origin.clone()).or_default().refile(&changed, &s.db.origin());

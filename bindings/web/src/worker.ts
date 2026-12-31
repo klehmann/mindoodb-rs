@@ -516,6 +516,12 @@ function prepare(on: number, db: string): Promise<void> {
   if (!work) preparing.set(name, (work = readAhead(on, db).finally(() => preparing.delete(name))));
   return work;
 }
+/** Waits at most so many milliseconds, and tells how many are left. */
+async function prepareFor(on: number, db: string, ms: number): Promise<number> {
+  const end = performance.now() + ms;
+  await Promise.race([prepare(on, db), new Promise((ok) => setTimeout(ok, ms))]);
+  return Math.max(0, Math.round(end - performance.now()));
+}
 async function readAhead(on: number, db: string): Promise<void> {
   const under: { part: wasm.WebAhead; answer: Promise<Uint8Array | undefined> }[] = [];
   hands++;
@@ -569,6 +575,8 @@ async function answer(data: Call): Promise<void> {
   try {
     let value: unknown;
     if (HELPERS > 0 && on !== undefined && READS.includes(call)) await prepare(on, args[0] as string);
+    // The helpers go on between the steps.
+    if (HELPERS > 0 && on !== undefined && call === 'updateView') args[2] = await prepareFor(on, args[0] as string, args[2] as number);
     if (isLeaving) return;
     if (call === 'cancelSync') {
       for (const sync of running) if (sync.on === on) sync.cancel();

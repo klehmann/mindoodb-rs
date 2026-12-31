@@ -267,7 +267,7 @@ fn saved_while_it_grows() {
             t.save_caches().unwrap();
             true
         };
-        assert!(summary.update_with(&UpdateOptions { batch: 2, progress: Some(&save) }).unwrap());
+        assert!(summary.update_with(&UpdateOptions { batch: 2, progress: Some(&save), until: None }).unwrap());
         std::thread::scope(|s| {
             s.spawn(|| (0..10).for_each(|_| t.save_caches().unwrap()));
             named(&db, "during", 10, 0);
