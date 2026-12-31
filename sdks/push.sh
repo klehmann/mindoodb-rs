@@ -25,6 +25,6 @@ for sdk in "$@"; do
   notes="The files below are only for reading crash reports, see the README. An app needs none of them."
   [ "$sdk" != blood ] || notes="The library for programs. direct/get-library.sh loads it and compares its checksum, see the README."
   [ ! -e "${files[0]}" ] || gh release create "$VERSION" "${files[@]}" -R "$OWNER/$repo" --verify-tag --prerelease --title "MindooDB $VERSION" \
-    --notes "$notes" > /dev/null
+    --notes "$(cat sdks/changes.md; echo; echo "$notes")" > /dev/null
   echo "https://github.com/$OWNER/$repo $VERSION"
 done

@@ -69,7 +69,7 @@ let listening = live.on_message(|message| {
 ```
 
 The server passes a message on to whoever listens right now and cannot read it. `from` can be trusted, because the device of the sender signs each message. It needs the
-server: devices that are connected directly do not pass these messages on. In the SDK packages it comes with the first version after 0.0.8.
+server: devices that are connected directly do not pass these messages on. The SDK packages have it since 0.0.9.
 [More in the guide](docs/guide.md#messages-that-nobody-keeps).
 
 ## See it at work: Haven
