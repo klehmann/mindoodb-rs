@@ -702,6 +702,9 @@ if ((await tablet.adminKey.state()).access === 'open') {
 }
 ```
 
+- **The other device has to look for requests.** Let your app do that after each `sync`, and `sync` whenever
+  [the server has something new](#sync-and-how-far-it-is). While both apps are open, the answer is there within about a second after the person has agreed. If nobody answers, `state` stays
+  `asked`, so stop waiting after a while: a request is good for ten minutes.
 - **Without the other device**, `adminKey.open` takes the code of the sheet. Alone it opens nothing: it needs a device of the person.
 - **A device that is added while the key is open** gets a part too. One that is added while it is locked gets none: open the key and call
   `share` again, with a new sheet. `adminKey.state` lists the `devices` with a part, so your app can remind the person.
