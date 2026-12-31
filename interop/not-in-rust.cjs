@@ -31,5 +31,6 @@ module.exports = [
   ["HistoryIndexAccessControl", 1, "An index that waits for a verdict which another part has not given yet. In Rust the index asks for it itself."],
   ["GroupMembershipAtTrustedTime", 2, "Databases cached by a version that judged by the members of today. There was no such version in Rust."],
   ["RefusedDeletionLists", 2, "Lists that an older version cached wrongly, and a shortcut for whom to ask about deletions. Rust never cached such lists, and sifts all entries by the rules before it lists anything."],
+  ["BatchSize", 3, "How many documents a batch of a view update has, so that it takes a given time. Rust looks at the clock between documents."],
   ["ServerWitnessStamping", 1, "A server without a key to confirm receipts. The Rust server always has one."],
 ];

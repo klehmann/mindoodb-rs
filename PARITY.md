@@ -14,11 +14,11 @@ passes is what `cargo test` says.
 | 5 sync and transport | 35 | 285 | 277 |
 | 6 sealed documents, recovery, purge, wipe | 25 | 88 | 88 |
 | 7 cache, materialization, history | 21 | 234 | 222 |
-| 8 queries, views, full text | 52 | 464 | 459 |
+| 8 queries, views, full text | 52 | 465 | 460 |
 | 9 server, join, guests, media | 25 | 267 | 267 |
-| other | 4 | 13 | 5 |
+| other | 5 | 16 | 5 |
 | 10 benchmarks, logging, platform adapters | 22 | 101 | 82 |
-| **Total** | 374 | 3047 | 2967 |
+| **Total** | 375 | 3051 | 2968 |
 
 ## 1 entries, signatures, stores, codec
 
@@ -50,7 +50,7 @@ ActivityIndex 14/14, ActivityIndexMindooDB 3/3, CacheManagerFlush 2/2, DBCache 8
 
 ## 8 queries, views, full text
 
-Aggregate 2/2, CollationKey 5/5, DocumentFullTextIndex 53/53, DocumentSummaryStore 33/33, DraftViews 2/2, ExpressionBuilder 9/9, ExpressionEvaluator 20/20, ExpressionFormulaSource 19/19, ExpressionMetadata 2/2, Filing 7/7, FilingIndexJournal 3/3, FilingPrune 4/4, FilingReplicas 2/2, FilingViews 10/10, FulltextHtml 20/20, FulltextSqlQuery 2/2, FulltextTable 4/4, GeoSearch 6/6, IncludeSqlLookup 2/2, MindooQuery 19/19, MindooQueryInclude 43/43, MindooQueryKeysetPaging 6/6, MindooQueryRelated 7/7, QueryAcross 2/2, QueryView 14/14, SqlViewFromDb 3/3, SqlViewIndex 2/2, SqlViewMixedLevels 1/1, SqlViewNavigator 6/11, SummaryDeltaViewJournal.bench 1/1, SummaryDeltaViewJournal 8/8, SummaryFirstViews 12/12, SummaryNestedCoverage 4/4, SummaryPositionRestart 4/4, SummaryPreparedOnWrite 4/4, SummarySqlFieldNames 7/7, SummaryStoreJournal 2/2, SummaryTableQuery 9/9, SummaryTableViews 1/1, SummaryTimestamps 4/4, SummaryValueInterning 1/1, VectorSearch 6/6, ViewIdPrefix 12/12, ViewIndexingLifecycle 3/3, ViewNavigatorConformance 0/0, ViewRows 2/2, ViewSortKeys 4/4, VirtualView 49/49, VirtualViewEntryData 5/5, VirtualViewMergedNavigator 7/7, VirtualViewUpdateProgress 5/5, virtual-view.spec 1/1
+Aggregate 2/2, CollationKey 5/5, DocumentFullTextIndex 53/53, DocumentSummaryStore 33/33, DraftViews 2/2, ExpressionBuilder 9/9, ExpressionEvaluator 20/20, ExpressionFormulaSource 19/19, ExpressionMetadata 2/2, Filing 7/7, FilingIndexJournal 3/3, FilingPrune 4/4, FilingReplicas 2/2, FilingViews 11/11, FulltextHtml 20/20, FulltextSqlQuery 2/2, FulltextTable 4/4, GeoSearch 6/6, IncludeSqlLookup 2/2, MindooQuery 19/19, MindooQueryInclude 43/43, MindooQueryKeysetPaging 6/6, MindooQueryRelated 7/7, QueryAcross 2/2, QueryView 14/14, SqlViewFromDb 3/3, SqlViewIndex 2/2, SqlViewMixedLevels 1/1, SqlViewNavigator 6/11, SummaryDeltaViewJournal.bench 1/1, SummaryDeltaViewJournal 8/8, SummaryFirstViews 12/12, SummaryNestedCoverage 4/4, SummaryPositionRestart 4/4, SummaryPreparedOnWrite 4/4, SummarySqlFieldNames 7/7, SummaryStoreJournal 2/2, SummaryTableQuery 9/9, SummaryTableViews 1/1, SummaryTimestamps 4/4, SummaryValueInterning 1/1, VectorSearch 6/6, ViewIdPrefix 12/12, ViewIndexingLifecycle 3/3, ViewNavigatorConformance 0/0, ViewRows 2/2, ViewSortKeys 4/4, VirtualView 49/49, VirtualViewEntryData 5/5, VirtualViewMergedNavigator 7/7, VirtualViewUpdateProgress 5/5, virtual-view.spec 1/1
 
 ## 9 server, join, guests, media
 
@@ -58,7 +58,7 @@ CorsOrigins 4/4, DocDepositHttp 27/27, DocDepositRules 5/5, DomainStatement 10/1
 
 ## other
 
-AttachmentReadPlanner 3/3, PackageEntryPoints 0/2, RefusedDeletionLists 2/4, StolenDevice 0/4
+AttachmentReadPlanner 3/3, BatchSize 0/3, PackageEntryPoints 0/2, RefusedDeletionLists 2/4, StolenDevice 0/4
 
 ## 10 benchmarks, logging, platform adapters
 
@@ -66,7 +66,7 @@ ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.st
 
 ## Not ported
 
-70 tests are about something that does not exist in Rust. They count as open above.
+73 tests are about something that does not exist in Rust. They count as open above.
 
 - **CloudflareDurableObjectSql**: The server for Cloudflare stays in TypeScript: tables with prefixes in one Durable Object, files as rows, routes of a Worker.
   - several stores share one database through table prefixes
@@ -168,6 +168,10 @@ ActivityIndexBench 0/0, AutomergeBinary 2/2, BasicOnDiskContentAddressedStore.st
 - **RefusedDeletionLists**: Lists that an older version cached wrongly, and a shortcut for whom to ask about deletions. Rust never cached such lists, and sifts all entries by the rules before it lists anything.
   - are repaired at the next start when an older version cached them
   - judge only documents that were deleted or restored
+- **BatchSize**: How many documents a batch of a view update has, so that it takes a given time. Rust looks at the clock between documents.
+  - takes the number of documents as given, or the default
+  - follows the time batches take, and keeps that for the next run
+  - does not go below what a caller needs, and never below one document
 - **ServerWitnessStamping**: A server without a key to confirm receipts. The Rust server always has one.
   - leaves entries unstamped and flags no access control without a witness signer
 

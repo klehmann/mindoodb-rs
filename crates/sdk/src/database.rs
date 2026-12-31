@@ -1,7 +1,7 @@
 use crate::live::{Live, LiveChannel, Subscription};
 use crate::navigator::{MergedList, Navigate, ViewNavigator};
 use crate::{
-    AccessOperation, Agent, EditableText, Edits, Error, Object, Place, Query, Result, Timestamp, Value, ViewPage, ViewRows, ViewProgress,
+    AccessOperation, Agent, EditableText, Edits, Error, Object, Place, Query, Result, Timestamp, Value, ViewPage, ViewProgress, ViewRows,
 };
 use mindoodb_core::app::{self, App};
 use serde::de::DeserializeOwned;

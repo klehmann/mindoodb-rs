@@ -127,6 +127,7 @@ fn a_walk_in_steps() {
     assert_eq!(ask(json!({ "op": "last" }))["values"]["n"], 100);
 }
 
+// ts: FilingViews › a view of one folder, %s
 /// Folders and words say which documents to look at, in no order that could say how far it is.
 #[test]
 fn folders_and_words_in_steps() {

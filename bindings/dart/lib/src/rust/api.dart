@@ -373,6 +373,12 @@ abstract class Mindoo implements RustOpaqueInterface {
     required String fields,
   });
 
+  Future<String> updateView({
+    required String db,
+    required String design,
+    required int milliseconds,
+  });
+
   Future<String> view({
     required String db,
     required String design,
