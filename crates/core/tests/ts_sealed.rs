@@ -17,6 +17,47 @@ use mindoodb_core::{names, Tenant};
 use readers::*;
 use serde_json::{json, Value};
 
+// ts: BulkDocumentChanges › changes sealed documents
+// ts: SealedRecipientVisibility › changeDocs writes with the newest key and skips what the user cannot read any more
+#[test]
+fn many_sealed_ones() {
+    let (f, t) = crew(&["alice", "bob"]);
+    let [alice, bob] = &t[..] else { unreachable!() };
+    let (a, b) = (alice.open_db("shared").unwrap(), bob.open_db("shared").unwrap());
+    let all: Vec<String> = (0..3).map(|n| sealed(&a, &[bob], json!({ "n": n })).id).collect();
+    let ids: Vec<&str> = all.iter().map(String::as_str).collect();
+    let by = |db: &Db, name: &str| db.change_all(&ids, |_, d| d.set("by", name)).unwrap();
+    f.sync("shared");
+    assert_eq!(by(&b, "bob").changed, all);
+    f.sync("shared");
+    a.remove_readers(&mut a.get(ids[1]).unwrap(), &[Reader::User(bob.user().username.clone())], &PLAIN).unwrap();
+    assert_eq!(by(&a, "alice").changed, all);
+    assert!(ids.iter().all(|id| a.get(id).unwrap().is_sealed()) && newest(&a, ids[1]).epoch == 2);
+    f.sync("shared");
+    let done = by(&b, "bob again");
+    assert_eq!((done.changed, done.skipped), (vec![all[0].clone(), all[2].clone()], vec![all[1].clone()]));
+    f.sync("shared");
+    assert_eq!([0, 1, 2].map(|i| field(&a, ids[i], "by")), ["bob again", "alice", "bob again"]);
+}
+
+// ts: SealedRecipientVisibility › undeleteDocuments brings sealed documents back for all readers
+#[test]
+fn many_sealed_ones_back() {
+    let (f, t) = crew(&["alice", "bob", "carol"]);
+    let [alice, bob, carol] = &t[..] else { unreachable!() };
+    let [a, b, c] = [alice, bob, carol].map(|t| t.open_db("shared").unwrap());
+    let all: Vec<String> = (0..3).map(|n| sealed(&a, &[bob], json!({ "n": n })).id).collect();
+    let ids: Vec<&str> = all.iter().map(String::as_str).collect();
+    f.sync("shared");
+    b.delete_all(&ids).unwrap();
+    f.sync("shared");
+    let done = c.undelete_all(&ids).unwrap();
+    assert_eq!((done.changed, done.skipped), (vec![], all.clone()));
+    assert_eq!(b.undelete_all(&ids).unwrap().changed, all);
+    f.sync("shared");
+    assert_eq!([0, 1, 2].map(|i| field(&a, ids[i], "n")), [0, 1, 2]);
+}
+
 // ts: SealedDocumentRecipients › recipients: [] seals only to the author
 // ts: SealedDocumentRecipients › named recipients can read; others cannot
 // ts: SealedDocumentRecipients › iterateDocumentHistory decrypts after the session DEK is dropped

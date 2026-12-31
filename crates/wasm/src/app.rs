@@ -301,10 +301,12 @@ methods! {
     "doc"(db: String, id: String) = |app| app.doc(&db, &id);
     "updateDoc"(db: String, id: String, fields: String) = |app| app.update_doc(&db, &id, &fields);
     "changeDoc"(db: String, id: String, update: String) = |app| app.change_doc(&db, &id, &update);
+    "changeDocs"(db: String, updates: String) = |app| app.change_docs(&db, &updates);
     "editDoc"(db: String, id: String, steps: String, since: Option<String>) = |app| app.edit_doc(&db, &id, &steps, since.as_deref());
     "text"(db: String, id: String, field: String) = |app| app.text(&db, &id, &field);
     "deleteDoc"(db: String, id: String) = |app| app.delete_doc(&db, &id);
     "undeleteDoc"(db: String, id: String) = |app| app.undelete_doc(&db, &id);
+    "undeleteDocs"(db: String, ids: String) = |app| app.undelete_docs(&db, &ids);
     "createDraft"(label: Option<String>) = |app| app.create_draft(label.as_deref());
     "drafts"() = |app| app.drafts();
     "draftChanges"(draft: String, db: Option<String>) = |app| app.draft_changes(&draft, db.as_deref());

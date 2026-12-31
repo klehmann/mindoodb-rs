@@ -47,8 +47,8 @@ pub use administration::{
     Purge, TeamMailbox, TrustedServer,
 };
 pub use database::{
-    Attachment, Change, ChangedDocument, ChangedDocuments, Conflict, Copying, Creating, Database, Doc, FileWriter, History, Hit,
-    ReadableFile, Reader, UnreadFile,
+    Attachment, BulkChange, Change, ChangedDocument, ChangedDocuments, Conflict, Copying, Creating, Database, Doc, FileWriter, History,
+    Hit, ReadableFile, Reader, UnreadFile,
 };
 pub use draft::{Draft, DraftChanges, DraftDifference, DraftDocument, DraftField, DraftKind};
 pub use edit::{EditableText, Edits, Place, Span};

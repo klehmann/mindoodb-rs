@@ -419,6 +419,8 @@ aside! {
     update_doc(db: String, id: String, fields: String) -> () = |app| app.update_doc(&db, &id, &fields);
     /// Inside of fields, parts of texts and lists, as `applyDocumentUpdate` in TypeScript has it.
     change_doc(db: String, id: String, update: String) -> () = |app| app.change_doc(&db, &id, &update);
+    /// The same for many documents, with few writes: `[{ "id": .., "update": .. }]`. Returns `{ "changed": .., "skipped": .. }`.
+    change_docs(db: String, updates: String) -> String = |app| app.change_docs(&db, &updates);
     /// Several steps as one change, a list of `{ "do": "set", "field": .., .. }`. `since` is the
     /// version of a `text` that somebody had on the screen.
     edit_doc(db: String, id: String, steps: String, since: Option<String>) -> () =
@@ -427,6 +429,8 @@ aside! {
     text(db: String, id: String, field: String) -> Option<String> = |app| app.text(&db, &id, &field);
     delete_doc(db: String, id: String) -> () = |app| app.delete_doc(&db, &id);
     undelete_doc(db: String, id: String) -> () = |app| app.undelete_doc(&db, &id);
+    /// For many documents: a JSON list of their ids. Returns the same as `change_docs`.
+    undelete_docs(db: String, ids: String) -> String = |app| app.undelete_docs(&db, &ids);
     /// Changes that stay on this device until someone has looked at them. Its databases have the
     /// names `draft:ID/NAME`. Returns the id.
     create_draft(label: Option<String>) -> String = |app| app.create_draft(label.as_deref());

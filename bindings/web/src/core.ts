@@ -144,10 +144,12 @@ export class Mindoo {
   doc = (db: string, id: string): Promise<string | undefined> => this.ask('doc', db, id);
   updateDoc = (db: string, id: string, fields: string): Promise<void> => this.ask('updateDoc', db, id, fields);
   changeDoc = (db: string, id: string, update: string): Promise<void> => this.ask('changeDoc', db, id, update);
+  changeDocs = (db: string, updates: string): Promise<string> => this.ask('changeDocs', db, updates);
   editDoc = (db: string, id: string, steps: string, since?: string): Promise<void> => this.ask('editDoc', db, id, steps, since);
   text = (db: string, id: string, field: string): Promise<string | undefined> => this.ask('text', db, id, field);
   deleteDoc = (db: string, id: string): Promise<void> => this.ask('deleteDoc', db, id);
   undeleteDoc = (db: string, id: string): Promise<void> => this.ask('undeleteDoc', db, id);
+  undeleteDocs = (db: string, ids: string): Promise<string> => this.ask('undeleteDocs', db, ids);
 
   createDraft = (label?: string): Promise<string> => this.ask('createDraft', label);
   drafts = (): Promise<string> => this.ask('drafts');

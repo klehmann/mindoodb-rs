@@ -143,6 +143,8 @@ abstract class Mindoo implements RustOpaqueInterface {
     required String update,
   });
 
+  Future<String> changeDocs({required String db, required String updates});
+
   Future<void> changePassword({required String old, required String new_});
 
   /// The documents that changed after a place, each once and as it is now.
@@ -360,6 +362,8 @@ abstract class Mindoo implements RustOpaqueInterface {
   });
 
   Future<void> undeleteDoc({required String db, required String id});
+
+  Future<String> undeleteDocs({required String db, required String ids});
 
   void unfollow({required String name});
 

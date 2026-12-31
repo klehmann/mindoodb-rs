@@ -67,11 +67,43 @@ const NOT_IN_DRAFT = new Set(
 );
 /** What changes a database, by the name that the other variant gives in its refusal. */
 const WRITES: Record<string, string> = Object.fromEntries(
-  ('createDocument createDocuments changeDoc restoreDocumentToEntry deleteDocumentWithChange applyAutomergeChanges ' +
+  ('createDocument createDocuments changeDoc changeDocs applyDocumentUpdates restoreDocumentToEntry deleteDocumentWithChange applyAutomergeChanges ' +
     'purgeDocumentHistory requestPurgeOfDeletedDocuments importDocumentArchive pullChangesFrom pushChangesTo').split(' ').map((n) => [n, n]),
 );
-for (const n of ['deleteDocument', 'undeleteDocument']) WRITES[n] = 'document lifecycle mutation';
+for (const n of ['deleteDocument', 'undeleteDocument', 'undeleteDocuments']) WRITES[n] = 'document lifecycle mutation';
 for (const n of ['addRecipients', 'removeRecipients', 'setRecipients', 'repairRecipients', 'revealHistory']) WRITES[n] = 'changeDoc';
+
+export interface BulkChangeResult {
+  changed: string[];
+  /** Missing, deleted, or not readable here. */
+  skipped: string[];
+}
+/** Like in the other variant: a later part failed, and `changed` is written. */
+export class BulkChangeError extends Error {
+  constructor(readonly cause: unknown, readonly changed: string[], readonly skipped: string[]) {
+    super(`Changed ${changed.length} documents, then failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = 'BulkChangeError';
+  }
+}
+const isMissing = (e: any, id: string) => ['DocumentNotFoundError', 'DocumentDeletedError'].includes(e?.name) && e.docId === id;
+class Bulk {
+  changed = new Set<string>();
+  skipped = new Set<string>();
+  constructor(private ids: string[]) {}
+  take({ changed, skipped, failed }: Fields): void {
+    for (const id of changed) this.changed.add(id);
+    for (const id of skipped) this.skipped.add(id);
+    if (failed) throw new Error(failed);
+  }
+  result(): BulkChangeResult {
+    const ids = [...new Set(this.ids)];
+    return { changed: ids.filter((id) => this.changed.has(id)), skipped: ids.filter((id) => this.skipped.has(id) && !this.changed.has(id)) };
+  }
+  stopped(e: unknown): unknown {
+    const { changed, skipped } = this.result();
+    return changed.length ? new BulkChangeError(e, changed, skipped) : e;
+  }
+}
 
 const wrongQuery = (e: Error): never => {
   if (!/^(Query|Aggregat)/.test(e.message)) throw e;
@@ -281,6 +313,15 @@ export class RustDB {
   }
   async changeDoc(doc: RustDoc, change: (d: any) => void | Promise<void>, o?: Fields): Promise<void> {
     const [app, id] = [await this.app(), doc.getId()];
+    const { ops, files, contents } = await this.record(id, change);
+    if (ops.length || files.length) {
+      const whole = JSON.stringify({ steps: ops, files });
+      await app.writeDoc(this.dbId, id, whole, JSON.stringify(this.how(o)), new Blob(contents));
+    }
+    doc.state = (await this.read(id))!;
+  }
+  /** What a callback does to a document, without writing it. */
+  private async record(id: string, change: (d: any) => void | Promise<void>): Promise<{ ops: any[]; files: Fields[]; contents: Blob[] }> {
     const now = (await this.getDocument(id)).state;
     let isActive = true;
     const active = (what: string) => {
@@ -345,11 +386,52 @@ export class RustDB {
     });
     await change(edited);
     isActive = false;
-    if (draft.ops.length || files.length) {
-      const whole = JSON.stringify({ steps: steps(draft.ops), files });
-      await app.writeDoc(this.dbId, id, whole, JSON.stringify(this.how(o)), new Blob(contents));
+    return { ops: steps(draft.ops), files, contents };
+  }
+  /**
+   * Written in parts of up to `batchSize` documents. A part where a callback adds or removes files is written document by
+   * document, after all callbacks of the part have run.
+   */
+  async changeDocs(ids: string[], change: (d: any, index: number) => void | Promise<void>, o: Fields = {}): Promise<BulkChangeResult> {
+    const [done, size] = [new Bulk(ids), Math.max(1, Math.floor(o.batchSize ?? 200))];
+    for (let next = 0; next < ids.length; ) {
+      const part = new Map<string, Awaited<ReturnType<RustDB['record']>>>();
+      try {
+        // An id that comes again has to see its first change.
+        for (; next < ids.length && part.size < size && !part.has(ids[next]); next++) {
+          const [id, index] = [ids[next], next];
+          try {
+            part.set(id, await this.record(id, (d) => change(d, index)));
+          } catch (e) {
+            if (!isMissing(e, id)) throw e;
+            done.skipped.add(id);
+          }
+        }
+        const all = [...part].filter(([, c]) => c.ops.length || c.files.length);
+        if (all.some(([, c]) => c.files.length)) {
+          const app = await this.app();
+          for (const [id, { ops, files, contents }] of all) {
+            await app.writeDoc(this.dbId, id, JSON.stringify({ steps: ops, files }), JSON.stringify(this.how(o)), new Blob(contents));
+            done.changed.add(id);
+          }
+        } else if (all.length) {
+          done.take(await this.ask('changeDocuments', all.map(([id, c]) => [id, c.ops]), this.how(o)));
+        }
+        for (const id of part.keys()) if (!done.skipped.has(id)) done.changed.add(id);
+      } catch (e) {
+        throw done.stopped(e);
+      }
     }
-    doc.state = (await this.read(id))!;
+    return done.result();
+  }
+  async applyDocumentUpdates(updates: { docId: string; update: Fields }[], o: Fields = {}): Promise<BulkChangeResult> {
+    const done = new Bulk(updates.map((u) => u.docId));
+    try {
+      done.take(await this.ask('applyDocumentUpdates', updates.map((u) => [u.docId, u.update]), this.how(o)));
+    } catch (e) {
+      throw done.stopped(e);
+    }
+    return done.result();
   }
   changeDocWithSigningKey = (doc: RustDoc, change: (d: any) => void | Promise<void>, signingKeyPair: any, signingKeyPassword: string) =>
     this.changeDoc(doc, change, { signingKeyPair, signingKeyPassword });
@@ -373,6 +455,15 @@ export class RustDB {
   }
   async deleteDocuments(ids: string[], o?: Fields): Promise<void> {
     for (const id of ids) await this.deleteDocument(id, o);
+  }
+  async undeleteDocuments(ids: string[], o: Fields = {}): Promise<BulkChangeResult> {
+    const done = new Bulk(ids);
+    try {
+      done.take(await this.ask('undeleteDocuments', ids, Math.max(1, Math.floor(o.batchSize ?? 200)), this.how(o)));
+    } catch (e) {
+      throw done.stopped(e);
+    }
+    return done.result();
   }
   async undeleteDocument(id: string, o?: Fields): Promise<void> {
     await this.ask('undeleteDocument', id, this.how(o));

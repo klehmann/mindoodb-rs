@@ -133,3 +133,34 @@ fn payloads_and_deleting_with_a_change() {
     assert!(ask(&app, "deleteDocumentWithChange", json!([id, "AAAA"])).is_err());
     assert!(app.doc_state("notes", &id).unwrap().is_some_and(|d| d["isDeleted"] != json!(true)));
 }
+
+#[test]
+fn changing_many() {
+    let (_dir, app) = app("as-database-many");
+    let ids: Vec<String> = (0..3).map(|n| app.create_doc("notes", &json!({ "n": n }).to_string()).unwrap()).collect();
+    let field = |i: usize, name: &str| app.doc_state("notes", &ids[i]).unwrap().unwrap()["data"][name].clone();
+
+    let updates = json!([{ "id": ids[0], "update": { "set": { "a": 1 } } }, { "id": "none", "update": { "set": { "a": 1 } } }]);
+    let done: Value = serde_json::from_str(&app.change_docs("notes", &updates.to_string()).unwrap()).unwrap();
+    assert_eq!((done, field(0, "a")), (json!({ "changed": [ids[0]], "skipped": ["none"] }), json!(1)));
+    assert!(app.change_docs("notes", r#"[{ "id": "x" }]"#).is_err());
+
+    let agent = json!({ "attribution": { "kind": "agent", "via": "test" } });
+    let done = ask(&app, "applyDocumentUpdates", json!([[[ids[1], { "set": { "a": 2 } }]], agent])).unwrap();
+    assert_eq!((done, field(1, "a")), (json!({ "changed": [ids[1]], "skipped": [] }), json!(2)));
+    let steps = |v: Value| json!([{ "do": "set", "field": "b", "value": v }]);
+    let done = ask(&app, "changeDocuments", json!([[[ids[0], steps(json!(1))], [ids[2], steps(json!(3))]], agent])).unwrap();
+    assert_eq!((done, field(0, "b"), field(2, "b")), (json!({ "changed": [ids[0], ids[2]], "skipped": [] }), json!(1), json!(3)));
+
+    app.delete_doc("notes", &ids[1]).unwrap();
+    app.delete_doc("notes", &ids[2]).unwrap();
+    let done: Value = serde_json::from_str(&app.undelete_docs("notes", &json!([ids[0], ids[1]]).to_string()).unwrap()).unwrap();
+    assert_eq!((done, field(1, "a")), (json!({ "changed": [ids[1]], "skipped": [ids[0]] }), json!(2)));
+    let done = ask(&app, "undeleteDocuments", json!([[ids[2]], 200, agent])).unwrap();
+    assert_eq!((done, field(2, "b")), (json!({ "changed": [ids[2]], "skipped": [] }), json!(3)));
+
+    // One part, so nothing of it is written.
+    let bad = json!([{ "do": "remove", "field": ["nope", "deeper", 3] }, { "do": "add", "field": "b", "amount": "x" }]);
+    assert!(ask(&app, "changeDocuments", json!([[[ids[0], steps(json!(9))], [ids[2], bad]]])).is_err());
+    assert_eq!(field(0, "b"), 1);
+}

@@ -1393,7 +1393,9 @@ And in the sections below: [find words](#words), [find what means the same](#nea
 
 A database is there as soon as something is written to it. `update` sets the fields it names and leaves the others alone. Something inside
 of an object, a list or a text is better changed with [`edit`](#values-that-merge). `document` returns the fields themselves, while the rows
-of a query have an `id` and the `fields`.
+of a query have an `id` and the `fields`. `changeAll` changes many documents in one go. It writes them in parts of up to 200, in the given
+order; if one fails, nothing of its part is written. It returns which documents it changed, and which it skipped because they are missing,
+deleted or not readable here. `undeleteAll` brings many deleted documents back in the same way; there it skips what is not deleted.
 
 ```swift
 let notes = team["notes"]
@@ -1403,8 +1405,10 @@ let note = try await notes.document(id)            // nil if there is no such do
 print(note?["title"]?.string ?? "")
 
 try await notes.update(id, ["done": true])
+try await notes.changeAll([(id, ["set": ["done": false]])])    // many at once, much faster
 try await notes.delete(id)
 try await notes.undelete(id)                       // it was only marked as deleted
+try await notes.undeleteAll([id])                 // many at once
 ```
 
 ```kotlin
@@ -1415,8 +1419,10 @@ val note = notes.document<JsonObject>(id)          // null if there is no such d
 println(note?.get("title"))
 
 notes.update(id, fieldsOf("done" to true))
+notes.changeAll(listOf(id to fieldsOf("set" to mapOf("done" to false))))  // many at once, much faster
 notes.delete(id)
 notes.undelete(id)                                 // it was only marked as deleted
+notes.undeleteAll(listOf(id))                     // many at once
 ```
 
 ```rust
@@ -1427,8 +1433,10 @@ let note = notes.document::<Object>(&id)?;                              // None 
 println!("{:?}", note.and_then(|n| n.get("title").cloned()));
 
 notes.update(&id, &json!({ "done": true }))?;
+notes.change_all(&[(&id, json!({ "set": { "done": false } }))])?;        // many at once, much faster
 notes.delete(&id)?;
 notes.undelete(&id)?;                                                   // it was only marked as deleted
+notes.undelete_all(&[&id])?;                                            // many at once
 ```
 
 ```dart
@@ -1439,8 +1447,10 @@ final note = await notes.document(id); // null if there is no such document
 print(note?['title']);
 
 await notes.update(id, {'done': true});
+await notes.changeAll([(id, {'set': {'done': false}})]); // many at once, much faster
 await notes.delete(id);
 await notes.undelete(id); // it was only marked as deleted
+await notes.undeleteAll([id]); // many at once
 ```
 
 ```ts
@@ -1451,8 +1461,10 @@ const note = await notes.document(id); // undefined if there is no such document
 console.log(note?.title);
 
 await notes.update(id, { done: true });
+await notes.changeAll([{ id, update: { set: { done: false } } }]); // many at once, much faster
 await notes.delete(id);
 await notes.undelete(id); // it was only marked as deleted
+await notes.undeleteAll([id]); // many at once
 ```
 
 ### Which documents

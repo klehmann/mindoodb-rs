@@ -41,6 +41,8 @@ import uniffi.mindoodb_ffi.Mindoo
 }
 /** [next] is for `since` in the next call; with [more] there are more right now. */
 @Serializable data class ChangedDocuments<T>(val docs: List<ChangedDocument<T>>, val next: String, val more: Boolean)
+/** What [Database.changeAll] did, by id. [skipped] are those that are missing, deleted, or encrypted with a key that is not here. */
+@Serializable data class BulkChange(val changed: List<String>, val skipped: List<String>)
 /** A file of a document. */
 @Serializable data class Attachment(@SerialName("attachmentId") val id: String, val fileName: String, val mimeType: String, val size: Long)
 /** A change of a document. [by] is empty if the device is not known here. [agent] wrote it for them, see [Database.asAgent]. */
@@ -187,8 +189,20 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
         inBackground { core.text(name, id, field.toString())?.let { json.decodeFromString<EditableText>(it) } }
     /** Changes in the format of `applyDocumentUpdate` of the TypeScript variant. [edit] is easier. */
     suspend fun change(id: String, update: JsonObject) = inBackground { core.changeDoc(name, id, update.toString()) }
+    /**
+     * The same for many documents, by id, much faster than one by one. They are written in parts, in this order; of a part
+     * where one fails nothing is written.
+     */
+    suspend fun changeAll(updates: List<Pair<String, JsonObject>>): BulkChange = inBackground {
+        val all = JsonArray(updates.map { (id, update) -> JsonObject(mapOf("id" to JsonPrimitive(id), "update" to update)) })
+        json.decodeFromString<BulkChange>(core.changeDocs(name, all.toString()))
+    }
     suspend fun delete(id: String) = inBackground { core.deleteDoc(name, id) }
     suspend fun undelete(id: String) = inBackground { core.undeleteDoc(name, id) }
+    /** The same for many documents, written like in [changeAll]. Skipped are also those that are not deleted. */
+    suspend fun undeleteAll(ids: List<String>): BulkChange = inBackground {
+        json.decodeFromString<BulkChange>(core.undeleteDocs(name, JsonArray(ids.map { JsonPrimitive(it) }).toString()))
+    }
     /**
      * Whether the person at this device may do it, without doing it: for a button that is missing otherwise.
      * [AccessOperation.CREATE] with the fields, others with the id of the document, [AccessOperation.CHANGE] also with the
