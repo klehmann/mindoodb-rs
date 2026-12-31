@@ -99,7 +99,10 @@ The same two scripts as for MindooDB for Node.js and the Mindoo gateways, on a f
 ```
 
 On the first run, `install.sh` also creates the server's identity (its name and keys) and offers to create a system administrator, so nothing else is needed.
-TLS is the task of a proxy in front of the server, here Caddy.
+
+**HTTPS is included:** `install.sh` runs Caddy next to the server, which gets a certificate from Let's Encrypt and renews it. You only enter the host name
+at your DNS provider; the script shows the records and waits until they are right. Port 443 has to be reachable from the internet, and no access to
+the DNS provider is needed. With a proxy of your own, set `PROXY=none` and forward to `127.0.0.1:1661`.
 
 **Data of a Node.js server:** `DATA_DIR=<directory> ./install.sh` goes on with it. The Node.js server must be stopped. Its password file
 `.server_unlock` is expected beside `server/`.
