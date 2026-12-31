@@ -196,6 +196,8 @@ void main() {
     expect(await kind(team.sync), ErrorKind.noServer);
     expect(await kind(() => team.publish('http://127.0.0.1:9')), ErrorKind.network);
     expect(await kind(() async => team['notes'].query(more: {'filter': {'no': 'expression'}})), ErrorKind.invalid);
+    final view = {'columns': [{'name': 'title'}], 'filter': {'no': 'expression'}};
+    expect(await kind(() async => team['notes'].updateView(view)), ErrorKind.invalid);
     expect(await kind(() async => throw StateError('')), ErrorKind.other);
     const e = MindooException(message: 'slow down', kindName: 'rateLimited', wait: 1.5, isLocked: false);
     expect((e.kind, e.retryAfter, '$e'), (ErrorKind.rateLimited, const Duration(milliseconds: 1500), 'slow down'));
