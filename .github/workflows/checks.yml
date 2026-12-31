@@ -32,30 +32,33 @@ jobs:
       - run: cargo clippy --locked --workspace --exclude mindoodb-wasm --exclude mindoodb-iroh-web --all-targets -- -D warnings
 
   # Code that only these systems compile, such as the search for devices nearby.
-  phones:
-    name: Clippy for ${{ matrix.target }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: aarch64-apple-ios, os: macos-latest }
-          - { target: aarch64-linux-android, os: ubuntu-latest }
-    runs-on: ${{ matrix.os }}
+  android:
+    name: Clippy for Android
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal -c clippy -t ${{ matrix.target }}
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal -c clippy -t aarch64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Compilers of the Android NDK
-        if: contains(matrix.target, 'android')
         run: |
           bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           echo "CC_aarch64_linux_android=$bin/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
           echo "AR_aarch64_linux_android=$bin/llvm-ar" >> "$GITHUB_ENV"
-      - run: cargo clippy --locked --target ${{ matrix.target }} -p mindoodb-core -p mdb-iroh -p mindoodb-ffi --lib -- -D warnings
+      - run: cargo clippy --locked --target aarch64-linux-android -p mindoodb-core -p mdb-iroh -p mindoodb-ffi --lib -- -D warnings
+
+  # One job for both systems: GitHub has few of these machines, and jobs that wait for one too long are cancelled.
+  apple:
+    name: Clippy for macOS and iOS, Bonjour
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal -c clippy -t aarch64-apple-darwin -t aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked --target aarch64-apple-darwin -p mindoodb-core -p mdb-iroh -p mindoodb-ffi --lib -- -D warnings
+      - run: cargo clippy --locked --target aarch64-apple-ios -p mindoodb-core -p mdb-iroh -p mindoodb-ffi --lib -- -D warnings
       - name: Two programs on this Mac find each other by Bonjour
-        if: matrix.target == 'aarch64-apple-darwin'
         run: cargo test --locked -p mdb-iroh --test near
 
   test:
