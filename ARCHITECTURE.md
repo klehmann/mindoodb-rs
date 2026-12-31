@@ -168,6 +168,10 @@ The rules are applied twice, by the same functions of `access.rs` and `trust.rs`
 - A **server** (`crates/server/src/host.rs`) sees no content. It decides by the description of an entry, when the entry arrives and when it is handed out.
 - A **client** (`guard.rs`) sees the content and decides again when it reads a document, because the server is not trusted.
 
+A **device that syncs directly with another one** does the part of the server. `visible.rs` picks the entries that the other side may see, for a server and
+for a device: people may see only documents of their own, or have lost a document key. `from_device.rs` checks what comes in. Two differences to a server
+remain: a device goes by the rules as of its last sync, and it can only hand out what it has itself.
+
 Keys belong to people as well as to devices:
 
 - `person.rs` has the key of a person next to those of the devices, `sealed.rs` the documents for certain readers only.

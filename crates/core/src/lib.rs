@@ -103,6 +103,7 @@ pub mod user;
 pub mod validate;
 pub mod value;
 pub mod view;
+pub mod visible;
 pub mod watch;
 pub mod written;
 
