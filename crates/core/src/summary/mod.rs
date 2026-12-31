@@ -140,6 +140,8 @@ pub(crate) struct Shared {
     rules: Mutex<Option<Arc<Rules>>>,
     written: Mutex<HashMap<String, Written>>,
     figures: Mutex<Kept>,
+    /// The last place in the store, and how many documents there were then. Counting them reads all entries.
+    counted: Mutex<(i64, i64)>,
     filing: crate::filing::Indexes,
     /// Everyone's, not one for a single purpose: it may have a file.
     is_main: bool,
@@ -345,6 +347,7 @@ impl<'a> Summary<'a> {
             rules: Mutex::default(),
             written: Mutex::default(),
             figures: Mutex::default(),
+            counted: Mutex::default(),
             filing: Default::default(),
             is_main,
             used: AtomicU64::new(0),
@@ -631,13 +634,20 @@ impl<'a> Summary<'a> {
     /// Looks at everything that changed behind this place.
     fn work_from(&self, rules: &Rules, from: i64, o: &UpdateOptions, count: &mut Count, mark: Option<Mark>) -> Result<Step> {
         let mut from = Some(from);
+        // Finding a part takes a moment, too. With little time, most of a large one would be found for nothing.
+        let mut next_part = if o.until.is_some() { FIRST_PART } else { PART };
         while let Some(at) = from {
-            let part = count.most.map_or(PART, |most| (2 * most).clamp(100, PART));
+            let part = count.most.map_or(PART, |most| (2 * most).clamp(100, PART)).min(next_part);
+            next_part = (2 * next_part).min(PART);
             let (work, next) = self.db.store().changed_part(at, self.db.until, part)?;
             if next.is_some() && o.progress.is_some() && count.total == 0 {
                 // How many there are in all is only known at the end.
                 let s = self.db.store();
-                count.total = s.stats()?.docs.min(s.max_order() - at) as usize;
+                let (last, mut counted) = (s.max_order(), self.shared.counted.lock().unwrap());
+                if counted.0 != last {
+                    *counted = (last, s.stats()?.docs);
+                }
+                count.total = counted.1.min(last - at) as usize;
             }
             from = next;
             let step = self.work(rules, &work, o, count, mark)?;
@@ -818,6 +828,8 @@ impl<'a> Summary<'a> {
 type Mark = fn(&mut State, i64);
 /// So many entries of the store are looked at for documents that changed.
 const PART: usize = 10_000;
+/// At first, if the time is limited. Each part is twice as large as the one before.
+const FIRST_PART: usize = 128;
 /// So many documents are written at once: each time costs a moment.
 const WRITE: usize = 1000;
 /// Documents of an update.
