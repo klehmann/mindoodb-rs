@@ -1,5 +1,5 @@
 """The README and the guide of each SDK as one text for the documents for coding agents, `/llms/<sdk>.txt` of the website:
-python3 sdks/website_manuals.py <website>/src/data/manuals [<checkout of mindoodb-sdk-blood>]
+python3 sdks/website_manuals.py <website>/src/data/manuals
 sdks/make.py must have run."""
 import re, sys
 from pathlib import Path
@@ -7,7 +7,7 @@ from pathlib import Path
 from guide import guide
 
 ROOT = Path(__file__).resolve().parent.parent
-SDKS = {'swift': 'swift', 'android': 'kotlin', 'jvm': 'jvm', 'flutter': 'dart', 'react-native': 'react-native', 'web': 'web', 'node': 'node', 'rust': 'rust'}
+SDKS = {'swift': 'swift', 'android': 'kotlin', 'jvm': 'jvm', 'flutter': 'dart', 'react-native': 'react-native', 'web': 'web', 'node': 'node', 'rust': 'rust', 'blood': None}
 # Only true as long as the repositories are private.
 PRIVATE = [r'^> \*\*Not public yet\.\*\*.*\n\n', r'^As long as this repository is private,.*\n', r' Xcode has to be signed in to a GitHub\n\s*account that may see this repository \(Settings › Accounts\)\.',
            r'^`flutter pub get` needs a git that may read this repository\. ', r'^Git has to be able to read this repository\. ', r'^## While this repository is private\n.*?(?=^## )']
@@ -36,7 +36,5 @@ if __name__ == '__main__':
     for name, language in SDKS.items():
         # As make.py has filled it in, with the sizes.
         readme = (ROOT / f'build/sdks/mindoodb-sdk-{name}/README.md').read_text()
-        (to / f'{name}.md').write_text(one(readme, guide(language, (ROOT / 'docs/guide.md').read_text()), f'https://github.com/klehmann/mindoodb-sdk-{name}'))
-    if sys.argv[2:]:
-        blood = Path(sys.argv[2])
-        (to / 'blood.md').write_text(one((blood / 'README.md').read_text(), (blood / 'GUIDE.md').read_text(), 'https://github.com/klehmann/mindoodb-sdk-blood'))
+        text = guide(language, (ROOT / 'docs/guide.md').read_text()) if language else (ROOT / f'build/sdks/mindoodb-sdk-{name}/GUIDE.md').read_text()
+        (to / f'{name}.md').write_text(one(readme, text, f'https://github.com/klehmann/mindoodb-sdk-{name}'))

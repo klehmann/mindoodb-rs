@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Puts what make.py made on GitHub, each in its own repository, with the version as a tag. A
 # version that is there already is never changed.
-#   sdks/push.sh swift|android|jvm|flutter|react-native|web|rust …
+#   sdks/push.sh swift|android|jvm|flutter|react-native|web|rust|blood …
 set -euo pipefail
 cd "$(dirname "$0")/.."; W=$PWD; OWNER=klehmann
 VERSION=$(sed -n "s/^VERSION = '\(.*\)'/\1/p" sdks/make.py)
@@ -21,8 +21,10 @@ for sdk in "$@"; do
   git tag "$VERSION"
   git -c http.postBuffer=524288000 push -q origin main "$VERSION"
   cd "$W"; rm -rf "$at"
-  symbols=("$W/build/sdks/symbols/$sdk"/*.zip)
-  [ ! -e "${symbols[0]}" ] || gh release create "$VERSION" "${symbols[@]}" -R "$OWNER/$repo" --verify-tag --prerelease --title "MindooDB $VERSION" \
-    --notes "The files below are only for reading crash reports, see the README. An app needs none of them." > /dev/null
+  files=("$W/build/sdks/symbols/$sdk"/*)
+  notes="The files below are only for reading crash reports, see the README. An app needs none of them."
+  [ "$sdk" != blood ] || notes="The library for programs. direct/get-library.sh loads it and compares its checksum, see the README."
+  [ ! -e "${files[0]}" ] || gh release create "$VERSION" "${files[@]}" -R "$OWNER/$repo" --verify-tag --prerelease --title "MindooDB $VERSION" \
+    --notes "$notes" > /dev/null
   echo "https://github.com/$OWNER/$repo $VERSION"
 done

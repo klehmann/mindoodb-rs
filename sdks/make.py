@@ -2,10 +2,10 @@
 """Puts together the packages that developers get, each as the content of a repository of its own:
 library, sources, guide and example. The build.sh of each binding must have run for all platforms.
 
-    python3 sdks/make.py [swift|android|jvm|flutter|react-native|web|node|rust …]    into build/sdks/mindoodb-sdk-…
+    python3 sdks/make.py [swift|android|jvm|flutter|react-native|web|node|rust|blood …]    into build/sdks/mindoodb-sdk-…
 
 sdks/try.sh uses them like a developer would, and sdks/push.sh puts them on GitHub."""
-import gzip, json, re, shutil, subprocess, sys
+import gzip, hashlib, json, re, shutil, subprocess, sys, tarfile
 from pathlib import Path
 
 from guide import guide
@@ -17,6 +17,7 @@ VERSION = '0.0.8'
 OWNER = 'klehmann'
 PLATFORM = {
     'swift': 'iOS and macOS', 'android': 'Android', 'jvm': 'desktops and servers with Java', 'flutter': 'Flutter and Dart', 'react-native': 'React Native', 'web': 'browsers', 'node': 'Node.js', 'rust': 'programs in Rust',
+    'blood': 'Blood',
 }
 LANGUAGE = {'android': 'kotlin', 'flutter': 'dart'}
 # What the library of each is made from, and for which platforms.
@@ -27,6 +28,7 @@ CRATE = {
     'swift': ('mindoodb-ffi', APPLE), 'android': ('mindoodb-ffi', PHONES), 'jvm': ('mindoodb-ffi', COMPUTERS),
     'flutter': ('mindoodb_dart', APPLE + PHONES),
     'react-native': ('mindoodb-rn', APPLE[1:] + PHONES), 'web': ('mindoodb-wasm,mindoodb-iroh-web', ['wasm32-unknown-unknown']), 'node': ('mindoodb-rn', COMPUTERS), 'rust': ('mindoodb', COMPUTERS),
+    'blood': ('mdb-c', APPLE[:1]),
 }
 # GitHub takes no larger files.
 LARGEST = 100_000_000
@@ -171,12 +173,43 @@ def rust(to):
     return {}
 
 
+def nobody(file):
+    file.uid = file.gid = 0
+    file.uname = file.gname = ''
+    return file
+
+
+def blood(to):
+    """The packages and the module for apps. The library is loaded by get-library.sh from the release, which checks it."""
+    copy(B / 'blood', to, 'mindoodb', 'direct', 'tests', 'examples', 'npm', 'package.json', 'workspace.blood', 'AGENTS.md', 'CLAUDE.md')
+    for p in to.rglob('*'):
+        if p.is_file() and p.suffix in ('.blood', '.json', '.sh'):
+            p.write_text(re.sub(r'(?<![\d.])0\.0\.0(?![\d.])', VERSION, p.read_text()))
+    (to / '.gitignore').write_text('mindoodb-lib/\n.blood/\nnode_modules/\n.DS_Store\n')
+    files = ROOT / 'build/sdks/symbols/blood'
+    shutil.rmtree(files, ignore_errors=True)
+    files.mkdir(parents=True)
+    sums = ''
+    for at in sorted((B / 'blood/library').glob('*-*')):
+        name = files / f'mindoodb-blood-{VERSION}-{at.name}.tar.gz'
+        (at / 'THIRD-PARTY.txt').write_text(notices(*CRATE['blood']))
+        shutil.copy2(ROOT / 'LICENSE', at / 'LICENSE')
+        with tarfile.open(name, 'w:gz') as tar:
+            for f in ['LICENSE', 'THIRD-PARTY.txt', 'libmdb_c.a']:
+                tar.add(at / f, f, filter=nobody)
+        sums += f'{at.name} {hashlib.sha256(name.read_bytes()).hexdigest()}\n'
+        print(f'    {name.name}: {megabytes(name)} MB')
+    assert sums, 'the library is missing: run build.sh first'
+    edit(to / 'direct/get-library.sh', ("SUMS='\n'", f"SUMS='\n{sums}'"))
+    return {}
+
+
 def symbols(sdk):
     """What turns the addresses in a crash report into functions, files and lines. Too much for a repository, so it goes into the release."""
-    at, to = ROOT / 'build/symbols' / sdk, ROOT / 'build/sdks/symbols' / sdk
-    shutil.rmtree(to, ignore_errors=True)
     if sdk not in ['swift', 'android', 'flutter', 'react-native']:
         return
+    at, to = ROOT / 'build/symbols' / sdk, ROOT / 'build/sdks/symbols' / sdk
+    shutil.rmtree(to, ignore_errors=True)
     to.mkdir(parents=True)
     apple = sorted({p.relative_to(at) for p in at.rglob('*.dSYM')})
     phones = sorted(p.relative_to(at / 'android') for p in at.glob('android/*/*.so'))
@@ -190,7 +223,7 @@ def symbols(sdk):
         print(f'    {p.name}: {megabytes(p)} MB')
 
 
-MAKE = {'swift': swift, 'android': android, 'jvm': jvm, 'flutter': flutter, 'react-native': react_native, 'web': web, 'node': node, 'rust': rust}
+MAKE = {'swift': swift, 'android': android, 'jvm': jvm, 'flutter': flutter, 'react-native': react_native, 'web': web, 'node': node, 'rust': rust, 'blood': blood}
 
 
 def make(sdk):
@@ -206,7 +239,9 @@ def make(sdk):
     (to / 'README.md').write_text(readme)
     shutil.copy2(ROOT / 'LICENSE', to / 'LICENSE')
     (to / 'THIRD-PARTY.txt').write_text(notices(*CRATE[sdk]))
-    (to / 'GUIDE.md').write_text(guide(LANGUAGE.get(sdk, sdk), (ROOT / 'docs/guide.md').read_text()))
+    # Blood has one of its own, because everything works by questions there.
+    text = (B / 'blood/GUIDE.md').read_text() if sdk == 'blood' else guide(LANGUAGE.get(sdk, sdk), (ROOT / 'docs/guide.md').read_text())
+    (to / 'GUIDE.md').write_text(text)
     files = [p for p in to.rglob('*') if p.is_file() and not p.is_symlink()]
     for p in files:
         assert p.stat().st_size < LARGEST, f'{p} is too large for GitHub'

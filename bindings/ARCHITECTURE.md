@@ -156,8 +156,8 @@ fields. What is different from the other languages:
   this directory.
 - What developers get is the source of `crates/sdk`, `core` and `iroh`, not a library.
 
-**Blood** is in a repository of its own, `mindoodb-sdk-blood`, because people work there: its package makes questions in JSON, and never calls anything itself.
-Programs answer them by `mdb-c`, a library with five C functions around `App`, and apps by `npm/ask.js` over the SDK for React Native. Both have to
+**Blood** (`bindings/blood`) works by questions: its package makes them in JSON, and never calls anything itself.
+Programs answer them by `mdb-c` (`crates/blood`), a library with five C functions around `App`, and apps by `npm/ask.js` over the SDK for React Native. Both have to
 read and write the same JSON: `sdks/blood/test.sh` runs the first against a server, `sdks/blood/ask.test.mjs` the second on the core by the
 package for Node.js.
 

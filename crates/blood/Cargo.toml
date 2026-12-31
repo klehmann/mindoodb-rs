@@ -1,0 +1,19 @@
+[package]
+name = "mdb-c"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "mdb_c"
+crate-type = ["staticlib", "lib"]
+
+[dependencies]
+mindoodb-core.workspace = true
+mdb-iroh = { path = "../iroh" }
+anyhow.workspace = true
+serde_json.workspace = true

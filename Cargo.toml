@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/server", "crates/cli", "crates/ffi", "crates/dart", "crates/drive", "crates/rn", "crates/wasm", "crates/iroh", "crates/iroh-web", "crates/sdk"]
+members = ["crates/core", "crates/server", "crates/cli", "crates/ffi", "crates/dart", "crates/drive", "crates/rn", "crates/wasm", "crates/iroh", "crates/iroh-web", "crates/sdk", "crates/blood"]
 
 [workspace.package]
 version = "0.0.1"
@@ -28,6 +28,14 @@ strip = "debuginfo"
 
 # See .cargo/config.toml. Without this, rustc sometimes says "can't find crate" about a macro.
 [profile.release.build-override]
+strip = "none"
+
+# The library for Blood is linked into each program, so it has to be small.
+[profile.blood]
+inherits = "release"
+opt-level = "s"
+lto = true
+[profile.blood.build-override]
 strip = "none"
 
 # File and line in a stack trace are enough. All of it takes 100 GB for the many test programs.
