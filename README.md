@@ -98,11 +98,24 @@ The same two scripts as for MindooDB for Node.js and the Mindoo gateways, on a f
 ./install.sh backup        # everything into <data>/backups
 ```
 
-`DATA_DIR=<directory>` goes on with the data of a Node server, which must be stopped. Its password file `.server_unlock` is expected beside
-`server/`. `mdb init` creates the identity of a new server. The image is built from `Dockerfile` (static, on Alpine).
-`test/serversetup/renumber.sh` and `MINDOODB_DIR=DIR test/deploy/run.sh` test the scripts in containers.
-
+On the first run, `install.sh` also creates the server's identity (its name and keys) and offers to create a system administrator, so nothing else is needed.
 TLS is the task of a proxy in front of the server, here Caddy.
+
+**Data of a Node.js server:** `DATA_DIR=<directory> ./install.sh` goes on with it. The Node.js server must be stopped. Its password file
+`.server_unlock` is expected beside `server/`.
+
+**Without `install.sh`:** `mdb` is the command line tool of this repository, a Rust program from [`crates/cli`](crates/cli). It is also in the Docker image,
+next to the server. Its command `init` creates the identity and a `config.json` in a new data directory. Then the server can start:
+
+```sh
+cargo build --release -p mdb-server -p mdb
+export MINDOODB_SERVER_PASSWORD_FILE=<file>                      # protects the identity
+target/release/mdb init --name server1/acme --data-dir <data>    # once
+target/release/mdb-server <data> 1661
+```
+
+**The scripts are tested in containers** by `test/serversetup/renumber.sh` and `MINDOODB_DIR=DIR test/deploy/run.sh`. The image is built from `Dockerfile`:
+static programs on Alpine.
 
 ### Environment variables
 
