@@ -45,17 +45,25 @@ The packages for apps:
 cd bindings/dart/example && flutter test integration_test -d DEVICE
 ./bindings/react-native/build.sh test && (cd bindings/react-native && npm test)   # in Node; without "test" also for iOS and Android
 cargo test -p mindoodb && python3 sdks/rust_snippets.py           # for Rust; with a server: interop/joining.sh ts cargo test -p mindoodb -- --ignored
+./bindings/blood/build.sh test && (cd bindings/blood && blood test && npm test)   # needs Blood 0.0.23; without "test" the library for programs, on a Mac
+node --test sdks/blood/ask.test.mjs                               # the module for apps on the core, by the package for Node.js
 cd bindings/react-native/example && npm install && (cd ios && pod install) && npm run ios
 ```
 
-The repositories that developers get, `mindoodb-sdk-swift`, `-android`, `-jvm`, `-flutter`, `-react-native`, `-web` and `-rust`:
+The repositories that developers get, `mindoodb-sdk-swift`, `-android`, `-jvm`, `-flutter`, `-react-native`, `-web`, `-node`, `-rust` and `-blood`:
 
 ```sh
 # after the build.sh of each, without arguments
 python3 sdks/make.py                   # into build/sdks; the texts are in sdks/readme and docs/guide.md
-PLAYWRIGHT_DIR=... sdks/try.sh swift android jvm flutter react-native web rust    # uses each like a developer would
-sdks/push.sh swift android jvm flutter react-native web rust                       # with VERSION of make.py as the tag
+PLAYWRIGHT_DIR=... sdks/try.sh swift android jvm flutter react-native web rust blood    # uses each like a developer would
+sdks/push.sh swift android jvm flutter react-native web rust blood                       # with VERSION of make.py as the tag
 ```
+
+For Blood: `crates/blood/src/lib.rs` and `bindings/blood/npm/ask.js` read the same JSON and answer in the same. Whoever changes one changes both, and
+the tests of both. The package `mindoodb` has no `needs` and no native code, which is what lets apps use it. `bindings/blood/scripts/server.sh start`
+runs a server for trying, with throwaway keys, which the last test of `tests/direct_tests.blood` and `sdks/blood/test.sh` need.
+`scripts/try-blood.sh VERSION` there tries another version of Blood. Its own version is `0.0.0` here: `make.py` writes that of the release. The library
+is no file of the repository but of the release, and `make.py` writes its checksum into `get-library.sh`.
 
 `MINDOODB_DIR=DIR interop/invitations.sh` runs the TypeScript scenario for invitations against the Rust server.
 `MINDOODB_DIR=DIR interop/peers.sh` lets a TypeScript server and the Rust server sync with each other.

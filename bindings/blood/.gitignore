@@ -1,0 +1,9 @@
+# what build.sh makes
+/library/
+mindoodb-lib/
+/.server/
+.blood/
+/out/
+node_modules/
+*.log
+.DS_Store

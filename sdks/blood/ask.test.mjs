@@ -1,14 +1,15 @@
-// The module for apps on the real core, by the SDK for Node.js: node --test sdks/blood/ask.test.mjs CLONE
+// The module for apps on the real core, by the SDK for Node.js: node --test sdks/blood/ask.test.mjs
 // The answers have to be those that the Blood package reads, which tests/direct_tests.blood checks with mdb-c.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import * as sdk from '../../bindings/node/dist/index.js'
 
-const clone = resolve(process.env.CLONE ?? '.data/blood')
+const clone = resolve(import.meta.dirname, '../../bindings/blood')
 const { module } = await import(pathToFileURL(join(clone, 'npm/ask.js')).href)
 const dir = mkdtempSync(join(tmpdir(), 'ask-'))
 const m = module({ sdk, place: (name) => join(dir, name), keychain: async () => 'made up' })
@@ -112,4 +113,52 @@ test('the module answers what the Blood package reads', async () => {
   await order('close')
   await order('close', { tenant: 'two' })
   rmSync(dir, { recursive: true })
+})
+
+// With the address of a server, and the identity of somebody who may create tenants there, as for tests/direct_tests.blood.
+const { MINDOODB_SERVER_URL: url, MINDOODB_SERVER_USER: file, MINDOODB_SERVER_PASSWORD: identity_password } = process.env
+test('messages that nobody keeps are heard, and another device opens the key', { skip: !url }, async () => {
+  const on = (tenant) => async (what, more = {}) => {
+    const { ok, error } = JSON.parse(await m.ask({ m: what, tenant, ...more }))
+    assert.equal(error, undefined, `${what}: ${error}`)
+    return ok
+  }
+  const [anna, tablet] = [on('anna'), on('tablet')]
+  await anna('create', { label: 'Live', name: 'Anna/Test', password: null })
+  const heard = []
+  const problems = []
+  const watching = m.addListener('problems', (why) => problems.push(why))
+  // Begins before there is a server, and hears as soon as there is one.
+  const early = m.addListener('live', (body) => heard.push(['anna', JSON.parse(body)]), 'anna', 'chat', null)
+  await anna('publish', { url, identity: readFileSync(file, 'utf8'), identity_password })
+  const { request } = await tablet('request_to_join', { name: 'Anna/Test', device: 'Tablet', password: null })
+  await anna('add_own_device', { request, done: true })
+  assert.equal((await tablet('enter', { password: null, server: url })).stage, 'open')
+  const late = m.addListener('live', (body) => heard.push(['tablet', JSON.parse(body)]), 'tablet', 'chat', null)
+  const send = (who, data) => who('documents', { db: 'chat', done: true, request: { do: 'sendLive', kind: 'typing', data, key: null } })
+  for (const [who, name, other] of [[anna, 'anna', 'tablet'], [tablet, 'tablet', 'anna']]) {
+    heard.length = 0
+    for (let i = 0; i < 20 && !heard.length; i++) {
+      await send(who, { from: name })
+      await sleep(300)
+    }
+    const [to, message] = heard[0]
+    assert.deepEqual([to, message.from, message.kind, message.data], [other, 'cn=Anna/o=Test', 'typing', { from: name }])
+    assert.ok(Math.abs(message.at - Date.now()) < 60_000)
+  }
+  assert.ok(problems.every((p) => p.includes('no server is set')), problems.join())
+  for (const l of [early, late, watching]) l.remove()
+
+  await anna('manage', { request: { do: 'shareAdminKey', devices: null } })
+  await tablet('sync', { dbs: [] })
+  const waiting = tablet('ask_for_admin_key_and_wait', { reason: 'Let Ben in', seconds: 60 })
+  for (let asked = []; !asked.length; ) {
+    await anna('sync', { dbs: [] })
+    asked = await anna('manage', { request: { do: 'adminKeyRequests' } })
+    for (const { id } of asked) await anna('manage', { done: true, request: { do: 'answerAdminKey', id, allow: true } })
+  }
+  const state = await waiting
+  assert.ok(state.access === 'open' && state.until > Date.now())
+  await anna('close')
+  await tablet('close')
 })
