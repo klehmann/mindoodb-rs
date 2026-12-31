@@ -192,8 +192,7 @@ test('joining and syncing', async (dir) => {
   assert.deepEqual([result.received > 0, result.cancelled, steps.at(-1)], [true, false, 1]);
   assert.deepEqual(steps, [...steps].sort((a, b) => a - b));
   const notes = eva.database('notes');
-  const known = (await notes.query()).length;
-  assert.ok(known > 0);
+  assert.ok((await notes.query()).length > 0);
 
   // What one writes comes to the other, who hears of it.
   const ben = await join('Ben');
@@ -219,7 +218,10 @@ test('joining and syncing', async (dir) => {
   }
   assert.ok((await sync).received >= 300);
   assert.ok(between > 0, `${between} answers in between`);
-  assert.equal((await ben.database('notes').query({ limit: 1000 })).length, known + 300);
+  // Other tests write into the same database meanwhile.
+  const hers = (await ben.database('notes').query({ limit: 1000 })).map((n) => String(n.fields.title)).filter((t) => /^Note \d+$/.test(t));
+  assert.equal(new Set(hers).size, 300);
+  assert.equal(hers.length, 300);
 
   const stopped = eva.sync();
   eva.cancelSync();
