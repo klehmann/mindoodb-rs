@@ -47,15 +47,19 @@ for line in out.stdout.splitlines():
                 if not o.names or any(n in full for n in o.names):
                     tests += [(f"{full}#{i}" if o.rounds > 1 else full, exe, t[:-6], cwd) for i in range(o.rounds)]
 
+# Has twice the time as a whole: it took 240 of its 300 seconds on GitHub, and there are slower days.
+LONG = "server/app#"
+
 def run(t):
     full, exe, name, cwd = t
+    limit = 2 * o.limit if o.whole and full.startswith(LONG) else o.limit
     file, start = log / (full.replace("/", "-").replace("::", ".") + ".log"), time.time()
     with open(file, "w") as f:
         c = subprocess.Popen([exe, name, "--exact", "--nocapture"] if name else [exe], cwd=cwd, stdout=f, stderr=f)
         def sample(pid):
             if sys.platform == "darwin":
                 subprocess.run(["sample", str(pid), "1", "-mayDie"], stdout=f, stderr=subprocess.DEVNULL)
-        why = limited.watch(c, o.memory, o.limit, before=sample)
+        why = limited.watch(c, o.memory, limit, before=sample)
         state = "ok" if c.returncode == 0 else f"STOPPED ({why})" if why else "FAILED"
     return full, state, time.time() - start, file, c.most
 

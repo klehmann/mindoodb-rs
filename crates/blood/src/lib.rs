@@ -8,8 +8,8 @@
 //! upper half is a ticket and nothing is written: `mdb_take` gets it into a buffer that is large enough.
 use anyhow::{bail, Context, Result};
 use mdb_iroh::Reach;
-use mindoodb_core::error::{self, ErrorKind};
 use mindoodb_core::app::{App, Device, JoinRequest, LiveMessage, OwnDevice};
+use mindoodb_core::error::{self, ErrorKind};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
