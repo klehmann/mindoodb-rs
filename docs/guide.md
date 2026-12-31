@@ -617,94 +617,67 @@ From then on, whatever only an administrator can do fails until the key is open.
 five minutes once the person has agreed on another device:
 
 ```swift
-if try await tablet.adminKey.state().access == .locked {
-    try await tablet.adminKey.ask("Let Ben in")
-    try await tablet.sync()
+if try await tablet.adminKey.askAndWait("Let Ben in").access == .open {   // while the other device does what follows
+    try await tablet.administration.addToGroup("Editors", ["Ben Miller/Acme"])
 }
 
 // On the phone, after a sync. Show the reason, and let the person decide:
 for request in try await phone.adminKey.requests() {
     try await phone.adminKey.answer(request, allow: userConfirmed(request.device, request.reason))
 }
-try await phone.sync()
-
-// On the tablet, after a sync:
-if try await tablet.adminKey.state().access == .open { try await tablet.administration.addToGroup("Editors", ["Ben Miller/Acme"]) }
 ```
 
 ```kotlin
-if (tablet.adminKey.state().access == AdminAccess.LOCKED) {
-    tablet.adminKey.ask("Let Ben in")
-    tablet.sync()
+if (tablet.adminKey.askAndWait("Let Ben in").access == AdminAccess.OPEN) {   // while the other device does what follows
+    tablet.administration.addToGroup("Editors", listOf("Ben Miller/Acme"))
 }
 
 // On the phone, after a sync. Show the reason, and let the person decide:
 for (request in phone.adminKey.requests()) {
     phone.adminKey.answer(request, allow = userConfirmed(request.device, request.reason))
 }
-phone.sync()
-
-// On the tablet, after a sync:
-if (tablet.adminKey.state().access == AdminAccess.OPEN) tablet.administration.addToGroup("Editors", listOf("Ben Miller/Acme"))
 ```
 
 ```rust
-if tablet.admin_key().state()?.access == AdminAccess::Locked {
-    tablet.admin_key().ask("Let Ben in")?;
-    tablet.sync(&[])?;
+// Waits while the other device does what follows, for at most ten minutes.
+if tablet.admin_key().ask_and_wait("Let Ben in", Duration::from_secs(600))?.access == AdminAccess::Open {
+    tablet.administration().add_to_group("Editors", &["Ben Miller/Acme"])?;
 }
 
 // On the phone, after a sync. Show the reason, and let the person decide:
 for request in phone.admin_key().requests()? {
     phone.admin_key().answer(&request, user_confirmed(&request.device, &request.reason))?;
 }
-phone.sync(&[])?;
-
-// On the tablet, after a sync:
-if tablet.admin_key().state()?.access == AdminAccess::Open {
-    tablet.administration().add_to_group("Editors", &["Ben Miller/Acme"])?;
-}
 ```
 
 ```dart
-if ((await tablet.adminKey.state()).access == AdminAccess.locked) {
-  await tablet.adminKey.ask('Let Ben in');
-  await tablet.sync();
+// Waits while the other device does what follows.
+if ((await tablet.adminKey.askAndWait('Let Ben in')).access == AdminAccess.open) {
+  await tablet.administration.addToGroup('Editors', ['Ben Miller/Acme']);
 }
 
 // On the phone, after a sync. Show the reason, and let the person decide:
 for (final request in await phone.adminKey.requests()) {
   await phone.adminKey.answer(request, allow: await userConfirmed(request.device, request.reason));
 }
-await phone.sync();
-
-// On the tablet, after a sync:
-if ((await tablet.adminKey.state()).access == AdminAccess.open) {
-  await tablet.administration.addToGroup('Editors', ['Ben Miller/Acme']);
-}
 ```
 
 ```ts
-if ((await tablet.adminKey.state()).access === 'locked') {
-  await tablet.adminKey.ask('Let Ben in');
-  await tablet.sync();
+// Waits while the other device does what follows.
+if ((await tablet.adminKey.askAndWait('Let Ben in')).access === 'open') {
+  await tablet.administration.addToGroup('Editors', ['Ben Miller/Acme']);
 }
 
 // On the phone, after a sync. Show the reason, and let the person decide:
 for (const request of await phone.adminKey.requests()) {
   await phone.adminKey.answer(request, await userConfirmed(request.device, request.reason));
 }
-await phone.sync();
-
-// On the tablet, after a sync:
-if ((await tablet.adminKey.state()).access === 'open') {
-  await tablet.administration.addToGroup('Editors', ['Ben Miller/Acme']);
-}
 ```
 
 - **The other device has to look for requests.** Let your app do that after each `sync`, and `sync` whenever
-  [the server has something new](#sync-and-how-far-it-is). While both apps are open, the answer is there within about a second after the person has agreed. If nobody answers, `state` stays
-  `asked`, so stop waiting after a while: a request is good for ten minutes.
+  [the server has something new](#sync-and-how-far-it-is). While both apps are open, the answer is there within about a second after the person has agreed.
+- **`askAndWait` syncs by itself** and ends with `open`, with `refused` if the person said no, or with `asked` if nobody answered in time. A request
+  is good for ten minutes, and so long it waits, unless you name a shorter time. If the key is open or whole already, it returns at once. `ask` does not wait: then look at `state` after each `sync`.
 - **Without the other device**, `adminKey.open` takes the code of the sheet. Alone it opens nothing: it needs a device of the person.
 - **A device that is added while the key is open** gets a part too. One that is added while it is locked gets none: open the key and call
   `share` again, with a new sheet. `adminKey.state` lists the `devices` with a part, so your app can remind the person.
@@ -1325,6 +1298,78 @@ Everything goes through a relay, because browsers cannot reach each other withou
 whom, but no content. Those of n0 are for trying things out: they limit each connection, to about 50 KB per second when we measured it. Run your own for real use.
 After `useRelay('https://relay.example.com')` it is your own; all devices have to use the same one. The other device
 must have the page or the app open. Devices in the same network do not find a browser there.
+<!-- end -->
+
+### Messages that nobody keeps
+
+"Anna is typing", who looks at which document, where somebody's cursor is: this matters now and not in a minute. As a document it would stay
+in the history for good. So every database has a channel for it. The server passes a message on to whoever listens right now, encrypted like
+the documents, and no device keeps it.
+
+```swift
+let live = team["chat"].live()
+try await live.send("typing", ["room": "lobby"])
+
+for try await message in live.messages where message.kind == "typing" {
+    print("\(message.from) is typing in \(message.data["room"]?.string ?? "")")
+}
+```
+
+```kotlin
+val live = team["chat"].live()
+live.send("typing", mapOf("room" to "lobby"))
+
+live.messages.filter { it.kind == "typing" }.collect { message ->
+    println("${message.from} is typing: ${message.data}")
+}
+```
+
+```rust
+let live = team.database("chat").live();
+live.send("typing", json!({ "room": "lobby" }))?;
+
+// As long as `listening` exists. The closure runs on a thread of its own.
+let listening = live.on_message(|message| {
+    if message.kind == "typing" {
+        println!("{} is typing in {}", message.from, message.data["room"]);
+    }
+})?;
+```
+
+```dart
+final live = team['chat'].live();
+await live.send('typing', {'room': 'lobby'});
+
+final listening = live.messages.where((m) => m.kind == 'typing').listen((message) {
+  print('${message.from} is typing in ${message.data['room']}');
+});
+```
+
+```ts
+const live = team.database('chat').live();
+await live.send('typing', { room: 'lobby' });
+
+const stop = live.onMessage(({ from, kind, data }) => {
+  if (kind === 'typing') console.log(`${from} is typing in ${data.room}`);
+});
+```
+
+- **`kind` is a word of yours**, up to 64 characters. `data` is anything that JSON can have, up to about 8000 bytes, or nothing.
+- **`from` can be trusted.** The device of the sender signs each message, and those that do not fit are left out.
+- **Only who is there gets it.** Nothing is sent again after the connection broke, and a message that is older than a minute is dropped. What must
+  arrive belongs in a document. If somebody just came, let the others say again what they need to know.
+- **It goes to all who use the database**, also to other devices of the same person, but not back to the app that sent it.
+- **Send seldom.** The server takes 40 messages in ten seconds from each device, and `send` fails after that, as it does without a connection. For "is typing"
+  every three seconds is enough: the others hide it when nothing came for five.
+- **It needs the server.** Devices that are connected directly do not pass on these messages.
+<!-- for swift,kotlin,jvm,dart,react-native,web,node -->
+- **For some people only,** name [a key](#a-key-for-a-group-of-documents) in `live`. Whoever listens without it hears nothing of these messages.
+<!-- end -->
+<!-- for rust -->
+- **For some people only,** name [a key](#a-key-for-a-group-of-documents) by `with_key`. Whoever listens without it hears nothing of these messages.
+<!-- end -->
+<!-- for web -->
+- **Tabs of one browser are one app.** They share a connection to the data, so a tab does not hear what another one sent.
 <!-- end -->
 
 ## What else is in it

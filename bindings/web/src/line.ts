@@ -52,6 +52,7 @@ export class Core {
 
 export interface Watcher {
   changed?: () => void;
+  heard?: (message: string) => void;
   progressed?: (p: SyncProgress) => void;
   /** Brings what comes back for a frame. */
   carry?: (address: string, frame: Uint8Array<ArrayBuffer>) => Promise<Uint8Array>;
@@ -160,6 +161,7 @@ function heard(data: Answer | News): void {
     if (!watcher?.carry) say(undefined, 'nobody is there to connect');
     else watcher.carry(...question).then(say, (e) => say(undefined, e instanceof Error ? e.message : String(e)));
   } else if (data.progress) watcher?.progressed?.(data.progress);
+  else if (data.message !== undefined) watcher?.heard?.(data.message);
   else watcher?.changed?.();
 }
 

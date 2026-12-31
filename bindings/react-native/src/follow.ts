@@ -3,7 +3,7 @@ import type * as core from '#core';
 /** Ends what it came from. More than once does no harm. */
 export type Stop = () => void;
 
-const report = (e: unknown): void => console.error('MindooDB:', e);
+export const report = (e: unknown): void => console.error('MindooDB:', e);
 
 /**
  * Calls `tell` after changes, one call after the other, and with `now` also at the beginning. Whatever

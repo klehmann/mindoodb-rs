@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'administration.dart';
 import 'history.dart';
+import 'live.dart';
 import 'query.dart';
 import 'rust/api.dart' as rust;
 import 'tenant.dart';
@@ -275,6 +276,17 @@ class Database {
 
   static List<T> _list<T>(Object? list, T Function(Json) of) => [for (final r in list as List) of(r as Json)];
   static Json? _object(String? json) => json == null ? null : jsonDecode(json) as Json;
+
+  /// Messages to whoever uses this database right now, such as "is typing" or who looks at what. The server passes them on
+  /// encrypted, and nobody keeps them: what has to last belongs in a document. With [key], one of `Tenant.keys`, only
+  /// those get them who listen with the same one.
+  ///
+  /// ```dart
+  /// final live = team['chat'].live();
+  /// final listening = live.messages.listen((m) => print('${m.from} ${m.kind} ${m.data}'));
+  /// await live.send('typing', {'room': 'lobby'});
+  /// ```
+  LiveChannel live({String? key}) => LiveChannel(_core, name, key);
 
   // ---- documents
 

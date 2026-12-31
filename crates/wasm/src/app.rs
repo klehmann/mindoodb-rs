@@ -395,6 +395,8 @@ methods! {
     "changes"(db: String, number: u32) = |app| app.watch(&db, teller(number)).map(WebWatch);
     "queryChanges"(db: String, query: String, number: u32) = |app| app.watch_query(&db, &query, teller(number)).map(WebWatch);
     "viewChanges"(db: String, design: String, number: u32) = |app| app.watch_view(&db, &design, teller(number)).map(WebWatch);
+    "liveAddress"(db: String, refused: Option<String>) = |app| app.live_address(&db, refused.as_deref()).map(|a| json!(a));
+    "openLive"(db: String, key: Option<String>, event: String) = |app| app.open_live(&db, key.as_deref(), &event).map(|m| m.map(|m| m.json()));
     "newsAddress"(refused: Option<String>) = |app| app.news_address(refused.as_deref()).map(|a| json!(a));
 }
 #[wasm_bindgen]

@@ -27,6 +27,7 @@ import uniffi.mindoodb_ffi.Mindoo
     val to: String? = null, val tenant: String? = null, val sameId: Boolean = false, val history: Boolean = false,
     val after: String? = null, val limit: Int? = null, val file: String? = null, val text: String? = null,
     val key: String? = null, val idPrefix: String? = null, val setup: RawSetup? = null, val query: JsonObject? = null, val since: String? = null,
+    val kind: String? = null, val data: JsonElement? = null,
 )
 internal suspend inline fun <reified T> Mindoo.documents(database: String, request: DocumentRequest): T =
     inBackground { json.decodeFromString(documents(database, json.encodeToString(request))) }

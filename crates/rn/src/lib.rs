@@ -172,19 +172,62 @@ impl Changes {
     fn new(source: impl FnOnce(Tell) -> anyhow::Result<Source>) -> anyhow::Result<Arc<Self>> {
         let (tell, news) = async_channel::bounded(1);
         let new = Arc::new(Self { news, source: Mutex::new(Some(source(Tell(tell))?)) });
-        let mut all = FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
-        all.retain(|c| c.strong_count() > 0);
-        all.push(Arc::downgrade(&new));
+        remember(Arc::downgrade(&new) as Weak<dyn Follower>);
         Ok(new)
     }
+}
+impl Follower for Changes {
     fn end(&self) {
         self.news.close();
         drop(self.source.lock().unwrap_or_else(|e| e.into_inner()).take());
     }
 }
-static FOLLOWED: Mutex<Vec<Weak<Changes>>> = Mutex::new(vec![]);
+/// What others send to whoever uses a database right now.
+#[derive(uniffi::Object)]
+pub struct Messages {
+    news: Receiver<String>,
+    source: Mutex<Option<live::Subscription>>,
+}
+/// So many can wait. Whoever does not even fetch those does not need more.
+const WAITING_MESSAGES: usize = 1000;
+impl Messages {
+    fn new(source: impl FnOnce(Sender<String>) -> anyhow::Result<live::Subscription>) -> anyhow::Result<Arc<Self>> {
+        let (tell, news) = async_channel::bounded(WAITING_MESSAGES);
+        let new = Arc::new(Self { news, source: Mutex::new(Some(source(tell)?)) });
+        remember(Arc::downgrade(&new) as Weak<dyn Follower>);
+        Ok(new)
+    }
+}
+impl Follower for Messages {
+    fn end(&self) {
+        self.news.close();
+        drop(self.source.lock().unwrap_or_else(|e| e.into_inner()).take());
+    }
+}
+#[uniffi::export]
+impl Messages {
+    /// Waits for the next one: a JSON object with `from`, `kind`, `data` and `at`. None after `stop`.
+    pub async fn next(&self) -> Option<String> {
+        self.news.recv().await.ok()
+    }
+    pub async fn stop(&self) {
+        self.news.close();
+        let source = self.source.lock().unwrap_or_else(|e| e.into_inner()).take();
+        unblock(move || drop(source)).await;
+    }
+}
 
-/// Ends all `Changes`. For the start of the JavaScript: when an app loads it again, this library
+trait Follower: Send + Sync {
+    fn end(&self);
+}
+static FOLLOWED: Mutex<Vec<Weak<dyn Follower>>> = Mutex::new(vec![]);
+fn remember(new: Weak<dyn Follower>) {
+    let mut all = FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|c| c.strong_count() > 0);
+    all.push(new);
+}
+
+/// Ends all `Changes` and `Messages`. For the start of the JavaScript: when an app loads it again, this library
 /// stays, and with it threads and connections that nobody can stop any more.
 #[uniffi::export]
 pub fn end_all_changes() {
@@ -509,6 +552,9 @@ aside! {
     /// Something is new on the server, or the connection is back: time for a sync.
     server_changes() -> Arc<Changes> =
         |app| Changes::new(|tell| app.follow_server(move || tell.changed()).map(Source::Server));
+    /// What others send to whoever uses this database right now. `App::documents` sends it.
+    live_messages(db: String, key: Option<String>) -> Arc<Messages> =
+        |app| Messages::new(|tell| app.follow_live(&db, key.as_deref(), move |m| _ = tell.try_send(m.json())));
 }
 
 #[uniffi::export]

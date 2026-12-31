@@ -30,6 +30,8 @@ export interface Crew {
 export interface News {
   watch: number;
   progress?: SyncProgress;
+  /** Of `liveMessages`. */
+  message?: string;
   /** The page brings the answer itself, and says `carried` with this number. */
   carry?: { id: number; question: Question };
 }
@@ -259,14 +261,14 @@ function run({ call, args, on, from }: Call): unknown {
       return { handle: mine, size: file.size() };
     }
   }
-  const isServer = call === 'serverChanges';
+  const isServer = call === 'serverChanges' || call === 'liveMessages';
   if (!isServer && !WATCHES.includes(call)) return app.call(call, args);
   const number = args.at(-1) as number;
   const watch: Watch = { from, number, of: s };
   const mine = ++handles;
   watches.set(mine, watch);
   try {
-    if (isServer) watch.end = listen(on, watch);
+    if (isServer) watch.end = listen(on, watch, call === 'liveMessages' ? { db: args[0] as string, key: args[1] as string | undefined } : undefined);
     else {
       const guard = app.call(call, [...args.slice(0, -1), mine]);
       watch.end = () => guard.free();
@@ -386,14 +388,19 @@ function carry(from: string, watch: number, question: Question): Promise<Uint8Ar
 
 /** The server says something twice a minute. */
 const SILENCE = 75_000;
-function listen(on: number, { from, number }: Watch): () => void {
+/** With `live` for the messages of a database, otherwise for what is new. */
+function listen(on: number, { from, number, of }: Watch, live?: { db: string; key?: string }): () => void {
+  if (of.app.call('server', []) == null) throw new Error('no server is set');
   const over = new AbortController();
   const wait = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
   void (async () => {
     let refused: string | undefined;
     for (let pause = 1000; !over.signal.aborted; pause = Math.min(pause * 2, 60_000)) {
       try {
-        const address = await inTurn(() => apps.get(on)?.app.call('newsAddress', [refused]) as [string, string] | null | undefined);
+        const address = await inTurn(() => {
+          const [what, args] = live ? ['liveAddress', [live.db, refused]] : ['newsAddress', [refused]];
+          return apps.get(on)?.app.call(what as string, args as unknown[]) as [string, string] | null | undefined;
+        });
         // The server cannot do it, or the tenant was closed.
         if (!address) return;
         const [url, token] = address;
@@ -403,15 +410,26 @@ function listen(on: number, { from, number }: Watch): () => void {
         refused = answer.status === 401 ? token : undefined;
         if (!answer.ok || !answer.body) throw new Error(`HTTP ${answer.status}`);
         const reader = answer.body.pipeThrough(new TextDecoderStream()).getReader();
+        let kind = '';
         for (let line = ''; ; ) {
           const timer = setTimeout(() => quiet.abort(), SILENCE);
           const { value, done } = await reader.read().finally(() => clearTimeout(timer));
           if (done) break;
           const lines = (line + value).split(/\r?\n/);
           line = lines.pop()!;
-          // Also at the beginning: something may have happened before.
-          if (lines.some((l) => /^event:\s*(hello|change)\s*$/.test(l))) {
-            pause = 500;
+          const events = lines.flatMap((l) => /^event:\s*(\w+)\s*$/.exec(l)?.[1] ?? []);
+          if (events.includes('hello')) pause = 500;
+          if (live) {
+            for (const l of lines) {
+              if (l === '') kind = '';
+              else if (l.startsWith('event:')) kind = l.slice(6).trim();
+              else if (kind === 'live' && l.startsWith('data:')) {
+                const message = await inTurn(() => apps.get(on)?.app.call('openLive', [live.db, live.key, l.slice(5).trim()]) as string | null | undefined);
+                if (message && !over.signal.aborted) post(from, { watch: number, message });
+              }
+            }
+            // Also at the beginning: something may have happened before.
+          } else if (events.some((e) => e === 'hello' || e === 'change')) {
             if (!over.signal.aborted) post(from, { watch: number });
           }
         }

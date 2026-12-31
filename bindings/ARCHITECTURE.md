@@ -125,7 +125,7 @@ others, recovery. `App::documents` does the same for documents: readers, copies,
 these is a line in the core and a method with types in each language, and no library has to be generated again.
 
 All SDKs use the same names, as far as the languages allow: `share` in Swift is `share` in Dart. Streams of changes are nouns where a
-language has streams (`changes`, `serverChanges`) and begin with `on` where it takes callbacks.
+language has streams (`changes`, `serverChanges`, `messages`) and begin with `on` where it takes callbacks.
 
 Whoever needs more than that adds a method to `App`, to `crates/ffi/src/app.rs`, `crates/dart/src/api.rs`, `crates/rn/src/lib.rs` and `crates/wasm/src/app.rs`, to the four `Database` or
 `Tenant` classes, and to those of `crates/sdk`. Each package has a test that goes through all of it.
@@ -169,7 +169,8 @@ package for Node.js.
   waiting. `src/worker.ts` answers one after the other, with `crates/wasm/src/app.rs` around `App`.
 - There is no second thread. So a sync runs in parts (`App::start_sync`, `App::sync_part`) of about 100 ms, and what the app asks
   meanwhile comes in between. Only a single request to the server cannot be interrupted.
-- News of the server come through a `fetch` that stays open. `App::news_address` has the address with a token.
+- News of the server come through a `fetch` that stays open. `App::news_address` has the address with a token,
+  `App::live_address` that for the messages of one database, which `App::open_live` decrypts.
 - `core::disk` replaces small files such as `account.json` as a whole. In a browser each is a tiny SQLite file, because OPFS
   cannot rename.
 - Cryptography is several times slower there than in a native program. So a signature is checked once and then remembered, stores keep a
