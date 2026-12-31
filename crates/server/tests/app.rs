@@ -1879,8 +1879,11 @@ fn agents_and_history() {
     let steps = json!([{ "do": "set", "field": "state", "value": "done" }]).to_string();
     anna.edit_doc(&bot, &id, &steps, None).unwrap();
     anna.add_file(&bot, &id, "a.txt", "text/plain", b"words").unwrap();
+    wait();
     anna.delete_doc(&bot, &id).unwrap();
+    wait();
     anna.undelete_doc(&bot, &id).unwrap();
+    wait();
     // In a draft, whichever name comes first.
     let draft = anna.create_draft(None).unwrap();
     anna.update_doc(&format!("{}draft:{draft}/notes", agent("run-2")), &id, r#"{ "state": "sold" }"#).unwrap();
