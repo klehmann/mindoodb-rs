@@ -1,6 +1,7 @@
 //! Tools for identity files and servers, and a client for tests and measurements.
 //!   mdb init --name <server1/acme> --data-dir <directory> [--force] [--skip-admin]
 //!   mdb identity info|change-password|export-public <file>
+//!   mdb identity create --name <anna/acme> <file>
 //!   mdb add-to-network --new-server <url> --servers <url,url> --identity <file>
 //!   mdb pull|push|verify|create|edit|files <fixture.json> <store.db> [arg] ; MDB_SERVER overrides the URL
 use anyhow::{bail, ensure, Context, Result};

@@ -308,8 +308,8 @@ You need a MindooDB server. It passes on encrypted entries and cannot read them.
 - **To test, take ours:** `https://demo-server1.mindoodb.com` is open for developers. Everybody may put a tenant on it, without an account. Use it
   for test data only, which may be deleted.
 - **Your own:** [Install a MindooDB server](https://github.com/klehmann/mindoodb-rs/blob/main/README-server.md) tells how, on your computer or on the
-  internet. Setting one up makes an identity file for its administrator, with a password. `publish` takes the content of that file as text, not its
-  path. Keep both out of the apps that you give to others: whoever has them can put tenants on your server.
+  internet. Setting one up makes an identity file for its administrator, with a password: [where it is and what it is
+  for](https://github.com/klehmann/mindoodb-rs/blob/main/README-server.md#put-a-tenant-on-the-server). `publish` takes the content of that file as text, not its path. Keep both out of the apps that you give to others: whoever has them can put tenants on your server.
 
 **1. Anna, who founded the tenant, puts it on the server and makes a link.** She sends it as she likes, or shows it as a QR code. This one
 is for everybody. With `person`, such as `Ben Miller/Acme`, a link is only for that person.
@@ -702,6 +702,9 @@ if ((await tablet.adminKey.state()).access === 'open') {
 }
 ```
 
+- **The other device has to look for requests.** Let your app do that after each `sync`, and `sync` whenever
+  [the server has something new](#sync-and-how-far-it-is). While both apps are open, the answer is there within about a second after the person has agreed. If nobody answers, `state` stays
+  `asked`, so stop waiting after a while: a request is good for ten minutes.
 - **Without the other device**, `adminKey.open` takes the code of the sheet. Alone it opens nothing: it needs a device of the person.
 - **A device that is added while the key is open** gets a part too. One that is added while it is locked gets none: open the key and call
   `share` again, with a new sheet. `adminKey.state` lists the `devices` with a part, so your app can remind the person.
