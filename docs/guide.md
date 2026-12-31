@@ -678,6 +678,7 @@ for (const request of await phone.adminKey.requests()) {
   [the server has something new](#sync-and-how-far-it-is). While both apps are open, the answer is there within about a second after the person has agreed.
 - **`askAndWait` syncs by itself** and ends with `open`, with `refused` if the person said no, or with `asked` if nobody answered in time. A request
   is good for ten minutes, and so long it waits, unless you name a shorter time. If the key is open or whole already, it returns at once. `ask` does not wait: then look at `state` after each `sync`.
+- `isAdmin` stays true while the key is locked.
 - **Without the other device**, `adminKey.open` takes the code of the sheet. Alone it opens nothing: it needs a device of the person.
 - **A device that is added while the key is open** gets a part too. One that is added while it is locked gets none: open the key and call
   `share` again, with a new sheet. `adminKey.state` lists the `devices` with a part, so your app can remind the person.
@@ -697,7 +698,6 @@ for (const request of await phone.adminKey.requests()) {
 4. Destroy the earlier sheet, and print a new one with `recovery.createSheet` as well. The earlier recovery sheet is worthless from then on.
 
 It is still the same key: somebody who has the lost device, its password and an earlier sheet of `share`, or two lost devices, can open it.
-- `isAdmin` stays true while the key is locked.
 
 ### When all devices are lost
 
