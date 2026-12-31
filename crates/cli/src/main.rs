@@ -44,7 +44,9 @@ fn password(question: &str) -> Result<String> {
 }
 
 fn peak_rss_mb() -> f64 {
+    // SAFETY: it consists of numbers only, for which zero is a value.
     let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: `u` is there for the whole call and has the type that is asked for.
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
     let unit = if cfg!(target_os = "macos") { 1.0 } else { 1024.0 };
     u.ru_maxrss as f64 * unit / 1048576.0

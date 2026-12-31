@@ -330,7 +330,6 @@ This section is for Rust developers who want to know what to expect: which commo
 
 ### What is still open
 
-- Not every `unsafe` block has a `// SAFETY:` comment that says why it is sound.
 - `sdk::Error` has a text and a few questions such as `is_wiped`, but no list of kinds to match on. The other languages get only the text of
   most errors.
 - `core` makes most of its modules public, more than users of the library need. Only the interface of `sdk` is meant for programs, and it may still
