@@ -7,7 +7,15 @@ use std::time::{Duration, Instant};
 #[test]
 #[ignore]
 fn devices_find_each_other() {
-    let (a, b) = (IrohEndpoint::bind([41; 32], Reach::Network).unwrap(), IrohEndpoint::bind([42; 32], Reach::Network).unwrap());
+    find_each_other(Reach::Network);
+}
+/// Nothing leaves the machine, so this also runs where there is no network.
+#[test]
+fn programs_on_one_machine_find_each_other() {
+    find_each_other(Reach::Machine);
+}
+fn find_each_other(reach: Reach) {
+    let (a, b) = (IrohEndpoint::bind([41; 32], reach).unwrap(), IrohEndpoint::bind([42; 32], reach).unwrap());
     a.look_around().unwrap();
     b.look_around().unwrap();
     let sees = |x: &IrohEndpoint, y: &IrohEndpoint| x.nearby().iter().any(|id| id == y.id());

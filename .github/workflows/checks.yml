@@ -54,6 +54,9 @@ jobs:
           echo "CC_aarch64_linux_android=$bin/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
           echo "AR_aarch64_linux_android=$bin/llvm-ar" >> "$GITHUB_ENV"
       - run: cargo clippy --locked --target ${{ matrix.target }} -p mindoodb-core -p mdb-iroh -p mindoodb-ffi --lib -- -D warnings
+      - name: Two programs on this Mac find each other by Bonjour
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo test --locked -p mdb-iroh --test near
 
   test:
     name: Tests on Linux
