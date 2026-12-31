@@ -1,4 +1,5 @@
 import type { Expression } from './query.ts';
+import { MindooError } from './mindooError.ts';
 
 /** Acts for the person at this device, see {@link Database.asAgent}. Short labels, never prompts or contents. */
 export interface Agent {
@@ -244,7 +245,7 @@ const GROUPS: Record<ChangesBy, string> = {
   author: '_author', document: 'docId', field: 'field', agent: '_agent', app: '_app', tool: '_tool', run: '_runId',
 };
 export function groupOf(by: ChangesBy): string {
-  if (!Object.hasOwn(GROUPS, by)) throw new Error(`changes cannot be counted by ${by}`);
+  if (!Object.hasOwn(GROUPS, by)) throw new MindooError(`changes cannot be counted by ${by}`, { kind: 'invalid' });
   return GROUPS[by];
 }
 

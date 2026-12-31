@@ -629,7 +629,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_prim_u_8_strict,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiFileReaderReadConstMeta,
         argValues: [that, start, length],
@@ -719,7 +719,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiFileWriterFinishConstMeta,
         argValues: [that],
@@ -754,7 +754,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiFileWriterWriteConstMeta,
         argValues: [that, bytes],
@@ -799,7 +799,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooAddFileConstMeta,
         argValues: [that, db, id, name, mimeType, bytes],
@@ -844,7 +844,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooAddFileFromConstMeta,
         argValues: [that, db, id, name, mimeType, path],
@@ -881,7 +881,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooAddOwnDeviceConstMeta,
         argValues: [that, request],
@@ -920,7 +920,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooAggregateConstMeta,
         argValues: [that, db, query],
@@ -962,7 +962,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFileWriter,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooAppendFileConstMeta,
         argValues: [that, db, id, file],
@@ -995,7 +995,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooCanAddDevicesConstMeta,
         argValues: [that],
@@ -1063,7 +1063,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooChangeDocConstMeta,
         argValues: [that, db, id, update],
@@ -1141,7 +1141,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooChangePasswordConstMeta,
         argValues: [that, old, new_],
@@ -1183,7 +1183,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooChangesSinceConstMeta,
         argValues: [that, db, after, limit],
@@ -1224,7 +1224,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooCommitDraftConstMeta,
         argValues: [that, draft, db, docs],
@@ -1263,7 +1263,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooCreateConstMeta,
         argValues: [dir, label, name, password],
@@ -1302,7 +1302,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooCreateDocConstMeta,
         argValues: [that, db, fields],
@@ -1339,7 +1339,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooCreateDraftConstMeta,
         argValues: [that, label],
@@ -1372,7 +1372,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_local_database,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDatabasesConstMeta,
         argValues: [that],
@@ -1409,7 +1409,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDecideDeviceConstMeta,
         argValues: [that, id, approve],
@@ -1448,7 +1448,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDecideJoinRequestConstMeta,
         argValues: [that, id, accept],
@@ -1488,7 +1488,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDeleteDatabaseConstMeta,
         argValues: [that, db, unsentToo],
@@ -1528,7 +1528,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDeleteDocConstMeta,
         argValues: [that, db, id],
@@ -1565,7 +1565,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDeleteTenantConstMeta,
         argValues: [that, anyway],
@@ -1624,7 +1624,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_device,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDevicesConstMeta,
         argValues: [that],
@@ -1663,7 +1663,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDiscardDraftConstMeta,
         argValues: [that, draft, db, docs],
@@ -1702,7 +1702,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDocConstMeta,
         argValues: [that, db, id],
@@ -1743,7 +1743,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDocAfterConstMeta,
         argValues: [that, db, id, change],
@@ -1782,7 +1782,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDocumentsConstMeta,
         argValues: [that, db, request],
@@ -1821,7 +1821,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDraftChangesConstMeta,
         argValues: [that, draft, db],
@@ -1862,7 +1862,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDraftDiffConstMeta,
         argValues: [that, draft, db, id],
@@ -1895,7 +1895,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooDraftsConstMeta,
         argValues: [that],
@@ -1936,7 +1936,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooEditDocConstMeta,
         argValues: [that, db, id, steps, since],
@@ -1975,7 +1975,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_prim_u_8_strict,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooExportDocsConstMeta,
         argValues: [that, db, docs],
@@ -2016,7 +2016,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_prim_u_8_strict,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooFileConstMeta,
         argValues: [that, db, id, file],
@@ -2061,7 +2061,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_prim_u_8_strict,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooFileRangeConstMeta,
         argValues: [that, db, id, file, start, end],
@@ -2100,7 +2100,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooFilesConstMeta,
         argValues: [that, db, id],
@@ -2231,7 +2231,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooHistoryConstMeta,
         argValues: [that, db, id, from, limit],
@@ -2270,7 +2270,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooImportDocsConstMeta,
         argValues: [that, db, archive],
@@ -2311,7 +2311,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooInviteConstMeta,
         argValues: [that, label, days, person],
@@ -2370,7 +2370,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooIsApprovedConstMeta,
         argValues: [that],
@@ -2427,7 +2427,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_join_request,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooJoinRequestsConstMeta,
         argValues: [that],
@@ -2460,7 +2460,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooLabelConstMeta,
         argValues: [that],
@@ -2495,7 +2495,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooManageConstMeta,
         argValues: [that, request],
@@ -2530,7 +2530,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooOpenConstMeta,
         argValues: [dir, password],
@@ -2572,7 +2572,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFileReader,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooOpenFileConstMeta,
         argValues: [that, db, id, file],
@@ -2605,7 +2605,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_own_device,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooOwnDevicesConstMeta,
         argValues: [that],
@@ -2636,7 +2636,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooPauseConstMeta,
         argValues: [that],
@@ -2675,7 +2675,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooPublishConstMeta,
         argValues: [that, url, user, password],
@@ -2714,7 +2714,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooQueryConstMeta,
         argValues: [that, db, query],
@@ -2751,7 +2751,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_join_request,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooReadRequestConstMeta,
         argValues: [that, text],
@@ -2792,7 +2792,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooRemoveFileConstMeta,
         argValues: [that, db, id, file],
@@ -2829,7 +2829,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooRemoveOwnDeviceConstMeta,
         argValues: [that, id],
@@ -2871,7 +2871,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooRestoreDocConstMeta,
         argValues: [that, db, id, change],
@@ -2914,7 +2914,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooSaveFileConstMeta,
         argValues: [that, db, id, file, path],
@@ -2955,7 +2955,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooSearchConstMeta,
         argValues: [that, db, words, limit],
@@ -3020,7 +3020,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooSetFieldsConstMeta,
         argValues: [that, db, config],
@@ -3059,7 +3059,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooSetSearchConstMeta,
         argValues: [that, db, config],
@@ -3098,7 +3098,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooStartDirectConstMeta,
         argValues: [that, reach, label],
@@ -3240,7 +3240,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooTextConstMeta,
         argValues: [that, db, id, field],
@@ -3279,7 +3279,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooUndeleteDocConstMeta,
         argValues: [that, db, id],
@@ -3388,7 +3388,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooUpdateDocConstMeta,
         argValues: [that, db, id, fields],
@@ -3429,7 +3429,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooViewConstMeta,
         argValues: [that, db, design, page],
@@ -3462,7 +3462,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_own_device,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooWaitingDevicesConstMeta,
         argValues: [that],
@@ -3505,7 +3505,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerViewWalk,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooWalkConstMeta,
         argValues: [that, db, design, options],
@@ -3685,7 +3685,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFileWriter,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiMindooWriteFileConstMeta,
         argValues: [that, db, id, name, mimeType],
@@ -3722,7 +3722,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiViewWalkAskConstMeta,
         argValues: [that, request],
@@ -3762,7 +3762,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiAskToJoinConstMeta,
         argValues: [dir, link, name, password, device],
@@ -3792,7 +3792,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiDeleteAtConstMeta,
         argValues: [dir],
@@ -3827,7 +3827,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiEnterConstMeta,
         argValues: [dir, password, server],
@@ -3857,7 +3857,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiGuestConstMeta,
         argValues: [request],
@@ -3919,7 +3919,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiRecoverConstMeta,
         argValues: [dir, password, device, help, server],
@@ -3957,7 +3957,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiRequestToJoinConstMeta,
         argValues: [dir, name, password, device],
@@ -4014,7 +4014,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiSetStorageConstMeta,
         argValues: [dir, storage],
@@ -4044,7 +4044,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiWaitingCodeConstMeta,
         argValues: [dir],
@@ -4072,7 +4072,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
         constMeta: kCrateApiWaitingRequestConstMeta,
         argValues: [dir],
@@ -4272,6 +4272,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  double dco_decode_box_autoadd_f_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as double;
+  }
+
+  @protected
   SyncProgress dco_decode_box_autoadd_sync_progress(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_sync_progress(raw);
@@ -4394,6 +4400,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MindooException dco_decode_mindoo_exception(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return MindooException(
+      message: dco_decode_String(arr[0]),
+      kindName: dco_decode_String(arr[1]),
+      wait: dco_decode_opt_box_autoadd_f_64(arr[2]),
+      attemptsLeft: dco_decode_opt_box_autoadd_u_32(arr[3]),
+      isLocked: dco_decode_bool(arr[4]),
+    );
+  }
+
+  @protected
   String? dco_decode_opt_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_String(raw);
@@ -4410,6 +4431,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         : dco_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
             raw,
           );
+  }
+
+  @protected
+  double? dco_decode_opt_box_autoadd_f_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_f_64(raw);
   }
 
   @protected
@@ -4727,6 +4754,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  double sse_decode_box_autoadd_f_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_f_64(deserializer));
+  }
+
+  @protected
   SyncProgress sse_decode_box_autoadd_sync_progress(
     SseDeserializer deserializer,
   ) {
@@ -4887,6 +4920,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MindooException sse_decode_mindoo_exception(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_message = sse_decode_String(deserializer);
+    var var_kindName = sse_decode_String(deserializer);
+    var var_wait = sse_decode_opt_box_autoadd_f_64(deserializer);
+    var var_attemptsLeft = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_isLocked = sse_decode_bool(deserializer);
+    return MindooException(
+      message: var_message,
+      kindName: var_kindName,
+      wait: var_wait,
+      attemptsLeft: var_attemptsLeft,
+      isLocked: var_isLocked,
+    );
+  }
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -4908,6 +4958,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       return (sse_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMindoo(
         deserializer,
       ));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  double? sse_decode_opt_box_autoadd_f_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_f_64(deserializer));
     } else {
       return null;
     }
@@ -5224,7 +5285,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.setupAndSerialize(
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
       ),
       serializer,
@@ -5241,7 +5302,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.setupAndSerialize(
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
       ),
       serializer,
@@ -5258,7 +5319,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.setupAndSerialize(
         codec: SseCodec(
           decodeSuccessData: sse_decode_sync_event,
-          decodeErrorData: sse_decode_AnyhowException,
+          decodeErrorData: sse_decode_mindoo_exception,
         ),
       ),
       serializer,
@@ -5288,6 +5349,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self,
       serializer,
     );
+  }
+
+  @protected
+  void sse_encode_box_autoadd_f_64(double self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_f_64(self, serializer);
   }
 
   @protected
@@ -5438,6 +5505,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_mindoo_exception(
+    MindooException self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.message, serializer);
+    sse_encode_String(self.kindName, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.wait, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.attemptsLeft, serializer);
+    sse_encode_bool(self.isLocked, serializer);
+  }
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -5461,6 +5541,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         self,
         serializer,
       );
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_f_64(double? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_f_64(self, serializer);
     }
   }
 

@@ -6,6 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")"; ROOT=$(cd ../.. && pwd)
 dart pub get
 "${FRB:-$ROOT/.data/tools/bin/flutter_rust_bridge_codegen}" generate
+# It takes for granted that errors in streams are of anyhow. Ours have a kind.
+g=lib/src/rust/frb_generated.dart; grep -q 'decodeErrorData: sse_decode_AnyhowException' $g
+sed -i.bak 's/decodeErrorData: sse_decode_AnyhowException/decodeErrorData: sse_decode_mindoo_exception/' $g; rm $g.bak
 cd "$ROOT"; N=bindings/dart/native
 L=libmindoodb_dart; export MACOSX_DEPLOYMENT_TARGET=14.0 IPHONEOS_DEPLOYMENT_TARGET=17.0
 . sdks/symbols.sh flutter

@@ -35,10 +35,15 @@ const IDLE: Duration = Duration::from_secs(300);
 const AT_ONCE: (u32, u32) = (64, 16);
 
 fn broken(why: impl Into<String>) -> anyhow::Error {
-    anyhow!(why.into())
+    std::io::Error::new(std::io::ErrorKind::ConnectionReset, why.into()).into()
 }
-fn err(e: anyhow::Error) -> JsError {
-    JsError::new(&format!("{e:#}"))
+fn err(e: anyhow::Error) -> JsValue {
+    let js = js_sys::Error::new(&format!("{e:#}"));
+    // As in `crates/wasm`. The rest has the kind "other".
+    if e.chain().any(|c| c.is::<std::io::Error>()) {
+        _ = js_sys::Reflect::set(&js, &"kind".into(), &"network".into());
+    }
+    js.into()
 }
 
 /// Native programs call the relays of n0 by names with a dot at the end. WebKit cannot connect to such a name.
@@ -84,7 +89,7 @@ pub struct WebEndpoint {
 }
 /// With `relay` nobody else is asked for anything, and all that connect with each other have to use it.
 #[wasm_bindgen]
-pub async fn bind(key: &[u8], relay: Option<String>) -> Result<WebEndpoint, JsError> {
+pub async fn bind(key: &[u8], relay: Option<String>) -> Result<WebEndpoint, JsValue> {
     let run = async {
         let key: [u8; 32] = key.try_into().context("a key has 32 bytes")?;
         let relay: Option<RelayUrl> = relay.map(|r| r.parse().with_context(|| format!("{r} is not the address of a relay"))).transpose()?;
@@ -112,7 +117,7 @@ impl WebEndpoint {
         EndpointTicket::new(self.endpoint.addr()).to_string()
     }
     /// The frame that comes back for this one, on a stream of its own.
-    pub async fn ask(&self, address: String, frame: Vec<u8>) -> Result<Vec<u8>, JsError> {
+    pub async fn ask(&self, address: String, frame: Vec<u8>) -> Result<Vec<u8>, JsValue> {
         let run = async {
             let (_send, mut recv) = self.call(&address, &frame).await?;
             timeout(PATIENCE, frames::read(&mut recv)).await.map_err(|_| broken("no answer in time"))??.context("Iroh stream closed")
@@ -120,7 +125,7 @@ impl WebEndpoint {
         run.await.map_err(err)
     }
     /// Each frame that comes back, until the stream ends or `each` returns true.
-    pub async fn listen(&self, address: String, frame: Vec<u8>, each: Function) -> Result<(), JsError> {
+    pub async fn listen(&self, address: String, frame: Vec<u8>, each: Function) -> Result<(), JsValue> {
         let run = async {
             let (_send, mut recv) = self.call(&address, &frame).await?;
             while let Some(f) = timeout(SILENCE, frames::read(&mut recv)).await.map_err(|_| broken("nothing in time"))?? {

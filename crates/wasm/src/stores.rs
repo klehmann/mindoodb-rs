@@ -1,5 +1,5 @@
 //! The browser's private file system as the place for databases: one file with all of them, see `mindoodb_drive`.
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use mindoodb_core::disk::{use_pool, Pool};
 use mindoodb_drive::{install, Disk, Drive};
 use std::cell::RefCell;
@@ -15,9 +15,10 @@ thread_local! { static DRIVE: RefCell<Option<Drive<File>>> = const { RefCell::ne
 struct File(FileSystemSyncAccessHandle);
 fn told(e: JsValue) -> anyhow::Error {
     match e.dyn_ref::<js_sys::Error>() {
-        Some(e) => anyhow!("{}: {}", String::from(e.name()), String::from(e.message())),
-        None => anyhow!("{e:?}"),
+        Some(e) => std::io::Error::other(format!("{}: {}", String::from(e.name()), String::from(e.message()))),
+        None => std::io::Error::other(format!("{e:?}")),
     }
+    .into()
 }
 fn at(at: u64) -> FileSystemReadWriteOptions {
     let o = FileSystemReadWriteOptions::new();

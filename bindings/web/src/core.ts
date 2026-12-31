@@ -2,6 +2,7 @@
 // only place where files can be used without waiting, see worker.ts.
 import { ask, Held, type Core, nextNumber, type Watcher, watchers } from './line.ts';
 import type { Connected, OnePart, With } from './worker.ts';
+import { MindooError } from '../../react-native/src/mindooError.ts';
 
 export interface SyncProgress {
   /** Of all databases, from 0 to 1. */
@@ -66,6 +67,8 @@ export interface JoinRequest {
 export enum Storage { Encrypted, Plain, Files }
 export enum Reach { Everywhere, Network, Machine }
 export const takesBlobs: boolean = true;
+/** The worker says so with the kind of the error. */
+export const isPanic = (_: unknown): boolean => false;
 
 // ---- before there is a tenant
 
@@ -73,7 +76,7 @@ export const newPassword = (): string =>
   Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
 export const hasTenant = (dir: string): Promise<boolean> => ask('hasTenant', [dir]);
 export async function setStorage(_: string, storage: Storage): Promise<void> {
-  if (storage !== Storage.Encrypted) throw new Error('In browsers everything is encrypted.');
+  if (storage !== Storage.Encrypted) throw new MindooError('In browsers everything is encrypted.', { kind: 'invalid' });
 }
 export const askToJoin = (dir: string, link: string, name: string, password: string, device: string): Promise<string> =>
   ask('askToJoin', [dir, link, name, password, device]);
@@ -227,7 +230,7 @@ export class Mindoo {
 
   sync(device: string | undefined, dbs: string[]): SyncRun {
     const direct = this.direct?.with;
-    if (device !== undefined && !direct) throw new Error('This device is not connected directly.');
+    if (device !== undefined && !direct) throw new MindooError('This device is not connected directly.', { kind: 'network' });
     const run = new SyncRun(this.held, dbs, () => this.syncing.delete(run), device === undefined ? undefined : { device, direct: direct! });
     this.syncing.add(run);
     return run;
@@ -274,7 +277,7 @@ export class Mindoo {
   /** The watcher starts it again when the core runs in another tab. */
   private direct?: { watcher: number; with: Connected };
   startDirect = async (reach: Reach, label: string): Promise<void> => {
-    if (reach !== Reach.Everywhere) throw new Error('A browser reaches other devices only over the internet, with a relay.');
+    if (reach !== Reach.Everywhere) throw new MindooError('A browser reaches other devices only over the internet, with a relay.', { kind: 'invalid' });
     const how: Connected = [label, relay];
     const again = () => this.ask<void>('startDirect', ...how);
     await again();
@@ -301,7 +304,7 @@ let relay: string | undefined;
  */
 export const useRelay = (address: string | undefined): void => void (relay = address);
 const noPaths = (): Promise<never> =>
-  Promise.reject(new Error('Browsers have no paths. Use addFile, which takes a File, and openFile or fileAsBlob.'));
+  Promise.reject(new MindooError('Browsers have no paths. Use addFile, which takes a File, and openFile or fileAsBlob.', { kind: 'invalid' }));
 
 /** Room for one: whoever is told once looks at everything that changed so far. */
 class Latest<T> {

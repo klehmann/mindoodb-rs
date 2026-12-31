@@ -235,6 +235,12 @@ and writes names in the text the way Rust does. `sdks/rust_snippets.py` compiles
 library is a dynamic framework, because the static one has 250 MB for each processor and GitHub takes no file above 100 MB.
 `sdks/no_paths.py` takes the home directory of whoever built them out of the libraries.
 
+**What kind of failure an error is** the core decides, in `error.rs`, and nobody else. The bindings hand on its name with the text, the time to wait, and
+what is left after a wrong PIN; each wrapper makes the enum of its language of the name (`Errors.swift`, `Errors.kt`, `errors.dart`, `mindooError.ts`), and
+an unknown name is `other`. A new kind goes into the core, these four files, Blood's `ask.blood` and the table in `docs/guide.md`; `sdks/kinds.py` checks that none
+is missing. In JavaScript the generated class would hide the fields in `inner`, so `bindings/react-native/build.sh` puts `MindooError` in its place. In
+browsers the worker sends the fields of an error, because a message between threads would keep only its text.
+
 **When something goes wrong inside of the library**, an app developer should see where. `crash.rs` keeps the place of each panic, because Rust gives
 only the message to whoever catches it. Every binding adds it, so the error in the app ends with `(crates/core/src/….rs:77)`: `sdks/panics.py` changes the
 Swift and Kotlin that UniFFI writes, `dart/src/handler.rs` and `rn/src/lib.rs` do it in Rust, and the browser asks for `last_panic`. On phones the

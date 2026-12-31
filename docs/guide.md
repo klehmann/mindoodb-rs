@@ -1228,6 +1228,121 @@ If the connection breaks or the app is closed, nothing is lost: the next sync go
   listen when the tenant is on a server. `publish` also sends the documents that are there already.
 - **`refused`** in the result says how many changes the server did not take, because the person may not make them.
 
+### When something goes wrong
+
+Everything that fails has a text for people and a **kind** for your program: ask for the password again, wait, or say that there is no
+connection. Do not compare the text; it can change.
+
+```swift
+do {
+    try await team.sync()
+} catch {
+    switch ErrorKind(error) {
+    case .network, .server: offline = true                           // try again later
+    case .rateLimited: wait = (error as? MindooError)?.retryAfter    // if the server said how long
+    case .notMember, .revoked: showNoAccess()
+    default: show(error.localizedDescription)
+    }
+}
+```
+
+```kotlin
+try {
+    team.sync()
+} catch (e: MindooException) {
+    when (e.kind) {
+        ErrorKind.Network, ErrorKind.Server -> offline = true        // try again later
+        ErrorKind.RateLimited -> wait = e.retryAfter                 // if the server said how long
+        ErrorKind.NotMember, ErrorKind.Revoked -> showNoAccess()
+        else -> show(e.message)
+    }
+}
+```
+
+```rust
+use mindoodb::ErrorKind;
+
+let (mut offline, mut wait) = (false, None);
+if let Err(e) = team.sync(&[]) {
+    match e.kind() {
+        ErrorKind::Network | ErrorKind::Server => offline = true, // try again later
+        ErrorKind::RateLimited => wait = e.retry_after(),         // if the server said how long
+        ErrorKind::NotMember | ErrorKind::Revoked => show_no_access(),
+        _ => eprintln!("{e}"),
+    }
+}
+```
+
+```dart
+try {
+  await team.sync();
+} on MindooException catch (e) {
+  switch (e.kind) {
+    case ErrorKind.network || ErrorKind.server: offline = true;      // try again later
+    case ErrorKind.rateLimited: wait = e.retryAfter;                 // if the server said how long
+    case ErrorKind.notMember || ErrorKind.revoked: showNoAccess();
+    default: show('$e');
+  }
+}
+```
+
+```ts
+try {
+  await team.sync();
+} catch (e) {
+  switch (errorKind(e)) {
+    case 'network': case 'server': offline = true; break;            // try again later
+    case 'rateLimited': wait = (e as MindooError).retryAfter; break; // seconds, if the server said how long
+    case 'notMember': case 'revoked': showNoAccess(); break;
+    default: show(String(e));
+  }
+}
+```
+
+| Kind | What happened | What a program can do |
+|---|---|---|
+| `wrongPassword` | It does not open this tenant, the administrator's key or the sheet. | Ask again. |
+| `noServer` | No server is set or named. | `publish` first, or go on without. |
+| `network` | The server or the other device cannot be reached, or the connection broke. | Try again later. |
+| `server` | The server failed or answered something unexpected. | Try again later. |
+| `rateLimited` | The server wants to be left alone for a while. | Wait, as long as it says. |
+| `accessDenied` | The rules of the tenant do not allow it. | Say so. |
+| `notMember` | The server does not know this device, or not any more. | Treat it like `revoked`. |
+| `revoked` | An administrator took the access away. | Say so, and offer to delete the tenant here. |
+| `wiped` | An administrator had the tenant deleted from this device. | Go back to the start. |
+| `onlyHere` | Deleting would lose changes that are only on this device. | Sync first, or ask. |
+| `notFound`, `deleted` | There is no such document, or not any more. | Leave the page. |
+| `notHereYet` | Something it needs has not been synced yet. | Sync, then try again. |
+| `tooLarge` | Too large for this device or for the server. | Say so. |
+| `updateNeeded` | A newer version of the app wrote the data. | Ask for an update. |
+| `damaged`, `storage` | A file is damaged, or cannot be read or written: the disk may be full. | Say so. |
+| `linkRefused` | An invitation or a link is not good any more, or the PIN is wrong. | Ask for the PIN again, or for a new link. |
+| `recoveryRefused` | Coming back does not work with what is there. | Show the text. |
+| `invalid` | The call is wrong, such as a query or a formula. | Correct your program. |
+| `bug` | A mistake in MindooDB. The text names the place. | Please report it. |
+| `other` | Anything else. | Show the text. |
+
+<!-- for kotlin,jvm,rust -->
+In code these names begin with a capital letter: `ErrorKind.WrongPassword`.
+<!-- end -->
+- **There may be more kinds in later versions**, so always have a branch for the rest.
+- **A wrong PIN** of a guest's link says how many more may be wrong, and whether the link is locked now: `attemptsLeft`, `isLocked`.
+<!-- for swift -->
+- `ErrorKind(error)` takes any error: what does not come from MindooDB is `.other`. A task that was cancelled throws `CancellationError`, as
+  everywhere in Swift.
+<!-- end -->
+<!-- for kotlin,jvm -->
+- `ErrorKind.of(e)` takes any exception: what does not come from MindooDB is `Other`. A mistake in MindooDB is no `MindooException`, but has
+  the kind `Bug` there. A coroutine that was cancelled throws `CancellationException`, as everywhere in Kotlin.
+<!-- end -->
+<!-- for dart -->
+- `ErrorKind.of(e)` takes anything that was thrown: what does not come from MindooDB is `other`. A mistake in MindooDB is no
+  `MindooException`, but has the kind `bug` there.
+<!-- end -->
+<!-- for react-native,web,node -->
+- `errorKind(e)` takes anything that was thrown: what does not come from MindooDB is `other`.
+<!-- end -->
+
 <!-- for swift,kotlin,jvm,dart,react-native,rust,node -->
 ### Without a server, from device to device
 

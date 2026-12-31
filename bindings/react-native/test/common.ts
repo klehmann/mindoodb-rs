@@ -1,7 +1,7 @@
 // Tests for every platform of these sources: with Node.js, see tenant.test.ts, and in browsers, see
 // ../../web/test.
 import {
-  GuestRefused, Guests, Tenant, type LiveMessage, and, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query, type UnreadFile, type ViewRow,
+  GuestRefused, Guests, MindooError, Tenant, type LiveMessage, and, errorKind, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query, type UnreadFile, type ViewRow,
 } from '../src/index.ts';
 
 export interface Assert {
@@ -32,6 +32,20 @@ test('another password', async (dir, assert: Assert) => {
   const again = await Tenant.open(at, { password: 'new' });
   assert.equal((await again.database<{ title: string }>('notes').document(id))?.title, 'Milk');
   again.close();
+});
+
+test('kinds of errors', async (dir, assert: Assert) => {
+  const team = await Tenant.create(`${dir}/t`, { label: 'Our team', name: 'anna/team', password: 'secret' });
+  const kind = (work: Promise<unknown>) => work.then(() => undefined, errorKind);
+  assert.equal(await kind(Tenant.open(`${dir}/t`, { password: 'wrong' })), 'wrongPassword');
+  assert.equal(await kind(team.sync()), 'noServer');
+  assert.equal(await kind(team.publish('http://127.0.0.1:9')), 'network');
+  assert.equal(await kind(team.database('notes').query({ filter: { no: 'expression' } } as any)), 'invalid');
+  assert.equal(errorKind(new Error()), 'other');
+  assert.equal(errorKind(undefined), 'other');
+  const e: unknown = await team.sync().catch((e) => e);
+  assert.ok(e instanceof MindooError && `${e}` === 'MindooError: no server is set' && !('retryAfter' in e));
+  team.close();
 });
 
 test('everything on one device', async (dir, assert: Assert) => {
@@ -735,7 +749,7 @@ export async function moreForAdministrators(dir: string, assert: Assert, url: st
     () => undefined,
     (e) => e,
   );
-  assert.ok(refused instanceof GuestRefused && !refused.isLocked && refused.attemptsLeft! > 0);
+  assert.ok(refused instanceof GuestRefused && errorKind(refused) === 'linkRefused' && !refused.isLocked && refused.attemptsLeft! > 0);
   const content = await Guests.open(link, { pin: '4711' });
   assert.deepEqual([content.fields.title, content.files[0]!.fileName, [...content.files[0]!.data]], ['Report', 'a.txt', [72, 105]]);
   const upload = await guests.createUploadLink('gfolders_in', { ...options, readers: ['Ben Miller/Acme'] });

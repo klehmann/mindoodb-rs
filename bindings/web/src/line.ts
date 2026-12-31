@@ -3,7 +3,10 @@
 // what they had open.
 import { CORE, DIRECTORY, EVERYBODY, isWrite, PAGE } from './names.ts';
 import type { SyncProgress } from './core.ts';
-import type { Answer, Call, Crew, News } from './worker.ts';
+import type { Answer, Call, Crew, News, Problem } from './worker.ts';
+import { MindooError } from '../../react-native/src/mindooError.ts';
+
+const told = ({ message, ...about }: Problem): Error => new MindooError(message, about);
 
 /** For somebody who has the files to say so. An app with a version from before does not. */
 const PATIENCE = 5000;
@@ -41,7 +44,7 @@ export class Core {
     if (isBegun) return void (asked.isBegun = true);
     this.waiting.delete(id);
     if (error === undefined) asked.done(value);
-    else asked.failed(new Error(error));
+    else asked.failed(told(error));
   }
   end(e?: Error): void {
     this.isGone = true;
@@ -119,7 +122,7 @@ function hire(core: Worker, many: number): void {
   core.postMessage({ crew } satisfies Crew, crew);
 }
 /** What a worker says to its own page only. */
-export type ToOwn = { leads: string } | { isOpen: true } | { hire: number } | { over: true; broken?: string; failed?: string };
+export type ToOwn = { leads: string } | { isOpen: true } | { hire: number } | { over: true; broken?: Problem; failed?: Problem };
 let isMine = false;
 /** For other tabs, as long as the core runs here. */
 let calls: BroadcastChannel | undefined;
@@ -147,8 +150,8 @@ function start(): void {
     if (isMine) lost();
     isMine = false;
     // Nothing works after the core itself broke off, unless it was for another tab.
-    if (data.broken) end(new Error(data.broken));
-    else if (data.failed) failed(new Error(data.failed));
+    if (data.broken) end(told(data.broken));
+    else if (data.failed) failed(told(data.failed));
     else if (isNeeded()) begin();
   };
 }

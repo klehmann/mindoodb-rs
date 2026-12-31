@@ -185,6 +185,20 @@ void main() {
     await expectLater(Tenant.askToJoin('${dir.path}/u', link: 'nonsense', name: 'x', password: 'y', device: 'z'), fails);
   });
 
+  test('kinds of errors', () async {
+    final team = await Tenant.create('${dir.path}/t', label: 'Our team', name: 'anna/team', password: 'secret');
+    Future<ErrorKind?> kind(Future<void> Function() work) => work().then((_) => null, onError: (Object e) => ErrorKind.of(e));
+    expect(await kind(() => Tenant.open('${dir.path}/t', password: 'wrong')), ErrorKind.wrongPassword);
+    expect(await kind(team.sync), ErrorKind.noServer);
+    expect(await kind(() => team.publish('http://127.0.0.1:9')), ErrorKind.network);
+    expect(await kind(() async => team['notes'].query(more: {'filter': {'no': 'expression'}})), ErrorKind.invalid);
+    expect(await kind(() async => throw StateError('')), ErrorKind.other);
+    const e = MindooException(message: 'slow down', kindName: 'rateLimited', wait: 1.5, isLocked: false);
+    expect((e.kind, e.retryAfter, '$e'), (ErrorKind.rateLimited, const Duration(milliseconds: 1500), 'slow down'));
+    expect(const MindooException(message: '', kindName: 'later', isLocked: false).kind, ErrorKind.other);
+    team.close();
+  });
+
   test('files in pieces', () async {
     final team = await Tenant.create('${dir.path}/t', label: 'Films', name: 'Anna Smith/Acme', password: 'secret');
     final films = team['films'];

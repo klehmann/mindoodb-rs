@@ -25,6 +25,7 @@ fn user_confirmed(device: &str, code: &str) -> bool { true }
 fn show(code: &str) {}
 fn print_page(code: &str) {}
 fn show_edit_button() {}
+fn show_no_access() {}
 fn show_progress(fraction: f64) {}
 fn show_rows(rows: Vec<ViewRow>) {}
 fn show_items(rows: Vec<Doc<Item>>) {}

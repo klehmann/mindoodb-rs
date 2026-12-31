@@ -12,7 +12,7 @@ use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 use web_sys::{Blob, FileReaderSync};
 
-type Js<T> = Result<T, JsError>;
+type Js<T> = Result<T, JsValue>;
 
 thread_local! {
     static CHANGED: RefCell<Function> = RefCell::default();
@@ -444,7 +444,7 @@ impl WebApp {
             (_, _, Some(id)) => With::Device(id),
             (Some(url), None, _) => With::Server(url),
             (Some(url), Some(who), _) => With::ServerAs(url, who),
-            _ => return Err(err("with whom?")),
+            _ => return Err(err(anyhow::anyhow!("with whom?"))),
         };
         self.sync.replace(Some(self.app.start_sync_of(with, db, part(first), part(last)).map_err(err)?));
         Ok(())
@@ -485,7 +485,7 @@ impl WebApp {
     }
     /// The batch that takes longer than this many milliseconds is the last one for now.
     pub fn sync_part(&self, budget: f64, cancel: bool) -> Js<JsValue> {
-        let mut run = self.sync.take().ok_or_else(|| err("there is no sync"))?;
+        let mut run = self.sync.take().ok_or_else(|| err(anyhow::anyhow!("there is no sync")))?;
         if cancel {
             run.cancel();
         }

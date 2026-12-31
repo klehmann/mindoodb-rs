@@ -1,6 +1,7 @@
 export { AdminKey } from './adminKey.ts';
 export type { AdminAccess, AdminKeyRequest, AdminKeySheet, AdminKeyState } from './adminKey.ts';
 export { Administration } from './administration.ts';
+export * from './errors.ts';
 export * from './guests.ts';
 export * from './keys.ts';
 export * from './provisioning.ts';

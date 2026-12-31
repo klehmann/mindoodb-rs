@@ -4,28 +4,46 @@
 use async_channel::{Receiver, Sender};
 use mindoodb_core::app::{self, App};
 use mindoodb_core::crash::placed;
-use mindoodb_core::{live, store, watch};
+use mindoodb_core::{error, live, store, watch};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
 uniffi::setup_scaffolding!();
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
-#[uniffi(flat_error)] // Which makes its text the `message` in JavaScript.
 pub enum MindooError {
     #[error("{reason}")]
-    Failed { reason: String },
+    Failed {
+        reason: String,
+        /// One of `ErrorKind`, by its name in the core.
+        kind_name: String,
+        /// Seconds the server wants to be left alone.
+        wait: Option<f64>,
+        /// Wrong PINs that are left.
+        attempts_left: Option<u32>,
+        is_locked: bool,
+    },
 }
 type Result<T> = std::result::Result<T, MindooError>;
 
-fn err(e: impl std::fmt::Display) -> MindooError {
-    MindooError::Failed { reason: format!("{e:#}") }
+fn failed(e: &anyhow::Error) -> MindooError {
+    let info = error::info(e);
+    MindooError::Failed {
+        reason: format!("{e:#}"),
+        kind_name: info.kind.name().into(),
+        wait: info.retry_after.map(|w| w.as_secs_f64()),
+        attempts_left: info.attempts_left,
+        is_locked: info.is_locked,
+    }
+}
+fn err(e: impl Into<anyhow::Error>) -> MindooError {
+    failed(&e.into())
 }
 /// On another thread. What goes wrong there says where.
 fn unblock<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> blocking::Task<T> {
     blocking::unblock(move || placed(f))
 }
-async fn aside<T: Send + 'static, E: std::fmt::Display + Send + 'static>(
+async fn aside<T: Send + 'static, E: Into<anyhow::Error> + Send + 'static>(
     f: impl FnOnce() -> std::result::Result<T, E> + Send + 'static,
 ) -> Result<T> {
     unblock(move || f().map_err(err)).await
@@ -262,7 +280,7 @@ impl SyncRun {
     }
     /// Once.
     pub async fn result(&self) -> Result<SyncResult> {
-        self.end.recv().await.map_err(|_| err("the sync broke off"))?
+        self.end.recv().await.map_err(|_| err(anyhow::anyhow!("the sync broke off")))?
     }
 }
 

@@ -1,6 +1,7 @@
 // Runs the core. It does one thing after the other; a sync in parts, so that queries get their turn.
 // A request to the server is waited for here: until it is answered, nothing else happens.
 import init, * as wasm from '../wasm/mindoodb_wasm.js';
+import { MindooError, type ErrorDetails } from '../../react-native/src/mindooError.ts';
 import type { SyncProgress } from './core.ts';
 import { Direct, type Question } from './direct.ts';
 import type { FromHelper, ToHelper } from './helper.ts';
@@ -16,10 +17,14 @@ export interface Call {
   /** The page. */
   from: string;
 }
+/** An error, for the way to the page. */
+export interface Problem extends ErrorDetails {
+  message: string;
+}
 export interface Answer {
   id: number;
   value?: unknown;
-  error?: string;
+  error?: Problem;
   /** There is no answer yet, but from now on something may have happened. */
   isBegun?: true;
 }
@@ -127,7 +132,7 @@ function forgetTenant(s: Shared): void {
 }
 
 async function start(): Promise<void> {
-  if (!navigator.storage?.getDirectory) throw new Error('This browser has no private files for MindooDB.');
+  if (!navigator.storage?.getDirectory) throw new MindooError('This browser has no private files for MindooDB.', { kind: 'storage' });
   code = (await init(), (init as unknown as { __wbindgen_wasm_module?: WebAssembly.Module }).__wbindgen_wasm_module);
   wasm.check_ahead(HELPERS > 0);
   wasm.listen(
@@ -139,7 +144,7 @@ async function start(): Promise<void> {
   );
   // The browser itself only says that it was a "transient reason".
   await navigator.storage.getDirectory().catch(() => {
-    throw new Error('This browser keeps no files here. It may be a private window.');
+    throw new MindooError('This browser keeps no files here. It may be a private window.', { kind: 'storage' });
   });
   for (const began = Date.now(); ; ) {
     try {
@@ -150,8 +155,15 @@ async function start(): Promise<void> {
     }
   }
 }
+/** The core's errors have the fields, see `err` in `crates/wasm`. */
+function problem(e: unknown): Problem {
+  if (e instanceof WebAssembly.RuntimeError) return { message: wasm.last_panic() ?? e.message, kind: 'bug' };
+  if (!(e instanceof Error)) return { message: String(e), kind: 'other' };
+  const { message, kind = 'other', retryAfter, attemptsLeft, isLocked } = e as Error & Partial<ErrorDetails>;
+  return { message, kind, retryAfter, attemptsLeft, isLocked };
+}
 /** The files go with it. */
-function leave(why: { broken?: string; failed?: string } = {}): void {
+function leave(why: { broken?: Problem; failed?: Problem } = {}): void {
   own({ over: true, ...why });
   self.close();
 }
@@ -163,7 +175,7 @@ void navigator.locks.request(DIRECTORY, async () => {
   try {
     await start();
   } catch (e) {
-    return leave({ failed: e instanceof Error ? e.message : String(e) });
+    return leave({ failed: problem(e) });
   }
   own({ leads: NAME });
   ownPage = await known;
@@ -365,7 +377,7 @@ async function startDirect(on: number, label: string, relay?: string): Promise<v
     s.isServed = true;
     direct.serve((peer, frame) =>
       inTurn(() => {
-        if (!s.open.size) throw new Error('This device is not connected directly.');
+        if (!s.open.size) throw new MindooError('This device is not connected directly.', { kind: 'network' });
         return s.app.reply(peer, frame);
       }),
     );
@@ -390,7 +402,7 @@ function carry(from: string, watch: number, question: Question): Promise<Uint8Ar
 const SILENCE = 75_000;
 /** With `live` for the messages of a database, otherwise for what is new. */
 function listen(on: number, { from, number, of }: Watch, live?: { db: string; key?: string }): () => void {
-  if (of.app.call('server', []) == null) throw new Error('no server is set');
+  if (of.app.call('server', []) == null) throw new MindooError('no server is set', { kind: 'noServer' });
   const over = new AbortController();
   const wait = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
   void (async () => {
@@ -577,8 +589,7 @@ async function answer(data: Call): Promise<void> {
     }
     post(from, { id, value }, value instanceof ArrayBuffer ? [value] : []);
   } catch (e) {
-    const panic = e instanceof WebAssembly.RuntimeError ? wasm.last_panic() : undefined;
-    const error = panic ?? (e instanceof Error ? e.message : String(e));
+    const error = problem(e);
     post(from, { id, error });
     // Nothing works any more. Another tab can start again.
     if (e instanceof WebAssembly.RuntimeError) leave(pages.has(from) ? {} : { broken: error });

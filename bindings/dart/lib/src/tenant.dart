@@ -183,7 +183,7 @@ class Tenant {
       if (event.progress case final progress?) onProgress?.call(progress);
       if (event.done case final result?) return result;
     }
-    throw StateError('the sync broke off');
+    throw const rust.MindooException(message: 'the sync broke off', kindName: 'other', isLocked: false);
   }
 
   /// Ends the [sync] that is running soon. The next one goes on from there.

@@ -2947,6 +2947,7 @@ dependencies = [
 name = "mindoodb-ffi"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "mdb-iroh",
  "mindoodb-core",
  "thiserror 2.0.24",

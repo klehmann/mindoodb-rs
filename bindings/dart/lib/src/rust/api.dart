@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `follow`, `hold`, `join_request`, `local`, `of`, `own_device`
+// These functions are ignored because they are not marked as `pub`: `err`, `failed`, `follow`, `hold`, `join_request`, `local`, `of`, `own_device`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `FLUTTER_RUST_BRIDGE_HANDLER`, `Source`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `deref`, `from`, `from`, `initialize`
 
@@ -531,6 +531,52 @@ class LocalDatabase {
           runtimeType == other.runtimeType &&
           name == other.name &&
           unsent == other.unsent;
+}
+
+/// What went wrong. `ErrorKind.of` in `lib/src/errors.dart` makes something of `kind_name`.
+class MindooException implements FrbException {
+  /// For people.
+  final String message;
+
+  /// One of `ErrorKind`, by its name in the core.
+  final String kindName;
+
+  /// Seconds the server wants to be left alone.
+  final double? wait;
+
+  /// Wrong PINs that are left.
+  final int? attemptsLeft;
+  final bool isLocked;
+
+  const MindooException({
+    required this.message,
+    required this.kindName,
+    this.wait,
+    this.attemptsLeft,
+    required this.isLocked,
+  });
+
+  @override
+  String toString() => message;
+
+  @override
+  int get hashCode =>
+      message.hashCode ^
+      kindName.hashCode ^
+      wait.hashCode ^
+      attemptsLeft.hashCode ^
+      isLocked.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MindooException &&
+          runtimeType == other.runtimeType &&
+          message == other.message &&
+          kindName == other.kindName &&
+          wait == other.wait &&
+          attemptsLeft == other.attemptsLeft &&
+          isLocked == other.isLocked;
 }
 
 /// Another device of the person at this one.

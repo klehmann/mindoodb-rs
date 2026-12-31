@@ -1,5 +1,5 @@
 import Foundation
-import MindooDB
+@testable import MindooDB
 import Testing
 
 private struct Person: Codable, Sendable, Equatable {
@@ -144,6 +144,24 @@ private func directory() -> URL {
     await #expect(throws: MindooError.self) { try await Tenant.open(at: dir, password: "wrong") }
     _ = try await Tenant.open(at: dir, password: "secret")
     await #expect(throws: MindooError.self) { try await Tenant.askToJoin(at: directory(), link: "nonsense", name: "x", password: "y", device: "z") }
+}
+
+@Test func kindsOfErrors() async throws {
+    let dir = directory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let team = try await Tenant.create(at: dir, label: "Our team", name: "anna/team", password: "secret")
+    func kind(_ work: () async throws -> Void) async -> ErrorKind? {
+        do { try await work(); return nil } catch { return ErrorKind(error) }
+    }
+    #expect(await kind { _ = try await Tenant.open(at: dir, password: "wrong") } == .wrongPassword)
+    #expect(await kind { try await team.sync() } == .noServer)
+    #expect(await kind { try await team.publish(to: URL(string: "http://127.0.0.1:9")!) } == .network)
+    #expect(await kind { _ = try await team["notes"].query(["filter": ["no": "expression"]]) } == .invalid)
+    #expect(await kind { throw CancellationError() } == .other)
+    #expect(await kind { throw UniffiInternalError.rustPanic("") } == .bug)
+    let e = MindooError.Failed(reason: "slow down", kindName: "rateLimited", wait: 1.5, attemptsLeft: nil, isLocked: false)
+    #expect(e.kind == .rateLimited && e.retryAfter == .milliseconds(1500) && e.localizedDescription == "slow down")
+    #expect(MindooError.Failed(reason: "", kindName: "later", wait: nil, attemptsLeft: nil, isLocked: false).kind == .other)
 }
 
 @Test func anotherPassword() async throws {

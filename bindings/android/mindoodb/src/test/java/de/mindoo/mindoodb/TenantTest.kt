@@ -195,6 +195,27 @@ class TenantTest {
         }
     }
 
+    @Test fun kindsOfErrors() = runBlocking {
+        val dir = Files.createTempDirectory("mindoodb").toFile()
+        try {
+            val team = Tenant.create(File(dir, "t"), "Our team", "anna/team", "secret")
+            suspend fun kind(work: suspend () -> Unit): ErrorKind? = try { work(); null } catch (e: Exception) { ErrorKind.of(e) }
+            assertEquals(ErrorKind.WrongPassword, kind { Tenant.open(File(dir, "t"), "wrong") })
+            assertEquals(ErrorKind.NoServer, kind { team.sync() })
+            assertEquals(ErrorKind.Network, kind { team.publish("http://127.0.0.1:9") })
+            assertEquals(ErrorKind.Invalid, kind { team["notes"].query<JsonObject>(obj("""{"filter":{"no":"expression"}}""")) })
+            assertEquals(ErrorKind.Other, kind { throw IllegalStateException() })
+            assertEquals(ErrorKind.Bug, kind { throw uniffi.mindoodb_ffi.InternalException("") })
+            fun failed(kind: String) = uniffi.mindoodb_ffi.MindooException.Failed("slow down", kind, 1.5, null, false)
+            val e: MindooException = failed("rateLimited")
+            assertEquals(listOf(ErrorKind.RateLimited, 1500L, "slow down"), listOf(e.kind, e.retryAfter?.inWholeMilliseconds, e.message))
+            assertEquals(ErrorKind.Other, failed("later").kind)
+            team.close()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun filesInPieces() = runBlocking {
         val dir = Files.createTempDirectory("mindoodb").toFile()
         try {

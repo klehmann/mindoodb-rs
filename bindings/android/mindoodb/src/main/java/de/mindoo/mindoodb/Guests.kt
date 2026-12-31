@@ -58,7 +58,9 @@ private object Base64Bytes : KSerializer<ByteArray> {
 }
 @Serializable class GuestContent(val fields: JsonObject, val files: List<GuestFile>)
 /** The PIN was wrong, or the link does not work any more. */
-class GuestRefused(message: String, val isLocked: Boolean, val attemptsLeft: Int?) : Exception(message)
+class GuestRefused(message: String, val isLocked: Boolean, val attemptsLeft: Int?) : Exception(message) {
+    val kind: ErrorKind get() = ErrorKind.LinkRefused
+}
 @Serializable private class Refusal(val message: String, val isLocked: Boolean, val attemptsLeft: Int? = null)
 
 /**

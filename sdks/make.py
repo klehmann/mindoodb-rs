@@ -260,5 +260,6 @@ def make(sdk):
     symbols(sdk)
 
 
+subprocess.run([sys.executable, ROOT / 'sdks/kinds.py'], check=True)
 for sdk in sys.argv[1:] or MAKE:
     make(sdk)

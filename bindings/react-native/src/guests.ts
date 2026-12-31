@@ -1,5 +1,6 @@
 import * as core from '#core';
 import { manage } from './administration.ts';
+import { MindooError } from './mindooError.ts';
 
 /** What links for guests may do at most. */
 export interface GuestAccess {
@@ -57,15 +58,13 @@ export interface GuestContent {
   files: Required<GuestFile>[];
 }
 /** The PIN was wrong, or the link does not work any more. */
-export class GuestRefused extends Error {
+export class GuestRefused extends MindooError {
   constructor(message: string, isLocked: boolean, attemptsLeft?: number) {
-    super(message);
+    super(message, { kind: 'linkRefused', attemptsLeft });
     this.name = 'GuestRefused';
     this.isLocked = isLocked;
-    this.attemptsLeft = attemptsLeft;
   }
   readonly isLocked: boolean;
-  readonly attemptsLeft?: number;
 }
 
 /**
