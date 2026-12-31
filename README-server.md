@@ -249,9 +249,14 @@ Two administrators have a part in this. Do not mix them up:
 | | System administrator | Administrator of the tenant |
 |---|---|---|
 | Comes from | `mdb init` on the server | founding the tenant in an app |
-| Has | `system-admin-….identity.json` and its password | keys in the app, and the password of the app |
+| Is called | as you chose, such as `cn=sysadmin/o=acme` | `cn=admin/o=Acme`, after the organization of the founder |
+| Keys are in | `system-admin-….identity.json` | `account.json` in the directory of the app, encrypted |
+| Password | the one chosen in `mdb init` | the one that the founder gave to `Tenant.create`. There is no other |
 | Is for | putting tenants on the server, settings of the server | inviting people, rights, everything in the tenant |
 | Can read the content | no | yes |
+
+`Tenant.create` makes the administrator of the tenant by itself, beside the identity of the founder. At first these keys are only on that one device: if it is lost, nobody can let
+people in any more. So share them with a second device soon, see [the guide](docs/guide.md#an-administrator-with-more-than-one-device).
 
 The system administrator is needed once for each tenant. Afterwards nobody needs the file: inviting, joining and syncing work with the rights in the tenant.
 
@@ -281,9 +286,9 @@ cargo run --example notes -- /tmp/ben list                                      
 ```rust
 use mindoodb::Tenant;
 
-let team = Tenant::create("data/anna", "Our notes", "Anna Smith/Acme", "Anna's password")?;
-let identity = std::fs::read_to_string("system-admin-cn=sysadmin-o=acme.identity.json")?;
-team.publish("https://sync.example.com", Some((&identity, "password of the system administrator")))?;
+let team = Tenant::create("data/anna", "Our notes", "Anna Smith/Acme", "Anna's password")?;   // also for the tenant's administrator
+let server_admin = std::fs::read_to_string("system-admin-cn=sysadmin-o=acme.identity.json")?;
+team.publish("https://sync.example.com", Some((&server_admin, "password of the system administrator")))?;
 ```
 
 With [Node.js](https://github.com/klehmann/mindoodb-sdk-node):
@@ -292,7 +297,7 @@ With [Node.js](https://github.com/klehmann/mindoodb-sdk-node):
 import { readFileSync } from 'node:fs';
 import { Tenant } from 'mindoodb-node';
 
-const team = await Tenant.create('data/anna', { label: 'Our notes', name: 'Anna Smith/Acme', password: "Anna's password" });
+const team = await Tenant.create('data/anna', { label: 'Our notes', name: 'Anna Smith/Acme', password: "Anna's password" });   // also for the tenant's administrator
 const file = readFileSync('system-admin-cn=sysadmin-o=acme.identity.json', 'utf8');
 await team.publish('https://sync.example.com', { file, password: 'password of the system administrator' });
 ```
