@@ -166,7 +166,7 @@ fn stops_and_goes_on() {
             }
             seen.borrow().len() < 2
         };
-        let (stats, complete) = view.update_with(&UpdateOptions { batch: 50, progress: Some(&stop) }).unwrap();
+        let (stats, complete) = view.update_with(&UpdateOptions { batch: 50, progress: Some(&stop), until: None }).unwrap();
         assert_eq!((stats.added, complete), (100, false));
         assert_eq!(seen.take(), [(50, 300), (100, 300)]);
         if kept {
@@ -177,7 +177,7 @@ fn stops_and_goes_on() {
             last.set(p.total);
             true
         };
-        let (stats, complete) = view.update_with(&UpdateOptions { batch: 50, progress: Some(&all) }).unwrap();
+        let (stats, complete) = view.update_with(&UpdateOptions { batch: 50, progress: Some(&all), until: None }).unwrap();
         assert_eq!((stats.added, complete, last.get()), (200, true, 200));
         assert_eq!(listing(&view), listing(&built(View::of(staff()).from(&db))));
         assert_eq!(listing(&view).len(), 303);
@@ -472,7 +472,7 @@ fn tells_how_far_it_is() {
                 }
                 p.what != "view" || p.processed < until
             };
-            let (_, complete) = v.update_with(&UpdateOptions { batch: 10, progress: Some(&note) }).unwrap();
+            let (_, complete) = v.update_with(&UpdateOptions { batch: 10, progress: Some(&note), until: None }).unwrap();
             (told.take(), complete, size(v))
         };
         let mut v = open();
@@ -909,7 +909,7 @@ fn a_filter_reads_only_what_it_needs() {
     // Of a new one only what matches is read, and it is the same.
     let again = View::of(staff()).from(ViewSource::from(&db).filter(filter())).build();
     let mut again = again.unwrap();
-    again.update_with(&UpdateOptions { batch: 5000, progress: Some(&note) }).unwrap();
+    again.update_with(&UpdateOptions { batch: 5000, progress: Some(&note), until: None }).unwrap();
     assert_eq!(processed.get() as u64, size(&again));
     assert!(size(&again) > 500 && listing(&again) == listing(&views[1]));
     let full = built(View::of(staff()).from(ViewSource::from(&db).filter(filter()).full_documents()));

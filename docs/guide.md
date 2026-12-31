@@ -1896,6 +1896,62 @@ const second = first.next && (await people.view(byCountry, { toggled, after: fir
 A page has at most 1,000 rows. `next` is a place, so rows can move over the edge of a page if something changes between two calls. For a
 list on the screen it is easier to observe one page and make its `count` larger as somebody scrolls.
 
+#### Fill a large view in steps
+
+`view` brings the view up to date before it answers. The first time that reads every document, which takes a while in a large database.
+`updateView` works for about 50 milliseconds, or as long as you say, and tells how far it is; the next call goes on from there, also after
+a restart. So an app can show progress, do other things in between, and stop at any time without losing anything.
+
+```swift
+for try await step in people.viewUpdates(byCountry) {                       // until it is complete, or the task is cancelled
+    print("\(step.phase): \(step.processed) of \(step.total)")
+    let soFar = try await people.view(byCountry, page: ViewPage(asIs: true)).rows   // what is there already
+    print(soFar.count)
+}
+```
+
+```kotlin
+people.viewUpdates(byCountry).collect { step ->                             // until it is complete, or nobody collects it
+    println("${step.phase}: ${step.processed} of ${step.total}")
+    val soFar = people.view(byCountry, ViewPage(asIs = true)).rows          // what is there already
+    println(soFar.size)
+}
+```
+
+```rust
+for step in people.view_updates(&by_country) {                          // until it is complete, or you stop asking
+    let step = step?;
+    println!("{:?}: {} of {}", step.phase, step.processed, step.total);
+    let so_far = people.view(&by_country, &ViewPage { as_is: true, ..Default::default() })?.rows; // what is there already
+    println!("{}", so_far.len());
+}
+```
+
+```dart
+await for (final step in people.viewUpdates(byCountry)) {
+  print('${step.phase.name}: ${step.processed} of ${step.total}'); // until it is complete, or nobody listens
+  final soFar = (await people.view(byCountry, page: const ViewPage(asIs: true))).rows; // what is there already
+  print(soFar.length);
+}
+```
+
+```ts
+const stop = new AbortController(); // stop.abort() ends it; the next time goes on
+await people.fillView(byCountry, {
+  signal: stop.signal,
+  onProgress: (step) => console.log(`${step.phase}: ${step.processed} of ${step.total}`),
+});
+const soFar = (await people.view(byCountry, { asIs: true })).rows; // what is there already
+```
+
+`phase` is `summary` while it reads the fields of documents, `fulltext` while it reads their words for a view with a search, and `view`
+while it makes the rows. `processed` and `total` belong to the phase and its `source`, and go on over all calls until the view is complete.
+If documents change meanwhile, `total` grows, and the view is `done` when they are in it, too.
+
+It looks at the clock after every 8 documents, so a call can take a little longer, and each does something, even with no time at all. It
+cannot stop while it scores the hits of a search, reads the folders, copies the rows for a draft or writes down what it did. A `view`
+without `asIs` completes the view, whatever is left.
+
 #### Find a category, a key, a part
 
 These choose among what is directly below `category`, or at the top: categories by their value, documents by the first sorted column.

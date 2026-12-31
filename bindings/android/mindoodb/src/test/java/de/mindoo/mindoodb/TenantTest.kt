@@ -77,6 +77,11 @@ class TenantTest {
 
             val design = obj("""{ "columns": [{ "name": "country", "isCategory": true, "sorting": "ascending" },
                 { "name": "name", "sorting": "ascending" }, { "name": "age", "totalMode": "sum" }] }""")
+            assertEquals(0, people.view(design, ViewPage(asIs = true)).rows.size)
+            val steps = people.viewUpdates(design).toList()
+            assertEquals(ViewProgress(ViewProgress.Phase.VIEW, steps.last().source, 3, 3, true), steps.last())
+            assertEquals(1, steps.count { it.done })
+            assertEquals(2, people.view(design, ViewPage(asIs = true)).rows.size)
             val closed = people.view(design)
             assertEquals(listOf("France", "Spain"), closed.rows.map { it.value!!.jsonPrimitive.content })
             assertEquals(76.0, closed.rows[1].totals["age"]!!, 0.0)

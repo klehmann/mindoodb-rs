@@ -63,6 +63,15 @@ test('everything on one device', async (dir, assert: Assert) => {
       { name: 'age', totalMode: 'sum' },
     ],
   };
+  assert.equal((await people.view(design, { asIs: true })).rows.length, 0);
+  const stop = new AbortController();
+  stop.abort();
+  assert.equal(await people.fillView(design, { signal: stop.signal }), undefined);
+  const steps: boolean[] = [];
+  const last = await people.fillView(design, { onProgress: (s) => steps.push(s.done) });
+  assert.deepEqual([last?.phase, last?.processed, last?.total, last?.done], ['view', 3, 3, true]);
+  assert.equal(steps.filter(Boolean).length, 1);
+  assert.equal((await people.view(design, { asIs: true })).rows.length, 2);
   const closed = await people.view(design);
   assert.deepEqual(closed.rows.map((r) => r.value), ['France', 'Spain']);
   assert.equal(closed.rows[1]?.totals.age, 76);

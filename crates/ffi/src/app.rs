@@ -506,6 +506,11 @@ impl Mindoo {
     pub fn view(&self, db: String, design: String, page: String) -> Result<String, MindooError> {
         self.0.view(&db, &design, &page).map_err(err)
     }
+    /// Brings a view up to date for about so many milliseconds and tells how far it is: `{ "phase", "source", "processed",
+    /// "total", "done" }`. The next call goes on, also after a restart.
+    pub fn update_view(&self, db: String, design: String, milliseconds: u32) -> Result<String, MindooError> {
+        self.0.update_view(&db, &design, milliseconds).map_err(err)
+    }
     /// Fields inside of others that queries can ask for on this device, and indexes:
     /// `{ "include": ["address.city"], "indexes": [["lat", "lng"]] }`. To be said at each start.
     pub fn set_fields(&self, db: String, config: String) -> Result<(), MindooError> {

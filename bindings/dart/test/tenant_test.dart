@@ -58,6 +58,10 @@ void main() {
         {'name': 'age', 'totalMode': 'sum'},
       ],
     };
+    expect((await people.view(design, page: const ViewPage(asIs: true))).rows, isEmpty);
+    final steps = await people.viewUpdates(design).toList();
+    expect((steps.last.phase, steps.last.processed, steps.last.total, steps.last.done), (ViewPhase.view, 3, 3, true));
+    expect((await people.view(design, page: const ViewPage(asIs: true))).rows, hasLength(2));
     final closed = await people.view(design);
     expect([for (final r in closed.rows) r.value], ['France', 'Spain']);
     expect(closed.rows[1].totals['age'], 76);

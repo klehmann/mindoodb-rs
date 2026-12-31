@@ -47,6 +47,11 @@ private func directory() -> URL {
 
     let design = ViewDesign(["columns": [["name": "country", "isCategory": true, "sorting": "ascending"], ["name": "name", "sorting": "ascending"],
                                          ["name": "age", "totalMode": "sum"]]])
+    #expect(try await people.view(design, page: ViewPage(asIs: true)).rows.isEmpty)
+    var steps: [ViewProgress] = []
+    for try await step in people.viewUpdates(design) { steps.append(step) }
+    #expect(steps.last?.phase == .view && steps.last?.processed == 3 && steps.last?.total == 3 && steps.filter(\.done).count == 1)
+    #expect(try await people.view(design, page: ViewPage(asIs: true)).rows.count == 2)
     let closed = try await people.view(design)
     #expect(closed.rows.map { $0.value?.string } == ["France", "Spain"] && closed.next == nil)
     #expect(closed.rows[1].totals?["age"] == 76)

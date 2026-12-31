@@ -1,6 +1,8 @@
 use crate::live::{Live, LiveChannel, Subscription};
 use crate::navigator::{MergedList, Navigate, ViewNavigator};
-use crate::{AccessOperation, Agent, EditableText, Edits, Error, Object, Place, Query, Result, Timestamp, Value, ViewPage, ViewRows};
+use crate::{
+    AccessOperation, Agent, EditableText, Edits, Error, Object, Place, Query, Result, Timestamp, Value, ViewPage, ViewRows, ViewProgress,
+};
 use mindoodb_core::app::{self, App};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -9,6 +11,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// A document in the result of a query.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -397,6 +400,27 @@ impl Database {
     /// this device, so the next time only reads what changed. Views that nobody asks for any more go by themselves.
     pub fn view(&self, design: &Value, page: &ViewPage) -> Result<ViewRows> {
         Ok(serde_json::from_str(&self.core.view(&self.name, &design.to_string(), &serde_json::to_string(page)?)?)?)
+    }
+    /// Brings a view up to date for about so long and tells how far it is. The next call goes on from there, also after a
+    /// restart, so an app can fill a large view in between other things, show how far it is, and stop at any time.
+    ///
+    /// Each call does something, even with no time at all. It looks at the clock after every 8 documents. It cannot stop
+    /// while it scores the hits of a search, reads the folders, copies the rows for a draft or writes down what it did.
+    /// [`view`](Self::view) completes the view, unless its page says `as_is`.
+    pub fn update_view(&self, design: &Value, time: Duration) -> Result<ViewProgress> {
+        let ms = time.as_millis().try_into().unwrap_or(u32::MAX);
+        Ok(serde_json::from_str(&self.core.update_view(&self.name, &design.to_string(), ms)?)?)
+    }
+    /// The same until the view is complete, in steps of 50 milliseconds. Whoever stops asking stops the work.
+    pub fn view_updates(&self, design: &Value) -> impl Iterator<Item = Result<ViewProgress>> + '_ {
+        let (design, mut is_over) = (design.clone(), false);
+        std::iter::from_fn(move || {
+            (!is_over).then(|| {
+                let step = self.update_view(&design, Duration::from_millis(50));
+                is_over = step.as_ref().map_or(true, |s| s.done);
+                step
+            })
+        })
     }
     /// The page now and after every change.
     pub fn observe_view(&self, design: &Value, page: ViewPage) -> Result<Live<ViewRows>> {

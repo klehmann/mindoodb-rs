@@ -264,7 +264,7 @@ fn many_at_once() {
     create(&db, 20).iter().for_each(|id| _ = db.get(id).unwrap());
     t.save_caches().unwrap();
     restart(&t, &store);
-    db.summary().unwrap().update_with(&UpdateOptions { batch: 7, progress: None }).unwrap();
+    db.summary().unwrap().update_with(&UpdateOptions { batch: 7, progress: None, until: None }).unwrap();
     assert_eq!(how(&db), (20, 0, 0));
     assert_eq!(*store.batches.lock().unwrap(), [7, 7, 6]);
 }
@@ -427,7 +427,7 @@ fn small_ones_as_a_whole() {
 // ---- in advance
 
 fn warm(db: &Db, batch: usize) -> Warming {
-    db.warm_documents(&UpdateOptions { batch, progress: None }).unwrap()
+    db.warm_documents(&UpdateOptions { batch, progress: None, until: None }).unwrap()
 }
 fn done(n: usize) -> Warming {
     Warming { processed: n, total: n, phase: WarmingPhase::Done }
@@ -467,7 +467,7 @@ fn stopped_on_the_way() {
         seen.borrow_mut().push((p.processed, p.total));
         seen.borrow().len() < until.get()
     };
-    let run = || db.warm_documents(&UpdateOptions { batch: 2, progress: Some(&progress) }).unwrap();
+    let run = || db.warm_documents(&UpdateOptions { batch: 2, progress: Some(&progress), until: None }).unwrap();
     let stopped = Warming { processed: 4, total: 10, phase: WarmingPhase::Cancelled };
     assert_eq!((run(), db.warming()), (stopped, Some(stopped)));
     assert_eq!(*seen.borrow(), [(2, 10), (4, 10)]);
@@ -497,7 +497,7 @@ fn while_others_read() {
                 }
                 true
             };
-            db.warm_documents(&UpdateOptions { batch: 1, progress: Some(&progress) }).unwrap()
+            db.warm_documents(&UpdateOptions { batch: 1, progress: Some(&progress), until: None }).unwrap()
         });
         at.wait();
         assert_eq!(value(&db, &ids[3], "idx"), json!(3));

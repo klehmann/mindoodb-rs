@@ -40,6 +40,31 @@ pub struct ViewPage {
     pub after: Option<String>,
     /// 50 if nothing else is said, 1,000 at most.
     pub count: usize,
+    /// What the view shows already, without reading what changed since: while [`update_view`](crate::Database::update_view)
+    /// fills it.
+    pub as_is: bool,
+}
+/// How far a view is.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ViewProgress {
+    pub phase: ViewPhase,
+    /// Which source of the view, or while documents are read, their database.
+    pub source: String,
+    /// Documents of this phase, over all calls until the view is complete.
+    pub processed: usize,
+    pub total: usize,
+    /// The view is complete.
+    pub done: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewPhase {
+    /// Reading the fields of new and changed documents.
+    Summary,
+    /// Reading their words, for a view with a search.
+    FullText,
+    /// Making the rows.
+    View,
 }
 impl Default for ViewPage {
     fn default() -> Self {
@@ -55,6 +80,7 @@ impl Default for ViewPage {
             ids: None,
             after: None,
             count: 50,
+            as_is: false,
         }
     }
 }

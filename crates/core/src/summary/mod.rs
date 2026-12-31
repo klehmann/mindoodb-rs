@@ -80,10 +80,33 @@ pub struct Progress<'a> {
 pub struct UpdateOptions<'a> {
     pub batch: usize,
     pub progress: Option<&'a dyn Fn(Progress) -> bool>,
+    /// Stops when it is that late, as `now_ms` tells it, but not before anything was done: each update gets
+    /// further. It looks at the clock every few documents.
+    pub until: Option<i64>,
 }
 impl Default for UpdateOptions<'_> {
     fn default() -> Self {
-        Self { batch: 100, progress: None }
+        Self { batch: 100, progress: None, until: None }
+    }
+}
+/// So many documents are read before looking at the clock.
+const TICK: usize = 8;
+impl UpdateOptions<'_> {
+    pub(crate) fn is_over(&self) -> bool {
+        self.until.is_some_and(|t| crate::now_ms() >= t)
+    }
+    /// How many documents to read at once.
+    pub(crate) fn tick(&self) -> usize {
+        let batch = self.batch.max(1);
+        if self.until.is_some() {
+            batch.min(TICK)
+        } else {
+            batch
+        }
+    }
+    /// Whether to go on after a batch.
+    pub(crate) fn goes_on(&self, p: Progress) -> bool {
+        self.progress.is_none_or(|f| f(p)) && !self.is_over()
     }
 }
 
@@ -631,16 +654,16 @@ impl<'a> Summary<'a> {
         let left = count.most.map_or(usize::MAX, |most| most.saturating_sub(count.done));
         let (work, is_all) = (&work[..work.len().min(left)], work.len() <= left);
         let mut read = vec![];
-        for batch in work.chunks(o.batch.max(1)) {
+        for batch in work.chunks(o.tick()) {
             self.db.read_ahead(&batch.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
             let found = parallel::map(batch, |(id, place)| self.look(id, *place, rules));
             for ((id, place), found) in batch.iter().zip(found) {
                 read.push((id.as_str(), *place, found?));
             }
             count.done += batch.len();
-            let go = |f: &dyn Fn(Progress) -> bool| f(Progress { processed: count.done, total, origin: &origin, what: "summary" });
+            let go = || o.goes_on(Progress { processed: count.done, total, origin: &origin, what: "summary" });
             let is_setup = !rules.fixed && batch.iter().any(|(id, _)| id == SETUP_DOC);
-            let goes_on = is_setup || o.progress.is_none_or(go);
+            let goes_on = is_setup || go();
             if (read.len() >= WRITE || is_setup || !goes_on) && !self.write_down(rules, std::mem::take(&mut read), mark)? {
                 return Ok(Step::Changed);
             }
@@ -650,7 +673,7 @@ impl<'a> Summary<'a> {
                     return Ok(Step::Changed);
                 }
             }
-            if !goes_on || is_setup && !o.progress.is_none_or(go) {
+            if !goes_on || is_setup && !go() {
                 return Ok(Step::Stopped);
             }
         }

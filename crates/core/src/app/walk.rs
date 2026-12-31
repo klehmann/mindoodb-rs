@@ -1,11 +1,11 @@
 //! Goes through a view step by step and remembers where it is, what is open and what is
 //! selected. One call of the bindings, with JSON, stands for all methods of `view::Navigator` and
 //! `view::Merged`.
-use super::show::{open_view, row, Row};
+use super::show::{made_view, open_for, open_view, row, Row, Steps};
 use super::App;
 use crate::lock::Mutex;
 use crate::tenant::Tenant;
-use crate::view::{Entry, EntryId, Marks, Merged, Navigator, Read, View, VIEW};
+use crate::view::{Entry, EntryId, Marks, Merged, Navigator, Read, Stats, View, VIEW};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -27,6 +27,8 @@ struct Options {
     ids: Option<Vec<String>>,
     /// The documents of these categories as one sorted list. A path has a value for each level.
     merge: Option<Vec<Vec<Value>>>,
+    /// It starts with what the view shows already.
+    as_is: bool,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -58,8 +60,16 @@ struct Marked {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Op {
-    /// Tells how many documents are different now.
-    Update,
+    /// Tells how many documents are different now. With `milliseconds` it takes about so long and also tells what
+    /// `App::update_view` does, and with `documents` it stops after about so many. With `asIs` it only looks at what the view shows by now.
+    Update {
+        #[serde(default)]
+        milliseconds: Option<u32>,
+        #[serde(default)]
+        documents: Option<usize>,
+        #[serde(default)]
+        as_is: bool,
+    },
     // These answer with the row it is at afterwards, or null if there is none: then it stays.
     First,
     Last,
@@ -176,6 +186,7 @@ pub struct Walk {
     tenant: Weak<Tenant>,
     db: String,
     design: String,
+    steps: Arc<Steps>,
     options: Options,
     state: Mutex<State>,
 }
@@ -195,8 +206,13 @@ impl App {
     /// `merge`.
     pub fn walk(&self, db: &str, design: &str, options: &str) -> Result<Walk> {
         let options: Options = serde_json::from_str(options).context("the options are not valid")?;
-        let state = open_view(&self.tenant, db, design, |view, _| State::new(view, &options, Arc::default()))?;
-        Ok(Walk { tenant: Arc::downgrade(&self.tenant), db: db.into(), design: design.into(), options, state: Mutex::new(state) })
+        let new = |view: &View| State::new(view, &options, Arc::default());
+        let state = match options.as_is {
+            true => made_view(&self.tenant, db, design, |view, _| new(&view)),
+            false => open_view(&self.tenant, db, design, |view, _| new(view)),
+        }?;
+        let (tenant, steps) = (Arc::downgrade(&self.tenant), self.steps.clone());
+        Ok(Walk { tenant, db: db.into(), design: design.into(), steps, options, state: Mutex::new(state) })
     }
 }
 impl State {
@@ -293,12 +309,24 @@ impl Walk {
         let op: Op = serde_json::from_str(request).context("the request is not valid")?;
         let tenant = self.tenant.upgrade().context("the tenant is closed")?;
         let mut state = self.state.lock().unwrap();
-        if let Op::Update = op {
-            let stats = open_view(&tenant, &self.db, &self.design, |view, stats| {
-                state.follow(view, &self.options)?;
-                Ok(stats)
-            })?;
-            return Ok(json!({ "added": stats.added, "removed": stats.removed }).to_string());
+        if let Op::Update { milliseconds, documents, as_is } = op {
+            let (db, design) = (&*self.db, &*self.design);
+            let mut told = json!({});
+            let mut follow = |view: &View, stats: Stats| {
+                (told["added"], told["removed"]) = (stats.added.into(), stats.removed.into());
+                state.follow(view, &self.options)
+            };
+            match milliseconds {
+                _ if as_is => made_view(&tenant, db, design, |view, _| follow(&view, Stats::default()))?,
+                None => open_view(&tenant, db, design, follow)?,
+                Some(ms) => {
+                    let step = open_for(&tenant, &self.steps, db, design, (ms, documents), |view, stats, step| {
+                        follow(view, stats).map(|()| step)
+                    })?;
+                    told.as_object_mut().unwrap().extend(serde_json::to_value(step)?.as_object().unwrap().clone());
+                }
+            }
+            return Ok(told.to_string());
         }
         let done = if state.merged.is_some() { state.in_list(op) } else { state.in_view(op) };
         done.map(|v| v.to_string())

@@ -58,7 +58,7 @@ fn ids(r: &QueryResult) -> Vec<String> {
 fn refused(r: anyhow::Result<QueryResult>) -> String {
     r.unwrap_err().downcast::<QueryError>().unwrap().message
 }
-const SCAN: QueryOptions = QueryOptions { full_scan: true, update: UpdateOptions { batch: 100, progress: None } };
+const SCAN: QueryOptions = QueryOptions { full_scan: true, update: UpdateOptions { batch: 100, progress: None, until: None } };
 
 // ts: MindooQuery › filters with an expression and reports total + coverage
 // ts: MindooQuery › accepts a filter as formula source text
@@ -183,7 +183,7 @@ fn from_the_documents_themselves() {
     let r = db.query_with(&Query::of(v::eq(v::decrypt("pin_encrypted", None), "1234")), &SCAN).unwrap();
     assert_eq!(r.doc_ids(), [&doc.id]);
     assert_eq!(db.query_with(&Query::of(v::is_witnessed()), &SCAN).unwrap().total, 0);
-    let stop = QueryOptions { full_scan: true, update: UpdateOptions { batch: 1, progress: Some(&|p| p.processed < 2) } };
+    let stop = QueryOptions { full_scan: true, update: UpdateOptions { batch: 1, progress: Some(&|p| p.processed < 2), until: None } };
     assert_eq!(refused(db.query_with(&q, &stop)), "Query cancelled by progress callback during full scan.");
 
     db.delete(&doc.id).unwrap();
