@@ -1,11 +1,13 @@
-//! Identity files: showing them, a new password, and the part that others may have.
-use crate::arguments;
+//! Identity files: making and showing them, a new password, and the part that others may have.
+use crate::{arguments, init};
 use anyhow::{ensure, Context, Result};
+use mindoodb_core::names;
 use mindoodb_core::user::PrivateUserId;
 use serde_json::json;
 use std::path::Path;
 
-pub const USAGE: &str = "usage: mdb identity info|change-password|export-public [--identity] <file> [--output <file>]";
+pub const USAGE: &str = "usage: mdb identity info|change-password|export-public [--identity] <file> [--output <file>]
+       mdb identity create --name <anna/acme> <file>";
 
 pub fn load(path: &str) -> Result<PrivateUserId> {
     let bytes = std::fs::read(path).with_context(|| format!("cannot read {path}"))?;
@@ -23,10 +25,20 @@ fn save(path: &str, id: &PrivateUserId) -> Result<()> {
 
 /// `ask` gets a password from whoever runs the program. Returns what to print.
 pub fn run(args: &[String], ask: &mut dyn FnMut(&str) -> Result<String>) -> Result<String> {
-    let (known, free) = arguments(args, &["identity", "output"])?;
+    let (known, free) = arguments(args, &["identity", "output", "name"])?;
     let command = free.first().map(String::as_str).unwrap_or_default();
     let path = known.get("identity").or(free.get(1)).context(USAGE)?;
     match command {
+        "create" => {
+            let typed = known.get("name").context(USAGE)?;
+            let name = names::setup(typed).with_context(|| format!("--name {} (got \"{typed}\")", init::NAME))?;
+            ensure!(!Path::new(path).exists(), "{path} exists already");
+            let password = ask("Password for the identity: ")?;
+            ensure!(!password.is_empty(), "a password is required");
+            ensure!(ask("Confirm the password: ")? == password, "The passwords do not match");
+            init::write(Path::new(path), &json!(PrivateUserId::create(&name, &password)?))?;
+            Ok(format!("Identity {name}: {path}"))
+        }
         "info" => {
             let id = load(path)?;
             let hash = mindoodb_core::crypto::sha256_hex(id.username.to_lowercase().as_bytes());
@@ -109,6 +121,18 @@ mod tests {
             let mut answers = answers.into_iter();
             run(&args(&["change-password", &path]), &mut |_| Ok(answers.next().unwrap().into()))
         };
+        let create = |name: &str, answers: [&str; 2]| {
+            let mut answers = answers.into_iter();
+            run(&args(&["create", "--name", name, &file("new.json")]), &mut |_| Ok(answers.next().unwrap().into()))
+        };
+        assert!(create("anna", ["a", "a"]).unwrap_err().to_string().contains("organization"));
+        assert!(create("anna/acme", ["a", "b"]).is_err() && !Path::new(&file("new.json")).exists());
+        create("anna/acme", ["a", "a"]).unwrap();
+        assert!(create("anna/acme", ["a", "a"]).unwrap_err().to_string().contains("exists already"));
+        let new = load(&file("new.json")).unwrap();
+        assert!(new.username == "cn=anna/o=acme" && new.unlock("a").is_ok());
+        std::fs::remove_file(file("new.json")).unwrap();
+
         assert!(change(["old-password", "a", "b"]).is_err());
         assert!(change(["wrong", "a", "a"]).is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no temporary files stay");

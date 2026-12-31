@@ -10,7 +10,7 @@ use std::path::Path;
 
 pub const USAGE: &str = "usage: mdb init --name <server1/acme> --data-dir <directory> [--force] [--skip-admin]
 The password of the identity comes from MINDOODB_SERVER_PASSWORD_FILE or MINDOODB_SERVER_PASSWORD, or is asked for.";
-const NAME: &str = "must name a common name and an organization, e.g. \"server1/acme\" or \"cn=server1/o=acme\"";
+pub const NAME: &str = "must name a common name and an organization, e.g. \"server1/acme\" or \"cn=server1/o=acme\"";
 
 fn line(question: &str) -> Result<String> {
     print!("{question}");
@@ -95,7 +95,7 @@ fn init(args: &[String], password: Option<String>, ask: Ask, secret: Ask) -> Res
     Ok(out + &format!("\nSystem admin {admin}: {}\nThis file belongs on the admin's own computer, not here.", file.display()))
 }
 
-fn write(path: &Path, v: &Value) -> Result<()> {
+pub fn write(path: &Path, v: &Value) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]

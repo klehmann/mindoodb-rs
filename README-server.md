@@ -80,10 +80,16 @@ target/release/mdb-server ../mindoodb-rs-data/server 1661                       
 ### What `mdb init` asks
 
 - `--name` is the name of the server and your organization, such as `server1/acme`. It gets keys of its own.
-- **"Create a system admin now?"** A system administrator may create tenants on the server and change its settings. With `y` you choose a name, such as
-  `sysadmin/acme`, and a password, and get the file `system-admin-….identity.json`. Apps and tools need this file and the password to put a tenant
-  on the server. Move it to your own computer and keep it safe.
+- **"Create a system admin now?"** Answer `y`. The system administrator may put tenants on the server and change its settings, and at first nobody else
+  may. You choose a name, such as `sysadmin/acme`, and a password. At the end it prints where the administrator's identity file is.
 - For a pure demo server you need no administrator: answer `n`, and go on with [demo mode](#demo-mode-everybody-may-create-tenants).
+
+**The identity file is what you need next.** For `sysadmin/acme` it is called `system-admin-cn=sysadmin-o=acme.identity.json` and lies in the data
+directory, beside `config.json`. On the computer where you installed the server that is
+`../mindoodb-rs-data/server/`, seen from the checkout. (With Docker it prints `/data/`, which is the same directory seen from inside.) The server itself does not need this file: it knows the administrator by the public key in `config.json`.
+Move the file to the computer where you create tenants, and go on with [Put a tenant on the server](#put-a-tenant-on-the-server).
+
+You said `n` and want one after all, or somebody else should create tenants? See [further administrators](#further-administrators).
 
 ## On the internet
 
@@ -128,7 +134,19 @@ It asks for the host name, the name of the server's identity (`server1/acme`), a
 curl https://sync.example.com/health
 ```
 
-**5. Move the administrator's file away.** Copy `../mindoodb-rs-data/server/system-admin-….identity.json` to your own computer, then delete it on the server.
+**5. Move the administrator's file to your own computer.** You need it there to [put a tenant on the server](#put-a-tenant-on-the-server). On the server,
+move it to where the user with whom you log in may read it:
+
+```sh
+sudo sh -c "mv /opt/mindoodb-rs-data/server/system-admin-*.identity.json $HOME/ && chown $USER $HOME/system-admin-*.identity.json"
+```
+
+Then on your computer, with the user and address with which you log in. After `serversetup.sh` these are:
+
+```sh
+scp 'mindoodbadmin@10.12.0.1:system-admin-*.identity.json' .
+ssh mindoodbadmin@10.12.0.1 'rm system-admin-*.identity.json'      # when the copy is there
+```
 
 `install.sh` keeps your answers in `.env`. Run it again to change something; what is there stays. It also runs without questions, behind
 a proxy of your own (`PROXY=none`), or next to another service on port 443: `./install.sh --help` lists the settings.
@@ -163,7 +181,27 @@ public key. Everything that no rule allows is forbidden.
 
 The administrator of a tenant may always delete that one tenant from the server, without a rule.
 
-To add somebody, you need the public half of their identity file: `mdb identity export-public <file>`. Take `username` and `userSigningPublicKey` from it.
+### Further administrators
+
+For another administrator, or for somebody who may only create tenants:
+
+1. That person makes an identity file on their own computer, and gives you its public half, which is no secret:
+
+   ```sh
+   cargo build --release -p mdb
+   target/release/mdb identity create --name anna/acme anna.identity.json
+   target/release/mdb identity export-public anna.identity.json
+   ```
+2. Add them to a rule in `config.json`. `username` is as in the output, and `publicsignkey` is what is called `userSigningPublicKey` there, with its `\n`:
+
+   ```json
+   "POST:/system/tenants/*": [
+     { "username": "cn=anna/o=acme", "publicsignkey": "-----BEGIN PUBLIC KEY-----\n…\n-----END PUBLIC KEY-----" }
+   ]
+   ```
+3. Restart the server.
+
+They then create tenants with their own file and password, as [below](#put-a-tenant-on-the-server).
 
 **After you have edited the file, restart the server:** `docker compose restart mindoodb` after `install.sh`, `docker restart mindoodb` for the container
 [above](#with-docker). If the file has a mistake, the server does not start, and the log says why. A change over the API (`PUT /system/config`) needs no restart, except for
@@ -202,24 +240,72 @@ What you should know before you open a server like this:
 
 ## Put a tenant on the server
 
-Whoever founded a tenant puts it on the server from their app, with the identity file of the system administrator:
+A tenant is founded on a device, not on the server. **`publish` puts it on the server**, and for that the server asks who may do it. In [demo mode](#demo-mode-everybody-may-create-tenants)
+that is everybody. Otherwise `publish` needs the identity file of the [system administrator](#what-mdb-init-asks), or of somebody else whom `config.json` allows it, and the password
+that was chosen for it.
 
-```rust
-let identity = std::fs::read_to_string("system-admin-cn-sysadmin-o-acme.identity.json")?;
-team.publish("https://sync.example.com", Some((&identity, "its password")))?;
-```
+Two administrators have a part in this. Do not mix them up:
 
-On a server in demo mode, leave the identity out. All SDKs have `publish`, and their guides go on from there: invite a second person, and sync.
-To try it without writing code, use the example of the Rust SDK:
+| | System administrator | Administrator of the tenant |
+|---|---|---|
+| Comes from | `mdb init` on the server | founding the tenant in an app |
+| Has | `system-admin-….identity.json` and its password | keys in the app, and the password of the app |
+| Is for | putting tenants on the server, settings of the server | inviting people, rights, everything in the tenant |
+| Can read the content | no | yes |
+
+The system administrator is needed once for each tenant. Afterwards nobody needs the file: inviting, joining and syncing work with the rights in the tenant.
+
+### Try it without writing code
+
+With the example of the Rust SDK, in a checkout of this repository on the computer where the identity file is. It asks for the passwords:
 
 ```sh
-cargo run --example notes -- /tmp/anna create "Our notes" "Anna Smith/Acme"
+cargo run --example notes -- /tmp/anna create "Our notes" "Anna Smith/Acme"    # founds the tenant. The password is a new one, for Anna
 cargo run --example notes -- /tmp/anna add "Buy milk"
-cargo run --example notes -- /tmp/anna publish http://localhost:1661          # and the identity file, if not in demo mode
-cargo run --example notes -- /tmp/anna invite                                 # a link for `join`
+cargo run --example notes -- /tmp/anna publish http://localhost:1661 "../mindoodb-rs-data/server/system-admin-cn=sysadmin-o=acme.identity.json"
 ```
 
-Never put the identity file into an app that you give to others: whoever has it can administer your server.
+The last one asks for Anna's password first, and then for that of the system administrator. In demo mode leave the file out. Now the tenant is on the server, and a second person can come in:
+
+```sh
+cargo run --example notes -- /tmp/anna invite                                   # prints a link
+cargo run --example notes -- /tmp/ben join "<link>" "Ben Miller/Acme" "Phone"   # in a second terminal. Shows a code and waits
+cargo run --example notes -- /tmp/anna requests                                 # compare the code, and answer y
+cargo run --example notes -- /tmp/ben list                                      # shows "Buy milk"
+```
+
+### In your own program
+
+`publish` takes the **content** of the identity file as text, not its path. In Rust:
+
+```rust
+use mindoodb::Tenant;
+
+let team = Tenant::create("data/anna", "Our notes", "Anna Smith/Acme", "Anna's password")?;
+let identity = std::fs::read_to_string("system-admin-cn=sysadmin-o=acme.identity.json")?;
+team.publish("https://sync.example.com", Some((&identity, "password of the system administrator")))?;
+```
+
+With [Node.js](https://github.com/klehmann/mindoodb-sdk-node):
+
+```js
+import { readFileSync } from 'node:fs';
+import { Tenant } from 'mindoodb-node';
+
+const team = await Tenant.create('data/anna', { label: 'Our notes', name: 'Anna Smith/Acme', password: "Anna's password" });
+const file = readFileSync('system-admin-cn=sysadmin-o=acme.identity.json', 'utf8');
+await team.publish('https://sync.example.com', { file, password: 'password of the system administrator' });
+```
+
+It is the same in the other SDKs: `publish(url, file, password)` in Kotlin and Java, `publish(to:user:password:)` in Swift, `publish(url, user:, password:)` in Dart. Their guides go on from there.
+
+### Who does this in a real app?
+
+Never put the identity file into an app that you give to others: whoever has it and the password can administer your server. There are three ways:
+
+- **You create the tenants**, with a program of your own as above, and send the people a link from `invite`. They need no file.
+- **Somebody else creates them** with an identity of their own that may do nothing else, see [further administrators](#further-administrators).
+- **Everybody may create tenants**: [demo mode](#demo-mode-everybody-may-create-tenants). Then your app calls `publish` without an identity.
 
 ## Updates
 
@@ -355,7 +441,8 @@ docker compose logs -f mindoodb         # the log of the server
 
 | What you see | Reason |
 |---|---|
-| `publish` says "System admin principal not found" | the name or key is not in `config.json`, or the server was not restarted after the change |
+| `publish` says "System admin principal not found" | no identity file was given, or its name or key is not in `config.json`, or the server was not restarted after the change |
+| `publish` says "AES-GCM authentication failed" | the password does not belong to the identity file |
 | `publish` says "insufficient capabilities" | there is no rule that lets this person create this tenant |
 | "Forbidden: system admin IP not allowed" | your address is not in `MINDOODB_ADMIN_ALLOWED_IPS` |
 | "Too many … requests" | a [rate limit](#rate-limits). Behind a proxy of your own, check `MINDOODB_TRUST_PROXY` |
