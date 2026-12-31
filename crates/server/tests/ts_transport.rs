@@ -170,7 +170,7 @@ fn asks_again() {
     let left = Arc::new(AtomicUsize::new(1));
     let l = left.clone();
     let f = Fake::new(move |a| {
-        a.is("hasEntries").then(|| match l.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)) {
+        a.is("hasEntries").then(|| match l.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)) {
             Ok(_) => reply(503, json!({ "error": "restarting" })),
             Err(_) => reply(200, json!({ "ids": [] })),
         })

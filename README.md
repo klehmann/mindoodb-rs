@@ -1,7 +1,7 @@
 # MindooDB core in Rust
 
-MindooDB is an end-to-end encrypted document database that people share. It works offline on every device, syncs through servers that cannot read the
-data, and merges what several people changed at the same time. This repository has its core, written in Rust: **one implementation for phones, desktops,
+MindooDB is an end-to-end encrypted document database that people share. It works offline on every device, syncs directly
+between devices or through servers that cannot read the data, and merges what several people changed at the same time. This repository has its core, written in Rust: **one implementation for phones, desktops,
 browsers and servers**.
 
 - **Local first.** All data is on the device. Reading, writing and searching need no connection.
