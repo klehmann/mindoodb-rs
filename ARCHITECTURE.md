@@ -335,7 +335,7 @@ This section is for Rust developers who want to know what to expect: which commo
   most errors.
 - `core` makes most of its modules public, more than users of the library need. Only the interface of `sdk` is meant for programs, and it may still
   change before version 1.0.
-- There is no continuous integration yet. Tests, Clippy and `cargo audit` are run by hand.
+- Continuous integration (`.github/workflows/checks.yml`) covers Rust only. The packages for the other languages and `cargo audit` are run by hand.
 - The cryptography of SQLCipher is chosen by a compiler flag in `.cargo/config.toml`. Cargo does not pass it on, so programs that use the crate have to set
   it themselves. `crates/sdk/build.rs` says so when it is missing.
 

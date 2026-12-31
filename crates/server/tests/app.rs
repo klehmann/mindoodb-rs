@@ -2150,7 +2150,9 @@ fn more_administrators() {
     }
     // But not what is up to the founder.
     let cleos = cleo.request_to_be_admin("Phone", "pass").unwrap();
-    for refused in [ben.add_admin(&cleos, None), ben.end_admin(&one.id, None), ben.trust_server(&url), ben.share_admin_key(Option::None).map(|_| ())] {
+    for refused in
+        [ben.add_admin(&cleos, None), ben.end_admin(&one.id, None), ben.trust_server(&url), ben.share_admin_key(Option::None).map(|_| ())]
+    {
         assert!(refused.unwrap_err().to_string().contains("founded"));
     }
     // It is still there after a restart, also with another password.
