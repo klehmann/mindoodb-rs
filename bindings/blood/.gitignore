@@ -1,8 +1,7 @@
-# the source of the core and what is built from it
-/.core/
-/.server/
+# what build.sh makes
+/library/
 mindoodb-lib/
-target/
+/.server/
 .blood/
 /out/
 node_modules/

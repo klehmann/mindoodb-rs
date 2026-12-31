@@ -2814,6 +2814,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mdb-c"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "mdb-iroh",
+ "mindoodb-core",
+ "serde_json",
+]
+
+[[package]]
 name = "mdb-iroh"
 version = "0.0.1"
 dependencies = [

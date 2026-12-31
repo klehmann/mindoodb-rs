@@ -226,6 +226,38 @@ for device in run(team.devices())? {
 They have to have synced with a server once after the first `start_direct`, to know of each other. `stop_direct` ends it, and so does the end of
 the program.
 
+## Messages that nobody keeps
+
+"Anna is typing", who looks at which document: this matters now and not in a minute. As a document it would stay in the history for good. So every
+database has a channel for it. The server passes a message on to whoever listens right now, encrypted like the documents, and no device keeps it.
+
+```blood
+let live = team.database("chat").live()
+let _ = run(live.send("typing", Typing { room: "lobby" }))?
+
+let listening = run(live.follow())?              // until run(mindoodb.stop(listening))
+if mindoodb_direct.next(1000)? is .Some(.Message { id, message }) {
+    if id == listening && message.kind == "typing" {
+        if message.read<Typing>() is .Ok(typing) { print("${message.from} is typing in ${typing.room}") }
+    }
+}
+```
+
+An app listens in `draw`, and sends in `on` with `"tell"`:
+
+```blood
+v.listen("live", mindoodb.MODULE, "live", live.messages()) { move r => .Heard(mindoodb.live_message(r.body)) }
+```
+
+- **`kind` is a word of yours**, up to 64 characters. The data is anything that JSON can have, up to about 8000 bytes.
+- **`from` can be trusted.** The device of the sender signs each message, and those that do not fit are left out.
+- **Only who is there gets it.** Nothing is sent again after the connection broke, and a message that is older than a minute is dropped. What must
+  arrive belongs in a document.
+- **It goes to all who use the database**, also to other devices of the same person, but not back to the program or app that sent it. With
+  `live(.Some(key))`, a key of `team.keys()`, it goes to those who have the key and listen with it.
+- **Send seldom.** The server takes 40 messages in ten seconds from each device. For "is typing" every three seconds is enough.
+- **It needs the server.** Devices that are connected directly do not pass on these messages.
+
 ## Let others in
 
 **With a link.** The administrator makes one with `invite()`, or with `invite(7, .Some("Ben Miller/Acme"))` for one person and seven days. The other device asks:
@@ -255,8 +287,20 @@ of the person open it together:
 let sheet = run(laptop.admin_key().share())?   // after a second device was added. Print sheet.code: nobody can show it again
 ```
 
-From then on, whatever only an administrator can do needs the open key. `admin_key().ask("Let Ben in")` asks the other devices, `requests()`
-and `answer(request, true)` answer there once the person agreed, and after a `sync` on both sides `state()` is `.Open` for five minutes.
+From then on, whatever only an administrator can do needs the open key. This asks the other devices, and waits while one of them answers:
+
+```blood
+if run(tablet.admin_key().ask_and_wait("Let Ben in"))?.access == .Open {     // for five minutes
+    let _ = run(tablet.administration().add_to_group("Editors", ["Ben Miller/Acme"]))?
+}
+
+// On the other device, after a sync. Show the reason, and let the person decide:
+for request in run(laptop.admin_key().requests())? { let _ = run(laptop.admin_key().answer(request, true))? }
+```
+
+It waits for ten minutes, or as many seconds as you say, and is `.Refused` if the person said no, or `.Asked` if nobody answered. A program that has
+something else to do takes `mindoodb_direct.start`. The other device has to look: after each `sync`, and `sync` when the server has something new.
+`ask` does not wait: then look at `state()` after each `sync`.
 `open(code)` takes the printed code instead, also there only at a device of the person.
 
 - **Nothing is split by itself.** Call `share` right after the second device was added. With only one device it fails.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Uses what make.py made like a developer would: a new project takes the package out of a git repository
 # by its version, runs the first steps of the README, and the example app is built.
-#   sdks/try.sh swift|android|jvm|flutter|react-native|web|node|rust …
+#   sdks/try.sh swift|android|jvm|flutter|react-native|web|node|rust|blood …
 # Needs Xcode; ANDROID_HOME and JAVA_HOME; flutter; for the web PLAYWRIGHT_DIR, a directory with Playwright.
 set -euo pipefail
 cd "$(dirname "$0")/.."; W=$PWD; T=$W/build/try
@@ -137,6 +137,20 @@ rust_() {
   cargo test
   notes create "Our notes" "Anna Smith/Acme"; notes add "Buy milk"; notes add "Call Ben"; notes done 1
   notes list | tee /dev/stderr | grep -q 'Call Ben'; [ "$(notes list | wc -l)" -eq 1 ]
+}
+blood_() {
+  export BLOOD_PKG_ALLOW_LOCAL=1 MINDOODB_LIBRARY_FROM=$W/build/sdks/symbols/blood
+  mkdir app; cd app
+  # As the README says.
+  block() { awk -v n="$1" '/^```blood$/ { i++; on = i == n; next } /^```$/ { on = 0 } on' "$R/README.md"; }
+  block 3 | sed "s|https://github.com/[^\"]*|file://$R|" > package.blood; block 4 > main.blood
+  grep -q '^Package' package.blood; grep -q '^namespace shop' main.blood
+  blood pkg lock
+  sh "$(blood pkg info mindoodb_direct | sed -n 's/^ *cached: //p')/get-library.sh"
+  blood run shop.main | tee /dev/stderr | grep -q '^Milk$'; [ "$(blood run shop.main | grep -c '^Milk$')" -eq 2 ]
+  cd "$R"; npm test
+  for at in tests examples/cli; do sh direct/get-library.sh "$at/mindoodb-lib"; done
+  blood test
 }
 
 for sdk in "$@"; do

@@ -7,6 +7,7 @@ function made() {
   const told = []
   const stops = []
   const db = {
+    live: (key) => ({ onMessage: (run) => { told.push(['live', key]); stops.push(run); return () => stops.splice(stops.indexOf(run), 1) } }),
     create: async (fields) => (told.push(['create', fields]), 'id1'),
     query: async (q) => (told.push(['query', q]), [{ id: 'id1', fields: { title: 'Milk' } }]),
     document: async () => undefined,
@@ -38,6 +39,7 @@ function made() {
     createDraft: async (label) => ({ id: 'draft1', label, created: new Date(5), tenant }),
     drafts: async () => [{ id: 'draft1', label: undefined, created: new Date(5), tenant }],
     changePassword: async (how) => told.push(['password', how]),
+    adminKey: { askAndWait: async (...a) => (told.push(['wait', ...a]), { access: 'open', openUntil: new Date(7), devices: ['Phone'] }) },
     cancelSync: async () => told.push(['cancel']),
     startDirect: async (how) => told.push(['start', how]),
     stopDirect: async () => told.push(['stop']),
@@ -112,6 +114,24 @@ test('listeners hear changes and problems, and end', async () => {
   assert.equal(stops.length, 1)
   m.stop()
   assert.equal(stops.length, 0)
+})
+
+test('messages that nobody keeps are heard, and somebody else opens the key', async () => {
+  const { m, ask, order, told, stops } = made()
+  await ask('create', { label: 'List', name: 'Anna/Acme', password: 'p' })
+  const heard = []
+  const one = m.addListener('live', (body) => heard.push(JSON.parse(body)), 't', 'list', null)
+  assert.deepEqual(told.at(-1), ['live', undefined])
+  stops[0]({ from: 'cn=Ben/o=Acme', kind: 'typing', data: { room: 'lobby' }, date: new Date(5) })
+  m.wake()
+  assert.deepEqual(heard, [{ from: 'cn=Ben/o=Acme', kind: 'typing', data: { room: 'lobby' }, at: 5 }])
+  one.remove()
+  assert.equal(stops.length, 0)
+  const request = { do: 'sendLive', kind: 'typing', data: null, key: null }
+  assert.deepEqual(await order('documents', { db: 'list', request }), { ok: {} })
+  assert.deepEqual(told.at(-1), ['documents', 'list', request])
+  assert.deepEqual((await ask('ask_for_admin_key_and_wait', { reason: 'Let Ben in', seconds: 60 })).ok, { access: 'open', until: 7, devices: ['Phone'] })
+  assert.deepEqual(told.at(-1), ['wait', 'Let Ben in', { timeout: 60000 }])
 })
 
 test('a device joins without a link, and others are let in', async () => {

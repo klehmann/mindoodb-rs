@@ -2,9 +2,10 @@
 # A MindooDB server for trying, only on this Mac, with throwaway keys in .server/data.
 #   scripts/server.sh start|stop|status
 #   scripts/server.sh identity SIMULATOR   puts the identity of its administrator into the app there
-# It needs the programs mdb and mdb-server of MindooDB in .server/.
+# It needs the programs of this repository: cargo build -p mdb -p mdb-server
 set -eu
-cd "$(dirname "$0")/../.server"
+bin=${CARGO_TARGET_DIR:-$(cd "$(dirname "$0")/../../.." && pwd)/target}/debug
+mkdir -p "$(dirname "$0")/../.server"; cd "$(dirname "$0")/../.server"
 PORT=${PORT:-1978}
 running() { [ -f pid ] && kill -0 "$(cat pid)" 2>/dev/null; }
 
@@ -15,10 +16,10 @@ start)
     umask 077
     openssl rand -hex 16 > server-password
     openssl rand -hex 8 > admin-password
-    MINDOODB_SERVER_PASSWORD_FILE=server-password ADMIN_PASSWORD=$(cat admin-password) expect -c '
+    MINDOODB_SERVER_PASSWORD_FILE=server-password ADMIN_PASSWORD=$(cat admin-password) BIN=$bin expect -c '
       log_user 0
       set timeout 60
-      spawn ./mdb init --name demo-server/blood --data-dir data
+      spawn $env(BIN)/mdb init --name demo-server/blood --data-dir data
       expect "Create a system admin now"; send "y\r"
       expect "Name of the system admin"; send "admin/blood\r"
       expect "Password for the key"; send "$env(ADMIN_PASSWORD)\r"
@@ -26,7 +27,7 @@ start)
       expect eof' > /dev/null
     ls data/system-admin-*.identity.json > /dev/null
   fi
-  MINDOODB_SERVER_PASSWORD_FILE=server-password nohup ./mdb-server data "$PORT" >> server.log 2>&1 &
+  MINDOODB_SERVER_PASSWORD_FILE=server-password nohup "$bin/mdb-server" data "$PORT" >> server.log 2>&1 &
   echo $! > pid
   sleep 1
   running && echo "http://127.0.0.1:$PORT" ;;

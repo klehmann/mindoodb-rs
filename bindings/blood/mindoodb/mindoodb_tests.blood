@@ -33,3 +33,15 @@ test "one sync at a time, and once more for what came meanwhile" {
     s.done(.Ok(Synced { received: 3 }))
     assert !s.running && !s.offline && s.received == 3 && s.turn == 4
 }
+
+test "a message that nobody keeps is sent and read" {
+    let live = tenant("a").database("chat").live()
+    assert live.send("typing", 7u64).json == "{\"m\":\"documents\",\"tenant\":\"a\",\"db\":\"chat\",\"request\":{\"do\":\"sendLive\",\"kind\":\"typing\",\"data\":7,\"key\":null},\"done\":true}"
+    assert live.messages() == "[\"a\",\"chat\",null]"
+    assert tenant("a").database("chat").live(.Some("board")).messages() == "[\"a\",\"chat\",\"board\"]"
+    let .Ok(m) = live_message("{\"from\":\"cn=Ben/o=Acme\",\"kind\":\"typing\",\"data\":[1,2],\"at\":5}") else { assert false; return }
+    assert m.from == "cn=Ben/o=Acme" && m.kind == "typing" && m.at == 5
+    assert m.read<Vec<u64>>() == .Ok([1u64, 2u64])
+    assert m.read<str>().is_err()
+    assert live_message("nonsense").is_err()
+}

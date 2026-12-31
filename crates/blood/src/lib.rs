@@ -2,18 +2,18 @@
 //!
 //! - `mdb_call` answers at once: `{"m":"query","tenant":"/a/dir","db":"list","query":{}}` gives `{"ok":..}` or `{"error":".."}`.
 //! - `mdb_start` does the same on a thread of its own and gives a number. The answer comes as the event `{"id":n,"ok":..}`.
-//! - `mdb_next` waits for the next event. What was subscribed to tells `{"id":n,"changed":true}` there.
+//! - `mdb_next` waits for the next event. What was subscribed to tells `{"id":n,"changed":true}` there, or `{"id":n,"message":{..}}`.
 //!
 //! An answer is written to the buffer of the caller. What they return is its length in the lower half. If it does not fit, the
 //! upper half is a ticket and nothing is written: `mdb_take` gets it into a buffer that is large enough.
 use anyhow::{bail, Context, Result};
-use mindoodb_core::app::{App, Device, JoinRequest, OwnDevice};
 use mdb_iroh::Reach;
+use mindoodb_core::app::{App, Device, JoinRequest, LiveMessage, OwnDevice};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::fs::File;
 use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
@@ -51,6 +51,16 @@ fn changed(id: u32) {
     let mut events = lock(&ALL.events);
     if !events.contains(&event) {
         events.push_back(event);
+        ALL.news.notify_one();
+    }
+}
+
+/// Nobody keeps these, so if nobody takes them either, there are enough at some time.
+const MESSAGES: usize = 1000;
+fn heard(id: u32, message: &LiveMessage) {
+    let mut events = lock(&ALL.events);
+    if events.len() < MESSAGES {
+        events.push_back(format!("{{\"id\":{id},\"message\":{}}}", message.json()).into_bytes());
         ALL.news.notify_one();
     }
 }
@@ -151,6 +161,7 @@ fn request(r: JoinRequest) -> Value {
 }
 
 /// JSON, often as the core wrote it.
+#[allow(clippy::unit_arg)] // `nothing(..)` around what has no answer reads like the lines beside it.
 fn answer(ask: &Ask) -> Result<String> {
     let nothing = |_: ()| "{}".to_string();
     let quoted = |s: String| json!(s).to_string();
@@ -190,12 +201,18 @@ fn answer(ask: &Ask) -> Result<String> {
             let what = json!({ "do": "requestToBeAdmin", "label": ask.text("device")?, "password": ask.password()? });
             ask.app()?.manage(&what.to_string())?
         }
+        "ask_for_admin_key_and_wait" => {
+            let time = Duration::from_secs(ask.number("seconds", 600) as u64);
+            json!(ask.app()?.ask_for_admin_key_and_wait(ask.text("reason")?, time)?).to_string()
+        }
         "guest" => guest(ask)?,
         "change_password" => nothing(ask.app()?.change_password(ask.text("from")?, ask.text("to")?)?),
         "recover" => ask
             .keep(|dir| App::recover_with(dir, ask.password()?, ask.text("device")?, &ask.json("help"), ask.maybe("server")))?
             .to_string(),
-        "databases" => ask.app()?.databases()?.into_iter().map(|d| json!({ "name": d.name, "unsent": d.unsent })).collect::<Value>().to_string(),
+        "databases" => {
+            ask.app()?.databases()?.into_iter().map(|d| json!({ "name": d.name, "unsent": d.unsent })).collect::<Value>().to_string()
+        }
         "delete_database" => nothing(ask.app()?.delete_database(ask.text("name")?, ask.yes("unsent_too"))?),
         "delete_from_device" => {
             ask.app()?.delete_tenant(ask.yes("anyway"))?;
@@ -317,6 +334,10 @@ fn answer(ask: &Ask) -> Result<String> {
             let app = ask.app()?;
             ask.follow(|id| Ok(Box::new(app.follow_server(move || changed(id))?)))?
         }
+        "follow_live" => {
+            let (app, db, key) = (ask.app()?, ask.text("db")?, ask.maybe("key"));
+            ask.follow(|id| Ok(Box::new(app.follow_live(db, key, move |m| heard(id, &m))?)))?
+        }
         "stop" => {
             let gone = lock(&ALL.following).remove(&(ask.number("id", 0) as u32));
             drop(gone);
@@ -392,7 +413,8 @@ unsafe fn hand_over(text: Vec<u8>, out: *mut u8, room: usize) -> u64 {
     let size = text.len() as u64;
     if text.len() <= room {
         if !text.is_empty() {
-            std::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len());
+            // SAFETY: `text` is ours, and the caller says that `out` is good for `room` bytes, which are enough.
+            unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len()) };
         }
         return size;
     }
@@ -400,15 +422,22 @@ unsafe fn hand_over(text: Vec<u8>, out: *mut u8, room: usize) -> u64 {
     lock(&ALL.waiting).insert(ticket, text);
     (ticket as u64) << 32 | size
 }
+/// # Safety
+/// `at` is good for `len` bytes that nobody changes for as long as the answer is used.
 unsafe fn bytes<'a>(at: *const u8, len: usize) -> &'a [u8] {
-    if at.is_null() || len == 0 { &[] } else { std::slice::from_raw_parts(at, len) }
+    if at.is_null() || len == 0 {
+        return &[];
+    }
+    // SAFETY: as the caller says.
+    unsafe { std::slice::from_raw_parts(at, len) }
 }
 
 /// # Safety
 /// Both pointers are good for as many bytes as is said.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_call(request: *const u8, len: usize, out: *mut u8, room: usize) -> u64 {
-    hand_over(format!("{{{}}}", respond(bytes(request, len))).into_bytes(), out, room)
+    // SAFETY: the caller says it of both, and waits until this is done.
+    unsafe { hand_over(format!("{{{}}}", respond(bytes(request, len))).into_bytes(), out, room) }
 }
 
 /// # Safety
@@ -416,14 +445,16 @@ pub unsafe extern "C" fn mdb_call(request: *const u8, len: usize, out: *mut u8, 
 #[no_mangle]
 pub unsafe extern "C" fn mdb_take(ticket: u32, out: *mut u8, room: usize) -> u64 {
     let Some(text) = lock(&ALL.waiting).remove(&ticket) else { return 0 };
-    hand_over(text, out, room)
+    // SAFETY: as the caller says.
+    unsafe { hand_over(text, out, room) }
 }
 
 /// # Safety
 /// The pointer is good for `len` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn mdb_start(request: *const u8, len: usize) -> u32 {
-    let (id, request) = (number(), bytes(request, len).to_vec());
+    // SAFETY: the caller says it, and the copy is made before this returns.
+    let (id, request) = (number(), unsafe { bytes(request, len) }.to_vec());
     let work = move || tell(format!("{{\"id\":{id},{}}}", respond(&request)));
     if let Err(e) = std::thread::Builder::new().name("mindoodb".into()).spawn(work) {
         tell(json!({ "id": id, "error": format!("no thread: {e}") }).to_string());
@@ -442,7 +473,8 @@ pub unsafe extern "C" fn mdb_next(wait_ms: u32, out: *mut u8, room: usize) -> u6
     loop {
         if let Some(event) = events.pop_front() {
             drop(events);
-            return hand_over(event, out, room);
+            // SAFETY: as the caller says.
+            return unsafe { hand_over(event, out, room) };
         }
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -455,5 +487,5 @@ pub unsafe extern "C" fn mdb_next(wait_ms: u32, out: *mut u8, room: usize) -> u6
 /// Of this interface. A caller made for another one should stop.
 #[no_mangle]
 pub extern "C" fn mdb_abi() -> u32 {
-    3
+    4
 }

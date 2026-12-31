@@ -41,8 +41,8 @@ Package {
     name: "shop"
     entry: "shop.main"
     deps: [
-        Dep { name: "mindoodb", source: .Git { url: "https://github.com/klehmann/mindoodb-sdk-blood", tag: "0.0.8", path: "mindoodb" } }
-        Dep { name: "mindoodb_direct", source: .Git { url: "https://github.com/klehmann/mindoodb-sdk-blood", tag: "0.0.8", path: "direct" }, allow_ffi: true }
+        Dep { name: "mindoodb", source: .Git { url: "https://github.com/klehmann/mindoodb-sdk-blood", tag: "@VERSION@", path: "mindoodb" } }
+        Dep { name: "mindoodb_direct", source: .Git { url: "https://github.com/klehmann/mindoodb-sdk-blood", tag: "@VERSION@", path: "direct" }, allow_ffi: true }
     ]
     ffi: Ffi { macos: Link { lib_dirs: ["mindoodb-lib"] } }
 }
@@ -100,8 +100,8 @@ iOS 17 and Android 9, as a development or release build. Expo Go does not have t
 **1.** `npx blood-native@0.2.1 new shop` makes an app. In it:
 
 ```sh
-npm install "git+https://github.com/klehmann/mindoodb-sdk-blood.git#0.0.8" \
-  "git+https://github.com/klehmann/mindoodb-sdk-react-native.git#0.0.8" @ubjs/react-native@0.31.0-8
+npm install "git+https://github.com/klehmann/mindoodb-sdk-blood.git#@VERSION@" \
+  "git+https://github.com/klehmann/mindoodb-sdk-react-native.git#@VERSION@" @ubjs/react-native@0.31.0-8
 npx expo install expo-secure-store
 ```
 
@@ -117,7 +117,7 @@ import 'blood-native/entry'
 **4.** In `src/package.blood`, add to `deps`:
 
 ```blood
-Dep { name: "mindoodb", source: .Git { url: "https://github.com/klehmann/mindoodb-sdk-blood", tag: "0.0.8", path: "mindoodb" } }
+Dep { name: "mindoodb", source: .Git { url: "https://github.com/klehmann/mindoodb-sdk-blood", tag: "@VERSION@", path: "mindoodb" } }
 ```
 
 Then `npx blood-native sync && blood pkg lock`, and `npx expo run:ios` or `npx expo run:android`.
@@ -132,7 +132,10 @@ Then `npx blood-native sync && blood pkg lock`, and `npx expo run:ios` or `npx e
 | `direct` | Blood: `run`, `start` and `next` for programs, by the Rust library |
 | `npm` | JavaScript: the module `mindoodb-blood-native` for apps, by `mindoodb-react-native` |
 | `examples` | A shared shopping list: `list` without a screen, `cli` and `app` that both use it |
-| `mdb-c`, `scripts`, `tests` | The C functions of the library, how it is built and tested. See [AGENTS.md](AGENTS.md) |
+| `tests` | What the packages do with the library, as examples of nearly every function |
+
+This repository is made from [`mindoodb-rs`](https://github.com/klehmann/mindoodb-rs) with each version. The sources of the library and all of this are there, and
+so is the place for issues and pull requests.
 
 ## Licence
 

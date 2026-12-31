@@ -26,6 +26,7 @@ You do not need this repository to build an app. Take the package for your platf
 | Browsers | [mindoodb-sdk-web](https://github.com/klehmann/mindoodb-sdk-web) |
 | Node.js | [mindoodb-sdk-node](https://github.com/klehmann/mindoodb-sdk-node) |
 | Rust | [mindoodb-sdk-rust](https://github.com/klehmann/mindoodb-sdk-rust) |
+| [Blood](https://blood-lang.org), experimental | [mindoodb-sdk-blood](https://github.com/klehmann/mindoodb-sdk-blood) |
 
 This is how it looks in Rust. The other languages use the same names:
 
