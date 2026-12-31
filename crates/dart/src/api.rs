@@ -365,7 +365,7 @@ impl Mindoo {
         self.0.change_doc(&db, &id, &update).map_err(err)
     }
     pub fn change_docs(&self, db: String, updates: String) -> Result<String> {
-        self.0.change_docs(&db, &updates)
+        self.0.change_docs(&db, &updates).map_err(err)
     }
     pub fn delete_doc(&self, db: String, id: String) -> Result<()> {
         self.0.delete_doc(&db, &id).map_err(err)
@@ -409,7 +409,7 @@ impl Mindoo {
         self.0.undelete_doc(&db, &id).map_err(err)
     }
     pub fn undelete_docs(&self, db: String, ids: String) -> Result<String> {
-        self.0.undelete_docs(&db, &ids)
+        self.0.undelete_docs(&db, &ids).map_err(err)
     }
     pub fn query(&self, db: String, query: String) -> Result<String> {
         self.0.query(&db, &query).map_err(err)
