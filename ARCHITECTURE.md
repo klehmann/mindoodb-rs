@@ -1,8 +1,9 @@
 # Architecture of the MindooDB core
 
 This document explains what MindooDB is, why its core is written in Rust, and how that core is built. You need no knowledge of earlier versions.
-[`README.md`](README.md) describes each function and how to build and run everything, [`bindings/ARCHITECTURE.md`](bindings/ARCHITECTURE.md) the layers for
-Swift, Kotlin, Dart, JavaScript and the other languages.
+[`README.md`](README.md) is the overview of the project, [`crates/core/README.md`](crates/core/README.md) describes the core function by function,
+[`bindings/ARCHITECTURE.md`](bindings/ARCHITECTURE.md) the layers for Swift, Kotlin, Dart, JavaScript and the other languages, and
+[`DEVELOPMENT.md`](DEVELOPMENT.md) how to build and test everything.
 
 - [What MindooDB is](#what-mindoodb-is)
 - [Why Rust](#why-rust)
