@@ -52,7 +52,7 @@ pub use database::{
 };
 pub use draft::{Draft, DraftChanges, DraftDifference, DraftDocument, DraftField, DraftKind};
 pub use edit::{EditableText, Edits, Place, Span};
-pub use error::{Error, Result};
+pub use error::{Error, ErrorKind, Result};
 pub use guests::{
     CreatedGuestLink, GuestAccess, GuestContent, GuestFile, GuestLink, GuestLinkInfo, GuestLinkOptions, GuestLinkUsage, GuestRefused,
     Guests,

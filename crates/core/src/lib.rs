@@ -29,6 +29,7 @@ pub mod doc;
 pub mod draft;
 pub mod edit;
 pub mod entry;
+pub mod error;
 pub mod expr;
 pub mod feed;
 pub mod fields;

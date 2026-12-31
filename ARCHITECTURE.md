@@ -317,7 +317,8 @@ This section is for Rust developers who want to know what to expect: which commo
 - **Pull instead of events.** Indexes, views and live queries are brought up to date by whoever reads them. Watchers are only told that
   something changed. Several changes in a row cost one update, and there are no background jobs to stop or to wait for.
 - **`anyhow` in a library.** Libraries usually define an error enum. Here most failures only need a good text for people, so `core` returns `anyhow::Error`, and
-  the typed failures above are found with `downcast_ref`. The public crate `mindoodb` hides this behind its own `Error`.
+  the typed failures above are found with `downcast_ref`. For programs, `error.rs` turns them into one list, `ErrorKind`; it is the only place that
+  does. The public crate `mindoodb` hides this behind its own `Error`.
 - **One large `core` crate** instead of many small ones. Its parts need each other's internals, which `pub(crate)` allows without making them public.
 - **SQLite sorts and filters.** Values get a key whose bytes sort like the language (`collate.rs`, `sort_key.rs`), and expressions become SQL where that is
   possible (`summary/sql.rs`). Where it is not, SQL finds too many rows and the expression decides (`expr/eval.rs`).
@@ -330,8 +331,7 @@ This section is for Rust developers who want to know what to expect: which commo
 
 ### What is still open
 
-- `sdk::Error` has a text and a few questions such as `is_wiped`, but no list of kinds to match on. The other languages get only the text of
-  most errors.
+- `sdk::Error` says of what kind it is (`ErrorKind`). The packages for the other languages still give only the text of most errors.
 - `core` makes most of its modules public, more than users of the library need. Only the interface of `sdk` is meant for programs, and it may still
   change before version 1.0.
 - Continuous integration (`.github/workflows/checks.yml`) covers Rust only. The packages for the other languages and `cargo audit` are run by hand.
