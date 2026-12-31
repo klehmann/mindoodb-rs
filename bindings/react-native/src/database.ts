@@ -8,6 +8,7 @@ import type {
   Agent, AgentRuns, AgentRunsQuery, ChangesBy, ChangeStat, Entries, HistoryCoverage, HistoryQuery, HistoryRange, HistoryRows, HistorySetup,
   Transition, TrendPoint, TrendQuery, ValueDuration,
 } from './history.ts';
+import { LiveChannel } from './live.ts';
 import { MergedList, rowOf, ViewNavigator } from './navigator.ts';
 import { encodeQuery, type Query } from './query.ts';
 import { Edits, encodeValues, type EditableText, type Fields, type Place } from './values.ts';
@@ -359,6 +360,20 @@ export class Database<T extends object = Fields> {
   /** Something changed, here or by a sync. */
   onChange(changed: () => void, failed?: (e: unknown) => void): Stop {
     return follow(() => this.core.changes(this.name), changed, { failed });
+  }
+  /**
+   * Messages to whoever uses this database right now, such as "is typing" or who looks at what. The server passes them on
+   * encrypted, and nobody keeps them: what has to last belongs in a document. With `key`, one of `Tenant.keys`, only
+   * those get them who listen with the same one.
+   *
+   * ```ts
+   * const live = team.database('chat').live();
+   * const stop = live.onMessage(({ from, kind, data }) => console.log(from, kind, data));
+   * await live.send('typing', { room: 'lobby' });
+   * ```
+   */
+  live({ key }: { key?: string } = {}): LiveChannel {
+    return new LiveChannel(this.core, this.name, key);
   }
   /**
    * The documents that changed since the last time, each once and as it is now, to keep something else up

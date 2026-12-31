@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `follow`, `join_request`, `local`, `of`, `own_device`
+// These functions are ignored because they are not marked as `pub`: `follow`, `hold`, `join_request`, `local`, `of`, `own_device`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `FLUTTER_RUST_BRIDGE_HANDLER`, `Source`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `deref`, `from`, `from`, `initialize`
 
@@ -251,6 +251,14 @@ abstract class Mindoo implements RustOpaqueInterface {
   });
 
   Future<String> files({required String db, required String id});
+
+  /// What others send to whoever uses this database right now, each a JSON object with `from`, `kind`, `data` and `at`.
+  /// `documents` sends it.
+  Stream<String> followLive({
+    required String name,
+    required String db,
+    String? key,
+  });
 
   /// Tells when it is time for `syncNow`: something is new on the server, or the connection is
   /// back.

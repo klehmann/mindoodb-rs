@@ -229,15 +229,21 @@ impl Mindoo {
     fn follow(&self, name: String, changes: &StreamSink<bool>, source: Result<Source>) {
         match source {
             Ok(s) => {
-                let mut followed = self.1.lock().unwrap();
-                if followed.remove(&name).is_none() {
-                    followed.insert(name, Some(s));
-                    drop(followed);
+                if self.hold(name, s) {
                     _ = changes.add(false);
                 }
             }
             Err(e) => _ = changes.add_error(e),
         }
+    }
+    /// False if it was over before it began.
+    fn hold(&self, name: String, source: Source) -> bool {
+        let mut followed = self.1.lock().unwrap();
+        let is_wanted = followed.remove(&name).is_none();
+        if is_wanted {
+            followed.insert(name, Some(source));
+        }
+        is_wanted
     }
     /// Until `unfollow` with the same name, which has to be a new one. `false` comes first, once no
     /// change is missed any more.
@@ -276,6 +282,15 @@ impl Mindoo {
     pub fn follow_server(&self, name: String, changes: StreamSink<bool>) {
         let sink = changes.clone();
         self.follow(name, &changes, self.0.follow_server(move || _ = sink.add(true)).map(Source::Server));
+    }
+    /// What others send to whoever uses this database right now, each a JSON object with `from`, `kind`, `data` and `at`.
+    /// `documents` sends it.
+    pub fn follow_live(&self, name: String, db: String, key: Option<String>, messages: StreamSink<String>) {
+        let sink = messages.clone();
+        match self.0.follow_live(&db, key.as_deref(), move |m| _ = sink.add(m.json())) {
+            Ok(s) => _ = self.hold(name, Source::Server(s)),
+            Err(e) => _ = messages.add_error(e),
+        }
     }
     #[frb(sync)]
     pub fn unfollow(&self, name: String) {

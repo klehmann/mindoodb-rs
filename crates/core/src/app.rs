@@ -14,6 +14,7 @@ mod edit;
 mod files;
 mod guests;
 mod host;
+mod live;
 mod local;
 mod named_keys;
 mod others;
@@ -66,10 +67,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use admin_key::AdminState;
 pub use admin_key::{AdminAccess, AdminKey, AdminKeySheet};
+pub use live::LiveMessage;
 pub use recovery::{Help, RecoveryContacts, RecoveryProtection};
 
 const ACCOUNT: &str = "account.json";
@@ -220,6 +222,8 @@ pub struct App {
     unsettled: AtomicBool,
     /// The directory whose orders to erase something were done.
     erased: AtomicU64,
+    /// See `live_stream`.
+    stream: OnceLock<String>,
     direct: Mutex<Option<Arc<direct::Direct>>>,
     known: Mutex<direct::Known>,
 }
@@ -294,6 +298,7 @@ impl App {
             stop: AtomicBool::default(),
             unsettled: AtomicBool::default(),
             erased: AtomicU64::new(u64::MAX),
+            stream: OnceLock::new(),
             direct: Mutex::default(),
             known: Mutex::default(),
         })
@@ -402,6 +407,7 @@ impl App {
             stop: AtomicBool::default(),
             unsettled: AtomicBool::default(),
             erased: AtomicU64::new(u64::MAX),
+            stream: OnceLock::new(),
             direct: Mutex::default(),
             known: Mutex::default(),
         };

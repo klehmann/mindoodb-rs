@@ -1,4 +1,4 @@
-use crate::live::{Live, Subscription};
+use crate::live::{Live, LiveChannel, Subscription};
 use crate::navigator::{MergedList, Navigate, ViewNavigator};
 use crate::{AccessOperation, Agent, EditableText, Edits, Error, Object, Place, Query, Result, Timestamp, Value, ViewPage, ViewRows};
 use mindoodb_core::app::{self, App};
@@ -352,6 +352,19 @@ impl Database {
     /// The same for all changes of the database, here or by a sync.
     pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) -> Result<Subscription> {
         Ok(Subscription(self.core.watch(&self.name, f)?))
+    }
+    /// Messages to whoever uses this database right now, such as "is typing" or who looks at what. The server passes them on
+    /// encrypted, and nobody keeps them: what has to last belongs in a document.
+    ///
+    /// ```no_run
+    /// # fn f(team: &mindoodb::Tenant) -> mindoodb::Result<()> {
+    /// let live = team.database("chat").live();
+    /// let _listening = live.on_message(|m| println!("{} {} {}", m.from, m.kind, m.data))?;
+    /// live.send("typing", mindoodb::json!({ "room": "lobby" }))?;
+    /// # Ok(()) }
+    /// ```
+    pub fn live(&self) -> LiveChannel {
+        LiveChannel::new(self.core.clone(), self.name.clone())
     }
     /// The documents that changed since the last time, each once and as it is now, to keep something else up to date, such
     /// as a search index or a server of your own. Keep `next` for the next time; it is only good for the database on this

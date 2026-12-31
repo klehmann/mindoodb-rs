@@ -335,6 +335,27 @@ void main() {
       expect(await titles(team), ['A', 'B', 'C', 'D']);
     }
 
+    // What nobody keeps. Whoever does not listen yet hears nothing, so it is said until somebody does.
+    final live = anna['notes'].live();
+    final heard = <LiveMessage>[], echoes = <LiveMessage>[];
+    final listening = [ben['notes'].live().messages.listen(heard.add), live.messages.listen(echoes.add)];
+    for (var i = 0; i < 100 && heard.isEmpty; i++) {
+      await live.send('typing', {'room': 'lobby'});
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    expect((heard.first.from, heard.first.kind), ('cn=Anna Smith/o=Acme', 'typing'));
+    expect(heard.first.data, {'room': 'lobby'});
+    expect(heard.first.date.difference(DateTime.now()).abs() < const Duration(minutes: 1) && echoes.isEmpty, true);
+    await live.send('done');
+    for (var i = 0; i < 100 && heard.last.kind != 'done'; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect((heard.last.kind, heard.last.data), ('done', null));
+    for (final l in listening) {
+      await l.cancel();
+    }
+    await expectLater(live.send(''), throwsA(anything));
+
     // The administrator's key in parts.
     expect((await anna.adminKey.state()).access, AdminAccess.whole);
     final own = (await anna.administration.members()).singleWhere((m) => m.isMe).devices;
@@ -355,6 +376,17 @@ void main() {
     final open = await tablet.adminKey.state();
     expect((open.access, open.openUntil!.isAfter(DateTime.now())), (AdminAccess.open, true));
     expect(open.devices, sheet.devices);
+    await tablet.adminKey.lock();
+    expect((await tablet.adminKey.askAndWait('Nobody looks', timeout: const Duration(milliseconds: 200))).access, AdminAccess.asked);
+    final answer = tablet.adminKey.askAndWait('Once more');
+    for (var isThere = false; !isThere;) {
+      await anna.sync();
+      for (final r in (await anna.adminKey.requests()).where((r) => r.reason == 'Once more')) {
+        await anna.adminKey.answer(r, allow: false);
+        isThere = true;
+      }
+    }
+    expect((await answer).access, AdminAccess.refused);
     await anna.adminKey.open(sheet.code);
     expect((await anna.adminKey.state()).access, AdminAccess.open);
     // All devices are lost, and two people help.

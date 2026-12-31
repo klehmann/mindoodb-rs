@@ -4,6 +4,8 @@ import java.io.File
 import java.nio.file.Files
 import java.time.Instant
 import java.util.UUID
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.emitAll
@@ -15,6 +17,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.int
@@ -334,6 +337,18 @@ class TenantTest {
             add(cleo, "D")
             for (team in listOf(cleo, ben, anna, tablet)) assertEquals(listOf("A", "B", "C", "D"), titles(team))
 
+            // What nobody keeps. Whoever does not listen yet hears nothing, so it is said until somebody does.
+            val live = anna["notes"].live()
+            val saying = launch { while (true) { live.send("typing", mapOf("room" to "lobby")); delay(300) } }
+            val typing = ben["notes"].live().messages.first()
+            saying.cancelAndJoin()
+            assertEquals(Triple("cn=Anna Smith/o=Acme", "typing", mapOf("room" to "lobby")), Triple(typing.from, typing.kind, typing.dataAs<Map<String, String>>()))
+            assertTrue(kotlin.math.abs(typing.date.toEpochMilli() - System.currentTimeMillis()) < 60_000)
+            val done = launch { while (true) { live.send("done"); delay(300) } }
+            assertEquals(JsonNull, ben["notes"].live().messages.first { it.kind == "done" }.data)
+            done.cancelAndJoin()
+            assertTrue(runCatching { live.send("") }.isFailure)
+
             // The administrator's key in parts.
             assertEquals(AdminAccess.WHOLE, anna.adminKey.state().access)
             val own = anna.administration.members().single { it.isMe }.devices
@@ -354,6 +369,16 @@ class TenantTest {
             val open = tablet.adminKey.state()
             assertEquals(AdminAccess.OPEN to sheet.devices, open.access to open.devices)
             assertTrue(open.openUntil!!.toEpochMilli() > System.currentTimeMillis())
+            tablet.adminKey.lock()
+            assertEquals(AdminAccess.ASKED, tablet.adminKey.askAndWait("Nobody looks", 200.milliseconds).access)
+            val answer = async { tablet.adminKey.askAndWait("Once more") }
+            while (true) {
+                anna.sync()
+                val request = anna.adminKey.requests().find { it.reason == "Once more" } ?: continue
+                anna.adminKey.answer(request, allow = false)
+                break
+            }
+            assertEquals(AdminAccess.REFUSED, answer.await().access)
             anna.adminKey.open(sheet.code)
             assertEquals(AdminAccess.OPEN, anna.adminKey.state().access)
             // All devices are lost, and two people help.

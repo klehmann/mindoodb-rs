@@ -167,6 +167,7 @@ impl App {
             stop: Default::default(),
             unsettled: Default::default(),
             erased: std::sync::atomic::AtomicU64::new(u64::MAX),
+            stream: Default::default(),
             direct: Mutex::default(),
             known: Mutex::default(),
         })

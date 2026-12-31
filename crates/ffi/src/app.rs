@@ -12,6 +12,11 @@ use std::sync::Arc;
 pub trait ChangeListener: Send + Sync {
     fn changed(&self);
 }
+/// Is told what others send, on any thread: a JSON object with `from`, `kind`, `data` and `at`.
+#[uniffi::export(with_foreign)]
+pub trait LiveListener: Send + Sync {
+    fn heard(&self, message: String);
+}
 /// How far a sync is.
 #[derive(uniffi::Record)]
 pub struct SyncProgress {
@@ -579,6 +584,16 @@ impl Mindoo {
     /// Tells when it is time for `sync`: something is new on the server, or the connection is back.
     pub fn follow_server(&self, listener: Arc<dyn ChangeListener>) -> Result<Arc<ServerSubscription>, MindooError> {
         Ok(Arc::new(ServerSubscription(self.0.follow_server(move || listener.changed()).map_err(err)?)))
+    }
+    /// Messages that others send to whoever uses this database right now. `App::documents` sends them.
+    pub fn follow_live(
+        &self,
+        db: String,
+        key: Option<String>,
+        listener: Arc<dyn LiveListener>,
+    ) -> Result<Arc<ServerSubscription>, MindooError> {
+        let heard = move |m: app::LiveMessage| listener.heard(m.json());
+        Ok(Arc::new(ServerSubscription(self.0.follow_live(&db, key.as_deref(), heard).map_err(err)?)))
     }
     /// When the app goes to the background.
     pub fn pause(&self) -> Result<(), MindooError> {

@@ -63,7 +63,7 @@ pub use history::{
     TrendPoint, TrendQuery, ValueDuration,
 };
 pub use keys::{Keys, NamedKey};
-pub use live::{Live, Subscription};
+pub use live::{Live, LiveChannel, LiveMessage, Subscription};
 pub use navigator::{Children, MergedList, Navigate, Only, RowMarks, ViewNavigator, ViewUpdate};
 pub use provisioning::{Audience, Provisioning, PublishedApp, Service, SyncSetup, SyncedDatabase};
 pub use query::{field, Filter, Geo, Near, Query, Sort};

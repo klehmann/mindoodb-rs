@@ -10,6 +10,7 @@ export 'src/guests.dart';
 export 'src/history.dart'
     hide agentOf, agentRunsOf, changeStatsOf, durationsOf, entriesOf, historyRowsOf, setupOf, span, transitionsOf, trendOf, within;
 export 'src/keys.dart';
+export 'src/live.dart';
 export 'src/provisioning.dart';
 export 'src/query.dart';
 export 'src/rust/api.dart' show Device, JoinRequest, LocalDatabase, OwnDevice, Reach, Storage, SyncProgress, SyncResult;

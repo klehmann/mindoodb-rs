@@ -559,6 +559,27 @@ private let serverForAll = ProcessInfo.processInfo.environment["MINDOODB_SERVER_
     try await add(cleo, "D")
     for team in [cleo, ben, anna, tablet] { #expect(try await titles(team) == ["A", "B", "C", "D"]) }
 
+    // What nobody keeps. Whoever does not listen yet hears nothing, so it is said until somebody does.
+    let live = anna["notes"].live()
+    let saying = Task {
+        while !Task.isCancelled {
+            try await live.send("typing", ["room": "lobby"])
+            try await Task.sleep(for: .milliseconds(300))
+        }
+    }
+    var messages = ben["notes"].live().messages.makeAsyncIterator()
+    let typing = try #require(try await messages.next())
+    saying.cancel()
+    #expect(typing.from == "cn=Anna Smith/o=Acme" && typing.kind == "typing" && typing.data["room"] == "lobby")
+    #expect(abs(typing.date.timeIntervalSinceNow) < 60)
+    #expect(try typing.data(as: [String: String].self) == ["room": "lobby"])
+    _ = await saying.result
+    try await live.send("done")
+    var last = typing
+    while last.kind != "done" { last = try #require(try await messages.next()) }
+    #expect(last.data == .null)
+    await #expect(throws: (any Error).self) { try await live.send("") }
+
     // The administrator's key in parts.
     #expect(try await anna.adminKey.state().access == .whole)
     let own = try await anna.administration.members().first { $0.isMe }!.devices
@@ -578,6 +599,16 @@ private let serverForAll = ProcessInfo.processInfo.environment["MINDOODB_SERVER_
     try await tablet.sync()
     let open = try await tablet.adminKey.state()
     #expect(open.access == .open && open.openUntil! > Date() && open.devices == sheet.devices)
+    try await tablet.adminKey.lock()
+    #expect(try await tablet.adminKey.askAndWait("Nobody looks", timeout: .milliseconds(200)).access == .asked)
+    async let answer = tablet.adminKey.askAndWait("Once more")
+    while true {
+        try await anna.sync()
+        guard let request = try await anna.adminKey.requests().first(where: { $0.reason == "Once more" }) else { continue }
+        try await anna.adminKey.answer(request, allow: false)
+        break
+    }
+    #expect(try await answer.access == .refused)
     try await anna.adminKey.open(sheet.code)
     #expect(try await anna.adminKey.state().access == .open)
     // All devices are lost, and two people help.

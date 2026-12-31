@@ -463,7 +463,9 @@ impl App {
             Request::DeleteRule { id } => json(self.delete_rule(&id)?),
             Request::AdminKey => json(self.admin_key()?),
             Request::ShareAdminKey { devices } => json(self.share_admin_key(devices.as_deref())?),
-            Request::AskForAdminKey { reason } => json(self.ask_for_admin_key(&reason)?),
+            Request::AskForAdminKey { reason, waits: false } => json(self.ask_for_admin_key(&reason)?),
+            Request::AskForAdminKey { reason, waits: true } => json(self.ask_for_admin_key_soon(&reason)?),
+            Request::AdminAnswer => json(self.fetch_admin_answer()?),
             Request::OpenAdminKey { code } => json(self.open_admin_key(&code)?),
             Request::LockAdminKey => {
                 self.lock_admin_key();
@@ -576,7 +578,11 @@ enum Request {
     },
     AskForAdminKey {
         reason: String,
+        /// Somebody waits with `adminAnswer` then, so it does not matter if the server cannot be reached right now.
+        #[serde(default)]
+        waits: bool,
     },
+    AdminAnswer,
     OpenAdminKey {
         code: String,
     },

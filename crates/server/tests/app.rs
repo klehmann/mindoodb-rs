@@ -2006,6 +2006,61 @@ fn add_device(app: &App, dir: &std::path::Path, name: &str, url: &str) -> App {
     enter_soon(dir, "pass", Some(url))
 }
 
+/// Messages that nobody keeps.
+#[test]
+fn live_messages() {
+    use mindoodb_core::app::LiveMessage;
+    use std::sync::mpsc::{channel, Receiver};
+    let dir = Dir::new("app-live");
+    let ([anna, ben], _, running) = team(&dir, [Arc::new(Loopback::default()), Arc::new(Loopback::default())]);
+    let hear = |app: &App, db: &str, key: Option<&str>| {
+        let (tx, rx) = channel();
+        (app.follow_live(db, key, move |m| _ = tx.send(m)).unwrap(), rx)
+    };
+    let next = |r: &Receiver<LiveMessage>| r.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+    // Nobody hears it before they listen, so one says it until the other one does.
+    let until_heard = |send: &dyn Fn(), r: &Receiver<LiveMessage>| loop {
+        send();
+        if let Ok(m) = r.recv_timeout(std::time::Duration::from_millis(300)) {
+            return m;
+        }
+    };
+    let (at_anna, annas) = hear(&anna, "chat", None);
+    let (at_ben, bens) = hear(&ben, "chat", None);
+    // Not only the core speaks to it.
+    let hello = || _ = anna.documents("chat", r#"{ "do": "sendLive", "kind": "hello" }"#).unwrap();
+    let m = until_heard(&hello, &bens);
+    assert_eq!((m.from.as_str(), m.kind.as_str(), &m.data), ("cn=Anna/o=Team", "hello", &serde_json::Value::Null));
+    let m = until_heard(&|| ben.send_live("chat", "hello", json!(1), None).unwrap(), &annas);
+    assert_eq!((m.from.as_str(), &m.data), ("cn=Ben/o=Team", &json!(1)));
+    // Those of one arrive in their order, and none of it at whoever sent it.
+    while bens.try_recv().is_ok() {}
+    for n in 0..5 {
+        anna.send_live("chat", "typing", json!({ "room": n }), None).unwrap();
+    }
+    let rooms: Vec<_> =
+        std::iter::repeat_with(|| next(&bens)).filter(|m| m.kind == "typing").take(5).map(|m| m.data["room"].clone()).collect();
+    assert_eq!(rooms, [0, 1, 2, 3, 4].map(serde_json::Value::from));
+    assert!(annas.try_iter().all(|m| m.from == "cn=Ben/o=Team"));
+    // Only of this database, and only with this key.
+    anna.send_live("other", "hello", json!(null), None).unwrap();
+    assert!(anna.send_live("chat", "hello", json!(null), Some("secret")).is_err());
+    assert!(anna.send_live("chat", "", json!(null), None).is_err() && anna.send_live("chat", "a", json!("x".repeat(8000)), None).is_err());
+    anna.send_live("chat", "last", json!(null), None).unwrap();
+    assert_eq!(next(&bens).kind, "last");
+    // Nothing of it is a document.
+    assert!(anna.databases().unwrap().iter().all(|d| d.name != "chat"));
+    // For browsers, which listen themselves.
+    let (url, token) = ben.live_address("chat", None).unwrap().unwrap();
+    assert!(url.contains("&live=chat") && url.contains("&client=") && !token.is_empty());
+    drop(at_ben);
+    anna.send_live("chat", "gone", json!(null), None).unwrap();
+    assert!(bens.recv().is_err());
+    drop((at_anna, running));
+    let alone = App::create(&dir.0.join("alone"), "Mine", "Eve/Team", "pass").unwrap();
+    assert!(alone.follow_live("chat", None, |_| ()).is_err() && alone.send_live("chat", "a", json!(null), None).is_err());
+}
+
 /// The administrator's key in parts, on several devices.
 #[test]
 fn the_key_of_the_administrator_in_parts() {
@@ -2069,6 +2124,32 @@ fn the_key_of_the_administrator_in_parts() {
     tablet.add_to_group("Readers", &["Anna/Team"]).unwrap();
     told(&[&tablet, &phone]);
     assert!(phone.groups().unwrap().iter().any(|g| g.name == "readers"));
+
+    // Somebody who waits needs no sync.
+    let ask = |time| tablet.ask_for_admin_key_and_wait("Quickly", std::time::Duration::from_millis(time)).unwrap().access;
+    assert_eq!(ask(1000), Open);
+    for yes in [true, false] {
+        tablet.lock_admin_key();
+        assert_eq!(access(&tablet), Locked);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let request = loop {
+                    told(&[&phone]);
+                    let all = phone.admin_key_requests().unwrap();
+                    if let Some(r) = all.first() {
+                        break r.id.clone();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                };
+                phone.answer_admin_key_request(&request, yes).unwrap();
+            });
+            assert_eq!(ask(60_000), if yes { Open } else { Refused });
+        });
+    }
+    assert_eq!(ask(300), Asked);
+    told(&[&phone]);
+    phone.answer_admin_key_request(&phone.admin_key_requests().unwrap()[0].id, true).unwrap();
+    assert_eq!(tablet.fetch_admin_answer().unwrap().access, Open);
 
     // Somebody who is let in is no administrator and sees nothing of this.
     let request = App::request_to_join(&at("ben"), "Ben/Team", "pass", "Phone").unwrap();

@@ -221,6 +221,7 @@ export class Mindoo {
   queryChanges = (db: string, query: string): Promise<Changes> => Changes.of(this.held, 'queryChanges', db, query);
   viewChanges = (db: string, design: string): Promise<Changes> => Changes.of(this.held, 'viewChanges', db, design);
   serverChanges = (): Promise<Changes> => Changes.of(this.held, 'serverChanges');
+  liveMessages = (db: string, key?: string): Promise<Messages> => Messages.of(this.held, db, key);
 
   sync(device: string | undefined, dbs: string[]): SyncRun {
     const direct = this.direct?.with;
@@ -355,6 +356,50 @@ export class Changes {
   uniffiDestroy(): void {}
 }
 
+/** What others send. */
+export class Messages {
+  private constructor(number: number) {
+    this.number = number;
+  }
+  private number: number;
+  private waiting: string[] = [];
+  private news = new Latest<true>();
+  static async of(on: Held, db: string, key?: string): Promise<Messages> {
+    const number = nextNumber();
+    const messages = new Messages(number);
+    const again = () => ask('liveMessages', [db, key, number], on);
+    const heard = (message: string) => {
+      // Whoever does not even fetch those does not need more.
+      if (messages.waiting.length < 1000) messages.waiting.push(message);
+      messages.news.put(true);
+    };
+    watchers.set(number, { heard, again });
+    try {
+      await again();
+    } catch (e) {
+      watchers.delete(number);
+      throw e;
+    }
+    return messages;
+  }
+  private isStopped = false;
+  async next(): Promise<string | undefined> {
+    while (!this.isStopped) {
+      if (this.waiting.length > 0) return this.waiting.shift();
+      if (!(await this.news.next())) break;
+    }
+    return undefined;
+  }
+  async stop(): Promise<void> {
+    if (this.isStopped) return;
+    this.isStopped = true;
+    watchers.delete(this.number);
+    this.news.end();
+    await ask('unwatch', [this.number]);
+  }
+  uniffiDestroy(): void {}
+}
+
 export class SyncRun {
   constructor(on: Held, dbs: string[], over: () => void, only?: With, carry?: Watcher['carry']) {
     const number = nextNumber();
@@ -473,6 +518,7 @@ export class FileWriter {
 
 export type MindooLike = Mindoo;
 export type ChangesLike = Changes;
+export type MessagesLike = Messages;
 export type FileReaderLike = FileReader;
 export type FileWriterLike = FileWriter;
 export type ViewWalkLike = ViewWalk;

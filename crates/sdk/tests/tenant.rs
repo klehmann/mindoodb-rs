@@ -686,6 +686,21 @@ fn all_ways_into_a_tenant() -> Result<()> {
     let has = |team: &Tenant| team.database("notes").document::<Object>(&secret).unwrap().is_some();
     assert_eq!((has(&anna), has(&ben), has(&cleo)), (true, true, false));
 
+    // What nobody keeps. Whoever does not listen yet hears nothing, so it is said until somebody does.
+    let live = anna.database("notes").live();
+    let (tell, heard) = std::sync::mpsc::channel();
+    let listening = ben.database("notes").live().on_message(move |m| _ = tell.send(m))?;
+    let typing = loop {
+        live.send("typing", json!({ "room": "lobby" }))?;
+        if let Ok(m) = heard.recv_timeout(Duration::from_millis(300)) {
+            break m;
+        }
+    };
+    assert_eq!((typing.from.as_str(), typing.kind.as_str(), &typing.data), ("cn=Anna Smith/o=Acme", "typing", &json!({ "room": "lobby" })));
+    assert!((typing.date.0 - mindoodb::Timestamp::now().0).abs() < 60_000);
+    drop(listening);
+    assert!(live.send("", ()).is_err());
+
     // The administrator's key in parts.
     let access = |team: &Tenant| team.admin_key().state().unwrap().access;
     assert_eq!(access(&anna), AdminAccess::Whole);
@@ -705,6 +720,20 @@ fn all_ways_into_a_tenant() -> Result<()> {
     anna.admin_key().answer(&asked[0], true)?;
     tablet.sync(&[])?;
     assert_eq!(access(&tablet), AdminAccess::Open);
+    tablet.admin_key().lock();
+    assert_eq!(tablet.admin_key().ask_and_wait("Nobody looks", Duration::from_millis(200))?.access, AdminAccess::Asked);
+    let answer = std::thread::spawn({
+        let tablet = tablet.clone();
+        move || tablet.admin_key().ask_and_wait("Once more", Duration::from_secs(60))
+    });
+    loop {
+        anna.sync(&[])?;
+        if let Some(r) = anna.admin_key().requests()?.iter().find(|r| r.reason == "Once more") {
+            anna.admin_key().answer(r, false)?;
+            break;
+        }
+    }
+    assert_eq!(answer.join().unwrap()?.access, AdminAccess::Refused);
     anna.admin_key().open(&sheet.code)?;
     assert_eq!(access(&anna), AdminAccess::Open);
 

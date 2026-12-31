@@ -1,6 +1,17 @@
 package de.mindoo.mindoodb
 
 import java.time.Instant
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import uniffi.mindoodb_ffi.Mindoo
@@ -81,6 +92,20 @@ class AdminKey internal constructor(private val core: Mindoo) {
      */
     suspend fun ask(reason: String) {
         core.order(ManageRequest("askForAdminKey", reason = reason))
+    }
+    /**
+     * The same, and waits for the answer, for at most [timeout]: after ten minutes nobody can answer any more. No [Tenant.sync]
+     * is needed here. `access` is `OPEN` if the person agreed, `REFUSED` if not, and `ASKED` if nobody has answered. The other
+     * device has to learn of it, see [requests].
+     */
+    suspend fun askAndWait(reason: String, timeout: Duration = 10.minutes): AdminKeyState {
+        core.order(ManageRequest("askForAdminKey", reason = reason, waits = true))
+        // Without a server the answer comes directly from the other device.
+        val news = changes { core.followServer(it) }.catch { }
+        val clock = flow { while (true) { emit(Unit); delay(10.seconds) } }
+        return withTimeoutOrNull(timeout) {
+            merge(news, clock).conflate().map { core.ask<AdminKeyState>(ManageRequest("adminAnswer")) }.first { it.access != AdminAccess.ASKED }
+        } ?: state()
     }
     /** Opens the key with the code of the sheet. */
     suspend fun open(code: String) {

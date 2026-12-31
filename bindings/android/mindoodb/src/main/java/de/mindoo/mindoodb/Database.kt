@@ -145,6 +145,19 @@ fun piecesOf(open: () -> InputStream): Flow<ByteArray> = flow {
 
 /** One database of a tenant. */
 class Database internal constructor(@PublishedApi internal val core: Mindoo, val name: String) {
+    /**
+     * Messages to whoever uses this database right now, such as "is typing" or who looks at what. The server passes them on
+     * encrypted, and nobody keeps them: what has to last belongs in a document. With [key], one of [Tenant.keys], only those
+     * get them who listen with the same one.
+     *
+     * ```
+     * val live = team["chat"].live()
+     * launch { live.messages.collect { println("${it.from} ${it.kind} ${it.data}") } }
+     * live.send("typing", mapOf("room" to "lobby"))
+     * ```
+     */
+    fun live(key: String? = null): LiveChannel = LiveChannel(core, name, key)
+
     // ---- documents
 
     /** Returns the id of the new document. */

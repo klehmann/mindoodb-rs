@@ -1,7 +1,7 @@
 // Tests for every platform of these sources: with Node.js, see tenant.test.ts, and in browsers, see
 // ../../web/test.
 import {
-  GuestRefused, Guests, Tenant, and, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query, type UnreadFile, type ViewRow,
+  GuestRefused, Guests, Tenant, type LiveMessage, and, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query, type UnreadFile, type ViewRow,
 } from '../src/index.ts';
 
 export interface Assert {
@@ -548,6 +548,26 @@ export async function waysIn(dir: string, assert: Assert, url: string, user: { f
   await add(cleo, 'D');
   for (const team of [cleo, ben, anna, tablet]) assert.deepEqual(await titles(team), ['A', 'B', 'C', 'D']);
 
+  // What nobody keeps. Whoever does not listen yet hears nothing, so it is said until somebody does.
+  const live = anna.database('notes').live();
+  const heard: LiveMessage[] = [];
+  const echoes: LiveMessage[] = [];
+  const stop = ben.database('notes').live().onMessage((m) => heard.push(m));
+  const stopOwn = live.onMessage((m) => echoes.push(m));
+  for (let i = 0; i < 100 && heard.length === 0; i++) {
+    await live.send('typing', { room: 'lobby' });
+    await new Promise((ok) => setTimeout(ok, 300));
+  }
+  const { date, ...said } = heard[0]!;
+  assert.deepEqual(said, { from: 'cn=Anna Smith/o=Acme', kind: 'typing', data: { room: 'lobby' } });
+  assert.ok(Math.abs(date.getTime() - Date.now()) < 60_000 && echoes.length === 0);
+  await live.send('done');
+  for (let i = 0; i < 100 && heard.at(-1)!.kind !== 'done'; i++) await new Promise((ok) => setTimeout(ok, 50));
+  assert.deepEqual([heard.at(-1)!.kind, heard.at(-1)!.data], ['done', null]);
+  stop();
+  stopOwn();
+  await assert.rejects(live.send(''), /type/);
+
   // The administrator's key in parts.
   assert.equal((await anna.adminKey.state()).access, 'whole');
   const mine = (await anna.administration.members()).find((m) => m.isMe)!.devices;
@@ -568,6 +588,16 @@ export async function waysIn(dir: string, assert: Assert, url: string, user: { f
   const open = await tablet.adminKey.state();
   assert.deepEqual([open.access, open.devices], ['open', sheet.devices]);
   assert.ok(open.openUntil!.getTime() > Date.now());
+  await tablet.adminKey.lock();
+  assert.equal((await tablet.adminKey.askAndWait('Nobody looks', { timeout: 200 })).access, 'asked');
+  const answer = tablet.adminKey.askAndWait('Once more');
+  for (let is = false; !is; ) {
+    await anna.sync();
+    const request = (await anna.adminKey.requests()).find((r) => r.reason === 'Once more');
+    if (request) await anna.adminKey.answer(request, false);
+    is = !!request;
+  }
+  assert.equal((await answer).access, 'refused');
   await anna.adminKey.open(sheet.code);
   assert.equal((await anna.adminKey.state()).access, 'open');
   // All devices are lost, and two people help.
