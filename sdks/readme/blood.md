@@ -93,6 +93,28 @@ blood run shop.main
 
 It writes one more line each time.
 
+### When a program crashes
+
+An error inside of the library names its place in the source and comes to the program as a `Failed` like any other. Something worse, such as too
+little memory, ends the program, and the report of macOS (`~/Library/Logs/DiagnosticReports`) has only addresses of the library. For functions,
+files and lines, build what you give to others with the other form of the library. It is a download of 170 MB, and the program is as large as before:
+
+```sh
+sh "$(blood pkg info mindoodb_direct | sed -n 's/^ *cached: //p')/get-library.sh" --debug
+blood build shop.main --release -o shop
+dsymutil shop                                  # makes shop.dSYM. In the folder that has mindoodb-lib
+strip -S shop && codesign -f -s - shop         # or sign it with your own certificate
+```
+
+Keep `shop.dSYM`: it fits only this very build. On the Mac that has it, the reports of macOS often have the names by themselves. For others, give the
+`imageOffset` of the frames that belong to your program:
+
+```sh
+atos -i -o shop.dSYM/Contents/Resources/DWARF/shop -arch arm64 -offset $(printf '0x%x ' 376696 334432)
+```
+
+What Blood itself prints after `blood crash:` has other addresses, which change with every start. Take the report.
+
 ## An app in Blood Native
 
 iOS 17 and Android 9, as a development or release build. Expo Go does not have the library. It comes with the SDK for React Native.

@@ -1,6 +1,5 @@
-"""Checks that every wrapper and the guide know all kinds of errors of the core: python3 sdks/kinds.py [clone of Blood's SDK]"""
+"""Checks that every wrapper and the guide know all kinds of errors of the core: python3 sdks/kinds.py"""
 import re
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -12,9 +11,8 @@ PLACES = {
     ROOT / 'bindings/dart/lib/src/errors.dart': r'^  (\w+)[,;]$',
     ROOT / 'bindings/react-native/src/mindooError.ts': r"^  \| '(\w+)';?$",
     ROOT / 'docs/guide.md': r'^\| ((?:`\w+`(?:, )?)+) \|',
+    ROOT / 'bindings/blood/mindoodb/ask.blood': r'^    @std.Json\(rename: "(\w+)"\) \w+$',
 }
-if sys.argv[1:]:
-    PLACES[Path(sys.argv[1]) / 'mindoodb/ask.blood'] = r'^    @std.Json\(rename: "(\w+)"\) \w+$'
 for file, pattern in PLACES.items():
     found = {name for line in re.findall(pattern, file.read_text(), re.M) for name in re.findall(r'\w+', line)}
     if file.suffix == '.md':

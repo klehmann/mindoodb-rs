@@ -12,6 +12,9 @@ test "answers are read into the type of the question" {
     assert ask.args() == "[{\"m\":\"sync\",\"tenant\":\"a\\\"b\",\"dbs\":[\"x\"]}]"
     assert ask.read("{\"ok\":{\"received\":2,\"sent\":1}}") == .Ok(Synced { received: 2, sent: 1 })
     assert ask.read("{\"error\":\"no server\"}") == .Err(Failed { why: "no server" })
+    let slow = "{\"error\":\"slow down\",\"kind\":\"rateLimited\",\"retryAfter\":1.5}"
+    assert ask.read(slow) == .Err(Failed { why: "slow down", kind: .RateLimited, retry_after: .Some(1.5) })
+    assert ask.read("{\"error\":\"new\",\"kind\":\"later\"}") == .Err(Failed { why: "new" })
     assert ask.read("nonsense").is_err()
     assert ask.answer(false, "mindoodb.ask is not in this app").is_err()
     assert tenant("a").close().read("{\"ok\":{}}") == .Ok(Done {})
@@ -27,8 +30,8 @@ test "one sync at a time, and once more for what came meanwhile" {
     s.done(.Ok(Synced {}))
     assert !s.running
     s.want()
-    s.done(.Err(Failed { why: "offline" }))
-    assert !s.running && s.offline
+    s.done(.Err(Failed { why: "offline", kind: .Network }))
+    assert !s.running && s.offline && s.kind == .Network
     s.want()
     s.done(.Ok(Synced { received: 3 }))
     assert !s.running && !s.offline && s.received == 3 && s.turn == 4

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Gets the library of MindooDB for this computer and puts it, checked by its SHA-256, into the folder of a program:
-#   get-library.sh [DIRECTORY]        mindoodb-lib if there is none
+#   get-library.sh [--debug] [DIRECTORY]        mindoodb-lib if there is none
+# --debug gets the same library with what turns the addresses in a crash report into files and lines, see the README.
 # MINDOODB_LIBRARY_FROM is another place to get it from: an address, or a directory on this computer.
 set -eu
 VERSION=0.0.0
@@ -9,10 +10,12 @@ FROM=${MINDOODB_LIBRARY_FROM:-https://github.com/$REPO/releases/download/$VERSIO
 # Written by sdks/make.py of mindoodb-rs, as the version is.
 SUMS='
 '
+debug=
+[ "${1:-}" != --debug ] || { debug=-debug; shift; }
 to=${1:-mindoodb-lib}
 platform=$(uname -s)-$(uname -m)
 case $platform in
-Darwin-arm64) platform=macos-arm64 ;;
+Darwin-arm64) platform=macos-arm64$debug ;;
 *) echo "There is no library for $platform yet" >&2; exit 1 ;;
 esac
 sum=$(echo "$SUMS" | awk -v p="$platform" '$1 == p { print $2 }')
@@ -36,6 +39,7 @@ esac
 has=$(shasum -a 256 "$work/$name" | cut -d ' ' -f 1)
 [ "$has" = "$sum" ] || { echo "$name is not what it should be: its SHA-256 is $has, not $sum" >&2; exit 1; }
 mkdir -p "$to"
+rm -f "$to/objects.a"
 tar xzf "$work/$name" -C "$to"
 echo "$sum" > "$to/version"
 echo "$to has the library of version $VERSION for $platform"

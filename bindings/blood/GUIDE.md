@@ -258,6 +258,48 @@ v.listen("live", mindoodb.MODULE, "live", live.messages()) { move r => .Heard(mi
 - **Send seldom.** The server takes 40 messages in ten seconds from each device. For "is typing" every three seconds is enough.
 - **It needs the server.** Devices that are connected directly do not pass on these messages.
 
+## When something goes wrong
+
+A `Failed` has `why`, a text for people, and `kind`, for your program. Do not compare the text; it can change.
+
+```blood
+match try mindoodb_direct.run(team.sync()) {
+    .Ok(now) => dbg("${now.received} new")
+    .Err(e) => match e.kind {
+        .Network | .Server => { offline = true }                 // try again later
+        .RateLimited => { wait = e.retry_after }                 // seconds, if the server said how long
+        .NotMember | .Revoked => dbg("This device has no access any more.")
+        _ => dbg(e.why)
+    }
+}
+```
+
+| Kind | What happened | What a program can do |
+|---|---|---|
+| `.WrongPassword` | It does not open this tenant, the administrator's key or the sheet. | Ask again. |
+| `.NoServer` | No server is set or named. | `publish` first, or go on without. |
+| `.Network` | The server or the other device cannot be reached, or the connection broke. | Try again later. |
+| `.Server` | The server failed or answered something unexpected. | Try again later. |
+| `.RateLimited` | The server wants to be left alone for a while. | Wait, as long as it says. |
+| `.AccessDenied` | The rules of the tenant do not allow it. | Say so. |
+| `.NotMember` | The server does not know this device, or not any more. | Treat it like `.Revoked`. |
+| `.Revoked` | An administrator took the access away. | Say so, and offer to delete the tenant here. |
+| `.Wiped` | An administrator had the tenant deleted from this device. | Go back to the start. |
+| `.OnlyHere` | Deleting would lose changes that are only on this device. | Sync first, or ask. |
+| `.NotFound`, `.Deleted` | There is no such document, or not any more. | Leave the page. |
+| `.NotHereYet` | Something it needs has not been synced yet. | Sync, then try again. |
+| `.TooLarge` | Too large for this device or for the server. | Say so. |
+| `.UpdateNeeded` | A newer version of the app wrote the data. | Ask for an update. |
+| `.Damaged`, `.Storage` | A file is damaged, or cannot be read or written: the disk may be full. | Say so. |
+| `.LinkRefused` | An invitation or a link is not good any more, or the PIN is wrong. | Ask for the PIN again, or for a new link. |
+| `.RecoveryRefused` | Coming back does not work with what is there. | Show the text. |
+| `.Invalid` | The call is wrong, such as a query or a formula. | Correct your program. |
+| `.Bug` | A mistake in MindooDB. The text names the place. | Please report it. |
+| `.Other` | Anything else. | Show the text. |
+
+There may be more kinds in later versions, so always have a branch for the rest. After a wrong PIN, `refused` says how many more may be wrong.
+`Syncing` keeps the `kind` of the last sync that failed.
+
 ## Let others in
 
 **With a link.** The administrator makes one with `invite()`, or with `invite(7, .Some("Ben Miller/Acme"))` for one person and seven days. The other device asks:
@@ -357,7 +399,7 @@ document, and `create_upload_link` one to hand documents in:
 ```blood
 let options = mindoodb.GuestLinkOptions { name: "Anna Smith", pin: "4711", days: 7 }
 let link = run(team.guests().create_read_link("offers", id, options))?.link
-let offer = run(mindoodb.Guests.open<Offer>(link, "4711"))?                 // the guest. A wrong PIN: Failed.refused
+let offer = run(mindoodb.Guests.open<Offer>(link, "4711"))?                 // the guest. A wrong PIN: .LinkRefused, Failed.refused
 ```
 
 **For all in the tenant,** `team.provisioning()` publishes apps, the databases that devices shall sync, and settings for services.

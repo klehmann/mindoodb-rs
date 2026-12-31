@@ -195,7 +195,7 @@ def blood(to):
         (at / 'THIRD-PARTY.txt').write_text(notices(*CRATE['blood']))
         shutil.copy2(ROOT / 'LICENSE', at / 'LICENSE')
         with tarfile.open(name, 'w:gz') as tar:
-            for f in ['LICENSE', 'THIRD-PARTY.txt', 'libmdb_c.a']:
+            for f in ['LICENSE', 'THIRD-PARTY.txt', *sorted(p.name for p in at.glob('*.a'))]:
                 tar.add(at / f, f, filter=nobody)
         sums += f'{at.name} {hashlib.sha256(name.read_bytes()).hexdigest()}\n'
         print(f'    {name.name}: {megabytes(name)} MB')

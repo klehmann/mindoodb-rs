@@ -35,6 +35,9 @@ strip = "none"
 inherits = "release"
 opt-level = "s"
 lto = true
+# For crash reports. pack.sh takes it out of the library again.
+debug = "line-tables-only"
+strip = "none"
 [profile.blood.build-override]
 strip = "none"
 

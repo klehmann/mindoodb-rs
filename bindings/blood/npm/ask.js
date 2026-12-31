@@ -211,7 +211,7 @@ export function module({ sdk, place, keychain, tenants = new Map() }) {
     } catch (e) {
       // A guest whose PIN is wrong, or whose link does not work any more.
       const refused = e?.name === 'GuestRefused' ? { isLocked: e.isLocked, attemptsLeft: e.attemptsLeft } : undefined
-      return JSON.stringify({ error: message(e) || 'unknown', refused })
+      return JSON.stringify({ error: message(e) || 'unknown', kind: e?.kind, retryAfter: e?.retryAfter, refused })
     }
   }
 

@@ -75,8 +75,13 @@ test "a long answer comes whole, and mistakes are told" {
         let long = std.text.repeat("abcdefghij", 5000)
         let id = mindoodb_direct.run(db.create(Line { name: long.clone() }))?
         assert mindoodb_direct.run(db.document<Line>(id))? == .Some(Line { name: long })
-        assert (try mindoodb_direct.run(db.query<Line>(mindoodb.Query { filter: .Some(mindoodb.filter("7")) }))).is_err()
-        assert (try mindoodb_direct.run(mindoodb.Ask<mindoodb.Done> { json: "{\"m\":\"panic\"}" })).is_err()
+        assert (try mindoodb_direct.run(db.query<Line>(mindoodb.Query { filter: .Some(mindoodb.filter("7")) }))) is .Err(e) && e.kind == .Invalid
+        let quiet = try { let _ = mindoodb_direct.run(t.sync())?; mindoodb.ErrorKind.Other } catch { e => e.kind }
+        assert quiet == .NoServer
+        // A mistake inside of the library names its place in the source.
+        let said = try { let _ = mindoodb_direct.run(mindoodb.Ask<mindoodb.Done> { json: "{\"m\":\"panic\"}" })?; "" } catch { e => "${e.kind} ${e.why}" }
+        assert said.contains("Bug")
+        assert said.contains("asked for (crates/blood/src/lib.rs:")
         assert (try mindoodb_direct.run(mindoodb.Ask<mindoodb.Done> { json: "no json" })).is_err()
         let _ = mindoodb_direct.run(t.close())?
         assert (try mindoodb_direct.run(t.invite())).is_err()

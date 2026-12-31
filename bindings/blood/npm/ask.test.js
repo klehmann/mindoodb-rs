@@ -62,7 +62,7 @@ function made() {
   const Guests = {
     read: async (link) => ({ kind: 'read', needsPin: true, link }),
     open: async (link, { pin }) => {
-      if (pin !== '1234') throw Object.assign(new Error('that is not the PIN'), { name: 'GuestRefused', isLocked: false, attemptsLeft: 4 })
+      if (pin !== '1234') throw Object.assign(new Error('that is not the PIN'), { name: 'GuestRefused', kind: 'linkRefused', isLocked: false, attemptsLeft: 4 })
       return { fields: { title: 'Offer' }, files: [{ name: 'a.txt', data: Uint8Array.of(1, 2, 255) }] }
     },
     send: async (link, what) => (told.push(['send', link, what]), 'answer1'),
@@ -207,7 +207,7 @@ test('a guest needs no tenant', async () => {
   const { ask, told } = made()
   const guest = (request) => ask('guest', { tenant: undefined, request })
   assert.equal((await guest({ do: 'read', link: 'x' })).ok.needsPin, true)
-  assert.deepEqual(await guest({ do: 'open', link: 'x', pin: '1' }), { error: 'that is not the PIN', refused: { isLocked: false, attemptsLeft: 4 } })
+  assert.deepEqual(await guest({ do: 'open', link: 'x', pin: '1' }), { error: 'that is not the PIN', kind: 'linkRefused', refused: { isLocked: false, attemptsLeft: 4 } })
   assert.deepEqual((await guest({ do: 'open', link: 'x', pin: '1234' })).ok, { fields: { title: 'Offer' }, files: [{ name: 'a.txt', data: 'AQL/' }] })
   assert.equal((await guest({ do: 'send', link: 'x', kind: 'answer', fields: { yes: true }, files: [{ name: 'b', mimeType: null, data: 'AQL/' }] })).ok, 'answer1')
   assert.deepEqual(told.at(-1)[2].files[0].data, Uint8Array.of(1, 2, 255))

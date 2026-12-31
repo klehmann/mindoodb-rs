@@ -1,6 +1,6 @@
 //! MindooDB for languages that can call C. Requests and answers are JSON, so there are five functions and no structs.
 //!
-//! - `mdb_call` answers at once: `{"m":"query","tenant":"/a/dir","db":"list","query":{}}` gives `{"ok":..}` or `{"error":".."}`.
+//! - `mdb_call` answers at once: `{"m":"query","tenant":"/a/dir","db":"list","query":{}}` gives `{"ok":..}` or `{"error":"..","kind":".."}`.
 //! - `mdb_start` does the same on a thread of its own and gives a number. The answer comes as the event `{"id":n,"ok":..}`.
 //! - `mdb_next` waits for the next event. What was subscribed to tells `{"id":n,"changed":true}` there, or `{"id":n,"message":{..}}`.
 //!
@@ -8,6 +8,7 @@
 //! upper half is a ticket and nothing is written: `mdb_take` gets it into a buffer that is large enough.
 use anyhow::{bail, Context, Result};
 use mdb_iroh::Reach;
+use mindoodb_core::error::{self, ErrorKind};
 use mindoodb_core::app::{App, Device, JoinRequest, LiveMessage, OwnDevice};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -387,24 +388,28 @@ fn save(app: Arc<App>, db: &str, id: &str, file: &str, path: &Path) -> Result<()
     write().inspect_err(|_| drop(std::fs::remove_file(&part))).with_context(|| format!("cannot write {}", path.display()))
 }
 
-/// `"ok":..` or `"error":".."`
+/// `"ok":..`, or `"error":".."` with `"kind"` and what else there is to know
 fn respond(request: &[u8]) -> String {
     let work = || -> Result<String> { answer(&Ask(serde_json::from_slice(request).context("the request is not JSON")?)) };
     let nothing = |r: &[u8]| serde_json::from_slice::<Value>(r).is_ok_and(|v| v["done"] == true);
-    let why = match catch_unwind(AssertUnwindSafe(work)) {
+    let why = match catch_unwind(AssertUnwindSafe(|| mindoodb_core::crash::placed(work))) {
         Ok(Ok(_)) if nothing(request) => return "\"ok\":{}".into(),
         Ok(Ok(v)) => return format!("\"ok\":{v}"),
         Ok(Err(e)) if e.is::<Refused>() => {
             let r = &e.downcast_ref::<Refused>().expect("just looked").0;
-            return format!("\"error\":{},\"refused\":{r}", r["message"]);
+            return format!("\"error\":{},\"kind\":\"{}\",\"refused\":{r}", r["message"], ErrorKind::LinkRefused);
         }
-        Ok(Err(e)) => format!("{e:#}"),
+        Ok(Err(e)) => {
+            let info = error::info(&e);
+            let wait = info.retry_after.map(|w| format!(",\"retryAfter\":{}", w.as_secs_f64())).unwrap_or_default();
+            return format!("\"error\":{},\"kind\":\"{}\"{wait}", json!(format!("{e:#}")), info.kind);
+        }
         Err(p) => {
             let why = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned());
             format!("a mistake in MindooDB: {}", why.unwrap_or_default())
         }
     };
-    format!("\"error\":{}", json!(why))
+    format!("\"error\":{},\"kind\":\"{}\"", json!(why), ErrorKind::Bug)
 }
 
 /// # Safety
@@ -457,7 +462,7 @@ pub unsafe extern "C" fn mdb_start(request: *const u8, len: usize) -> u32 {
     let (id, request) = (number(), unsafe { bytes(request, len) }.to_vec());
     let work = move || tell(format!("{{\"id\":{id},{}}}", respond(&request)));
     if let Err(e) = std::thread::Builder::new().name("mindoodb".into()).spawn(work) {
-        tell(json!({ "id": id, "error": format!("no thread: {e}") }).to_string());
+        tell(json!({ "id": id, "error": format!("no thread: {e}"), "kind": "other" }).to_string());
     }
     id
 }
