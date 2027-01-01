@@ -17,14 +17,14 @@ const BOB: &str = "cn=bob/o=acme";
 const ADMIN: &str = "cn=admin/o=acme";
 
 /// Making keys is slow, so all tests use the same ones under different names. 0 is an
-/// administrator, 1 works in the tenant, 2 and 3 want to join.
+/// administrator, 1 works in the tenant, 2 to 4 want to join.
 fn id(i: usize, name: &str) -> PrivateUserId {
-    static P: [OnceLock<PrivateUserId>; 4] = [const { OnceLock::new() }; 4];
+    static P: [OnceLock<PrivateUserId>; 5] = [const { OnceLock::new() }; 5];
     PrivateUserId { username: name.into(), ..P[i].get_or_init(|| PrivateUserId::create("", PW).unwrap()).clone() }
 }
 /// With the keys of a person.
 fn full(i: usize, name: &str) -> PrivateUserId {
-    static P: [OnceLock<PrivateUserId>; 4] = [const { OnceLock::new() }; 4];
+    static P: [OnceLock<PrivateUserId>; 5] = [const { OnceLock::new() }; 5];
     let make = || {
         let mut u = id(i, "");
         u.ensure_user_key(PW).unwrap();
@@ -435,6 +435,33 @@ fn both_work_together() {
     theirs.change(&mut seen, &[("done", json!(true))]).unwrap();
     sync(&b, &t, "todos");
     assert_eq!(mine.get(&todo.id).unwrap().get("done").unwrap(), Some(json!(true)));
+}
+
+/// Somebody tries again when the last step failed. What is there already is not written once more.
+#[test]
+fn approved_twice() {
+    let t = create();
+    let written = || ["directory", "userdirectory"].map(|db| t.open_db(db).unwrap().store().count().unwrap());
+    let how = Approval { admin_username: Some(ADMIN), allow_self_grant: true, ..Default::default() };
+    // A new person, another one, and a further device of the one who approves.
+    for (i, name) in [(2, BOB), (3, "cn=eve/o=acme"), (4, ALICE)] {
+        let user = full(i, name);
+        let request = user.join_request(Some("laptop"));
+        t.approve_join(admin(), &request, &how).unwrap();
+        let before = written();
+        for _ in 0..2 {
+            let answer = t.approve_join(admin(), &request, &how).unwrap();
+            assert_eq!(written(), before, "{name}");
+            join(&answer, &user).unwrap();
+        }
+    }
+    // Changes since then do count.
+    let request = full(2, BOB).join_request(Some("laptop"));
+    t.keys().create("acme", DEFAULT_KEY, None).unwrap();
+    t.approve_join(admin(), &request, &how).unwrap();
+    let d = t.key_distributions().unwrap().remove(0);
+    assert_eq!(d.versions.len(), 2);
+    assert!(d.push_keys.values().all(|k| k.as_object().unwrap().len() == 2));
 }
 
 // ts: JoinFlow › should export all versions for selected key ids and omit unselected default
