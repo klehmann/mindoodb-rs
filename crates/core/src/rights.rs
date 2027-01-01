@@ -256,11 +256,15 @@ impl Tenant {
         if d.is_admin_at(pem, at) || !d.is_granted_at(pem, at) {
             return who;
         }
-        let holds = |v: &Value| v["type"] == "grantaccess" && devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key);
-        let certified =
-            |v: &Value| d.is_certified_at(pem, at) && v["type"] == "grantaccess" && v["username_hash"].as_str() == d.user_hash_at(pem, at);
-        let mut grants = d.records.iter().rev();
-        let Some((_, grant)) = grants.clone().find(|(_, v)| holds(v)).or_else(|| grants.find(|(_, v)| certified(v))) else {
+        // Whose it was at `at`, also if it was removed since or is somebody else's by now: what a
+        // person wrote before stays theirs, and rules may ask for the name.
+        let owner = d.user_hash_at(pem, at);
+        let grants = || d.records.iter().rev().map(|(_, v)| v).filter(|v| v["type"] == "grantaccess");
+        let holds = |v: &Value| devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key);
+        let of_owner = |v: &Value| owner.is_some() && v["username_hash"].as_str() == owner;
+        let Some(grant) =
+            grants().find(|v| of_owner(v) && holds(v)).or_else(|| grants().find(|v| of_owner(v))).or_else(|| grants().find(|v| holds(v)))
+        else {
             return who;
         };
         who.hashes.extend(strings(&grant["identity_hashes"]));
@@ -294,9 +298,10 @@ impl Tenant {
             grants.extend(d.owners_of(&key).filter_map(|hash| by_owner.get(hash)).flatten());
             let of_grant = |i: usize| {
                 let (id, v) = &d.records[i];
-                let holds = devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key);
+                let all = devices(v);
+                let here = |revoked| all.iter().any(|d| d.revoked == revoked && norm(&d.signing_public_key) == key);
                 let name = v["user_details_encrypted"].as_str().and_then(|s| self.unseal(s));
-                format!("{id} {holds} {} {} {name:?}\n", v["username_hash"], v["identity_hashes"])
+                format!("{id} {} {} {} {} {name:?}\n", here(false), here(true), v["username_hash"], v["identity_hashes"])
             };
             let grants: String = grants.into_iter().map(of_grant).collect();
             sha256_hex(format!("{grants}{}{}", d.guests.about(pem), d.is_admin_at(pem, HEAD)).as_bytes())
