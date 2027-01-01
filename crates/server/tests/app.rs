@@ -859,6 +859,13 @@ fn joining(dir: &std::path::Path, url: &str, boss: &str, boss_pass: &str) {
         all_have(&[&app], &["From the tablet", "Milk"]);
     }
 
+    // After somebody left, the next one comes in all the same.
+    anna.remove_member("Cleo/Team", None, false).unwrap();
+    let link = anna.invite(None, 7, Some("Emil/Team")).unwrap();
+    App::ask_to_join(&at("Emil"), &link, "Emil/Team", "pass", "Phone").unwrap();
+    anna.decide_join_request(&anna.join_requests().unwrap()[0].id, true).unwrap();
+    all_have(&[&enter_soon(&at("Emil"), "pass", None)], &["From the tablet", "Milk"]);
+
     // Somebody who was let in adds devices too, and those go on doing it.
     let mut last = ben;
     for n in ["ben-2", "ben-3"] {
