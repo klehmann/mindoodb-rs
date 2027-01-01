@@ -2081,6 +2081,42 @@ fn live_messages() {
     assert!(alone.follow_live("chat", None, |_| ()).is_err() && alone.send_live("chat", "a", json!(null), None).is_err());
 }
 
+/// The operator of a server often has a service beside it. It knows the administrator's key and asks the server about devices.
+#[test]
+fn a_service_beside_the_server() {
+    use mindoodb_core::statement::{verify_statement, SEAL, SERVICE};
+    let dir = Dir::new("app-service");
+    let at = |n: &str| dir.0.join(n);
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve(&at("server"), &boss);
+    let phone = App::create(&at("phone"), "Our team", "Anna/Team", "pass").unwrap();
+    assert!(phone.session_token().is_err(), "there is no server yet");
+    phone.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    let text = "PUT https://service.example.org/storage\n1798812345678";
+    let sign =
+        |a: &App| serde_json::from_str::<Value>(&a.manage(&json!({ "do": "signForService", "text": text }).to_string()).unwrap()).unwrap();
+    let signed = sign(&phone);
+    let (signature, key) = (mindoodb_core::crypto::unb64(signed["signature"].as_str().unwrap()).unwrap(), signed["key"].as_str().unwrap());
+    assert_eq!(key, phone.admin_user().unwrap().user_signing_key_pair.public_key);
+    let good = |purpose: &str, text: &str| verify_statement(purpose, text.as_bytes(), &signature, key).unwrap();
+    assert!(good(SERVICE, text) && !good(SERVICE, "DELETE") && !good(SEAL, text));
+    // While the key is locked it signs nothing, and a device that is no administrator never does.
+    let tablet = add_device(&phone, &at("tablet"), "Tablet", &url);
+    assert!(tablet.sign_for_service(text).is_err());
+    phone.share_admin_key(Option::None).unwrap();
+    assert_eq!(sign(&phone)["key"], key, "the key stays the same");
+    phone.lock_admin_key();
+    assert!(phone.sign_for_service(text).unwrap_err().to_string().contains("locked"));
+    // Each device has a token of its own, which says whose it is.
+    let of = |a: &App| -> mindoodb_core::login::Token {
+        let token = a.session_token().unwrap();
+        serde_json::from_slice(&mindoodb_core::crypto::unb64url(token.split('.').nth(1).unwrap()).unwrap()).unwrap()
+    };
+    let (mine, theirs) = (of(&phone), of(&tablet));
+    assert_eq!(mine.tenant_id, theirs.tenant_id);
+    assert_ne!(mine.device_signing_key, theirs.device_signing_key);
+}
+
 /// The administrator's key in parts, on several devices.
 #[test]
 fn the_key_of_the_administrator_in_parts() {

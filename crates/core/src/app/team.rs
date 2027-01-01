@@ -1,6 +1,7 @@
 //! Others in the tenant: putting it on a server, inviting people and letting them in, and
 //! hearing of their changes.
 use super::App;
+use crate::crypto::b64;
 use crate::error::NoServer;
 use crate::invitations::{LinkKind, NewInvitation, NewRow};
 use crate::join::Approval;
@@ -8,11 +9,13 @@ use crate::join_inbox::{verification_code, Admit, Decision, Match, Received};
 #[cfg(not(target_family = "wasm"))]
 use crate::live::{Listen, News, Subscription};
 use crate::server_admin::ServerAdmin;
+use crate::statement::{statement_bytes, SERVICE};
 use crate::sync::HttpClient;
 use crate::trust::DIRECTORY_DB;
 use crate::user::PrivateUserId;
 use crate::{names, Identity};
 use anyhow::{bail, ensure, Context, Result};
+use serde::Serialize;
 use std::sync::Arc;
 
 /// Somebody who asks to join.
@@ -31,6 +34,15 @@ pub struct JoinRequest {
     pub problems: Vec<String>,
 }
 
+/// What an administrator signed for a service.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ServiceSignature {
+    /// In base64.
+    pub signature: String,
+    /// The public key it belongs to. The service has to know it from before.
+    pub key: String,
+}
+
 impl App {
     fn as_admin(&self) -> Result<(Arc<Identity>, String)> {
         Ok((self.need_admin()?, self.server().ok_or(NoServer::SET)?))
@@ -46,6 +58,21 @@ impl App {
         self.tenant.publish_to_server(&ServerAdmin::new(url, user.as_ref().unwrap_or(admin)), &public, Some(admin))?;
         self.set_server(Some(url))?;
         self.sync(&[]).map(|_| ())
+    }
+    /// For a service that the operator runs beside the server and that knows the key of the administrator, such as one
+    /// for storage or billing. The signature is over `mindoodb-service/v1`, a zero byte and the text, so it is good for
+    /// nothing else in MindooDB. The text has to say for which service it is, what it asks for and when: whoever gets it
+    /// could send it somewhere else, or again.
+    pub fn sign_for_service(&self, text: &str) -> Result<ServiceSignature> {
+        let admin = self.need_admin()?;
+        let signature = admin.sign(&statement_bytes(SERVICE, text.as_bytes())?);
+        Ok(ServiceSignature { signature: b64(&signature), key: admin.signing_public_pem.clone() })
+    }
+    /// With what this device is signed in at the server, for a service of the same operator, which can ask the server
+    /// whose it is. It is as good as this device until it expires after some time, so it must not go to anybody else.
+    pub fn session_token(&self) -> Result<String> {
+        let server = self.server().ok_or(NoServer::SET)?;
+        HttpClient::connect(&server, self.tenant.id(), DIRECTORY_DB, &self.tenant.who).session()
     }
     /// A link with which people can ask to join, for some days. `label` is a note for administrators.
     /// With the name of a `person` it is only for them, and there is no code to compare: whoever has the
