@@ -2,7 +2,7 @@ use crate::Result;
 use mindoodb_core::app::App;
 use std::sync::Arc;
 
-pub use mindoodb_core::app::NamedKey;
+pub use mindoodb_core::app::{KeyVersion, NamedKey};
 
 /// Keys for some people of the tenant. What is written with one, only they can read, not even the administrator. For a
 /// whole database, or for single documents with [`Database::create_with_key`](crate::Database::create_with_key).
@@ -42,10 +42,19 @@ impl Keys {
     pub fn remove_local(&self, id: &str) -> Result<()> {
         Ok(self.0.remove_local_key(id)?)
     }
-    /// The text of a file with these keys, encrypted with a password: for `import_keys` on another device, for a
-    /// backup, and for Haven. Whoever has the file and the password can read what was written with the keys.
+    /// The text of a file with these keys in all versions, encrypted with a password: for `import_keys` on another
+    /// device, for a backup, and for Haven. Whoever has the file and the password can read what was written with the keys.
     pub fn export_keys(&self, ids: &[&str], password: &str) -> Result<String> {
         Ok(self.0.export_keys(ids, password)?)
+    }
+    /// Takes a single one of `NamedKey::versions` from this device, as `remove_local` does with all. Not one that
+    /// administrators give to people.
+    pub fn remove_version(&self, id: &str, version: &str) -> Result<()> {
+        Ok(self.0.remove_key_version(id, version)?)
+    }
+    /// The text of a file with a single one of `NamedKey::versions`, otherwise like `export_keys`.
+    pub fn export_version(&self, id: &str, version: &str, password: &str) -> Result<String> {
+        Ok(self.0.export_key_version(id, version, password)?)
     }
     /// Takes over the keys from a file of `export_keys` or of Haven and returns their ids. Keys that are here already
     /// stay, so an app can bring its keys along and do this at every start. All or none: a wrong password changes

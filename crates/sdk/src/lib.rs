@@ -62,7 +62,7 @@ pub use history::{
     HistoryCoverage, HistoryQuery, HistoryRange, HistoryRow, HistoryRows, HistorySetup, HistoryTime, Transition, Transitions, Trend,
     TrendPoint, TrendQuery, ValueDuration,
 };
-pub use keys::{Keys, NamedKey};
+pub use keys::{KeyVersion, Keys, NamedKey};
 pub use live::{Live, LiveChannel, LiveMessage, Subscription};
 pub use navigator::{Children, MergedList, Navigate, Only, RowMarks, ViewNavigator, ViewUpdate};
 pub use provisioning::{Audience, Provisioning, PublishedApp, Service, SyncSetup, SyncedDatabase};

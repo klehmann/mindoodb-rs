@@ -539,6 +539,14 @@ class TenantTest {
             suspend fun syncChat() = repeat(2) { sync("chat") }
             syncChat()
             assertEquals(0 to 1, talk(anna) to talk(ben))
+            // Only with its first version.
+            val (renewed, made) = ben.keys.all().first { it.id == "diary" }.versions
+            assertTrue(renewed.created!! >= made.created!! && made.added!! >= made.created!!)
+            val single = ben.keys.exportVersion("diary", made.id, "pass")
+            ben.keys.removeVersion("diary", made.id)
+            assertEquals(0, talk(ben))
+            ben.keys.importKeys(single, "pass")
+            assertEquals(1, talk(ben))
             ben.keys.removeLocal("diary")
             assertEquals(0, talk(ben))
 

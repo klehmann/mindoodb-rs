@@ -1,5 +1,7 @@
 package de.mindoo.mindoodb
 
+import java.time.Instant
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import uniffi.mindoodb_ffi.Mindoo
 
@@ -14,7 +16,28 @@ import uniffi.mindoodb_ffi.Mindoo
     val isHere: Boolean,
     /** Whether administrators give it to people. Otherwise it was made or imported on this device, and [people] is empty. */
     val isShared: Boolean,
+    /**
+     * Those on this device, newest first. New documents are written with the first one, and each opens what was written
+     * with it.
+     */
+    val versions: List<KeyVersion>,
 )
+
+/**
+ * A key can have several versions under its name: from [Keys.renew], or because somebody else's with the same name was
+ * imported.
+ */
+@Serializable data class KeyVersion(
+    /** The same on all devices. It says nothing about the key itself. */
+    val id: String,
+    @SerialName("created") private val made: Long? = null,
+    @SerialName("added") private val came: Long? = null,
+) {
+    /** When it was made. Null if nobody noted it. */
+    val created: Instant? get() = made?.let(Instant::ofEpochMilli)
+    /** When it came to this device. */
+    val added: Instant? get() = came?.let(Instant::ofEpochMilli)
+}
 
 /**
  * Keys for some people of the tenant. What is written with one, only they can read, not even the administrator. For a whole
@@ -50,10 +73,18 @@ class Keys internal constructor(private val core: Mindoo) {
      */
     suspend fun removeLocal(id: String) { core.tell("removeLocalKey", "id" to id) }
     /**
-     * The text of a file with these keys, encrypted with a password: for `importKeys` on another device, for a backup,
-     * and for Haven. Whoever has the file and the password can read what was written with the keys.
+     * The text of a file with these keys in all versions, encrypted with a password: for `importKeys` on another
+     * device, for a backup, and for Haven. Whoever has the file and the password can read what was written with the keys.
      */
     suspend fun exportKeys(ids: List<String>, password: String): String = core.ask("exportKeys", "ids" to ids, "password" to password)
+    /**
+     * Takes a single one of [NamedKey.versions] from this device, as [removeLocal] does with all. Not one that
+     * administrators give to people.
+     */
+    suspend fun removeVersion(id: String, version: String) { core.tell("removeKeyVersion", "id" to id, "version" to version) }
+    /** The text of a file with a single one of [NamedKey.versions], otherwise like [exportKeys]. */
+    suspend fun exportVersion(id: String, version: String, password: String): String =
+        core.ask("exportKeyVersion", "id" to id, "version" to version, "password" to password)
     /**
      * Takes over the keys from a file of `exportKeys` or of Haven and returns their ids. Keys that are here already
      * stay, so an app can bring its keys along and do this at every start. All or none: a wrong password changes

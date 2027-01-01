@@ -761,6 +761,15 @@ private let serverForAll = ProcessInfo.processInfo.environment["MINDOODB_SERVER_
     func syncChat() async throws { for _ in 0..<2 { try await sync("chat") } }
     try await syncChat()
     #expect(try await [talk(anna), talk(ben)] == [0, 1])
+    // Only with its first version.
+    let versions = try #require(try await ben.keys.all().first { $0.id == "diary" }).versions
+    let (renewed, made) = (versions[0], versions[1])
+    #expect(versions.count == 2 && renewed.created! >= made.created! && made.added! >= made.created!)
+    let single = try await ben.keys.exportVersion(made.id, of: "diary", password: "pass")
+    try await ben.keys.removeVersion(made.id, of: "diary")
+    #expect(try await talk(ben) == 0)
+    try await ben.keys.importKeys(single, password: "pass")
+    #expect(try await talk(ben) == 1)
     try await ben.keys.removeLocal("diary")
     #expect(try await talk(ben) == 0)
 

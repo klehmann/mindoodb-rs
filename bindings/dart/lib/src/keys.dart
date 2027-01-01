@@ -10,7 +10,8 @@ class NamedKey {
       comment = r['comment'] as String?,
       people = List.unmodifiable(r['people'] as List),
       isHere = r['isHere'] as bool,
-      isShared = r['isShared'] as bool;
+      isShared = r['isShared'] as bool,
+      versions = List.unmodifiable([for (final v in r['versions'] as List) KeyVersion._(v as Json)]);
   final String id;
   final String title;
   final String? comment;
@@ -23,6 +24,28 @@ class NamedKey {
 
   /// Whether administrators give it to people. Otherwise it was made or imported on this device, and `people` is empty.
   final bool isShared;
+
+  /// Those on this device, newest first. New documents are written with the first one, and each opens what was written
+  /// with it.
+  final List<KeyVersion> versions;
+}
+
+/// A key can have several versions under its name: from [Keys.renew], or because somebody else's with the same name was
+/// imported.
+class KeyVersion {
+  KeyVersion._(Json r) : id = r['id'] as String, created = _date(r['created']), added = _date(r['added']);
+
+  /// The same on all devices. It says nothing about the key itself.
+  final String id;
+
+  /// When it was made. Null if nobody noted it.
+  final DateTime? created;
+
+  /// When it came to this device.
+  final DateTime? added;
+
+  static DateTime? _date(Object? milliseconds) =>
+      milliseconds == null ? null : DateTime.fromMillisecondsSinceEpoch(milliseconds as int);
 }
 
 /// Keys for some people of the tenant. What is written with one, only they can read, not even the administrator. For a whole
@@ -58,10 +81,18 @@ class Keys {
   /// read again after `importKeys`, and if nobody else has the key and there is no file, by nobody ever.
   Future<void> removeLocal(String id) => manage(_core, 'removeLocalKey', {'id': id});
 
-  /// The text of a file with these keys, encrypted with a password: for `importKeys` on another device, for a backup,
-  /// and for Haven. Whoever has the file and the password can read what was written with the keys.
+  /// The text of a file with these keys in all versions, encrypted with a password: for `importKeys` on another device,
+  /// for a backup, and for Haven. Whoever has the file and the password can read what was written with the keys.
   Future<String> exportKeys(List<String> ids, {required String password}) async =>
       await manage(_core, 'exportKeys', {'ids': ids, 'password': password}) as String;
+
+  /// Takes a single one of [NamedKey.versions] from this device, as [removeLocal] does with all. Not one that
+  /// administrators give to people.
+  Future<void> removeVersion(String id, String version) => manage(_core, 'removeKeyVersion', {'id': id, 'version': version});
+
+  /// The text of a file with a single one of [NamedKey.versions], otherwise like [exportKeys].
+  Future<String> exportVersion(String id, String version, {required String password}) async =>
+      await manage(_core, 'exportKeyVersion', {'id': id, 'version': version, 'password': password}) as String;
 
   /// Takes over the keys from a file of `exportKeys` or of Haven and returns their ids. Keys that are here already
   /// stay, so an app can bring its keys along and do this at every start. All or none: a wrong password changes

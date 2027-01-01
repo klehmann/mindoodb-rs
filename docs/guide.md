@@ -3151,6 +3151,9 @@ await team.keys.importKeys(file, password);
 - Whoever has the file and the password can read what was written with the keys, so send them separately. Keep a copy: without the key,
   nobody can open the documents again. MindooDB Haven reads and writes the same files.
 - `renew` makes a new version for what is written from now on. The others need a new file then, which also has the older versions.
+- A key can have several versions under its name, also because somebody else made one with the same name and you imported it: nothing is
+  replaced then. Each version opens what was written with it, and new documents get the newest. `keys.all()` lists the `versions` with their
+  dates, `exportVersion` writes a single one to a file, and `removeVersion` takes a single one from this device.
 - An administrator who has the key can hand it out with `share` from then on. `isShared` tells which ones are.
 
 #### The members of a chat

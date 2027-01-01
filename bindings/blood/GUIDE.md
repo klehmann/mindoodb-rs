@@ -404,7 +404,9 @@ let _ = run(team.keys().import_keys(file, password))?                       // o
 
 Importing once is enough, but a program can also do it at every start: what is there already stays as it is. Whoever has the file and the password
 can read what was written with the keys. Without the key, nobody can open the documents again, so keep a copy. `renew` makes a new version for what
-comes; the others need a new file then. MindooDB Haven reads and writes the same files.
+comes; the others need a new file then. A key can have several versions under its name, also because you imported somebody else's with the same name:
+nothing is replaced then. Each version opens what was written with it, and new documents get the newest. `keys().all()` lists the `versions`,
+`export_version` writes a single one to a file, and `remove_version` takes a single one from this device. MindooDB Haven reads and writes the same files.
 
 **The members of a chat.** Make one document for the chat, whose readers are its members, and let every message have its readers from there. Every
 member can add and remove others, without an administrator:

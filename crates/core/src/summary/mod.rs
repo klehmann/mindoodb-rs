@@ -23,6 +23,7 @@ use crate::collate::Collation;
 use crate::db::Db;
 use crate::doc::{Document, Gone};
 pub(crate) use crate::draft::SETUP_DOC;
+use crate::keys::{self, Prints};
 use crate::lock::{Mutex, MutexGuard};
 use crate::parallel;
 use crate::query::related::Kept;
@@ -756,19 +757,23 @@ impl<'a> Summary<'a> {
             None => None,
             Some(used) => {
                 let ring = self.db.ring(used.iter().map(String::as_str))?;
-                Some(used.into_iter().filter(|id| !ring.has(id)).collect())
+                let prints = self.db.tenant.keys().prints(self.db.tenant.id());
+                let old = self.shared.table().state.prints.clone();
+                let is_lost = |id: &String| !ring.has(id) || keys::lost_version(&old, &prints, id);
+                Some((used.into_iter().filter(is_lost).collect(), prints))
             }
         };
         self.shared.table().write(|t| self.compare(t, epoch, (removals, gaps), is_draft, (keys, lost)))
     }
-    /// `lost`: the keys of rows that are not here any more, None if the keys are those of the last time.
+    /// `lost`: the keys of rows that are not here any more, or not in all versions, and those that are. None if they are those
+    /// of the last time.
     fn compare(
         &self,
         t: &mut Table,
         epoch: String,
         (removals, gaps): (u64, Option<i64>),
         is_draft: bool,
-        (keys, lost): (String, Option<Vec<String>>),
+        (keys, lost): (String, Option<(Vec<String>, Prints)>),
     ) -> Result<()> {
         if t.state.epoch != epoch {
             if !t.state.epoch.is_empty() {
@@ -795,12 +800,13 @@ impl<'a> Summary<'a> {
         }
         t.removals = Some(removals);
         t.state.gaps = gaps.or(t.state.gaps);
-        if let Some(lost) = lost {
+        if let Some((lost, prints)) = lost {
             t.db.execute("INSERT OR IGNORE INTO redo SELECT doc_id FROM missing", [])?;
             for id in lost {
                 t.db.execute("INSERT OR IGNORE INTO redo SELECT doc_id FROM row WHERE key_id=?", [id])?;
             }
             t.keys = Some(keys);
+            t.state.prints = prints;
         }
         Ok(())
     }

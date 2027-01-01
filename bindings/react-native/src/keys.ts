@@ -14,6 +14,24 @@ export interface NamedKey {
    * Whether administrators give it to people. Otherwise it was made or imported on this device, and `people` is empty.
    */
   isShared: boolean;
+  /**
+   * Those on this device, newest first. New documents are written with the first one, and each opens what was written
+   * with it.
+   */
+  versions: KeyVersion[];
+}
+
+/**
+ * A key can have several versions under its name: from `renew`, or because somebody else's with the same name was
+ * imported.
+ */
+export interface KeyVersion {
+  /** The same on all devices. It says nothing about the key itself. */
+  id: string;
+  /** When it was made. Undefined if nobody noted it. */
+  created?: Date;
+  /** When it came to this device. */
+  added?: Date;
 }
 
 /**
@@ -36,7 +54,9 @@ export class Keys {
   /** Also those that this device does not have, and those that only this device knows of. */
   async all(): Promise<NamedKey[]> {
     const all: any[] = await manage(this.core, { do: 'keys' });
-    return all.map((k) => ({ ...k, comment: k.comment ?? undefined }));
+    const date = (at: number | null) => (at == null ? undefined : new Date(at));
+    const version = (v: any): KeyVersion => ({ id: v.id, created: date(v.created), added: date(v.added) });
+    return all.map((k) => ({ ...k, comment: k.comment ?? undefined, versions: k.versions.map(version) }));
   }
   /** Makes a key for these people and the one at this device. The others get it with the next `sync` on both sides. */
   async create(id: string, { title, comment, people = [] }: { title?: string; comment?: string; people?: string[] } = {}): Promise<void> {
@@ -65,11 +85,22 @@ export class Keys {
     await manage(this.core, { do: 'removeLocalKey', id });
   }
   /**
-   * The text of a file with these keys, encrypted with a password: for `importKeys` on another device, for a backup,
-   * and for Haven. Whoever has the file and the password can read what was written with the keys.
+   * The text of a file with these keys in all versions, encrypted with a password: for `importKeys` on another device,
+   * for a backup, and for Haven. Whoever has the file and the password can read what was written with the keys.
    */
   exportKeys(ids: string[], password: string): Promise<string> {
     return manage(this.core, { do: 'exportKeys', ids, password });
+  }
+  /**
+   * Takes a single one of `NamedKey.versions` from this device, as `removeLocal` does with all. Not one that
+   * administrators give to people.
+   */
+  async removeVersion(id: string, version: string): Promise<void> {
+    await manage(this.core, { do: 'removeKeyVersion', id, version });
+  }
+  /** The text of a file with a single one of `NamedKey.versions`, otherwise like `exportKeys`. */
+  exportVersion(id: string, version: string, password: string): Promise<string> {
+    return manage(this.core, { do: 'exportKeyVersion', id, version, password });
   }
   /**
    * Takes over the keys from a file of `exportKeys` or of Haven and returns their ids. Keys that are here already stay,

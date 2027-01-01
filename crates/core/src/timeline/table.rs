@@ -5,6 +5,7 @@ use super::build::Outcome;
 use super::config::Resolved;
 use super::{Run, Timeline, Version};
 use crate::attribution::Attribution;
+use crate::keys::Prints;
 use crate::sqlite::{self, Kept};
 use crate::summary::sql::Condition;
 use anyhow::Result;
@@ -31,6 +32,9 @@ pub(super) struct State {
     pub docs: usize,
     pub versions: usize,
     pub spans: usize,
+    /// The keys that were there when it was last compared with them.
+    #[serde(default)]
+    pub prints: Prints,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Access {

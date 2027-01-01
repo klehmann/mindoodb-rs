@@ -1,12 +1,13 @@
 //! A user's document keys of all tenants, saved encrypted with a key that is
 //! derived from the password (reference: `keys/KeyBag.ts`, same file format).
 use crate::crypto::{
-    aes_open, aes_seal, b64, derive_key, lock_key, random, unb64, unlock_key, EncryptedPrivateKey, KeyRing, PBKDF2_ITERATIONS,
+    aes_open, aes_seal, b64, derive_key, lock_key, random, sha256_hex, unb64, unlock_key, EncryptedPrivateKey, KeyRing, PBKDF2_ITERATIONS,
 };
 use crate::now_ms;
 use anyhow::{bail, ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_KEY: &str = "default";
 pub const PUBLIC_INFOS_KEY: &str = "$publicinfos";
@@ -35,6 +36,18 @@ pub struct Version {
     pub created_at: Option<i64>,
     /// When it came into this bag; unknown for old bags.
     pub added_at: Option<i64>,
+}
+
+impl Version {
+    /// SHA-256 of the key. It names the version everywhere and says nothing about the key.
+    pub fn fingerprint(&self) -> String {
+        sha256_hex(&self.key)
+    }
+}
+pub(crate) type Prints = BTreeMap<String, BTreeSet<String>>;
+/// Whether a version of this key went since `old`.
+pub(crate) fn lost_version(old: &Prints, now: &Prints, id: &str) -> bool {
+    old.get(id).is_some_and(|old| now.get(id).is_none_or(|now| !old.is_subset(now)))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -190,6 +203,13 @@ impl KeyBag {
         ids.retain(|k| k.starts_with(&scoped(tenant, "")) && !k.starts_with(&shares));
         ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
         format!("v1:{}", ids.join("|"))
+    }
+    /// The versions of each key of a tenant by their fingerprints, without guest shares. Caches compare it to see which
+    /// documents they cannot know any more.
+    pub(crate) fn prints(&self, tenant: &str) -> Prints {
+        let (prefix, shares) = (scoped(tenant, ""), scoped(tenant, GUEST_SHARE_PREFIX));
+        let ours = self.keys.iter().filter(|(k, _)| k.starts_with(&prefix) && !k.starts_with(&shares));
+        ours.map(|(k, l)| (k[prefix.len()..].into(), l.iter().map(Version::fingerprint).collect())).collect()
     }
     /// The keys of one tenant for reading and writing its documents.
     pub fn ring(&self, tenant: &str) -> KeyRing {
