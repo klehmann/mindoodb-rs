@@ -45,6 +45,8 @@ const MAX_PUT_ENTRIES: usize = 10_000;
 const MAX_LOGIN_FIELD: usize = 4096;
 const MAX_SCAN_PAGE: usize = 1000;
 const GET_BATCH: usize = 50;
+/// Payloads of one JSON answer, which is put together in memory. Clients ask for far less.
+const MAX_JSON_PAYLOADS: usize = 64 * 1024 * 1024;
 pub(crate) const HEARTBEAT: Duration = Duration::from_secs(30);
 
 const TOO_MANY_LOGINS: &str = "Too many authentication attempts, please try again later";
@@ -714,10 +716,12 @@ fn at_most(n: usize, max: usize, name: &str) -> R<()> {
     }
     Ok(())
 }
+/// Each id once, or a short request could ask for the same large entry many times.
 fn ids(body: &Value, name: &str) -> R<Vec<String>> {
     let list = body[name].as_array().map(Vec::as_slice).unwrap_or_default();
     at_most(list.len(), MAX_IDS, name)?;
-    Ok(list.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+    let mut seen = HashSet::new();
+    Ok(list.iter().filter_map(Value::as_str).filter(|id| seen.insert(*id)).map(String::from).collect())
 }
 
 /// The ids, without entries the device may not see.
@@ -822,9 +826,11 @@ fn get_entries(c: &Caller, store: Arc<Mutex<Store>>, view: View, body: &Value, b
         return Ok(stream_entries(store, view, asked, body["payloadOnly"] == true, key, wrapped));
     }
     let for_all = body["sessionKeyWrap"] == true;
-    let mut entries: Vec<Value> = vec![];
+    let (mut entries, mut size): (Vec<Value>, usize) = (vec![], 0);
     let asked = visible(&store, &view, asked)?;
-    lock(&store).for_each(&asked, |e| {
+    let read = lock(&store).for_each(&asked, |e| {
+        size += e.data.len();
+        anyhow::ensure!(size <= MAX_JSON_PAYLOADS, "the entries are too large for one answer");
         let iv = random::<12>();
         let mut m = serde_json::to_value(&e.meta)?;
         if for_all {
@@ -836,7 +842,12 @@ fn get_entries(c: &Caller, store: Arc<Mutex<Store>>, view: View, body: &Value, b
         }
         entries.push(m);
         Ok(())
-    })?;
+    });
+    if size > MAX_JSON_PAYLOADS {
+        let why = format!("The entries have more than {MAX_JSON_PAYLOADS} bytes: ask for fewer at once, or use getEntriesBinary");
+        return Err(Fail(StatusCode::PAYLOAD_TOO_LARGE, None, why));
+    }
+    read?;
     let mut out = json!({ "entries": entries });
     if for_all {
         out["wrappedSessionKey"] = json!(wrapped);

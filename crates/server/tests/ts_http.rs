@@ -943,3 +943,40 @@ fn administrators_without_a_grant() {
     let e = a.answer.accept(&crew::identity(2), PW, None);
     assert!(why(e).contains("different admin key"));
 }
+
+/// Asking twice does not make an answer longer, and a JSON answer has a limit.
+#[test]
+fn answers_have_a_size() {
+    let lab = Lab::new(true);
+    let token = lab.login(me());
+    let (id, entries) = doc();
+    lab.put(&token, "main", &entries);
+    let first = entries[0].meta.id.as_str();
+    let twice = json!({ "dbId": "main", "ids": [first, first, first] });
+    assert_eq!(ids(&lab.sync(&token, "getEntries", twice.clone())["entries"]), [first]);
+    assert_eq!(ids(&lab.sync(&token, "hasEntries", twice.clone())["ids"]), [first]);
+    let r = Request::builder()
+        .uri(format!("/{T}/sync/docs/getEntriesBinary"))
+        .method("POST")
+        .header("authorization", format!("Bearer {token}"));
+    let m = Message::decode(&lab.send(r.body(twice.to_string().into()).unwrap()).2).unwrap();
+    assert_eq!(m.entries.len(), 1);
+    let plan = lab.sync(&token, "planDocumentMaterializationBatch", json!({ "dbId": "main", "docIds": [id, id] }));
+    assert_eq!(plan["plan"]["plans"].as_array().unwrap().len(), 1);
+
+    // 23 times 3 MB.
+    let mut large = vec![];
+    for i in 0..23 {
+        let noise: Vec<u8> = (0..560).flat_map(|_| mindoodb_core::crypto::random::<4096>()).collect();
+        let text = b64(&noise);
+        let (_, e) = Document::create(&bag().ring(T), me(), &[("title", json!(format!("{i}{text}")))]).unwrap();
+        lab.put(&token, "main", std::slice::from_ref(&e));
+        large.push(e.meta.id);
+    }
+    let ask = |n: usize| {
+        lab.call(&format!("/{T}/sync/docs/getEntries"), &token, Some(json!({ "dbId": "main", "ids": large[..n], "sessionKeyWrap": true })))
+    };
+    assert_eq!(ask(2).0, 200);
+    let (status, answer) = ask(large.len());
+    assert!(status == 413 && answer["error"].as_str().unwrap().contains("ask for fewer"), "{status}");
+}
