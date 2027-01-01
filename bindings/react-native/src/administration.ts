@@ -326,11 +326,11 @@ export class Administration {
     return manage(this.core, { do: 'signForService', text });
   }
   /**
-   * With what this device is signed in at the server, for a service of the same operator, which can ask the server whose it
-   * is. Not only for administrators. It is as good as this device until it expires, so it must not go to anybody else.
+   * The same with the key of this device, not only for administrators. The service can ask the server whether the device is in
+   * the tenant: only those that are get a challenge for their key. It gets nothing that it could use at the server.
    */
-  sessionToken(): Promise<string> {
-    return manage(this.core, { do: 'sessionToken' });
+  signForServiceAsDevice(text: string): Promise<{ signature: string; key: string }> {
+    return manage(this.core, { do: 'signForServiceAsDevice', text });
   }
 
   // ---- mail of groups

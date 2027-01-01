@@ -231,10 +231,6 @@ impl HttpClient {
         let until = Token::peek(token).map_or_else(|_| now() + 60 * 60_000, |t| t.exp.saturating_mul(1000));
         Ok(known.insert((token.into(), until)).0.clone())
     }
-    /// For another service of the same operator, which asks the server whose it is. Good for a minute at least.
-    pub fn session(&self) -> Result<String> {
-        self.token(None)
-    }
     /// Runs `f` with a token, and again with a new one if the server refuses it.
     fn signed_in<T>(&self, f: impl Fn(&str) -> Result<T>) -> Result<T> {
         let token = self.token(None)?;

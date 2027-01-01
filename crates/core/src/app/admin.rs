@@ -534,7 +534,7 @@ impl App {
             Request::Service { service } => json(self.service(service)?),
             Request::SetService { service, settings } => json(self.set_service(service, settings.as_ref())?),
             Request::SignForService { text } => json(self.sign_for_service(&text)?),
-            Request::SessionToken => json(self.session_token()?),
+            Request::SignForServiceAsDevice { text } => json(self.sign_for_service_as_device(&text)?),
             Request::Can { operation, database, id, fields } => json(self.can(operation, &database, id.as_deref(), fields)?.allowed),
         }
     }
@@ -761,7 +761,9 @@ enum Request {
     SignForService {
         text: String,
     },
-    SessionToken,
+    SignForServiceAsDevice {
+        text: String,
+    },
     Can {
         operation: Operation,
         database: String,

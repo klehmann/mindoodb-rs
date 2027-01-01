@@ -8,7 +8,7 @@ use std::fmt;
 
 /// An approval or countersignature.
 pub const SEAL: &str = "mindoodb-seal/v1";
-/// A request of an administrator to a service beside the server, see `App::sign_for_service`.
+/// A request of an administrator or a device to a service beside the server, see `App::sign_for_service`.
 pub const SERVICE: &str = "mindoodb-service/v1";
 /// Adding one is a decision about security. Each has to start with a letter: entries start
 /// with a version byte.

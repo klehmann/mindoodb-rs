@@ -34,13 +34,18 @@ pub struct JoinRequest {
     pub problems: Vec<String>,
 }
 
-/// What an administrator signed for a service.
+/// What an administrator or a device signed for a service.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ServiceSignature {
     /// In base64.
     pub signature: String,
-    /// The public key it belongs to. The service has to know it from before.
+    /// The public key it belongs to. The service has to know it from before, or to ask the server about it.
     pub key: String,
+}
+
+fn signed_for_service(who: &Identity, text: &str) -> Result<ServiceSignature> {
+    let signature = who.sign(&statement_bytes(SERVICE, text.as_bytes())?);
+    Ok(ServiceSignature { signature: b64(&signature), key: who.signing_public_pem.clone() })
 }
 
 impl App {
@@ -64,15 +69,13 @@ impl App {
     /// nothing else in MindooDB. The text has to say for which service it is, what it asks for and when: whoever gets it
     /// could send it somewhere else, or again.
     pub fn sign_for_service(&self, text: &str) -> Result<ServiceSignature> {
-        let admin = self.need_admin()?;
-        let signature = admin.sign(&statement_bytes(SERVICE, text.as_bytes())?);
-        Ok(ServiceSignature { signature: b64(&signature), key: admin.signing_public_pem.clone() })
+        signed_for_service(&*self.need_admin()?, text)
     }
-    /// With what this device is signed in at the server, for a service of the same operator, which can ask the server
-    /// whose it is. It is as good as this device until it expires after some time, so it must not go to anybody else.
-    pub fn session_token(&self) -> Result<String> {
-        let server = self.server().ok_or(NoServer::SET)?;
-        HttpClient::connect(&server, self.tenant.id(), DIRECTORY_DB, &self.tenant.who).session()
+    /// The same with the key of this device, for which nobody has to be an administrator. The service can ask the server whether
+    /// the device is in the tenant: only those that are get a challenge for their key. So it learns which device asks, and gets
+    /// nothing that it could use at the server.
+    pub fn sign_for_service_as_device(&self, text: &str) -> Result<ServiceSignature> {
+        signed_for_service(&self.tenant.who, text)
     }
     /// A link with which people can ask to join, for some days. `label` is a note for administrators.
     /// With the name of a `person` it is only for them, and there is no code to compare: whoever has the

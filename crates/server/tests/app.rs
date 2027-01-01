@@ -2090,7 +2090,6 @@ fn a_service_beside_the_server() {
     let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
     let (url, _running) = serve(&at("server"), &boss);
     let phone = App::create(&at("phone"), "Our team", "Anna/Team", "pass").unwrap();
-    assert!(phone.session_token().is_err(), "there is no server yet");
     phone.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
     let text = "PUT https://service.example.org/storage\n1798812345678";
     let sign =
@@ -2107,14 +2106,24 @@ fn a_service_beside_the_server() {
     assert_eq!(sign(&phone)["key"], key, "the key stays the same");
     phone.lock_admin_key();
     assert!(phone.sign_for_service(text).unwrap_err().to_string().contains("locked"));
-    // Each device has a token of its own, which says whose it is.
-    let of = |a: &App| -> mindoodb_core::login::Token {
-        let token = a.session_token().unwrap();
-        serde_json::from_slice(&mindoodb_core::crypto::unb64url(token.split('.').nth(1).unwrap()).unwrap()).unwrap()
+    // A device signs with its own key. The server says whether that is one of the tenant.
+    let request = json!({ "do": "signForServiceAsDevice", "text": text }).to_string();
+    let theirs: Value = serde_json::from_str(&tablet.manage(&request).unwrap()).unwrap();
+    let (signature, device) =
+        (mindoodb_core::crypto::unb64(theirs["signature"].as_str().unwrap()).unwrap(), theirs["key"].as_str().unwrap());
+    assert!(verify_statement(SERVICE, text.as_bytes(), &signature, device).unwrap());
+    assert!(!verify_statement(SERVICE, text.as_bytes(), &signature, key).unwrap());
+    assert_ne!(phone.sign_for_service_as_device(text).unwrap().key, device);
+    let known = |key: &str| {
+        let body = json!({ "username": "nobody has this name", "signingPublicKey": key });
+        ureq::post(format!("{url}/{}/auth/challenge", phone.tenant().id()))
+            .header("content-type", "application/json")
+            .send(body.to_string())
+            .map(|r| r.status().as_u16())
     };
-    let (mine, theirs) = (of(&phone), of(&tablet));
-    assert_eq!(mine.tenant_id, theirs.tenant_id);
-    assert_ne!(mine.device_signing_key, theirs.device_signing_key);
+    assert_eq!(known(device).unwrap(), 200);
+    let stranger = PrivateUserId::create("cn=somebody/o=else", "pass").unwrap().user_signing_key_pair.public_key;
+    assert!(known(&stranger).is_err());
 }
 
 /// The administrator's key in parts, on several devices.

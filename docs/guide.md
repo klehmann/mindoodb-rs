@@ -1114,8 +1114,10 @@ What somebody did as administrator stays when their time is over. `resumeAdmin` 
 - **A service beside the server**, such as one for billing, which its operator runs and which has the key of the administrator.
   `signForService(text)` signs a request to it, and the signature is good for nothing else in MindooDB. The
   service checks it over `mindoodb-service/v1`, a zero byte and the text. Say in the text for which service it is, what it asks for and when,
-  and let the service refuse what it has seen before. `sessionToken()` (only in TypeScript, in Rust `App::session_token`) is with what this device is signed in at the server.
-  Whoever has it can act as this device until it expires: give it only to a service of the same operator.
+  and let the service refuse what it has seen before.
+  `signForServiceAsDevice(text)` (only in TypeScript, in Rust `App::sign_for_service_as_device`) does the same with the key of the device, for everybody. The
+  service can ask the server whether that device is in the tenant: `POST /{tenant}/auth/challenge` with `username` and `signingPublicKey` answers 200 only if
+  it is. Send a name that nobody has: with a real one it is about that person, and without a name guests get an answer, too.
 
 ### Apps, databases and services for people
 
