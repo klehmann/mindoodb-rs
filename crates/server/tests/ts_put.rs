@@ -9,6 +9,7 @@ use mindoodb_core::login::{Known, Logins, Token};
 use mindoodb_core::rights::Rule;
 use mindoodb_core::tenant::Kind;
 use mindoodb_core::transfer::{Ack, Class};
+use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{now_ms, Entry, EntryMeta, Identity, Tenant};
 use serde_json::{json, Value};
 
@@ -591,6 +592,49 @@ fn purged_documents() {
     let restarted = Host::new(stamped(&lab.client), Default::default(), witness(1), Purges::open(file).unwrap()).unwrap();
     assert_eq!(classes(&restarted.put(&alice, "main", Kind::Docs, vec![gone_first], T_A).unwrap()), [Class::Purged]);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Not in TypeScript: `MINDOODB_TENANT_MAX_MB`.
+#[test]
+fn a_full_tenant() {
+    let mut lab = Lab::new();
+    let alice = lab.alice.signing_public_pem.clone();
+    let big = |title: char| {
+        let text = mindoodb_core::crypto::b64(&mindoodb_core::crypto::random::<20_000>());
+        Document::create(&bag().ring(T), &lab.alice, &[("title", json!(format!("{title}{text}")))]).unwrap()
+    };
+    let (gone, first) = big('a');
+    let (_, second) = big('b');
+    let why = |r: Result<Ack, Refused>| match r {
+        Err(Refused::Denied(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    let size = first.data.len() as u64;
+    let before: u64 = {
+        let store = lab.host.tenant.store("directory", Kind::Docs).unwrap();
+        let sizes = store.lock().unwrap().sizes().unwrap();
+        sizes.contents + sizes.descriptions
+    };
+    // One of them fits, with its description and what the directory needs for a purge.
+    lab.host.max_bytes = Some(before + size + size / 2);
+    let put = |db: &str, e: &Entry| lab.put_at(&alice, db, std::slice::from_ref(e), now_ms());
+    assert!(put("main", &first).unwrap().rejected.is_empty());
+    for db in ["main", "other", "main"] {
+        assert!(why(put(db, &second)).contains("full"));
+    }
+    assert!(lab.stored("other").is_empty() && lab.stored("main").len() == 1);
+    // What is there already needs no room.
+    assert_eq!(put("main", &first).unwrap().receipts.len(), 1);
+
+    // People come and go, and a purge makes room, which others can use up again.
+    lab.client.register_user(admin(), &PrivateUserId::create("CN=new/O=testtenant", PW).unwrap().to_public(), None).unwrap();
+    lab.sync_directory();
+    assert!(why(put("main", &second)).contains("full"));
+    lab.client.request_purge(admin(), &mindoodb_core::purge::PurgeRequest::new("req", "main", &[&gone.id])).unwrap();
+    lab.sync_directory();
+    assert!(put("main", &second).unwrap().rejected.is_empty());
+    assert_eq!(lab.stored("main").len(), 1);
+    assert!(why(put("main", &big('c').1)).contains("full"));
 }
 
 // ts: PurgedDocRegistry › tracks processed requests and purged docs, and persists across reloads

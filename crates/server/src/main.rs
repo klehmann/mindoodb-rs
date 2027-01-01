@@ -6,7 +6,7 @@
 //! MINDOODB_TRUST_PROXY, MINDOODB_ADMIN_ALLOWED_IPS, MINDOODB_ALLOW_INSECURE_SYNC_URLS,
 //! MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES, MINDOODB_TSA_PROVIDERS,
 //! MINDOODB_TENANT_IDLE_MINUTES, MINDOODB_DEFAULT_STORE_TYPE. MINDOODB_ENCRYPT_STORES=on is only for this server: it
-//! encrypts the stores with SQLCipher.
+//! encrypts the stores with SQLCipher. So is MINDOODB_TENANT_MAX_MB: how much each tenant may store.
 //!
 //! With `"iroh": { "enabled": true }` in config.json others can also connect directly,
 //! with the ticket that is in the log. MINDOODB_IROH_RELAYS=off for a closed
@@ -48,6 +48,14 @@ fn idle_ms(minutes: Option<String>) -> Option<i64> {
     Some((minutes * 60_000.0) as i64).filter(|ms| *ms > 0)
 }
 
+/// From MINDOODB_TENANT_MAX_MB. None: no limit.
+fn max_bytes(mb: Option<String>) -> Result<Option<u64>> {
+    let Some(mb) = mb else { return Ok(None) };
+    let bytes = mb.trim().parse::<u64>().ok().and_then(|n| n.checked_mul(1_000_000));
+    let bytes = bytes.with_context(|| format!("MINDOODB_TENANT_MAX_MB must be a whole number of megabytes, got \"{mb}\""))?;
+    Ok(Some(bytes).filter(|b| *b > 0))
+}
+
 #[cfg(feature = "iroh")]
 fn connect_directly(server: &Arc<http::Server>, key: &std::path::Path, rt: tokio::runtime::Handle) -> Result<()> {
     use mdb_iroh::{IrohEndpoint, Reach};
@@ -76,6 +84,7 @@ fn main() -> Result<()> {
     hub.legacy = LegacySignatures::new(env("MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES").as_deref()).into();
     hub.encrypt_stores = env("MINDOODB_ENCRYPT_STORES").is_some_and(|v| v == "on");
     hub.new_tenants = StoreType::from_env(env("MINDOODB_DEFAULT_STORE_TYPE").as_deref())?;
+    hub.max_tenant_bytes = max_bytes(env("MINDOODB_TENANT_MAX_MB"))?;
     let insecure_peers = env("MINDOODB_ALLOW_INSECURE_SYNC_URLS").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let options = http::Options {
         max_body: env("MINDOODB_JSON_BODY_LIMIT").unwrap_or_else(|| "5mb".into()),
@@ -118,4 +127,18 @@ fn main() -> Result<()> {
             .await?;
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_for_tenants() {
+        let max = |mb: &str| max_bytes(Some(mb.into()));
+        assert_eq!((max_bytes(None).unwrap(), max("0").unwrap(), max(" 250 ").unwrap()), (None, None, Some(250_000_000)));
+        for wrong in ["-1", "1.5", "2 GB", "99999999999999999999", "18446744073709551615"] {
+            assert!(max(wrong).is_err(), "{wrong}");
+        }
+    }
 }

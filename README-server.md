@@ -381,6 +381,7 @@ Environment variables. After `install.sh` they belong into `server.env`; after a
 | `MINDOODB_JSON_BODY_LIMIT` | the largest request, `5mb` if not set |
 | `MINDOODB_TENANT_IDLE_MINUTES` | after how many minutes an unused tenant is closed to save memory, `30` if not set, `0` for never |
 | `MINDOODB_DEFAULT_STORE_TYPE` | how new tenants are stored: `sqlite` (the default), `file` or `inmemory` |
+| `MINDOODB_TENANT_MAX_MB` | how many megabytes each tenant may store, in all its databases together. Not set, or `0`: no limit. A full tenant takes nothing new until documents are purged. Its directories still work, so that people can be removed. What this server fetches from other servers is not refused |
 | `MINDOODB_ENCRYPT_STORES` | `on` encrypts the stores with SQLCipher as well. A server for Node.js cannot open them then |
 | `MINDOODB_ALLOW_INSECURE_SYNC_URLS` | `1` lets servers sync with each other without HTTPS, for tests |
 | `MINDOODB_IROH_RELAYS` | for [direct connections](#reachable-without-a-public-address): `off`, `local`, or the address of your own relay |
@@ -450,6 +451,7 @@ docker compose logs -f mindoodb         # the log of the server
 | `publish` says "AES-GCM authentication failed" | the password does not belong to the identity file |
 | `publish` says "insufficient capabilities" | there is no rule that lets this person create this tenant |
 | "Forbidden: system admin IP not allowed" | your address is not in `MINDOODB_ADMIN_ALLOWED_IPS` |
+| "The tenant is full" | it stores as much as `MINDOODB_TENANT_MAX_MB` allows. Deleting documents does not help, only purging them does |
 | "Too many … requests" | a [rate limit](#rate-limits). Behind a proxy of your own, check `MINDOODB_TRUST_PROXY` |
 | a web app cannot connect, others can | its address is not in `MINDOODB_CORS_ORIGIN` |
 | no certificate | port 443 is not reachable from outside, or the DNS records are wrong or go through a proxy of the provider |
