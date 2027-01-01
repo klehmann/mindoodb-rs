@@ -45,7 +45,7 @@ The packages for apps:
 cd bindings/dart/example && flutter test integration_test -d DEVICE
 ./bindings/react-native/build.sh test && (cd bindings/react-native && npm test)   # in Node; without "test" also for iOS and Android
 cargo test -p mindoodb && python3 sdks/rust_snippets.py           # for Rust; with a server: interop/joining.sh ts cargo test -p mindoodb -- --ignored
-./bindings/blood/build.sh test && (cd bindings/blood && blood test && npm test)   # needs Blood 0.0.23; without "test" the library for programs, on a Mac
+./bindings/blood/build.sh test && (cd bindings/blood && blood test && npm test)   # needs Blood 0.0.29; without "test" the library for programs, on a Mac
 node --test sdks/blood/ask.test.mjs                               # the module for apps on the core, by the package for Node.js
 cd bindings/react-native/example && npm install && (cd ios && pod install) && npm run ios
 ```

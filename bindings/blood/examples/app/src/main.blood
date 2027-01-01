@@ -127,7 +127,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
 }
 
 /// Hands a question to MindooDB for as long as this is drawn.
-priv fn ask<T: std.Json>(mut v: native.View<Msg>, key: str, what: mindoodb.Ask<T>, send: |move std.Result<T, mindoodb.Failed>| -> Msg) {
+priv fn ask<T: std.Json + std.Storable>(mut v: native.View<Msg>, key: str, what: mindoodb.Ask<T>, send: |move std.Result<T, mindoodb.Failed>| -> Msg) {
     v.call(key, mindoodb.MODULE, "ask", what.args()) { move r => send(what.answer(r.ok, r.body)) }
 }
 
