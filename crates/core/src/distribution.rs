@@ -246,6 +246,10 @@ impl Tenant {
             let names = |n: Option<&Vec<String>>| -> Vec<String> { n.into_iter().flatten().filter(|n| !same(n)).cloned().collect() };
             let mut push = vec![];
             for other in names(old.as_ref().and_then(|d| d.push_names.as_ref())) {
+                // Whoever was removed from the tenant has no device that could open it, and `publish_key` refuses them.
+                if self.user_devices(&other)?.is_empty() {
+                    continue;
+                }
                 let wrapped = match self.wrap_key_for_user(key_id, &other)? {
                     None if self.encryption_keys(&other)?.is_empty() => continue,
                     None => self.wrap_key_for_devices(key_id, &other)?,
