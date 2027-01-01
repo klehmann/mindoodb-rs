@@ -396,6 +396,7 @@ impl HistoryIndex<'_> {
             let index = self.index();
             (index.table.state.covered_until.is_none(), index.table.state.cursor)
         };
+        self.look_at_groups(cursor)?;
         let (mut docs, mut entries) = (0, 0);
         self.each_part(&config, cursor, |work, _| {
             docs += work.len();
@@ -457,6 +458,19 @@ impl HistoryIndex<'_> {
         }
         Ok(status)
     }
+    /// Whoever got the key of a group, or an older one of it, can read what is sealed for it. Those documents did not change.
+    fn look_at_groups(&self, cursor: i64) -> Result<()> {
+        if !self.index().table.waits_for_groups()? {
+            return Ok(());
+        }
+        let mut from = Some(cursor);
+        while let Some(at) = from {
+            let (changed, next) = self.db.store().changed_part(at, None, PART)?;
+            self.index().write(|t| changed.iter().try_for_each(|(id, _)| t.group_changed(id)))?;
+            from = next;
+        }
+        Ok(())
+    }
     /// Reads these documents.
     fn take_in(&self, batch: &[Work], config: &Resolved) -> Result<()> {
         let db = &self.db;
@@ -480,7 +494,7 @@ impl HistoryIndex<'_> {
             match built {
                 Err(e) if is_storage(&e) => Err(e),
                 // It will not get better by trying again.
-                built => Ok((built.unwrap_or(Outcome::Unreadable), signers, is_early)),
+                built => Ok((built.unwrap_or(Outcome::Unreadable(String::new())), signers, is_early)),
             }
         });
         let built = built.into_iter().collect::<Result<Vec<_>>>()?;

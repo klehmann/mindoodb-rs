@@ -131,6 +131,8 @@ pub struct Reader {
     pub id: str
     pub label: Option<str> = .None
     @std.Json(rename: "isDevice") pub is_device: bool = false
+    /// Whether they can read what was written before they came, see `add_readers_without_history`.
+    @std.Json(rename: "seesHistory") pub sees_history: bool = true
 }
 /// A document that only these people and the one at this device can read. The administrator cannot either.
 pub fn Database.create_for<T: std.Json>(db: Database, readers: Vec<str>, fields: T) -> Ask<str> {
@@ -139,6 +141,12 @@ pub fn Database.create_for<T: std.Json>(db: Database, readers: Vec<str>, fields:
 /// A document that all who have this key can read, see `Tenant.keys`.
 pub fn Database.create_with_key<T: std.Json>(db: Database, key: str, fields: T) -> Ask<str> {
     db.ask("documents", ",\"request\":{\"do\":\"create\",\"key\":${q(key)},\"fields\":${json(fields)}}")
+}
+/// A document that the readers of another one can read, now and later: who comes to `group` can read it, too, and who
+/// is taken from there cannot read what comes. So the members of a chat are the readers of one document, and every
+/// message is a document with them. Only for those who can read `group` themselves. Returns its id.
+pub fn Database.create_with_readers_of<T: std.Json>(db: Database, group: str, fields: T) -> Ask<str> {
+    db.ask("documents", ",\"request\":{\"do\":\"create\",\"readersOf\":${q(group)},\"fields\":${json(fields)}}")
 }
 /// How `Database.create_with` does it.
 @derive(Eq)
@@ -150,15 +158,33 @@ pub struct Creating {
     pub readers: Option<Vec<str>> = .None
     /// As in `create_with_key`.
     pub key: Option<str> = .None
+    /// As in `create_with_readers_of`.
+    pub readers_of: Option<str> = .None
 }
 pub fn Database.create_with<T: std.Json>(db: Database, how: Creating, fields: T) -> Ask<str> {
-    let more = "\"idPrefix\":${json(how.id_prefix)},\"readers\":${json(how.readers)},\"key\":${json(how.key)}"
+    let more = "\"idPrefix\":${json(how.id_prefix)},\"readers\":${json(how.readers)},\"key\":${json(how.key)},\"readersOf\":${json(how.readers_of)}"
     db.ask("documents", ",\"request\":{\"do\":\"create\",$more,\"fields\":${json(fields)}}")
 }
 /// `.None` if everybody with the key of the database can read it.
 pub fn Database.readers(db: Database, id: str) -> Ask<Option<Vec<Reader>>> { db.ask("documents", Database.request("readers", id, "")) }
 /// Only for documents that were created with readers. They can read all of it, also what was before.
 pub fn Database.add_readers(db: Database, id: str, names: Vec<str>) -> Ask<Done> { db.order("documents", Database.request("addReaders", id, ",\"readers\":${json(names)}")) }
+/// They can read what is written from now on. For a document that others have their readers from, such as that of a
+/// chat: they cannot open the older messages. Of `id` itself they can read everything, as it is a part of how documents
+/// are kept, so this does not hide what a single document said before. `reveal_history` shows them the rest.
+pub fn Database.add_readers_without_history(db: Database, id: str, names: Vec<str>) -> Ask<Done> {
+    db.order("documents", Database.request("addReaders", id, ",\"readers\":${json(names)},\"withoutHistory\":true"))
+}
+/// For those who came with `add_readers_without_history`: they can read what was written before, too. That cannot be
+/// taken back.
+pub fn Database.reveal_history(db: Database, id: str, names: Vec<str>) -> Ask<Done> { db.order("documents", Database.request("revealHistory", id, ",\"readers\":${json(names)}")) }
+/// What is written from now on has a new key, for the same readers. `remove_readers` does that by itself.
+pub fn Database.renew_readers_key(db: Database, id: str) -> Ask<Done> { db.order("documents", Database.request("renewReadersKey", id, "")) }
+/// After several people changed the readers at the same time, offline for example: makes sure that exactly those on the
+/// list can read what comes. Returns whether there was something to do. Any reader can call it, as often as they like.
+pub fn Database.repair_readers(db: Database, id: str) -> Ask<bool> { db.ask("documents", Database.request("repairReaders", id, "")) }
+/// The document that it has its readers from, see `create_with_readers_of`. `.None` if it has none.
+pub fn Database.readers_of(db: Database, id: str) -> Ask<Option<str>> { db.ask("documents", Database.request("readersOf", id, "")) }
 /// They get nothing new of it. What they have they keep.
 pub fn Database.remove_readers(db: Database, id: str, names: Vec<str>) -> Ask<Done> { db.order("documents", Database.request("removeReaders", id, ",\"readers\":${json(names)}")) }
 /// Whether the person at this device may do it, without doing it. Without an `id` it is about any document.

@@ -742,7 +742,48 @@ export async function moreForAdministrators(dir: string, assert: Assert, url: st
   assert.equal(await keys.ofDatabase('minutes'), 'board');
   await keys.setForDatabase('minutes', undefined);
   await keys.delete('board');
-  assert.deepEqual([await keys.all(), await keys.ofDatabase('minutes')], [[], undefined]);
+  assert.deepEqual([(await keys.all()).map((k) => k.isShared), await keys.ofDatabase('minutes')], [[false], undefined]);
+
+  // One that somebody made without an administrator, in a file.
+  const chat = cleo.database('chat');
+  await cleo.keys.createLocal('diary');
+  await chat.create({ text: 'Dear diary' }, { key: 'diary' });
+  await cleo.keys.renew('diary');
+  const file = await cleo.keys.exportKeys(['diary'], 'pass');
+  assert.equal(await ben.keys.importKeys(file, 'wrong').catch(errorKind), 'wrongPassword');
+  assert.deepEqual(await ben.keys.importKeys(file, 'pass'), ['diary']);
+  const talk = async (team: Tenant) => (await team.database('chat').query()).length;
+  const syncChat = async () => {
+    await sync('chat');
+    await sync('chat');
+  };
+  await syncChat();
+  assert.deepEqual([await talk(anna), await talk(ben)], [0, 1]);
+  await ben.keys.removeLocal('diary');
+  assert.equal(await talk(ben), 0);
+
+  // The members of a chat.
+  const group = await chat.create({ name: 'Lunch' }, { readers: [] });
+  const first = await chat.create({ text: 'One' }, { readersOf: group });
+  await assert.rejects(chat.addReadersWithoutHistory(group, 'Ben Miller/Acme'), /snapshot/);
+  await administration.setRule({ operation: 'snapshot', database: 'chat', allow: true, everyone: true });
+  await syncChat();
+  await chat.addReadersWithoutHistory(group, 'Ben Miller/Acme');
+  await syncChat();
+  assert.equal(await talk(ben), 1);
+  assert.equal((await chat.readers(first))!.filter((r) => !r.seesHistory).length, 1);
+  await ben.database('chat').create({ text: 'Two' }, { readersOf: group, idPrefix: 'msg' });
+  await chat.revealHistory(group, 'Ben Miller/Acme');
+  await syncChat();
+  assert.deepEqual([await talk(ben), await talk(anna)], [3, 0]);
+  assert.deepEqual([await ben.database('chat').readersOf(first), await chat.readersOf(group)], [group, undefined]);
+  await chat.removeReaders(group, 'Ben Miller/Acme');
+  await chat.renewReadersKey(group);
+  assert.equal(await chat.repairReaders(group), false);
+  await chat.create({ text: 'Three' }, { readersOf: group });
+  await syncChat();
+  // The messages stay, the document of the chat goes.
+  assert.equal(await talk(ben), 2);
 
   // Erased everywhere.
   await administration.purge('notes', [secret], { reason: 'By mistake' });

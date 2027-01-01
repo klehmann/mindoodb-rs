@@ -278,6 +278,24 @@ test "keys, readers, and what people get" {
         let .Some(readers) = mindoodb_direct.run(db.readers(mine))? else { assert false; return }
         assert readers.len() == 1 && readers[0].label == .Some("cn=Anna/o=Test")
         assert (try mindoodb_direct.run(db.add_readers(mine, ["Nobody/Test"]))).is_err()
+        let message = mindoodb_direct.run(db.create_with_readers_of(mine, Line { name: "one" }))?
+        assert mindoodb_direct.run(db.readers_of(message))? == .Some(mine.clone()) && mindoodb_direct.run(db.readers_of(mine))?.is_none()
+        let _ = mindoodb_direct.run(db.create_with(mindoodb.Creating { readers_of: .Some(mine.clone()), id_prefix: .Some("msg") }, Line { name: "two" }))?
+        assert (try mindoodb_direct.run(db.add_readers_without_history(mine, ["Nobody/Test"]))).is_err()
+        assert (try mindoodb_direct.run(db.reveal_history(mine, ["Nobody/Test"]))).is_err()
+        let _ = checked(db.renew_readers_key(mine))?
+        assert !mindoodb_direct.run(db.repair_readers(mine))? && readers[0].sees_history
+        assert mindoodb_direct.run(db.document<Line>(message))? == .Some(Line { name: "one" })
+
+        let _ = checked(keys.create_local("diary"))?
+        let written = mindoodb_direct.run(db.create_with_key("diary", Line { name: "dear" }))?
+        let _ = checked(keys.renew("diary"))?
+        let file = mindoodb_direct.run(keys.export_keys(["diary"], "pass"))?
+        let _ = checked(keys.remove_local("diary"))?
+        assert mindoodb_direct.run(db.document<Line>(written))?.is_none()
+        assert (try mindoodb_direct.run(keys.import_keys(file, "wrong"))).is_err()
+        assert mindoodb_direct.run(keys.import_keys(file, "pass"))? == ["diary"]
+        assert mindoodb_direct.run(db.document<Line>(written))? == .Some(Line { name: "dear" })
         let _ = checked(keys.delete("board"))?
 
         let p = t.provisioning()

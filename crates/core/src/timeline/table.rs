@@ -38,7 +38,7 @@ pub(super) struct Access {
     pub metadata_signature_since: Option<i64>,
 }
 impl sqlite::State for State {
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
     /// `ended` is when the first version or run ended that did, `changed` when the last
     /// version began. `dirty` is to be read again, whatever its place, `missing` has no key.
     /// `signer`, with access control: everyone who wrote in the documents, see `Tenant::signers`.
@@ -52,7 +52,8 @@ CREATE TABLE run (
   run TEXT NOT NULL, doc_id TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER NOT NULL, via TEXT NOT NULL, app TEXT,
   json TEXT NOT NULL, PRIMARY KEY (run, doc_id)) WITHOUT ROWID;
 CREATE INDEX run_doc ON run(doc_id);
-CREATE TABLE missing (doc_id TEXT PRIMARY KEY NOT NULL, place INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE missing (doc_id TEXT PRIMARY KEY NOT NULL, place INTEGER NOT NULL, key_id TEXT NOT NULL) WITHOUT ROWID;
+CREATE INDEX missing_key ON missing(key_id);
 CREATE TABLE dirty (doc_id TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
 CREATE TABLE name (id INTEGER PRIMARY KEY, text TEXT NOT NULL UNIQUE);
 CREATE TABLE signer (key TEXT PRIMARY KEY NOT NULL, sum TEXT NOT NULL) WITHOUT ROWID;
@@ -184,8 +185,8 @@ impl Kept<State> {
         self.remove(id)?;
         match outcome {
             Outcome::Nothing => {}
-            Outcome::Unreadable => {
-                self.db.prepare_cached("INSERT INTO missing VALUES (?,?)")?.execute(params![id, place])?;
+            Outcome::Unreadable(key_id) => {
+                self.db.prepare_cached("INSERT INTO missing VALUES (?,?,?)")?.execute(params![id, place, key_id])?;
             }
             Outcome::Built(b) => {
                 let mut versions = vec![];
@@ -292,6 +293,18 @@ impl Kept<State> {
     }
     pub(super) fn set_dirty(&self, id: &str) -> Result<()> {
         self.db.prepare_cached("INSERT OR IGNORE INTO dirty VALUES (?)")?.execute([id])?;
+        Ok(())
+    }
+    /// Whether a group could have keys that are missing here.
+    pub(super) fn waits_for_groups(&self) -> Result<bool> {
+        // `%` stands for anything, `$` for itself.
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM missing WHERE key_id LIKE '{}%')", crate::copy::SEALED);
+        Ok(self.db.query_row(&sql, [], |r| r.get(0))?)
+    }
+    /// What is sealed for this group and could not be read.
+    pub(super) fn group_changed(&self, id: &str) -> Result<()> {
+        let sql = "INSERT OR IGNORE INTO dirty SELECT doc_id FROM missing WHERE key_id=? AND doc_id<>?";
+        self.db.prepare_cached(sql)?.execute([&crate::sealed::key_id(id), id])?;
         Ok(())
     }
     /// Those without a key, and those whose key is none of these any more.

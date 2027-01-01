@@ -6,6 +6,8 @@ public struct Reader: Decodable, Sendable, Identifiable {
     public let id: String
     public let label: String?
     public let isDevice: Bool
+    /// Whether they can read what was written before they came, see `addReadersWithoutHistory`.
+    public let seesHistory: Bool
 }
 /// Two people set the same field without knowing of each other.
 public struct Conflict: Decodable, Sendable {
@@ -31,7 +33,7 @@ struct DocumentRequest: Encodable {
     var to: String?, tenant: String?, sameId: Bool?, history: Bool?
     var after: String?, limit: Int?, file: String?, text: String?, key: String?
     var idPrefix: String?, setup: HistorySetup?, query: JSON?, since: String?
-    var kind: String?, data: JSON?
+    var kind: String?, data: JSON?, readersOf: String?, withoutHistory: Bool?
 }
 
 extension Database {
@@ -70,12 +72,44 @@ extension Database {
     public func create(_ fields: some Encodable & Sendable, key: String) async throws -> String { try await create(read(write(fields)) as JSON, key: key) }
     @discardableResult
     public func create(_ fields: JSON, key: String) async throws -> String { try await ask(DocumentRequest(do: "create", fields: fields, key: key)) }
+    /// A document that the readers of another one can read, now and later: who comes to `group` can read it, too, and
+    /// who is taken from there cannot read what comes. So the members of a chat are the readers of one document, and
+    /// every message is a document with them. Only for those who can read `group` themselves. Returns its id.
+    @discardableResult
+    public func create(_ fields: some Encodable & Sendable, readersOf group: String, idPrefix: String? = nil) async throws -> String {
+        try await create(read(write(fields)) as JSON, readersOf: group, idPrefix: idPrefix)
+    }
+    @discardableResult
+    public func create(_ fields: JSON, readersOf group: String, idPrefix: String? = nil) async throws -> String {
+        try await ask(DocumentRequest(do: "create", fields: fields, idPrefix: idPrefix, readersOf: group))
+    }
+    /// The document that it has its readers from, see `create(_:readersOf:)`. Nil if it has none.
+    public func readersOf(_ id: String) async throws -> String? { try await ask(DocumentRequest(do: "readersOf", id: id)) }
     /// Nil if everybody can read it who can read the database.
     public func readers(of id: String) async throws -> [Reader]? { try await ask(DocumentRequest(do: "readers", id: id)) }
     /// They can read all of it from now on, with its history and files. Only for documents that have readers.
     public func addReaders(_ names: [String], to id: String) async throws {
         try await order(DocumentRequest(do: "addReaders", id: id, readers: names))
     }
+    /// They can read what is written from now on. For a document that others have their readers from, such as that of a
+    /// chat: they cannot open the older messages. Of `id` itself they can read everything, as it is a part of how
+    /// documents are kept, so this does not hide what a single document said before. `revealHistory` shows them the
+    /// rest.
+    public func addReadersWithoutHistory(_ names: [String], to id: String) async throws {
+        try await order(DocumentRequest(do: "addReaders", id: id, readers: names, withoutHistory: true))
+    }
+    /// For those who came with `addReadersWithoutHistory`: they can read what was written before, too. That cannot be
+    /// taken back.
+    public func revealHistory(of id: String, to names: [String]) async throws {
+        try await order(DocumentRequest(do: "revealHistory", id: id, readers: names))
+    }
+    /// What is written from now on has a new key, for the same readers. `removeReaders` does that by itself.
+    public func renewReadersKey(of id: String) async throws { try await order(DocumentRequest(do: "renewReadersKey", id: id)) }
+    /// After several people changed the readers at the same time, offline for example: makes sure that exactly those on
+    /// the list can read what comes. Returns whether there was something to do. Any reader can call it, as often as
+    /// they like.
+    @discardableResult
+    public func repairReaders(of id: String) async throws -> Bool { try await ask(DocumentRequest(do: "repairReaders", id: id)) }
     /// They keep what they have, but cannot read what is written from now on.
     public func removeReaders(_ names: [String], from id: String) async throws {
         try await order(DocumentRequest(do: "removeReaders", id: id, readers: names))

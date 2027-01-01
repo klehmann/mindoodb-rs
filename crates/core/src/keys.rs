@@ -212,8 +212,11 @@ impl KeyBag {
         Ok(Some(out))
     }
     pub fn import(&mut self, tenant: &str, id: &str, key: &EncryptedPrivateKey, password: &str) -> Result<()> {
-        let plain = unlock_key(key, password, &export_salt(tenant, id))?;
-        self.set(tenant, id, plain, key.created_at)
+        self.set(tenant, id, Self::open_export(tenant, id, key, password)?, key.created_at)
+    }
+    /// What `import` would add. Slow on purpose, and without the bag nobody has to wait for it.
+    pub fn open_export(tenant: &str, id: &str, key: &EncryptedPrivateKey, password: &str) -> Result<Vec<u8>> {
+        unlock_key(key, password, &export_salt(tenant, id))
     }
 
     /// From now on it is saved for another password.

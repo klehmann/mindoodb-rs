@@ -62,6 +62,8 @@ export interface Reader {
   id: string;
   label: string | null;
   isDevice: boolean;
+  /** Whether they can read what was written before they came, see `addReadersWithoutHistory`. */
+  seesHistory: boolean;
 }
 /** Two people set the same field without knowing of each other. */
 export interface Conflict {
@@ -216,13 +218,17 @@ export class Database<T extends object = Fields> {
    * the administrator. They are people of the tenant, by their names. Or with a `key`, all who have that one: see
    * `Tenant.keys`. With `idPrefix` the id starts with it and `_`: small letters and digits, a letter first, at most ten.
    * For databases with several kinds of documents, see `idPrefix` of {@link Query}.
+   *
+   * Or with `readersOf` the readers of that document can read it, now and later: who comes there can read this one,
+   * too, and who is taken from there cannot read what comes. So the members of a chat are the readers of one document,
+   * and every message is a document with them. Only for those who can read `readersOf` themselves.
    */
   create(
     fields: { [F in keyof T]: unknown },
-    { readers, key, idPrefix }: { readers?: string[]; key?: string; idPrefix?: string } = {},
+    { readers, key, readersOf, idPrefix }: { readers?: string[]; key?: string; readersOf?: string; idPrefix?: string } = {},
   ): Promise<string> {
-    if (readers || key !== undefined || idPrefix !== undefined)
-      return this.ask('create', { fields: JSON.parse(encodeValues(fields)), readers, key, idPrefix });
+    if (readers || key !== undefined || readersOf !== undefined || idPrefix !== undefined)
+      return this.ask('create', { fields: JSON.parse(encodeValues(fields)), readers, key, readersOf, idPrefix });
     return this.core.createDoc(this.name, encodeValues(fields));
   }
   /** Undefined if there is no such document. */
@@ -290,9 +296,40 @@ export class Database<T extends object = Fields> {
   async readers(id: string): Promise<Reader[] | undefined> {
     return (await this.ask('readers', { id })) ?? undefined;
   }
+  /** The document that it has its readers from, see `create`. Undefined if it has none. */
+  async readersOf(id: string): Promise<string | undefined> {
+    return (await this.ask('readersOf', { id })) ?? undefined;
+  }
   /** They can read all of it from now on, with its history and files. Only for documents that have readers. */
   async addReaders(id: string, ...readers: string[]): Promise<void> {
     await this.ask('addReaders', { id, readers });
+  }
+  /**
+   * They can read what is written from now on. For a document that others have their readers from, such as that of a
+   * chat: they cannot open the older messages. Of `id` itself they can read everything, as it is a part of how
+   * documents are kept, so this does not hide what a single document said before. `revealHistory` shows them the rest.
+   */
+  async addReadersWithoutHistory(id: string, ...readers: string[]): Promise<void> {
+    await this.ask('addReaders', { id, readers, withoutHistory: true });
+  }
+  /**
+   * For those who came with `addReadersWithoutHistory`: they can read what was written before, too. That cannot be
+   * taken back.
+   */
+  async revealHistory(id: string, ...readers: string[]): Promise<void> {
+    await this.ask('revealHistory', { id, readers });
+  }
+  /** What is written from now on has a new key, for the same readers. `removeReaders` does that by itself. */
+  async renewReadersKey(id: string): Promise<void> {
+    await this.ask('renewReadersKey', { id });
+  }
+  /**
+   * After several people changed the readers at the same time, offline for example: makes sure that exactly those on
+   * the list can read what comes. Returns whether there was something to do. Any reader can call it, as often as they
+   * like.
+   */
+  repairReaders(id: string): Promise<boolean> {
+    return this.ask('repairReaders', { id });
   }
   /** They keep what they have, but cannot read what is written from now on. */
   async removeReaders(id: string, ...readers: string[]): Promise<void> {
@@ -395,7 +432,7 @@ export class Database<T extends object = Fields> {
   /**
    * Messages to whoever uses this database right now, such as "is typing" or who looks at what. The server passes them on
    * encrypted, and nobody keeps them: what has to last belongs in a document. With `key`, one of `Tenant.keys`, only
-   * those get them who listen with the same one.
+   * those get them who listen with the same one. With `readersOf` only the readers of this document, see {@link create}.
    *
    * ```ts
    * const live = team.database('chat').live();
@@ -403,8 +440,8 @@ export class Database<T extends object = Fields> {
    * await live.send('typing', { room: 'lobby' });
    * ```
    */
-  live({ key }: { key?: string } = {}): LiveChannel {
-    return new LiveChannel(this.core, this.name, key);
+  live({ key, readersOf }: { key?: string; readersOf?: string } = {}): LiveChannel {
+    return new LiveChannel(this.core, this.name, readersOf === undefined ? key : `$sealed:${readersOf}`);
   }
   /**
    * The documents that changed since the last time, each once and as it is now, to keep something else up

@@ -181,6 +181,8 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
      * ```
      */
     fun live(key: String? = null): LiveChannel = LiveChannel(core, name, key)
+    /** The same among the readers of this document, such as the members of a chat, see [createWithReadersOf]. */
+    fun liveAmongReadersOf(id: String): LiveChannel = LiveChannel(core, name, "\$sealed:$id")
 
     // ---- documents
 
@@ -254,10 +256,42 @@ class Database internal constructor(@PublishedApi internal val core: Mindoo, val
         createNamed(json.encodeToString(fields), idPrefix, readers, key)
     @PublishedApi internal suspend fun createNamed(fields: String, idPrefix: String, readers: List<String>?, key: String?): String =
         core.documents(name, DocumentRequest("create", fields = json.decodeFromString(fields), readers = readers, key = key, idPrefix = idPrefix))
+    /**
+     * A document that the readers of another one can read, now and later: who comes to `group` can read it, too, and
+     * who is taken from there cannot read what comes. So the members of a chat are the readers of one document, and
+     * every message is a document with them. Only for those who can read `group` themselves. Returns its id.
+     */
+    suspend inline fun <reified T : Any> createWithReadersOf(group: String, fields: T, idPrefix: String? = null): String =
+        createInGroup(group, json.encodeToString(fields), idPrefix)
+    @PublishedApi internal suspend fun createInGroup(group: String, fields: String, idPrefix: String?): String =
+        core.documents(name, DocumentRequest("create", fields = json.decodeFromString(fields), readersOf = group, idPrefix = idPrefix))
+    /** The document that it has its readers from, see `createWithReadersOf`. Null if it has none. */
+    suspend fun readersOf(id: String): String? = core.documents(name, DocumentRequest("readersOf", id))
     /** Null if everybody can read it who can read the database. */
     suspend fun readers(id: String): List<Reader>? = core.documents(name, DocumentRequest("readers", id))
     /** They can read all of it from now on, with its history and files. Only for documents that have readers. */
     suspend fun addReaders(id: String, vararg names: String) = order(DocumentRequest("addReaders", id, readers = names.toList()))
+    /**
+     * They can read what is written from now on. For a document that others have their readers from, such as that of a
+     * chat: they cannot open the older messages. Of `id` itself they can read everything, as it is a part of how
+     * documents are kept, so this does not hide what a single document said before. `revealHistory` shows them the
+     * rest.
+     */
+    suspend fun addReadersWithoutHistory(id: String, vararg names: String) =
+        order(DocumentRequest("addReaders", id, readers = names.toList(), withoutHistory = true))
+    /**
+     * For those who came with `addReadersWithoutHistory`: they can read what was written before, too. That cannot be
+     * taken back.
+     */
+    suspend fun revealHistory(id: String, vararg names: String) = order(DocumentRequest("revealHistory", id, readers = names.toList()))
+    /** What is written from now on has a new key, for the same readers. `removeReaders` does that by itself. */
+    suspend fun renewReadersKey(id: String) = order(DocumentRequest("renewReadersKey", id))
+    /**
+     * After several people changed the readers at the same time, offline for example: makes sure that exactly those on
+     * the list can read what comes. Returns whether there was something to do. Any reader can call it, as often as they
+     * like.
+     */
+    suspend fun repairReaders(id: String): Boolean = core.documents(name, DocumentRequest("repairReaders", id))
     /** They keep what they have, but cannot read what is written from now on. */
     suspend fun removeReaders(id: String, vararg names: String) = order(DocumentRequest("removeReaders", id, readers = names.toList()))
     private suspend fun order(request: DocumentRequest) { core.documents<JsonElement>(name, request) }

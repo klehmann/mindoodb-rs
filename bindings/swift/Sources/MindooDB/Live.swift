@@ -59,4 +59,6 @@ extension Database {
     /// try await live.send("typing", ["room": "lobby"])
     /// ```
     public func live(key: String? = nil) -> LiveChannel { LiveChannel(database: self, key: key) }
+    /// The same among the readers of this document, such as the members of a chat, see `create(_:readersOf:)`.
+    public func live(readersOf id: String) -> LiveChannel { LiveChannel(database: self, key: "$sealed:\(id)") }
 }

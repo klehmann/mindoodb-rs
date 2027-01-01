@@ -704,8 +704,10 @@ impl<'a> Summary<'a> {
         }
         t.write(|t| {
             for (id, place, found) in read {
-                if t.set(id, place, found)? {
-                    // Whoever got the key of a group can read what is sealed for it.
+                let is_readable = !matches!(found, Found::Unreadable { .. });
+                t.set(id, place, found)?;
+                if is_readable {
+                    // Whoever got the key of a group, or an older one of it, can read what is sealed for it.
                     t.db.prepare_cached("INSERT OR IGNORE INTO redo SELECT doc_id FROM missing WHERE key_id=?")?
                         .execute([sealed::key_id(id)])?;
                 }
@@ -748,9 +750,26 @@ impl<'a> Summary<'a> {
         // Not in one line: the lock of `keys` would last until its end, and `key_state` needs it, too.
         let cursor = self.db.tenant.keys().cursor();
         let keys = format!("{cursor} {} {budget:?}", self.db.tenant.key_state()?);
-        self.shared.table().write(|t| self.compare(t, epoch, (removals, gaps), is_draft, keys))
+        // Looking for keys can open the directory, which must not wait for whoever closes databases meanwhile.
+        let used = self.shared.table().used_keys(&keys)?;
+        let lost = match used {
+            None => None,
+            Some(used) => {
+                let ring = self.db.ring(used.iter().map(String::as_str))?;
+                Some(used.into_iter().filter(|id| !ring.has(id)).collect())
+            }
+        };
+        self.shared.table().write(|t| self.compare(t, epoch, (removals, gaps), is_draft, (keys, lost)))
     }
-    fn compare(&self, t: &mut Table, epoch: String, (removals, gaps): (u64, Option<i64>), is_draft: bool, keys: String) -> Result<()> {
+    /// `lost`: the keys of rows that are not here any more, None if the keys are those of the last time.
+    fn compare(
+        &self,
+        t: &mut Table,
+        epoch: String,
+        (removals, gaps): (u64, Option<i64>),
+        is_draft: bool,
+        (keys, lost): (String, Option<Vec<String>>),
+    ) -> Result<()> {
         if t.state.epoch != epoch {
             if !t.state.epoch.is_empty() {
                 t.reset()?;
@@ -776,11 +795,9 @@ impl<'a> Summary<'a> {
         }
         t.removals = Some(removals);
         t.state.gaps = gaps.or(t.state.gaps);
-        if t.keys.as_ref() != Some(&keys) {
+        if let Some(lost) = lost {
             t.db.execute("INSERT OR IGNORE INTO redo SELECT doc_id FROM missing", [])?;
-            let used = t.strings("SELECT DISTINCT key_id FROM row")?;
-            let ring = self.db.ring(used.iter().map(String::as_str))?;
-            for id in used.iter().filter(|id| !ring.has(id)) {
+            for id in lost {
                 t.db.execute("INSERT OR IGNORE INTO redo SELECT doc_id FROM row WHERE key_id=?", [id])?;
             }
             t.keys = Some(keys);

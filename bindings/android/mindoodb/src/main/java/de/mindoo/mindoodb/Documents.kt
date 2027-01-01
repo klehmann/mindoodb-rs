@@ -11,7 +11,7 @@ import uniffi.mindoodb_ffi.Mindoo
  * Somebody who can read a document that not everybody can read. [id] is the name of a person, such as
  * `cn=Anna Smith/o=Acme`, or the key of a device.
  */
-@Serializable data class Reader(val id: String, val label: String? = null, val isDevice: Boolean)
+@Serializable data class Reader(val id: String, val label: String? = null, val isDevice: Boolean, val seesHistory: Boolean)
 /**
  * Two people set the same field without knowing of each other. [field] is such as `rows[0].name`. In [values] the one that
  * the document shows comes first.
@@ -27,7 +27,7 @@ import uniffi.mindoodb_ffi.Mindoo
     val to: String? = null, val tenant: String? = null, val sameId: Boolean = false, val history: Boolean = false,
     val after: String? = null, val limit: Int? = null, val file: String? = null, val text: String? = null,
     val key: String? = null, val idPrefix: String? = null, val setup: RawSetup? = null, val query: JsonObject? = null, val since: String? = null,
-    val kind: String? = null, val data: JsonElement? = null,
+    val kind: String? = null, val data: JsonElement? = null, val readersOf: String? = null, val withoutHistory: Boolean = false,
 )
 internal suspend inline fun <reified T> Mindoo.documents(database: String, request: DocumentRequest): T =
     inBackground { json.decodeFromString(documents(database, json.encodeToString(request))) }

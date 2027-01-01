@@ -185,6 +185,15 @@ A new reader sees the whole history or only what comes after (`without_history`,
 - The readers of an entry are taken only from entries that count, in TypeScript also from others.
 - Opened keys stay in memory only, so each start opens every sealed document once with RSA.
 - `interop/sealed.cjs` exchanges all of this in both directions.
+- Lists and the history wait for keys: a document that could not be read is looked at again when the document of its group changed
+  (`summary`, and `waits_for_groups` in `timeline`). So messages that somebody reveals later show up in both.
+- Somebody added without the history needs a snapshot of the group's document, as its first change stays closed to them. With access rules
+  only administrators may make snapshots, as in TypeScript, and nobody would take it. `App::documents` refuses that at once and names the
+  rule that is missing.
+
+`app/named_keys.rs` has the named keys: those that administrators give to people, and those that exist only on one device. The file for
+passing keys on is that of Haven, with all versions of a key. An import takes all of it or nothing, and only keys with a name of this
+tenant. `interop/keys.cjs` exchanges such files in both directions.
 
 ## People, devices and joining
 

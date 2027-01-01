@@ -1478,10 +1478,11 @@ const stop = live.onMessage(({ from, kind, data }) => {
   every three seconds is enough: the others hide it when nothing came for five.
 - **It needs the server.** Devices that are connected directly do not pass on these messages.
 <!-- for swift,kotlin,jvm,dart,react-native,web,node -->
-- **For some people only,** name [a key](#a-key-for-a-group-of-documents) in `live`. Whoever listens without it hears nothing of these messages.
+- **For some people only,** name [a key](#a-key-for-a-group-of-documents) in `live`, or [a chat](#the-members-of-a-chat). Whoever listens without it hears nothing of these messages.
 <!-- end -->
 <!-- for rust -->
-- **For some people only,** name [a key](#a-key-for-a-group-of-documents) by `with_key`. Whoever listens without it hears nothing of these messages.
+- **For some people only,** name [a key](#a-key-for-a-group-of-documents) by `with_key`, or [a chat](#the-members-of-a-chat) by `among_readers_of`. Whoever listens without it hears
+  nothing of these messages.
 <!-- end -->
 <!-- for web -->
 - **Tabs of one browser are one app.** They share a connection to the data, so a tab does not hear what another one sent.
@@ -3094,6 +3095,148 @@ await team.keys.setForDatabase('minutes', 'board'); // for all new documents the
 The person at this device always has it, too. `share` gives it to somebody else, who can then also read what was written before. `unshare`
 takes it back: their devices delete it, and what the others write from then on has a new one. `setForDatabase` needs limits, see
 [`setAccess`](#groups-rights-and-people-who-leave).
+
+#### Keys of your own
+
+Nobody has to be an administrator to have a key. One that was made with `createLocal` is only on this device until you pass it on, in a
+file that a password protects:
+
+```swift
+try await team.keys.createLocal("diary")
+try await notes.create(["title": "Dear diary"], key: "diary")
+let file = try await team.keys.exportKeys(["diary"], password: password)    // a text, to save or to send
+
+// On another device of the same tenant:
+try await team.keys.importKeys(file, password: password)
+```
+
+```kotlin
+team.keys.createLocal("diary")
+notes.create(fieldsOf("title" to "Dear diary"), key = "diary")
+val file = team.keys.exportKeys(listOf("diary"), password)       // a text, to save or to send
+
+// On another device of the same tenant:
+team.keys.importKeys(file, password)
+```
+
+```rust
+team.keys().create_local("diary")?;
+notes.create_with_key("diary", &json!({ "title": "Dear diary" }))?;
+let file = team.keys().export_keys(&["diary"], &password)?;             // a text, to save or to send
+
+// On another device of the same tenant:
+team.keys().import_keys(&file, &password)?;
+```
+
+```dart
+await team.keys.createLocal('diary');
+await notes.create({'title': 'Dear diary'}, key: 'diary');
+final file = await team.keys.exportKeys(['diary'], password: password); // a text, to save or to send
+
+// On another device of the same tenant:
+await team.keys.importKeys(file, password: password);
+```
+
+```ts
+await team.keys.createLocal('diary');
+await notes.create({ title: 'Dear diary' }, { key: 'diary' });
+const file = await team.keys.exportKeys(['diary'], password); // a text, to save or to send
+
+// On another device of the same tenant:
+await team.keys.importKeys(file, password);
+```
+
+- The keys stay in the tenant on this device, so importing them once is enough. An app that gets its keys with its configuration can also do
+  it at every start: what is there already stays as it is.
+- Whoever has the file and the password can read what was written with the keys, so send them separately. Keep a copy: without the key,
+  nobody can open the documents again. MindooDB Haven reads and writes the same files.
+- `renew` makes a new version for what is written from now on. The others need a new file then, which also has the older versions.
+- An administrator who has the key can hand it out with `share` from then on. `isShared` tells which ones are.
+
+#### The members of a chat
+
+In a chat, people come and go, and nobody should need an administrator for it. Make one document for the chat, whose readers are its members,
+and let every message have its readers from there:
+
+```swift
+let chat = team["chat"]
+let lunch = try await chat.create(["name": "Lunch"], readers: ["Ben Miller/Acme"])
+try await chat.create(["text": "Pizza?"], readersOf: lunch)
+
+try await chat.addReadersWithoutHistory(["Carla Jones/Acme"], to: lunch)    // only what comes from now on
+try await chat.revealHistory(of: lunch, to: ["Carla Jones/Acme"])           // what was there before, too
+try await chat.removeReaders(["Ben Miller/Acme"], from: lunch)              // nothing of what comes
+
+let live = chat.live(readersOf: lunch)
+try await live.send("typing")                                               // only the members get it
+```
+
+```kotlin
+val chat = team["chat"]
+val lunch = chat.create(fieldsOf("name" to "Lunch"), readers = listOf("Ben Miller/Acme"))
+chat.createWithReadersOf(lunch, fieldsOf("text" to "Pizza?"))
+
+chat.addReadersWithoutHistory(lunch, "Carla Jones/Acme")         // only what comes from now on
+chat.revealHistory(lunch, "Carla Jones/Acme")                    // what was there before, too
+chat.removeReaders(lunch, "Ben Miller/Acme")                     // nothing of what comes
+
+val live = chat.liveAmongReadersOf(lunch)
+live.send("typing")                                              // only the members get it
+```
+
+```rust
+let chat = team.database("chat");
+let lunch = chat.create_for(&["Ben Miller/Acme"], &json!({ "name": "Lunch" }))?;
+chat.create_with_readers_of(&lunch, &json!({ "text": "Pizza?" }))?;
+
+chat.add_readers_without_history(&lunch, &["Carla Jones/Acme"])?;       // only what comes from now on
+chat.reveal_history(&lunch, &["Carla Jones/Acme"])?;                    // what was there before, too
+chat.remove_readers(&lunch, &["Ben Miller/Acme"])?;                     // nothing of what comes
+
+let live = chat.live().among_readers_of(&lunch);
+live.send("typing", json!({}))?;                                        // only the members get it
+```
+
+```dart
+final chat = team['chat'];
+final lunch = await chat.create({'name': 'Lunch'}, readers: ['Ben Miller/Acme']);
+await chat.create({'text': 'Pizza?'}, readersOf: lunch);
+
+await chat.addReadersWithoutHistory(lunch, ['Carla Jones/Acme']); // only what comes from now on
+await chat.revealHistory(lunch, ['Carla Jones/Acme']); // what was there before, too
+await chat.removeReaders(lunch, ['Ben Miller/Acme']); // nothing of what comes
+
+final live = chat.live(readersOf: lunch);
+await live.send('typing'); // only the members get it
+```
+
+```ts
+const chat = team.database('chat');
+const lunch = await chat.create({ name: 'Lunch' }, { readers: ['Ben Miller/Acme'] });
+await chat.create({ text: 'Pizza?' }, { readersOf: lunch });
+
+await chat.addReadersWithoutHistory(lunch, 'Carla Jones/Acme'); // only what comes from now on
+await chat.revealHistory(lunch, 'Carla Jones/Acme'); // what was there before, too
+await chat.removeReaders(lunch, 'Ben Miller/Acme'); // nothing of what comes
+
+const live = chat.live({ readersOf: lunch });
+await live.send('typing'); // only the members get it
+```
+
+- Searches, files and [lists that follow](#lists-that-follow) only ever have the messages that somebody can read. `addReaders` lets somebody
+  in with all earlier messages. `readers` tells for everybody whether they see them, as `seesHistory`, and `readersOf` to which chat a message
+  belongs.
+- Every member can add and remove others. `removeReaders` also makes a new key, and so does `renewReadersKey` without removing anybody, for
+  example after a phone was lost.
+- Whoever is removed keeps the messages they had. The document of the chat leaves their list, because it goes on without them.
+- If your tenant has limits, see [`setAccess`](#groups-rights-and-people-who-leave), a member needs the right to make a snapshot of the chat for
+  `addReadersWithoutHistory`. An administrator allows it for the database once: a rule for `snapshot` that is for everyone.
+- If two people change the members at the same time, `repairReaders` makes sure that exactly those on the list can read what comes. Call it
+  when the document of the chat has changed.
+- What `addReadersWithoutHistory` hides are the older messages, each of which is a document of its own. Of the document of the chat itself, a
+  new member can find out everything, such as earlier names and members. The same holds for any single document: it comes with its past. Put
+  nothing in it that new members should not learn, or give them a [copy](#copies-and-documents-in-a-file) instead. An older message that is
+  changed very often after they came, about a hundred times, they can read at some point, too.
 
 ### Links for guests
 
