@@ -5,8 +5,8 @@ use std::sync::Arc;
 pub use mindoodb_core::app::NamedKey;
 
 /// Keys for some people of the tenant. What is written with one, only they can read, not even the administrator. For a
-/// whole database, or for single documents with [`Database::create_with_key`](crate::Database::create_with_key). Only
-/// administrators can make them.
+/// whole database, or for single documents with [`Database::create_with_key`](crate::Database::create_with_key).
+/// Administrators give them to people; `create_local` and a file need none.
 ///
 /// ```no_run
 /// # fn f(team: &mindoodb::Tenant) -> mindoodb::Result<()> {
@@ -18,7 +18,7 @@ pub use mindoodb_core::app::NamedKey;
 #[derive(Clone)]
 pub struct Keys(pub(crate) Arc<App>);
 impl Keys {
-    /// Also those that this device does not have.
+    /// Also those that this device does not have, and those that only this device knows of.
     pub fn all(&self) -> Result<Vec<NamedKey>> {
         Ok(self.0.keys()?)
     }
@@ -26,7 +26,35 @@ impl Keys {
     pub fn create(&self, id: &str, title: Option<&str>, comment: Option<&str>, people: &[&str]) -> Result<()> {
         Ok(self.0.create_key(id, title, comment, people)?)
     }
-    /// They can read all that was written with it, also before.
+    /// Makes a key that only this device has. Nobody has to be an administrator for it. Others get it in a file of
+    /// `export_keys`, or with `share` from an administrator who has it.
+    pub fn create_local(&self, id: &str) -> Result<()> {
+        Ok(self.0.create_local_key(id)?)
+    }
+    /// What is written from now on has a new key, and the old one still opens what is there. If administrators give the
+    /// key to people, only administrators can do it, and the people get it with the next `sync`. Otherwise they need a
+    /// new file of `export_keys`.
+    pub fn renew(&self, id: &str) -> Result<()> {
+        Ok(self.0.renew_key(id)?)
+    }
+    /// Takes a key from this device that no administrator gives to people. Here, what was written with it can only be
+    /// read again after `import_keys`, and if nobody else has the key and there is no file, by nobody ever.
+    pub fn remove_local(&self, id: &str) -> Result<()> {
+        Ok(self.0.remove_local_key(id)?)
+    }
+    /// The text of a file with these keys, encrypted with a password: for `import_keys` on another device, for a
+    /// backup, and for Haven. Whoever has the file and the password can read what was written with the keys.
+    pub fn export_keys(&self, ids: &[&str], password: &str) -> Result<String> {
+        Ok(self.0.export_keys(ids, password)?)
+    }
+    /// Takes over the keys from a file of `export_keys` or of Haven and returns their ids. Keys that are here already
+    /// stay, so an app can bring its keys along and do this at every start. All or none: a wrong password changes
+    /// nothing.
+    pub fn import_keys(&self, file: &str, password: &str) -> Result<Vec<String>> {
+        Ok(self.0.import_keys(file, password)?)
+    }
+    /// They can read all that was written with it, also before. Also for a key that was made or imported on this
+    /// device.
     pub fn share(&self, id: &str, people: &[&str]) -> Result<()> {
         Ok(self.0.share_key(id, people)?)
     }
@@ -35,7 +63,7 @@ impl Keys {
     pub fn unshare(&self, id: &str, people: &[&str]) -> Result<()> {
         Ok(self.0.unshare_key(id, people)?)
     }
-    /// Nobody gets it any more. Whoever has it keeps it, and with it the documents.
+    /// Administrators do not give it to anybody any more. Whoever has it keeps it, and with it the documents.
     pub fn delete(&self, id: &str) -> Result<()> {
         Ok(self.0.delete_key(id)?)
     }

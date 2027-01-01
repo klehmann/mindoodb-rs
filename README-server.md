@@ -397,7 +397,23 @@ SDKs wait and try again. To change it, add this to `config.json` and restart:
 "rateLimits": { "sync": { "windowMs": 60000, "max": 6000 } }
 ```
 
-There are `system`, `auth`, `sync`, `timestamps` and `global`.
+There are `system`, `auth`, `sync`, `timestamps`, `device` and `global`. `device` is how often an address may ask which tenants a device is in, 10 times a
+minute if not set. Whoever waits to be let in asks that again and again, so raise it if many are to join in the same Wi-Fi.
+
+Asking to join through an invitation link has limits of its own, also in `config.json`:
+
+```json
+"joinRequests": { "maxRequestsPerIpPerHour": 50 }
+```
+
+| Setting | What it does | Not set |
+|---|---|---|
+| `maxRequestsPerIpPerHour` | how many requests to join one address may send in an hour, for all tenants together | 5 |
+| `maxPendingPerTenant` | how many may wait for an answer in one tenant | 500 |
+| `maxPendingServerWide` | and in all open tenants of the server together | 10,000 |
+
+People behind the same address share the first one: everybody in one Wi-Fi, and with IPv6 everybody in the same /56 network. If more than five
+of them are to join at a meeting or in an office, raise it before. Requests that nobody answers expire after 14 days.
 
 ## Reachable without a public address
 

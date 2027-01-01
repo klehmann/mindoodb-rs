@@ -869,6 +869,13 @@ fn joining(dir: &std::path::Path, url: &str, boss: &str, boss_pass: &str) {
         all_have(&[&app], &["From the tablet", "Milk"]);
     }
 
+    // After somebody left, the next one comes in all the same.
+    anna.remove_member("Cleo/Team", None, false).unwrap();
+    let link = anna.invite(None, 7, Some("Emil/Team")).unwrap();
+    App::ask_to_join(&at("Emil"), &link, "Emil/Team", "pass", "Phone").unwrap();
+    anna.decide_join_request(&anna.join_requests().unwrap()[0].id, true).unwrap();
+    all_have(&[&enter_soon(&at("Emil"), "pass", None)], &["From the tablet", "Milk"]);
+
     // Somebody who was let in adds devices too, and those go on doing it.
     let mut last = ben;
     for n in ["ben-2", "ben-3"] {
@@ -2442,7 +2449,9 @@ fn keys_and_upkeep() {
     assert_eq!(anna.database_key("notes").unwrap(), None);
     anna.set_access(None, None).unwrap();
     anna.delete_key("board").unwrap();
-    assert!(anna.keys().unwrap().is_empty() && anna.delete_key("board").is_err() && titles(&anna).contains(&"Bonus".into()));
+    // It is not taken from anybody, so they still see it.
+    assert!(!of(&anna).is_shared && of(&anna).is_here && of(&anna).people.is_empty());
+    assert!(anna.delete_key("board").is_err() && titles(&anna).contains(&"Bonus".into()));
 
     // Erased everywhere, and it does not come back.
     let all = || [&anna, &ben, &cleo, &anna, &ben, &cleo].map(|a| a.sync(&["notes"]).unwrap());
@@ -2499,12 +2508,290 @@ fn keys_and_upkeep() {
     let ask = |request: Value| anna.manage(&request.to_string()).map(|a| serde_json::from_str::<Value>(&a).unwrap());
     assert_eq!(ask(json!({ "do": "trustedServers" })).unwrap(), json!([{ "id": server.id, "url": url }]));
     ask(json!({ "do": "createKey", "id": "k2", "members": ["Ben/Team"] })).unwrap();
-    assert_eq!(ask(json!({ "do": "keys" })).unwrap()[0]["isHere"], true);
+    let k2 = ask(json!({ "do": "keys" })).unwrap().as_array().unwrap().iter().find(|k| k["id"] == "k2").cloned().unwrap();
+    assert_eq!((&k2["isHere"], &k2["isShared"]), (&json!(true), &json!(true)));
     ask(json!({ "do": "setAllowedDatabases", "databases": ["a"] })).unwrap();
     assert_eq!(ask(json!({ "do": "allowedDatabases" })).unwrap(), json!(["a"]));
     ask(json!({ "do": "setAllowedDatabases" })).unwrap();
     assert_eq!(ask(json!({ "do": "purges" })).unwrap(), json!([]));
     assert_eq!(ask(json!({ "do": "admins" })).unwrap(), json!([]));
+}
+
+/// Files with keys, as Haven writes and reads them: see interop/keys.cjs.
+#[test]
+#[ignore = "needs MINDOODB_DIR with a build, and node"]
+fn keys_with_typescript() {
+    let dir = Dir::new("app-ts-keys");
+    let ([_anna, ben, cleo, _], _, _running) = four(&dir);
+    let create = |app: &App, title: &str| {
+        let new = json!({ "do": "create", "fields": { "title": title }, "key": "diary" });
+        app.documents("notes", &new.to_string()).unwrap()
+    };
+    let both = || [&ben, &cleo, &ben, &cleo].map(|a| a.sync(&["notes"]).unwrap());
+    ben.create_local_key("diary").unwrap();
+    create(&ben, "One");
+    ben.renew_key("diary").unwrap();
+    create(&ben, "Two");
+    let [ours, theirs] = ["ours.json", "theirs.json"].map(|n| dir.0.join(n));
+    std::fs::write(&ours, ben.export_keys(&["diary"], "secret").unwrap()).unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../interop/keys.cjs");
+    let done = std::process::Command::new("node").arg(script).args([&ours, &theirs]).args(["secret", "other"]).output().unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+
+    let file = std::fs::read_to_string(&theirs).unwrap();
+    assert_eq!(cleo.import_keys(&file, "other").unwrap(), ["diary"]);
+    both();
+    assert_eq!(titles(&cleo).len(), 2);
+    // What is written now has the key that TypeScript made.
+    create(&cleo, "Three");
+    both();
+    assert_eq!(titles(&ben).len(), 2);
+    ben.import_keys(&file, "other").unwrap();
+    assert_eq!(titles(&ben).len(), 3);
+}
+
+/// Keys that no administrator hands out: made on a device, and carried to others in a file with a password.
+#[test]
+fn keys_of_ones_own() {
+    let dir = Dir::new("app-own-keys");
+    let ([anna, ben, cleo, _], _, _running) = four(&dir);
+    let create = |app: &App, title: &str, key: &str| {
+        app.documents("notes", &json!({ "do": "create", "fields": { "title": title }, "key": key }).to_string())
+    };
+    let both = |cleo: &App| [&anna, &ben, cleo, &anna, &ben, cleo].map(|a| a.sync(&["notes"]).unwrap());
+    let kind = |e: &anyhow::Error| mindoodb_core::error::kind(e);
+
+    for wrong in ["", " ", "default", "$publicinfos", "gshare_1"] {
+        assert!(ben.create_local_key(wrong).is_err() && ben.export_keys(&[wrong], "pw").is_err(), "{wrong}");
+    }
+    ben.create_local_key("diary").unwrap();
+    assert!(ben.create_local_key("diary").is_err() && ben.export_keys(&["other"], "pw").is_err() && ben.export_keys(&[], "pw").is_err());
+    assert!(ben.export_keys(&["diary"], "").is_err());
+    let [k] = &ben.keys().unwrap()[..] else { panic!() };
+    assert!((k.id.as_str(), k.is_here, k.is_shared, k.people.len()) == ("diary", true, false, 0), "{k:?}");
+    create(&ben, "One", "diary").unwrap();
+    both(&cleo);
+    assert!(titles(&cleo).is_empty() && titles(&anna).is_empty() && anna.keys().unwrap().is_empty());
+
+    // After a renewal the file has both keys.
+    let first = ben.export_keys(&["diary"], "secret").unwrap();
+    ben.renew_key("diary").unwrap();
+    create(&ben, "Two", "diary").unwrap();
+    both(&cleo);
+    let second = ben.export_keys(&["diary"], "secret").unwrap();
+    assert!(!second.contains("secret"));
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    let _watch = cleo.watch("notes", move || _ = count.fetch_add(1, Ordering::SeqCst)).unwrap();
+    assert_eq!(kind(&cleo.import_keys(&first, "wrong").unwrap_err()), mindoodb_core::error::ErrorKind::WrongPassword);
+    assert!(cleo.import_keys("{}", "secret").is_err() && cleo.import_keys("no", "secret").is_err());
+    assert!(cleo.keys().unwrap().is_empty() && told.load(Ordering::SeqCst) == 0);
+    assert_eq!(cleo.import_keys(&first, "secret").unwrap(), ["diary"]);
+    // It is shown at once, without another sync.
+    assert_eq!((titles(&cleo), told.load(Ordering::SeqCst)), (vec!["One".to_string()], 1));
+    cleo.import_keys(&second, "secret").unwrap();
+    assert_eq!((titles(&cleo), told.load(Ordering::SeqCst)), (vec!["One".to_string(), "Two".into()], 2));
+    // As an app does at each start.
+    cleo.import_keys(&second, "secret").unwrap();
+    assert_eq!(told.load(Ordering::SeqCst), 2);
+    create(&cleo, "Three", "diary").unwrap();
+    both(&cleo);
+    assert_eq!(titles(&ben).len(), 3);
+
+    // All or nothing, and nothing that is not a key with a name.
+    let mut file: Value = serde_json::from_str(&second).unwrap();
+    let change = |file: &Value, f: &dyn Fn(&mut Value)| {
+        let mut file = file.clone();
+        f(&mut file);
+        file.to_string()
+    };
+    for wrong in ["default", "$publicinfos"] {
+        assert!(anna.import_keys(&change(&file, &|f| f["keys"][0]["keyId"] = json!(wrong)), "secret").is_ok(), "the other key counts");
+        assert_eq!(anna.keys().unwrap().len(), 1);
+        anna.remove_local_key("diary").unwrap();
+    }
+    assert!(anna.import_keys(&change(&file, &|f| f["keys"][1]["keyId"] = json!("another")), "secret").is_err());
+    assert!(anna.import_keys(&change(&file, &|f| f["keys"][1]["encryptedKey"]["iterations"] = json!(4e9)), "secret").is_err());
+    assert!(anna.import_keys(&change(&file, &|f| f["version"] = json!(2)), "secret").is_err());
+    assert!(anna.keys().unwrap().is_empty());
+    for k in file["keys"].as_array_mut().unwrap() {
+        k["tenantId"] = json!("another");
+    }
+    assert!(anna.import_keys(&file.to_string(), "secret").unwrap_err().to_string().contains("this tenant"));
+
+    // It lasts, and can be taken away.
+    drop(cleo);
+    let cleo = App::open(&dir.0.join("Cleo"), "pass").unwrap();
+    assert_eq!((titles(&cleo).len(), cleo.keys().unwrap().len()), (3, 1));
+    cleo.remove_local_key("diary").unwrap();
+    assert!(titles(&cleo).is_empty() && cleo.keys().unwrap().is_empty() && cleo.remove_local_key("diary").is_err());
+    cleo.import_keys(&second, "secret").unwrap();
+    assert_eq!(titles(&cleo).len(), 3);
+
+    // An administrator who has it can hand it out.
+    assert!(ben.share_key("diary", &["Cleo/Team"]).is_err() && anna.share_key("diary", &["Ben/Team"]).is_err());
+    anna.import_keys(&second, "secret").unwrap();
+    anna.share_key("diary", &["Ben/Team", "Dora/Team"]).unwrap();
+    assert_eq!(anna.keys().unwrap()[0].people.len(), 3);
+    assert!(anna.remove_local_key("diary").is_err() && anna.keys().unwrap()[0].is_shared);
+    both(&cleo);
+    // Only administrators renew it now.
+    assert!(ben.renew_key("diary").is_err());
+    anna.renew_key("diary").unwrap();
+    both(&cleo);
+    create(&anna, "Four", "diary").unwrap();
+    both(&cleo);
+    assert!(titles(&ben).contains(&"Four".into()) && !titles(&cleo).contains(&"Four".into()));
+}
+
+/// What a chat needs: one document has the list of its members, all others have its key.
+#[test]
+fn groups_like_a_chat() {
+    let dir = Dir::new("app-chat");
+    let ([anna, ben, cleo, dora], _, _running) = four(&dir);
+    let try_to =
+        |app: &App, request: Value| app.documents("chat", &request.to_string()).map(|a| serde_json::from_str::<Value>(&a).unwrap());
+    let ask = |app: &App, request: Value| try_to(app, request).unwrap();
+    let all = [&anna, &ben, &cleo, &dora];
+    let sync = || all.iter().chain(&all).for_each(|a| assert_eq!(a.sync(&["chat"]).unwrap().refused, 0));
+    let texts = |app: &App| -> Vec<String> {
+        let found: Value = serde_json::from_str(&app.query("chat", r#"{ "fields": ["text"] }"#).unwrap()).unwrap();
+        let mut all: Vec<String> =
+            found["rows"].as_array().unwrap().iter().filter_map(|r| r["fields"]["text"].as_str().map(Into::into)).collect();
+        all.sort();
+        all
+    };
+
+    sync();
+    ask(&anna, json!({ "do": "setHistorySetup", "setup": { "fields": ["text"] } }));
+    sync();
+    // How many of the messages the history knows.
+    let known = |app: &App| {
+        let found = ask(app, json!({ "do": "queryHistory", "query": { "time": { "all": true } } }));
+        let ids = found["rows"].as_array().unwrap().iter().filter(|r| r["value"].is_string());
+        ids.map(|r| r["docId"].to_string()).collect::<BTreeSet<_>>().len()
+    };
+    let group = ask(&ben, json!({ "do": "create", "fields": { "name": "Lunch" }, "readers": ["Cleo/Team"] }));
+    let say = |app: &App, text: &str| try_to(app, json!({ "do": "create", "fields": { "text": text }, "readersOf": group }));
+    for more in ["readers", "key"] {
+        let mut wrong = json!({ "do": "create", "fields": {}, "readersOf": group });
+        wrong[more] = if more == "key" { json!("x") } else { json!([]) };
+        assert!(try_to(&ben, wrong).is_err());
+    }
+    let one = say(&ben, "1").unwrap();
+    sync();
+    // Not even the administrator.
+    assert!(texts(&anna).is_empty() && texts(&dora).is_empty() && say(&dora, "x").is_err());
+    assert_eq!(texts(&cleo), ["1"]);
+    say(&cleo, "2").unwrap();
+    sync();
+    assert_eq!(texts(&ben), ["1", "2"]);
+    assert_eq!(ask(&cleo, json!({ "do": "readersOf", "id": one })), group);
+    assert!(ask(&cleo, json!({ "do": "readersOf", "id": group })).is_null());
+    let names = |app: &App, id: &Value| ask(app, json!({ "do": "readers", "id": id })).as_array().unwrap().len();
+    assert!(names(&cleo, &one) == 2 && names(&cleo, &group) == 2);
+    // The list is at the group and nowhere else.
+    assert!(try_to(&ben, json!({ "do": "addReaders", "id": one, "readers": ["Dora/Team"] })).is_err());
+
+    // Somebody who sees only what comes, until somebody shows the rest.
+    ask(&cleo, json!({ "do": "addReaders", "id": group, "readers": ["Dora/Team"], "withoutHistory": true }));
+    sync();
+    say(&ben, "3").unwrap();
+    sync();
+    assert_eq!((texts(&dora), texts(&ben).len()), (vec!["3".to_string()], 3));
+    assert_eq!([known(&dora), known(&ben)], [1, 3]);
+    // The document of the chat itself they see whole.
+    let all_docs = |app: &App| {
+        let found: Value = serde_json::from_str(&app.query("chat", "{}").unwrap()).unwrap();
+        found["rows"].as_array().unwrap().len()
+    };
+    assert_eq!([all_docs(&dora), all_docs(&ben)], [2, 4]);
+    let sees = |who: &str| {
+        let list = ask(&ben, json!({ "do": "readers", "id": group }));
+        list.as_array().unwrap().iter().find(|r| r["id"].as_str().unwrap().to_lowercase().contains(who)).unwrap()["seesHistory"].clone()
+    };
+    assert!(sees("dora") == false && sees("cleo") == true);
+    say(&dora, "4").unwrap();
+    ask(&ben, json!({ "do": "revealHistory", "id": group, "readers": ["Dora/Team"] }));
+    sync();
+    assert_eq!((texts(&dora), sees("dora")), (["1", "2", "3", "4"].map(String::from).to_vec(), json!(true)));
+    assert_eq!([known(&dora), known(&anna)], [4, 0]);
+    // And somebody who sees all at once.
+    ask(&ben, json!({ "do": "addReaders", "id": group, "readers": ["Anna/Team"] }));
+    sync();
+    assert_eq!((texts(&anna).len(), known(&anna)), (4, 4));
+
+    // Out again: nothing of what comes, also not written by others than who did it.
+    ask(&ben, json!({ "do": "removeReaders", "id": group, "readers": ["Dora/Team"] }));
+    sync();
+    say(&cleo, "5").unwrap();
+    sync();
+    assert!(texts(&anna).len() == 5 && !texts(&dora).contains(&"5".into()) && say(&dora, "x").is_err());
+
+    // A new key for the same people.
+    let epoch = |app: &App| app.tenant().open_db("chat").unwrap().get(group.as_str().unwrap()).unwrap().readers_epoch();
+    let before = epoch(&ben);
+    ask(&ben, json!({ "do": "renewReadersKey", "id": group }));
+    sync();
+    say(&anna, "6").unwrap();
+    sync();
+    assert!(epoch(&cleo) == before + 1 && texts(&cleo).len() == 6 && names(&ben, &group) == 3);
+    assert_eq!(ask(&ben, json!({ "do": "repairReaders", "id": group })), false);
+
+    // Two change the list at the same time.
+    ask(&ben, json!({ "do": "addReaders", "id": group, "readers": ["Dora/Team"] }));
+    ask(&cleo, json!({ "do": "removeReaders", "id": group, "readers": ["Anna/Team"] }));
+    sync();
+    ask(&ben, json!({ "do": "repairReaders", "id": group }));
+    sync();
+    say(&ben, "7").unwrap();
+    sync();
+    assert!(texts(&dora).contains(&"7".into()) && !texts(&anna).contains(&"7".into()));
+    assert_eq!(ask(&cleo, json!({ "do": "repairReaders", "id": group })), false);
+
+    // Somebody new, before anybody has seen the chat.
+    let (before, before_cleo) = (all_docs(&dora), all_docs(&cleo));
+    let small = ask(&cleo, json!({ "do": "create", "fields": { "name": "Small" }, "readers": [] }));
+    let say_small = |app: &App| ask(app, json!({ "do": "create", "fields": { "text": "small" }, "readersOf": small }));
+    say_small(&cleo);
+    ask(&cleo, json!({ "do": "addReaders", "id": small, "readers": ["Dora/Team"], "withoutHistory": true }));
+    sync();
+    assert_eq!(ask(&dora, json!({ "do": "readers", "id": small })).as_array().unwrap().len(), 2);
+    assert_eq!([all_docs(&dora) - before, all_docs(&cleo) - before_cleo], [1, 2]);
+    // Who leaves keeps what there was.
+    ask(&cleo, json!({ "do": "removeReaders", "id": small, "readers": ["Dora/Team"] }));
+    say_small(&cleo);
+    sync();
+    // The chat itself has changed since, so it goes. The messages stay.
+    assert_eq!([all_docs(&dora) - before, all_docs(&cleo) - before_cleo], [0, 3]);
+
+    // With rules, nobody would take the snapshot that somebody without the history needs, so it says so at once.
+    let order = |r: Value| anna.manage(&r.to_string()).unwrap();
+    order(
+        json!({ "do": "setAccess", "access": { "create": true, "change": true, "delete": true, "undelete": true, "read": true, "readOthers": true } }),
+    );
+    sync();
+    let add = json!({ "do": "addReaders", "id": small, "readers": ["Dora/Team"], "withoutHistory": true });
+    assert!(try_to(&cleo, add.clone()).unwrap_err().to_string().contains("rule for snapshots"));
+    assert_eq!(ask(&cleo, json!({ "do": "readers", "id": small })).as_array().unwrap().len(), 1);
+    order(json!({ "do": "setRule", "rule": { "operation": "snapshot", "database": "chat", "allow": true, "everyone": true } }));
+    sync();
+    ask(&cleo, add);
+    sync();
+    assert_eq!(all_docs(&dora) - before, 1);
+
+    // Who is typing is also only for them.
+    let key = format!("$sealed:{}", group.as_str().unwrap());
+    let heard = |app: &App, key: Option<&str>| {
+        let (tell, heard) = std::sync::mpsc::channel();
+        (app.follow_live("chat", key, move |m| _ = tell.send(m.kind)).unwrap(), heard)
+    };
+    let (_a, cleo_hears) = heard(&cleo, Some(&key));
+    let (_b, anna_hears) = heard(&anna, Some(&key));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    ben.send_live("chat", "typing", json!(null), Some(&key)).unwrap();
+    assert_eq!(cleo_hears.recv_timeout(std::time::Duration::from_secs(20)).unwrap(), "typing");
+    assert!(anna_hears.recv_timeout(std::time::Duration::from_millis(500)).is_err());
 }
 
 /// `MINDOODB_TENANT_MAX_MB`: what does not fit stays on the device until there is room.

@@ -135,7 +135,7 @@ impl Config {
         let count = |v: &Value| v.as_u64().is_some();
         if object(&v["rateLimits"], "rateLimits", from)?.is_some() {
             let mut limits = Map::new();
-            for name in ["system", "auth", "sync", "timestamps", "global"] {
+            for name in ["system", "auth", "sync", "timestamps", "device", "global"] {
                 let int = "a positive integer";
                 let known: [Field; 3] = [("windowMs", positive, int), ("max", positive, int), ("dailyMax", positive, int)];
                 let known = if name == "timestamps" { &known[..] } else { &known[..2] };

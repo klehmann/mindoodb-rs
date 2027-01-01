@@ -731,8 +731,11 @@ impl App {
         if self.unsettled.swap(false, Ordering::Relaxed) {
             self.tenant.note_user_directory_fetched();
             self.tenant.reconcile_user_keys(false)?;
-            self.tenant.reconcile_keys()?;
+            let keys = self.tenant.reconcile_keys()?;
             self.save_keys()?;
+            if !keys.imported.is_empty() || !keys.removed.is_empty() {
+                self.tenant.tell_of_keys();
+            }
             self.take_admin_answer()?;
             self.erase_purged()?;
         }

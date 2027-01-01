@@ -524,7 +524,46 @@ class TenantTest {
             assertEquals("board", keys.ofDatabase("minutes"))
             keys.setForDatabase("minutes", null)
             keys.delete("board")
-            assertTrue(keys.all().isEmpty())
+            assertEquals(listOf(false), keys.all().map { it.isShared })
+
+            // One that somebody made without an administrator, in a file.
+            val chat = cleo["chat"]
+            cleo.keys.createLocal("diary")
+            chat.create(fieldsOf("text" to "Dear diary"), key = "diary")
+            cleo.keys.renew("diary")
+            val saved = cleo.keys.exportKeys(listOf("diary"), "pass")
+            val wrong = try { ben.keys.importKeys(saved, "wrong"); null } catch (e: Exception) { ErrorKind.of(e) }
+            assertEquals(ErrorKind.WrongPassword, wrong)
+            assertEquals(listOf("diary"), ben.keys.importKeys(saved, "pass"))
+            suspend fun talk(team: Tenant) = team["chat"].query<JsonObject>().size
+            suspend fun syncChat() = repeat(2) { sync("chat") }
+            syncChat()
+            assertEquals(0 to 1, talk(anna) to talk(ben))
+            ben.keys.removeLocal("diary")
+            assertEquals(0, talk(ben))
+
+            // The members of a chat.
+            val group = chat.create(fieldsOf("name" to "Lunch"), readers = listOf())
+            val first = chat.createWithReadersOf(group, fieldsOf("text" to "One"))
+            assertTrue(runCatching { chat.addReadersWithoutHistory(group, "Ben Miller/Acme") }.isFailure)
+            administration.setRule(AccessRule(AccessOperation.SNAPSHOT, "chat", everyone = true))
+            syncChat()
+            chat.addReadersWithoutHistory(group, "Ben Miller/Acme")
+            syncChat()
+            assertEquals(1, talk(ben))
+            assertEquals(1, chat.readers(first)!!.count { !it.seesHistory })
+            ben["chat"].createWithReadersOf(group, fieldsOf("text" to "Two"), idPrefix = "msg")
+            chat.revealHistory(group, "Ben Miller/Acme")
+            syncChat()
+            assertEquals(3 to 0, talk(ben) to talk(anna))
+            assertEquals(group to null, ben["chat"].readersOf(first) to chat.readersOf(group))
+            chat.removeReaders(group, "Ben Miller/Acme")
+            chat.renewReadersKey(group)
+            assertEquals(false, chat.repairReaders(group))
+            chat.createWithReadersOf(group, fieldsOf("text" to "Three"))
+            syncChat()
+            // The messages stay, the document of the chat goes.
+            assertEquals(2, talk(ben))
 
             // Erased everywhere.
             administration.purge("notes", listOf(secret), "By mistake")

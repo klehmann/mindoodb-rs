@@ -29,8 +29,8 @@ pub(super) enum Outcome {
     Built(Built),
     /// There is nothing yet.
     Nothing,
-    /// A key is missing.
-    Unreadable,
+    /// This key is missing, or the document is damaged.
+    Unreadable(String),
 }
 
 pub(super) fn values(doc: &Document, fields: &[String]) -> Result<Values> {
@@ -77,7 +77,7 @@ fn is_end(m: &EntryMeta) -> bool {
 pub(super) fn build(db: &Db, id: &str, mut metas: Vec<EntryMeta>, c: &Resolved, enforced: bool) -> Result<Outcome> {
     let keys = db.ring_for(&metas)?;
     if !db.can_read(&keys, &metas) {
-        return Ok(Outcome::Unreadable);
+        return Ok(Outcome::Unreadable(metas.pop().map(|m| m.decryption_key_id).unwrap_or_default()));
     }
     metas.retain(|m| m.is_replay() && (c.basis == TimeBasis::Author || !m.is_provisional()));
     metas.sort_by(|a, b| (time(a, c.basis), a.created_at, &a.id).cmp(&(time(b, c.basis), b.created_at, &b.id)));

@@ -71,6 +71,11 @@ impl LiveChannel {
     pub fn with_key(self, key: &str) -> Self {
         Self { key: Some(key.into()), ..self }
     }
+    /// The same among the readers of this document, such as the members of a chat, see
+    /// [`Database::create_with_readers_of`](crate::Database::create_with_readers_of).
+    pub fn among_readers_of(self, id: &str) -> Self {
+        Self { key: Some(format!("$sealed:{id}")), ..self }
+    }
     /// Sends it to everyone who listens right now, also on other devices of the same person, but not to this program.
     /// `data` can have about 8000 bytes as JSON, and a device can send 40 messages in ten seconds. Fails without a connection.
     pub fn send(&self, kind: &str, data: impl Serialize) -> Result<()> {

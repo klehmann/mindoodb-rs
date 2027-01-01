@@ -5,6 +5,7 @@
 use crate::crypto::{b64, challenge_bytes, rsa_wrap, seal_for, unb64, EncryptedPrivateKey, Identity};
 use crate::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use crate::people::Device;
+use crate::person::SelfGrant;
 use crate::personal::PersonalRights;
 use crate::store::Location;
 use crate::sync::Failed;
@@ -397,6 +398,9 @@ impl Tenant {
             user_signing_public_key: r.signing_public_key.clone(),
             user_encryption_public_key: r.encryption_public_key.clone(),
         };
+        // Somebody may try again after a later step failed. What is there already stays as it is.
+        let is_it = |d: &Device| d.signing_public_key == r.signing_public_key && d.encryption_public_key == r.encryption_public_key;
+        let is_welcome = self.user_devices(name)?.iter().any(|d| is_it(d) && d.welcome().is_some());
         self.register_user_with(admin, &user, Some(label), Some(&[]))?;
         let p = &a.personal_rights;
         if p.deposit.or(p.access).is_some() || !p.deposit_ids.is_empty() || !p.deposit_dbs.is_empty() {
@@ -408,7 +412,10 @@ impl Tenant {
             let is_first = self.published_user_key(name)?.is_some_and(|p| p.public_key == key);
             let own = clean(r.device_self_grant_public_key.as_deref());
             if let Some(own) = own.filter(|_| is_first && a.allow_self_grant) {
-                self.set_device_self_grant(admin, name, Some(own))?;
+                let has = |s: SelfGrant| s.revoked_at.is_none() && norm(&s.signing_public_key) == norm(own);
+                if !self.device_self_grant(name)?.is_some_and(has) {
+                    self.set_device_self_grant(admin, name, Some(own))?;
+                }
             }
         }
         if a.keys.is_none_or(|k| k.contains(&DEFAULT_KEY)) {
@@ -427,8 +434,10 @@ impl Tenant {
         let tenant_label = clean(a.tenant_label).map(String::from).or_else(|| self.label().ok().flatten());
         let admin_username = clean(a.admin_username).map(String::from);
         let welcome = Welcome { username: name.into(), tenant_label: tenant_label.clone(), admin_username: admin_username.clone() };
-        let sealed = b64(&seal_for(&r.encryption_public_key, &serde_json::to_vec(&welcome)?)?);
-        self.attach_welcome(admin, name, &r.signing_public_key, &sealed)?;
+        if !is_welcome {
+            let sealed = b64(&seal_for(&r.encryption_public_key, &serde_json::to_vec(&welcome)?)?);
+            self.attach_welcome(admin, name, &r.signing_public_key, &sealed)?;
+        }
         if let Some(admin_name) = admin_username.as_deref().filter(|_| norm(&admin.signing_public_pem) == norm(self.root_admin())) {
             // Tenants from before administrators were recorded.
             let known =

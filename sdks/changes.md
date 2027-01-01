@@ -1,11 +1,10 @@
 **New in this version**
 
-- **Kinds of errors.** Every error says of what kind it is, such as `network`, `wrongPassword` or `revoked`, so an app no longer has to compare texts. See "When something goes wrong" in the guide.
-- **Live messages** between devices that are online, which nobody keeps, and `askAndWait` for the administrator's key.
-- **Changing or undeleting many documents** in one call.
-- Crash reports with files and lines for the JVM, Node.js and Blood, too.
+- **Keys of your own.** `createLocal` makes a key without an administrator, `exportKeys` writes keys to a file with a password, and `importKeys` takes them over, also at every start of an app and from MindooDB Haven. `renew` makes a new version. See "Keys of your own" in the guide.
+- **Groups, such as the members of a chat.** Documents can have their readers from another document (`readersOf`). Members come with or without the earlier messages, and leave, without an administrator. Live messages can go to the members only. See "The members of a chat" in the guide.
+- Lists and the history show documents at once when their key arrives later.
+- Flutter: `updateView` is there, too.
 
 **What may need a change in your code**
 
-- Swift: `MindooError.Failed` has more fields now. Replace `case .Failed(let reason)` by the text and the kind of the error, see the guide.
-- Dart: errors are of the class `MindooException`, no longer `AnyhowException`.
+- `keys.all()` now also has the keys that only this device knows of. `isShared` tells them apart. After `delete`, a key that is still on this device stays in the list.

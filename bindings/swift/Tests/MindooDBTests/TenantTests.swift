@@ -747,7 +747,46 @@ private let serverForAll = ProcessInfo.processInfo.environment["MINDOODB_SERVER_
     #expect(try await keys.ofDatabase("minutes") == "board")
     try await keys.setForDatabase("minutes", nil)
     try await keys.delete("board")
-    #expect(try await keys.all().isEmpty)
+    #expect(try await keys.all().map(\.isShared) == [false])
+
+    // One that somebody made without an administrator, in a file.
+    let chat = cleo["chat"]
+    try await cleo.keys.createLocal("diary")
+    try await chat.create(["text": "Dear diary"], key: "diary")
+    try await cleo.keys.renew("diary")
+    let saved = try await cleo.keys.exportKeys(["diary"], password: "pass")
+    await #expect(throws: MindooError.self) { try await ben.keys.importKeys(saved, password: "wrong") }
+    #expect(try await ben.keys.importKeys(saved, password: "pass") == ["diary"])
+    func talk(_ team: Tenant) async throws -> Int { try await team["chat"].query().count }
+    func syncChat() async throws { for _ in 0..<2 { try await sync("chat") } }
+    try await syncChat()
+    #expect(try await [talk(anna), talk(ben)] == [0, 1])
+    try await ben.keys.removeLocal("diary")
+    #expect(try await talk(ben) == 0)
+
+    // The members of a chat.
+    let group = try await chat.create(["name": "Lunch"], readers: [])
+    let first = try await chat.create(["text": "One"], readersOf: group)
+    await #expect(throws: MindooError.self) { try await chat.addReadersWithoutHistory(["Ben Miller/Acme"], to: group) }
+    try await administration.setRule(AccessRule(.snapshot, in: "chat", everyone: true))
+    try await syncChat()
+    try await chat.addReadersWithoutHistory(["Ben Miller/Acme"], to: group)
+    try await syncChat()
+    #expect(try await talk(ben) == 1)
+    #expect(try await chat.readers(of: first)?.map(\.seesHistory).filter { !$0 }.count == 1)
+    try await ben["chat"].create(["text": "Two"], readersOf: group, idPrefix: "msg")
+    try await chat.revealHistory(of: group, to: ["Ben Miller/Acme"])
+    try await syncChat()
+    #expect(try await [talk(ben), talk(anna)] == [3, 0])
+    #expect(try await ben["chat"].readersOf(first) == group)
+    #expect(try await chat.readersOf(group) == nil)
+    try await chat.removeReaders(["Ben Miller/Acme"], from: group)
+    try await chat.renewReadersKey(of: group)
+    #expect(try await !chat.repairReaders(of: group))
+    try await chat.create(["text": "Three"], readersOf: group)
+    try await syncChat()
+    // The messages stay, the document of the chat goes.
+    #expect(try await talk(ben) == 2)
 
     // Erased everywhere.
     try await administration.purge("notes", documents: [secret], reason: "By mistake")

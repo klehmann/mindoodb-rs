@@ -104,6 +104,8 @@ pub struct Reader {
     pub id: String,
     pub label: Option<String>,
     pub is_device: bool,
+    /// Whether they can read what was written before they came, see `add_readers_without_history`.
+    pub sees_history: bool,
 }
 /// Two people set the same field without knowing of each other.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -136,6 +138,8 @@ pub struct Creating<'a> {
     pub readers: Option<&'a [&'a str]>,
     /// As in [`Database::create_with_key`].
     pub key: Option<&'a str>,
+    /// As in [`Database::create_with_readers_of`].
+    pub readers_of: Option<&'a str>,
 }
 /// How [`Database::copy`] does it.
 #[derive(Clone, Debug, Default)]
@@ -224,7 +228,10 @@ impl Database {
     /// The same with a prefix for the id, readers or a key.
     pub fn create_with(&self, fields: &impl Serialize, how: &Creating) -> Result<String> {
         let fields = serde_json::to_value(fields)?;
-        self.ask(json!({ "do": "create", "fields": fields, "idPrefix": how.id_prefix, "readers": how.readers, "key": how.key }))
+        self.ask(json!({
+            "do": "create", "fields": fields, "idPrefix": how.id_prefix, "readers": how.readers, "key": how.key,
+            "readersOf": how.readers_of,
+        }))
     }
     /// None if there is no such document.
     pub fn document<T: DeserializeOwned>(&self, id: &str) -> Result<Option<T>> {
@@ -306,6 +313,16 @@ impl Database {
     pub fn create_with_key(&self, key: &str, fields: &impl Serialize) -> Result<String> {
         self.ask(json!({ "do": "create", "fields": serde_json::to_value(fields)?, "key": key }))
     }
+    /// A document that the readers of another one can read, now and later: who comes to `group` can read it, too, and
+    /// who is taken from there cannot read what comes. So the members of a chat are the readers of one document, and
+    /// every message is a document with them. Only for those who can read `group` themselves. Returns its id.
+    pub fn create_with_readers_of(&self, group: &str, fields: &impl Serialize) -> Result<String> {
+        self.ask(json!({ "do": "create", "fields": serde_json::to_value(fields)?, "readersOf": group }))
+    }
+    /// The document that it has its readers from, see `create_with_readers_of`. None if it has none.
+    pub fn readers_of(&self, id: &str) -> Result<Option<String>> {
+        self.ask(json!({ "do": "readersOf", "id": id }))
+    }
     /// None if everybody can read it who can read the database.
     pub fn readers(&self, id: &str) -> Result<Option<Vec<Reader>>> {
         self.ask(json!({ "do": "readers", "id": id }))
@@ -313,6 +330,28 @@ impl Database {
     /// They can read all of it from now on, with its history and files. Only for documents that have readers.
     pub fn add_readers(&self, id: &str, names: &[&str]) -> Result<()> {
         self.ask(json!({ "do": "addReaders", "id": id, "readers": names }))
+    }
+    /// They can read what is written from now on. For a document that others have their readers from, such as that of a
+    /// chat: they cannot open the older messages. Of `id` itself they can read everything, as it is a part of how
+    /// documents are kept, so this does not hide what a single document said before. `reveal_history` shows them the
+    /// rest.
+    pub fn add_readers_without_history(&self, id: &str, names: &[&str]) -> Result<()> {
+        self.ask(json!({ "do": "addReaders", "id": id, "readers": names, "withoutHistory": true }))
+    }
+    /// For those who came with `add_readers_without_history`: they can read what was written before, too. That cannot
+    /// be taken back.
+    pub fn reveal_history(&self, id: &str, names: &[&str]) -> Result<()> {
+        self.ask(json!({ "do": "revealHistory", "id": id, "readers": names }))
+    }
+    /// What is written from now on has a new key, for the same readers. `remove_readers` does that by itself.
+    pub fn renew_readers_key(&self, id: &str) -> Result<()> {
+        self.ask(json!({ "do": "renewReadersKey", "id": id }))
+    }
+    /// After several people changed the readers at the same time, offline for example: makes sure that exactly those on
+    /// the list can read what comes. Returns whether there was something to do. Any reader can call it, as often as
+    /// they like.
+    pub fn repair_readers(&self, id: &str) -> Result<bool> {
+        self.ask(json!({ "do": "repairReaders", "id": id }))
     }
     /// They keep what they have, but cannot read what is written from now on.
     pub fn remove_readers(&self, id: &str, names: &[&str]) -> Result<()> {

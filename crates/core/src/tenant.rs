@@ -290,6 +290,11 @@ impl Tenant {
         stores.insert(key, store.clone());
         Ok(store)
     }
+    /// Keys came or went, so the same entries show more or less than before.
+    pub(crate) fn tell_of_keys(&self) {
+        let stores: Vec<SharedStore> = self.stores.lock().unwrap().values().cloned().collect();
+        stores.iter().for_each(|s| s.lock().unwrap().changed());
+    }
     /// All databases that are on this device. Not what drafts keep, which nobody else may get.
     pub fn db_ids(&self) -> Result<BTreeSet<String>> {
         let mut dbs = self.all_db_ids()?;

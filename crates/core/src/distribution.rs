@@ -234,8 +234,12 @@ impl Tenant {
                 continue;
             }
             done.push(key_id);
-            let Some(new) = self.wrap_key_for_user(key_id, name)? else { continue };
+            let Some(key) = self.published_user_key(name)? else { continue };
             let old = self.key_distributions()?.into_iter().find(|d| d.key_id == key_id);
+            if old.as_ref().is_some_and(|d| self.has_all_versions(d, name, &key.public_key)) {
+                continue;
+            }
+            let Some(new) = self.wrap_key_for_user(key_id, name)? else { continue };
             // Writing without the names would take the key from everyone else.
             if let Some(d) = &old {
                 ensure!(
@@ -246,6 +250,10 @@ impl Tenant {
             let names = |n: Option<&Vec<String>>| -> Vec<String> { n.into_iter().flatten().filter(|n| !same(n)).cloned().collect() };
             let mut push = vec![];
             for other in names(old.as_ref().and_then(|d| d.push_names.as_ref())) {
+                // Whoever was removed from the tenant has no device that could open it, and `publish_key` refuses them.
+                if self.user_devices(&other)?.is_empty() {
+                    continue;
+                }
                 let wrapped = match self.wrap_key_for_user(key_id, &other)? {
                     None if self.encryption_keys(&other)?.is_empty() => continue,
                     None => self.wrap_key_for_devices(key_id, &other)?,
@@ -267,6 +275,15 @@ impl Tenant {
             )?;
         }
         Ok(())
+    }
+
+    /// Whether a person already gets every version that is here, encrypted for this key of theirs.
+    fn has_all_versions(&self, d: &Distribution, name: &str, public_key: &str) -> bool {
+        let print = fingerprint(public_key);
+        let wraps =
+            self.name_hashes(name).into_iter().find(|h| d.push_hashes.contains(h)).and_then(|h| d.push_keys.get(&format!("{h}|{print}")));
+        let has = |v: &KeyVersion| wraps.is_some_and(|w| w[&v.fingerprint].as_str().is_some_and(|k| !k.is_empty()));
+        self.key_versions(&d.key_id).iter().all(has)
     }
 
     /// Takes over the keys that administrators handed out to this user, and deletes those

@@ -201,7 +201,8 @@ impl Store {
             docs.iter().for_each(|d| w.wrote(d));
         }
     }
-    fn changed(&mut self) {
+    /// Also for what shows more or less without a new entry: after keys came or went.
+    pub(crate) fn changed(&mut self) {
         self.watchers.retain(Watcher::notify);
     }
     /// Writes new entries in one transaction and returns how many were new.
