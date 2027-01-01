@@ -1070,10 +1070,10 @@ impl JsonPatch {
 }
 
 /// Fields as the callers of the short forms write them.
+pub(crate) fn set_all(d: &mut Draft, fields: &[(&str, Value)]) -> Result<()> {
+    fields.iter().try_for_each(|(k, v)| d.set(*k, v.clone()))
+}
 /// The same, but writes only what differs, see `Draft::bring`.
 pub(crate) fn set_changed(d: &mut Draft, fields: &[(&str, Value)]) -> Result<()> {
     fields.iter().try_for_each(|(k, v)| check(v).and_then(|()| d.bring(&d.root.clone(), Prop::from(*k), v)))
-}
-pub(crate) fn set_all(d: &mut Draft, fields: &[(&str, Value)]) -> Result<()> {
-    fields.iter().try_for_each(|(k, v)| d.set(*k, v.clone()))
 }
