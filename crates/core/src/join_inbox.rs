@@ -11,7 +11,7 @@ use crate::rights::JOIN_REQUESTS_DB;
 use crate::sync::HttpClient;
 use crate::transfer::Peer;
 use crate::transport::{Answer, Transport};
-use crate::trust::norm;
+use crate::trust::{norm, Directory, HEAD};
 use crate::{clock, names, Tenant};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -261,7 +261,7 @@ pub struct Received {
     pub kind: Option<LinkKind>,
     pub device_fingerprint: String,
     pub matches: Match,
-    /// Such as `bad_link_proof`.
+    /// Such as `bad_link_proof`, or `link_used` and `device_removed` if it was accepted before.
     pub problems: Vec<&'static str>,
     pub code: Option<String>,
     pub row: Option<Row>,
@@ -285,6 +285,12 @@ pub struct Admitted {
     pub username: Option<String>,
     /// None if it worked.
     pub error: Option<String>,
+}
+
+/// Whether this person's link let somebody in already. The same request may go through again while its device is still
+/// here: maybe a later step failed.
+fn is_used(row: &Row, doc_id: &str, is_member: bool) -> bool {
+    row.status == RowStatus::Admitted && !(is_member && row.join_request_doc_id.as_deref() == Some(doc_id))
 }
 
 struct Opened {
@@ -317,19 +323,20 @@ impl Tenant {
     pub fn join_requests(&self, admin: &Identity, all: bool) -> Result<Vec<Received>> {
         let open = |i: crate::invitations::Invitation| (i.id.clone(), Opened { secrets: i.secrets(admin), invitation: i });
         let invitations: BTreeMap<String, Opened> = self.invitations(None)?.into_iter().map(open).collect();
+        let directory = self.directory()?;
         let (db, now) = (self.open_db(JOIN_REQUESTS_DB)?, clock::now());
         let mut out = vec![];
         for id in db.doc_ids(&[REQUEST_PREFIX.trim_end_matches('_')])? {
             let Some(doc) = db.find(&id)? else { continue };
             let v = doc.to_json()?;
             if all || (v["status"] == "pending" && time(&v["expiresAt"]) > now) {
-                out.push(self.check_request(id, &v, &invitations));
+                out.push(self.check_request(id, &v, &invitations, &directory));
             }
         }
         out.sort_by_key(|r| r.received_at);
         Ok(out)
     }
-    fn check_request(&self, doc_id: String, v: &Value, invitations: &BTreeMap<String, Opened>) -> Received {
+    fn check_request(&self, doc_id: String, v: &Value, invitations: &BTreeMap<String, Opened>, directory: &Directory) -> Received {
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         let mut r = Received {
             doc_id,
@@ -400,6 +407,13 @@ impl Tenant {
                 Some(_) => r.problems.push("bad_link_proof"),
             }
         }
+        // A server could bring back a request that was accepted long ago.
+        if r.row.as_ref().is_some_and(|row| is_used(row, &r.doc_id, directory.is_granted_at(&request.signing_public_key, HEAD))) {
+            r.problems.push("link_used");
+        }
+        if directory.removed_at(&request.signing_public_key).is_some_and(|at| envelope.created_at <= at) {
+            r.problems.push("device_removed");
+        }
         r.username = r.row.as_ref().and_then(|row| row.person.username.clone()).or(request.username.clone());
         r.request = Some(request);
         r.matches = match invitation.kind {
@@ -420,12 +434,25 @@ impl Tenant {
     /// server. Requests with problems are left out.
     pub fn admit_join_requests(&self, admin: &Identity, requests: &[Received], o: &Admit) -> Result<Vec<Admitted>> {
         let (mut out, mut rows) = (vec![], BTreeMap::<&str, Vec<RowChange>>::new());
+        // As they are now: `requests` may have been read before others were let in.
+        let (now, directory) = (self.invitations(Some(admin))?, self.directory()?);
+        let row_now = |r: &Received, id: &str| now.iter().find(|i| i.id == r.invitation_id)?.rows.as_ref()?.iter().find(|n| n.row_id == id);
         for r in requests {
             let no = |why: String| Admitted { doc_id: r.doc_id.clone(), username: None, error: Some(why) };
             let Some(request) = r.request.as_ref().filter(|_| r.matches != Match::Invalid) else {
                 out.push(no(if r.problems.is_empty() { "invalid".into() } else { r.problems.join(", ") }));
                 continue;
             };
+            if let Some(row) = &r.row {
+                let here = rows.get(r.invitation_id.as_str()).is_some_and(|all| all.iter().any(|c| c.row_id == row.row_id));
+                if here
+                    || row_now(r, &row.row_id)
+                        .is_some_and(|n| is_used(n, &r.doc_id, directory.is_granted_at(&request.signing_public_key, HEAD)))
+                {
+                    out.push(no("link_used".into()));
+                    continue;
+                }
+            }
             let chosen = o.usernames.iter().find(|(id, _)| *id == r.doc_id).map(|(_, name)| *name);
             let Some(name) = chosen.or(r.username.as_deref()).map(str::trim).filter(|n| !n.is_empty()) else {
                 out.push(no("missing_username".into()));

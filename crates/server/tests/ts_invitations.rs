@@ -267,3 +267,65 @@ fn with_access_control() {
     net.host.sync_join_requests(&net.url, admin()).unwrap();
     assert_eq!(net.host.join_requests(admin(), false).unwrap().len(), 1);
 }
+
+/// A request that was accepted once cannot bring somebody back who was removed since.
+#[test]
+fn accepted_only_once() {
+    let (net, _config) = net_with(json!({ "maxRequestsPerIpPerHour": 1000 }));
+    let host = &net.host;
+    let rows = [NewRow { username: Some("Jane Doe/testtenant"), ..Default::default() }];
+    let personal = NewInvitation { rows: &rows, ..NewInvitation::new(LinkKind::Personal, &net.url) };
+    let personal = host.create_invitation(admin(), &personal).unwrap();
+    let open = host.create_invitation(admin(), &NewInvitation::new(LinkKind::Open, &net.url)).unwrap();
+    net.push_directory();
+    let waiting = || {
+        host.sync_join_requests(&net.url, admin()).unwrap();
+        host.join_requests(admin(), false).unwrap()
+    };
+    let admit = |r: &[Received]| host.admit_join_requests(admin(), r, &Admit::default()).unwrap().remove(0).error;
+    // The same envelope as before.
+    let again = |r: &Received| {
+        let mut v = host.open_db(INBOX).unwrap().get(&r.doc_id).unwrap().to_json().unwrap();
+        (v["v"], v["tenantId"]) = (json!(1), json!(T));
+        v
+    };
+    let url = format!("{}/{T}/join-requests", net.url);
+
+    let jane = net.device_id(name("jane-device"));
+    ask(&personal.link(T, personal.rows.as_ref().unwrap().first(), None).unwrap(), &jane, "").unwrap();
+    let first = waiting();
+    let envelope = again(&first[0]);
+    assert_eq!(admit(&first), None);
+    // Once more does no harm while she is here, for somebody who still has the old list.
+    assert_eq!(admit(&first), None);
+    let bob = net.device_id(name("bob"));
+    let open = open.link(T, None, None).unwrap();
+    ask(&open, &bob, "").unwrap();
+    net.push_directory();
+    let bobs = waiting();
+    let shared = again(&bobs[0]);
+    assert_eq!((bobs.len(), admit(&bobs)), (1, None));
+    net.push_directory();
+    assert!(waiting().is_empty());
+
+    let of_jane = first[0].username.clone().unwrap();
+    for name in [&of_jane, &bob.username] {
+        host.revoke_user(admin(), name, None).unwrap();
+    }
+    net.push_directory();
+    assert_eq!(admit(&first).as_deref(), Some("link_used"));
+    for (envelope, problems) in [(envelope, vec!["link_used", "device_removed"]), (shared, vec!["device_removed"])] {
+        assert_eq!(post(&url, &envelope).0, 201);
+        let r = waiting();
+        assert_eq!((r.len(), r[0].matches, &r[0].problems), (1, Match::Invalid, &problems));
+        assert_eq!(admit(&r), Some(problems.join(", ")));
+        host.decide_join_request(admin(), &r[0].doc_id, Decision::Rejected).unwrap();
+        assert!(waiting().is_empty());
+    }
+    assert!(!host.is_trusted(&jane.user_signing_key_pair.public_key).unwrap());
+
+    // He may ask anew.
+    ask(&open, &bob, "").unwrap();
+    let r = waiting();
+    assert_eq!((r.len(), r[0].matches, r[0].problems.len()), (1, Match::Unverified, 0));
+}
