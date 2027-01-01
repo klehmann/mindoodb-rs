@@ -25,6 +25,18 @@ fn global_limit() {
     assert_eq!(global(max(50_000), SYNC, AUTH), (Limit { window_ms: 60_000, max: 50_000 }, false));
 }
 
+/// Many people join in one Wi-Fi, and each of their devices asks again and again.
+#[test]
+fn devices_that_ask_for_their_tenants() {
+    let allowed = |limits: serde_json::Value| {
+        let config = serde_json::json!({ "capabilities": {}, "rateLimits": limits });
+        let device = Limits::new(&mdb_server::config::Config::parse(&config, "config.json").unwrap().limits, 10, 5).device;
+        (0..100).take_while(|_| !device.hit("198.51.100.7").exceeded).count()
+    };
+    assert_eq!(allowed(serde_json::json!({})), 10);
+    assert_eq!(allowed(serde_json::json!({ "device": { "max": 40 } })), 40);
+}
+
 // ts: ServerRateLimits › two identities behind one address get separate budgets
 // ts: ServerRateLimits › one identity keeps one budget across databases and store kinds
 // ts: ServerRateLimits › tenants are separated even for the same address
