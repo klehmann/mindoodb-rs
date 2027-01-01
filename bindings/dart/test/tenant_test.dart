@@ -550,6 +550,14 @@ void main() {
 
     await syncChat();
     expect((await talk(anna), await talk(ben)), (0, 1));
+    // Only with its first version.
+    final [renewed, made] = (await ben.keys.all()).firstWhere((k) => k.id == 'diary').versions;
+    expect(renewed.created!.isBefore(made.created!) || made.added!.isBefore(made.created!), false);
+    final single = await ben.keys.exportVersion('diary', made.id, password: 'pass');
+    await ben.keys.removeVersion('diary', made.id);
+    expect(await talk(ben), 0);
+    await ben.keys.importKeys(single, password: 'pass');
+    expect(await talk(ben), 1);
     await ben.keys.removeLocal('diary');
     expect(await talk(ben), 0);
 

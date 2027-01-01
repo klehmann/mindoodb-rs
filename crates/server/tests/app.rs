@@ -2644,6 +2644,90 @@ fn keys_of_ones_own() {
     assert!(titles(&ben).contains(&"Four".into()) && !titles(&cleo).contains(&"Four".into()));
 }
 
+/// Each version of a key on its own, as in Haven.
+#[test]
+fn versions_of_a_key() {
+    let dir = Dir::new("app-key-versions");
+    let ([anna, ben, cleo, dora], _, _running) = four(&dir);
+    let create = |app: &App, title: &str| {
+        let doc = json!({ "do": "create", "fields": { "title": title }, "key": "diary" });
+        app.documents("notes", &doc.to_string()).unwrap();
+    };
+    let both = || [&anna, &ben, &cleo, &anna, &ben, &cleo].map(|a| _ = a.sync(&["notes"]).unwrap());
+    let versions = |app: &App| app.keys().unwrap().into_iter().find(|k| k.id == "diary").map(|k| k.versions).unwrap_or_default();
+    let ids = |app: &App| versions(app).into_iter().map(|v| v.id).collect::<Vec<_>>();
+    let history = |app: &App| {
+        let found: Value = serde_json::from_str(
+            &app.documents("notes", &json!({ "do": "queryHistory", "query": { "time": { "all": true } } }).to_string()).unwrap(),
+        )
+        .unwrap();
+        let ids = found["rows"].as_array().unwrap().iter().filter(|r| r["value"].is_string());
+        ids.map(|r| r["docId"].to_string()).collect::<BTreeSet<_>>().len()
+    };
+    anna.documents("notes", &json!({ "do": "setHistorySetup", "setup": { "fields": ["title"] } }).to_string()).unwrap();
+    both();
+
+    // Two with the same name that know nothing of each other.
+    ben.create_local_key("diary").unwrap();
+    create(&ben, "Ben");
+    cleo.create_local_key("diary").unwrap();
+    create(&cleo, "Cleo");
+    both();
+    assert_eq!((titles(&ben), titles(&cleo)), (vec!["Ben".to_string()], vec!["Cleo".to_string()]));
+    let (of_ben, of_cleo) = (ids(&ben).remove(0), ids(&cleo).remove(0));
+    let file = cleo.export_keys(&["diary"], "pw").unwrap();
+    assert_eq!(ben.import_keys(&file, "pw").unwrap(), ["diary"]);
+    assert_eq!((ids(&ben), titles(&ben), history(&ben)), (vec![of_cleo.clone(), of_ben.clone()], vec!["Ben".into(), "Cleo".into()], 2));
+    let [new, old] = &versions(&ben)[..] else { panic!() };
+    assert!(new.created >= old.created && new.added >= old.added && old.created.is_some());
+
+    // A file with one of them.
+    assert!(ben.export_key_version("diary", "other", "pw").is_err() && ben.export_key_version("other", &of_ben, "pw").is_err());
+    assert!(ben.export_key_version("diary", &of_ben, "").is_err());
+    let one = ben.export_key_version("diary", &of_ben, "pw").unwrap();
+    anna.import_keys(&one, "pw").unwrap();
+    assert_eq!((ids(&anna), titles(&anna)), (vec![of_ben.clone()], vec!["Ben".to_string()]));
+
+    // Without it, its documents are gone from lists and history, and the others stay. Also after a restart.
+    assert!(ben.remove_key_version("diary", "other").is_err() && ben.remove_key_version("other", &of_ben).is_err());
+    ben.remove_key_version("diary", &of_ben).unwrap();
+    assert_eq!((ids(&ben), titles(&ben), history(&ben)), (vec![of_cleo.clone()], vec!["Cleo".into()], 1));
+    drop(ben);
+    let ben = App::open(&dir.0.join("Ben"), "pass").unwrap();
+    assert_eq!((ids(&ben), titles(&ben), history(&ben)), (vec![of_cleo.clone()], vec!["Cleo".into()], 1));
+    ben.import_keys(&one, "pw").unwrap();
+    assert_eq!((titles(&ben).len(), history(&ben), versions(&ben).len()), (2, 2, 2));
+
+    // What comes after a renewal has the new version, even if somebody's clock is ahead.
+    let mut ahead: Value = serde_json::from_str(&file).unwrap();
+    ahead["keys"][0]["encryptedKey"]["createdAt"] = json!(4_000_000_000_000_i64);
+    anna.import_keys(&ahead.to_string(), "pw").unwrap();
+    assert_eq!(ids(&anna), [of_cleo.clone(), of_ben.clone()]);
+    anna.renew_key("diary").unwrap();
+    assert_eq!(ids(&anna)[1..], [of_cleo.clone(), of_ben.clone()]);
+
+    // Those that administrators give to people cannot be taken away here, but others of that name can.
+    anna.share_key("diary", &["Ben/Team"]).unwrap();
+    anna.sync(&[]).unwrap();
+    ben.sync(&[]).unwrap();
+    assert_eq!(ids(&ben), ids(&anna));
+    assert!(ben.remove_key_version("diary", &of_ben).is_err() && ben.remove_local_key("diary").is_err());
+    assert_eq!(ids(&ben).len(), 3);
+    let given = ids(&anna);
+    dora.create_local_key("diary").unwrap();
+    let hers = ids(&dora).remove(0);
+    anna.share_key("diary", &["Dora/Team"]).unwrap();
+    anna.sync(&[]).unwrap();
+    dora.sync(&[]).unwrap();
+    assert_eq!(ids(&dora).len(), 4);
+    dora.remove_key_version("diary", &hers).unwrap();
+    assert_eq!(ids(&dora), given);
+
+    // The last one takes the key with it.
+    cleo.remove_key_version("diary", &of_cleo).unwrap();
+    assert!(cleo.keys().unwrap().iter().all(|k| !k.is_here) && titles(&cleo).is_empty());
+}
+
 /// What a chat needs: one document has the list of its members, all others have its key.
 #[test]
 fn groups_like_a_chat() {

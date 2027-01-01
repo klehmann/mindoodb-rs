@@ -35,7 +35,7 @@ pub use files::FileWriter;
 pub use guests::{GuestAccess, GuestContent, GuestFile, GuestLink, GuestLinkInfo, GuestLinkKind, GuestLinkUse, NewGuestLink, NewLink};
 pub use host::{Part, With};
 pub use local::{LocalDatabase, OnlyHere, Wiped};
-pub use named_keys::NamedKey;
+pub use named_keys::{KeyVersion, NamedKey};
 pub use team::JoinRequest;
 pub use upkeep::{Purge, TrustedServer};
 pub use walk::Walk;

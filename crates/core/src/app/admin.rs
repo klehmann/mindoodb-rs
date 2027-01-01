@@ -495,6 +495,8 @@ impl App {
             Request::RenewKey { id } => json(self.renew_key(&id)?),
             Request::RemoveLocalKey { id } => json(self.remove_local_key(&id)?),
             Request::ExportKeys { ids, password } => json(self.export_keys(&refs(&ids), &password)?),
+            Request::RemoveKeyVersion { id, version } => json(self.remove_key_version(&id, &version)?),
+            Request::ExportKeyVersion { id, version, password } => json(self.export_key_version(&id, &version, &password)?),
             Request::ImportKeys { file, password } => json(self.import_keys(&file, &password)?),
             Request::ShareKey { id, members } => json(self.share_key(&id, &refs(&members))?),
             Request::UnshareKey { id, members } => json(self.unshare_key(&id, &refs(&members))?),
@@ -648,6 +650,15 @@ enum Request {
     },
     ExportKeys {
         ids: Vec<String>,
+        password: String,
+    },
+    RemoveKeyVersion {
+        id: String,
+        version: String,
+    },
+    ExportKeyVersion {
+        id: String,
+        version: String,
         password: String,
     },
     ImportKeys {

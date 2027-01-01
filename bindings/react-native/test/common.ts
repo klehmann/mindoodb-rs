@@ -1,7 +1,7 @@
 // Tests for every platform of these sources: with Node.js, see tenant.test.ts, and in browsers, see
 // ../../web/test.
 import {
-  GuestRefused, Guests, MindooError, Tenant, type LiveMessage, and, errorKind, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query, type UnreadFile, type ViewRow,
+  GuestRefused, Guests, MindooError, Tenant, type KeyVersion, type LiveMessage, and, errorKind, atomic, contains, counter, eq, field, gt, isOneOf, lt, not, or, toBytes, toDate, type Doc, type Query, type UnreadFile, type ViewRow,
 } from '../src/index.ts';
 
 export interface Assert {
@@ -759,6 +759,14 @@ export async function moreForAdministrators(dir: string, assert: Assert, url: st
   };
   await syncChat();
   assert.deepEqual([await talk(anna), await talk(ben)], [0, 1]);
+  // Only with its first version.
+  const [renewed, made] = (await ben.keys.all()).find((k) => k.id === 'diary')!.versions as [KeyVersion, KeyVersion];
+  assert.ok(renewed.created! >= made.created! && made.added! >= made.created!);
+  const single = await ben.keys.exportVersion('diary', made.id, 'pass');
+  await ben.keys.removeVersion('diary', made.id);
+  assert.equal(await talk(ben), 0);
+  await ben.keys.importKeys(single, 'pass');
+  assert.equal(await talk(ben), 1);
   await ben.keys.removeLocal('diary');
   assert.equal(await talk(ben), 0);
 

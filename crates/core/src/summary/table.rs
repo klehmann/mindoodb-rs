@@ -4,6 +4,7 @@ use super::config::SummaryConfig;
 use super::sql::{doc_key, path, Condition, SortColumn};
 use crate::collate::Collation;
 use crate::ids;
+use crate::keys::Prints;
 use crate::sort_key::value_key;
 use crate::sqlite;
 use anyhow::{Context, Result};
@@ -100,6 +101,9 @@ pub(crate) struct State {
     /// Of the store when the rows were compared with it, see `Backend::gaps`.
     #[serde(default)]
     pub gaps: Option<i64>,
+    /// The keys that were there when the rows were compared with them.
+    #[serde(default)]
+    pub prints: Prints,
 }
 /// So many counts are kept until something changes.
 const COUNTS: usize = 16;
@@ -273,10 +277,10 @@ impl Table {
     }
     /// Empty, and no reader knows where it is.
     pub fn reset(&mut self) -> Result<()> {
-        let State { fingerprint, collation, indexes, .. } = std::mem::take(&mut self.state);
+        let State { fingerprint, collation, indexes, prints, .. } = std::mem::take(&mut self.state);
         self.db.execute_batch("DELETE FROM row; DELETE FROM removed; DELETE FROM missing; DELETE FROM redo;")?;
         let position = Position { generation: ids::uuid_v4(), seq: 0 };
-        self.state = State { version: VERSION, fingerprint, collation, indexes, position, ..Default::default() };
+        self.state = State { version: VERSION, fingerprint, collation, indexes, prints, position, ..Default::default() };
         (self.removals, self.keys, self.copied_at, self.loaded) = (None, None, None, false);
         Ok(())
     }

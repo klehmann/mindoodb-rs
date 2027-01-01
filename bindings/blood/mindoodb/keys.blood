@@ -18,6 +18,20 @@ pub struct NamedKey {
     /// Whether administrators give it to people. Otherwise it was made or imported on this device, and `people` is
     /// empty.
     @std.Json(rename: "isShared") pub is_shared: bool = false
+    /// Those on this device, newest first. New documents are written with the first one, and each opens what was written with
+    /// it.
+    pub versions: Vec<KeyVersion> = []
+}
+/// A key can have several versions under its name: from `renew`, or because somebody else's with the same name was imported.
+/// Times are in milliseconds since 1970.
+@derive(Eq, Show, std.Json)
+pub struct KeyVersion {
+    /// The same on all devices. It says nothing about the key itself.
+    pub id: str
+    /// When it was made. `.None` if nobody noted it.
+    pub created: Option<i64> = .None
+    /// When it came to this device.
+    pub added: Option<i64> = .None
 }
 
 /// Also those that this device does not have, and those that only this device knows of.
@@ -36,9 +50,14 @@ pub fn Keys.renew(k: Keys, id: str) -> Ask<Done> { k.tenant.arrange("renewKey", 
 /// Takes a key from this device that no administrator gives to people. Here, what was written with it can only be read
 /// again after `import_keys`, and if nobody else has the key and there is no file, by nobody ever.
 pub fn Keys.remove_local(k: Keys, id: str) -> Ask<Done> { k.tenant.arrange("removeLocalKey", ",\"id\":${q(id)}") }
-/// The text of a file with these keys, encrypted with a password: for `import_keys` on another device, for a backup,
-/// and for Haven. Whoever has the file and the password can read what was written with the keys.
+/// The text of a file with these keys in all versions, encrypted with a password: for `import_keys` on another device, for
+/// a backup, and for Haven. Whoever has the file and the password can read what was written with the keys.
 pub fn Keys.export_keys(k: Keys, ids: Vec<str>, password: str) -> Ask<str> { k.tenant.manage("exportKeys", ",\"ids\":${json(ids)},\"password\":${q(password)}") }
+/// Takes a single one of `NamedKey.versions` from this device, as `remove_local` does with all. Not one that administrators
+/// give to people.
+pub fn Keys.remove_version(k: Keys, id: str, version: str) -> Ask<Done> { k.tenant.arrange("removeKeyVersion", ",\"id\":${q(id)},\"version\":${q(version)}") }
+/// The text of a file with a single one of `NamedKey.versions`, otherwise like `export_keys`.
+pub fn Keys.export_version(k: Keys, id: str, version: str, password: str) -> Ask<str> { k.tenant.manage("exportKeyVersion", ",\"id\":${q(id)},\"version\":${q(version)},\"password\":${q(password)}") }
 /// Takes over the keys from a file of `export_keys` or of Haven and returns their ids. Keys that are here already stay,
 /// so an app can bring its keys along and do this at every start. All or none: a wrong password changes nothing.
 pub fn Keys.import_keys(k: Keys, file: str, password: str) -> Ask<Vec<str>> { k.tenant.manage("importKeys", ",\"file\":${q(file)},\"password\":${q(password)}") }

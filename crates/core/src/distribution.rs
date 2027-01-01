@@ -76,9 +76,8 @@ impl Tenant {
     }
     fn raw_versions(&self, key_id: &str) -> Vec<(KeyVersion, Vec<u8>)> {
         let keys = self.keys();
-        let one = |v: &crate::keys::Version| {
-            (KeyVersion { created_at: v.created_at.unwrap_or(0), fingerprint: sha256_hex(&v.key) }, v.key.clone())
-        };
+        let one =
+            |v: &crate::keys::Version| (KeyVersion { created_at: v.created_at.unwrap_or(0), fingerprint: v.fingerprint() }, v.key.clone());
         keys.versions(self.id(), key_id).into_iter().map(one).collect()
     }
     fn wrap_versions(&self, key_id: &str, public_key: &str) -> Result<BTreeMap<String, String>> {

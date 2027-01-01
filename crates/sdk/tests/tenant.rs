@@ -872,6 +872,15 @@ fn more_for_administrators() -> Result<()> {
     let sync_chat = || (0..2).for_each(|_| sync(&["chat"]));
     sync_chat();
     assert_eq!((talk(&anna), talk(&ben)), (0, 1));
+    // Only with its first version.
+    let versions = ben.keys().all()?.into_iter().find(|k| k.id == "diary").unwrap().versions;
+    let [renewed, made] = &versions[..] else { panic!("{versions:?}") };
+    assert!(renewed.created >= made.created && made.added >= made.created);
+    let single = ben.keys().export_version("diary", &made.id, "pass")?;
+    ben.keys().remove_version("diary", &made.id)?;
+    assert_eq!(talk(&ben), 0);
+    ben.keys().import_keys(&single, "pass")?;
+    assert_eq!(talk(&ben), 1);
     ben.keys().remove_local("diary")?;
     assert_eq!(talk(&ben), 0);
 

@@ -1,8 +1,8 @@
 //! Keys with a name, which only some people of the tenant have. See `crate::distribution`.
 use super::App;
-use crate::crypto::{stored_iterations, EncryptedPrivateKey, PBKDF2_ITERATIONS};
+use crate::crypto::{random, stored_iterations, EncryptedPrivateKey, PBKDF2_ITERATIONS};
 use crate::distribution::{Distribution, Recipient, Share};
-use crate::keys::{KeyBag, DEFAULT_KEY, GUEST_SHARE_PREFIX};
+use crate::keys::{KeyBag, Version, DEFAULT_KEY, GUEST_SHARE_PREFIX};
 use crate::trust::HEAD;
 use crate::{clock, names};
 use anyhow::{bail, ensure, Context, Result};
@@ -22,6 +22,21 @@ pub struct NamedKey {
     pub is_here: bool,
     /// Whether administrators give it to people. Otherwise it was made or imported on this device.
     pub is_shared: bool,
+    /// Those on this device, newest first. New documents are written with the first one, and each opens what was written
+    /// with it.
+    pub versions: Vec<KeyVersion>,
+}
+
+/// A key can have several versions under its name, each on its own: from `renew_key`, or imported from elsewhere.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyVersion {
+    /// The same on all devices, and says nothing about the key itself.
+    pub id: String,
+    /// When it was made, in milliseconds since 1970. None if nobody noted it.
+    pub created: Option<i64>,
+    /// When it came to this device.
+    pub added: Option<i64>,
 }
 
 /// Keys in a file, each version encrypted with a password. The same as in Haven.
@@ -59,6 +74,27 @@ impl App {
     fn has_key(&self, id: &str) -> bool {
         self.tenant.keys().get(self.tenant.id(), id).is_some()
     }
+    fn versions_of_key(&self, id: &str) -> Vec<KeyVersion> {
+        let keys = self.tenant.keys();
+        let one = |v: &Version| KeyVersion { id: v.fingerprint(), created: v.created_at, added: v.added_at };
+        keys.versions(self.tenant.id(), id).into_iter().map(one).collect()
+    }
+    /// A new version, which counts as the newest even if another one came from a device whose clock is ahead. Returns its id.
+    fn add_version(&self, id: &str) -> Result<String> {
+        let (mut keys, tenant) = (self.tenant.keys(), self.tenant.id());
+        let newest = keys.versions(tenant, id).first().and_then(|v| v.created_at);
+        let created = clock::now().max(newest.map_or(0, |at| at.saturating_add(1)));
+        let version = Version { key: random::<32>().to_vec(), created_at: Some(created), added_at: Some(clock::now()) };
+        let print = version.fingerprint();
+        keys.set_added(tenant, id, version)?;
+        Ok(print)
+    }
+    /// Returns whether it was there.
+    fn drop_version(&self, id: &str, version: &str) -> bool {
+        let (mut keys, tenant) = (self.tenant.keys(), self.tenant.id());
+        let at = keys.versions(tenant, id).iter().position(|v| v.fingerprint() == version);
+        at.inspect(|at| keys.delete_version(tenant, id, *at)).is_some()
+    }
     /// The people of a key as they shall be from now on.
     fn write_key(&self, d: &Distribution, people: &[String], gone: &[String]) -> Result<()> {
         let admin = self.need_admin()?;
@@ -87,15 +123,23 @@ impl App {
 
     /// Those that administrators made for some people, and those that only this device knows of.
     pub fn keys(&self) -> Result<Vec<NamedKey>> {
-        let one = |d: Distribution| NamedKey {
+        let one = |d: Distribution, versions: Vec<KeyVersion>| NamedKey {
             title: d.title.unwrap_or_else(|| d.key_id.clone()),
             comment: d.comment,
             people: d.push_names.unwrap_or_default(),
-            is_here: self.has_key(&d.key_id),
+            is_here: !versions.is_empty(),
+            versions,
             is_shared: true,
             id: d.key_id,
         };
-        let mut all: Vec<NamedKey> = self.named_keys()?.into_iter().map(one).collect();
+        let mut all: Vec<NamedKey> = self
+            .named_keys()?
+            .into_iter()
+            .map(|d| {
+                let v = self.versions_of_key(&d.key_id);
+                one(d, v)
+            })
+            .collect();
         let mut local = self.tenant.keys().key_ids(self.tenant.id());
         local.retain(|id| can_be_named(id) && all.iter().all(|k| k.id != *id));
         all.extend(local.into_iter().map(|id| NamedKey {
@@ -104,6 +148,7 @@ impl App {
             people: vec![],
             is_here: true,
             is_shared: false,
+            versions: self.versions_of_key(&id),
             id,
         }));
         Ok(all)
@@ -154,10 +199,10 @@ impl App {
         if self.named_keys()?.iter().any(|d| d.key_id == id) {
             return self.unshare_key(id, &[]);
         }
-        self.tenant.keys().create(self.tenant.id(), id, Some(clock::now()))?;
+        let new = self.add_version(id)?;
         let saved = self.save_keys();
         if saved.is_err() {
-            self.tenant.keys().delete_version(self.tenant.id(), id, 0);
+            self.drop_version(id, &new);
         }
         saved
     }
@@ -171,9 +216,27 @@ impl App {
         self.tenant.tell_of_keys();
         Ok(())
     }
+    /// Takes a single version of a key from this device, see `NamedKey::versions`. What was written with it can only be read
+    /// here again after importing it, and by nobody if no file and no other device has it. Not one that administrators give
+    /// to people.
+    pub fn remove_key_version(&self, id: &str, version: &str) -> Result<()> {
+        let is_given = |d: &Distribution| d.key_id == id && d.versions.iter().any(|v| v.fingerprint == version);
+        ensure!(!self.named_keys()?.iter().any(is_given), "this version of \"{id}\" would come back with the next sync");
+        ensure!(can_be_named(id) && self.drop_version(id, version), "this device does not have this version of the key \"{id}\"");
+        self.save_keys()?;
+        self.tenant.tell_of_keys();
+        Ok(())
+    }
+    /// The text of a file with a single version of a key, otherwise like `export_keys`.
+    pub fn export_key_version(&self, id: &str, version: &str, password: &str) -> Result<String> {
+        self.export_some(&[id], Some(version), password)
+    }
     /// The text of a file with these keys in all their versions, for `import_keys` and for Haven. Whoever has the file and
     /// the password can read what was written with them.
     pub fn export_keys(&self, ids: &[&str], password: &str) -> Result<String> {
+        self.export_some(ids, None, password)
+    }
+    fn export_some(&self, ids: &[&str], only: Option<&str>, password: &str) -> Result<String> {
         ensure!(!password.is_empty(), "keys need a password outside of the database");
         ensure!(!ids.is_empty(), "no keys to export");
         // Encrypting is slow, others use the keys meanwhile.
@@ -181,9 +244,12 @@ impl App {
         let tenant = self.tenant.id();
         let mut keys = vec![];
         for id in ids {
-            let versions = if can_be_named(id) { bag.versions(tenant, id).len() } else { 0 };
-            ensure!(versions > 0, "this device does not have the key \"{id}\"");
-            for v in 0..versions {
+            let versions = if can_be_named(id) { bag.versions(tenant, id) } else { vec![] };
+            ensure!(!versions.is_empty(), "this device does not have the key \"{id}\"");
+            let wanted = |v: &Version| only.is_none_or(|o| v.fingerprint() == o);
+            let wanted: Vec<usize> = (0..versions.len()).filter(|i| wanted(versions[*i])).collect();
+            ensure!(!wanted.is_empty(), "this device does not have this version of the key \"{id}\"");
+            for v in wanted {
                 let encrypted_key = bag.export(tenant, id, v, password)?.context("the key is gone")?;
                 keys.push(KeyInFile { kind: "doc".into(), tenant_id: tenant.into(), key_id: id.to_string(), encrypted_key });
             }
@@ -262,10 +328,10 @@ impl App {
                 gone.push(name);
             }
         }
-        self.tenant.keys().create(self.tenant.id(), id, Some(clock::now()))?;
+        let new = self.add_version(id)?;
         let done = self.write_key(&d, &all, &gone);
         if done.is_err() {
-            self.tenant.keys().delete_version(self.tenant.id(), id, 0);
+            self.drop_version(id, &new);
         }
         done?;
         self.save_keys()

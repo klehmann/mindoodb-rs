@@ -12,6 +12,22 @@ public struct NamedKey: Decodable, Sendable, Identifiable {
     /// Whether administrators give it to people. Otherwise it was made or imported on this device, and `people` is
     /// empty.
     public let isShared: Bool
+    /// Those on this device, newest first. New documents are written with the first one, and each opens what was written
+    /// with it.
+    public let versions: [KeyVersion]
+}
+
+/// A key can have several versions under its name: from `renew`, or because somebody else's with the same name was
+/// imported.
+public struct KeyVersion: Decodable, Sendable, Identifiable {
+    /// The same on all devices. It says nothing about the key itself.
+    public let id: String
+    private let made: Double?, came: Double?
+    /// When it was made. Nil if nobody noted it.
+    public var created: Date? { made.map { Date(timeIntervalSince1970: $0 / 1000) } }
+    /// When it came to this device.
+    public var added: Date? { came.map { Date(timeIntervalSince1970: $0 / 1000) } }
+    enum CodingKeys: String, CodingKey { case id, made = "created", came = "added" }
 }
 
 /// Keys for some people of the tenant. What is written with one, only they can read, not even the administrator. For a whole
@@ -41,10 +57,19 @@ public struct Keys: Sendable {
     /// Takes a key from this device that no administrator gives to people. Here, what was written with it can only be
     /// read again after `importKeys`, and if nobody else has the key and there is no file, by nobody ever.
     public func removeLocal(_ id: String) async throws { try await core.tell("removeLocalKey", ["id": id]) }
-    /// The text of a file with these keys, encrypted with a password: for `importKeys` on another device, for a backup,
-    /// and for Haven. Whoever has the file and the password can read what was written with the keys.
+    /// The text of a file with these keys in all versions, encrypted with a password: for `importKeys` on another device,
+    /// for a backup, and for Haven. Whoever has the file and the password can read what was written with the keys.
     public func exportKeys(_ ids: [String], password: String) async throws -> String {
         try await core.ask("exportKeys", ["ids": ids, "password": password])
+    }
+    /// Takes a single one of `NamedKey.versions` from this device, as `removeLocal` does with all. Not one that
+    /// administrators give to people.
+    public func removeVersion(_ version: String, of id: String) async throws {
+        try await core.tell("removeKeyVersion", ["id": id, "version": version])
+    }
+    /// The text of a file with a single one of `NamedKey.versions`, otherwise like `exportKeys`.
+    public func exportVersion(_ version: String, of id: String, password: String) async throws -> String {
+        try await core.ask("exportKeyVersion", ["id": id, "version": version, "password": password])
     }
     /// Takes over the keys from a file of `exportKeys` or of Haven and returns their ids. Keys that are here already
     /// stay, so an app can bring its keys along and do this at every start. All or none: a wrong password changes

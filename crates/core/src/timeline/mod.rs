@@ -16,6 +16,7 @@ mod table;
 use crate::clock;
 use crate::db::Db;
 use crate::draft::DraftNotAllowed;
+use crate::keys;
 use crate::lock::{Mutex, MutexGuard};
 use crate::parallel;
 use crate::query::{canonical, fail};
@@ -572,13 +573,14 @@ impl HistoryIndex<'_> {
         };
         // Not in one line: the lock of `keys` would last until its end, and `key_state` needs it, too.
         let cursor = db.tenant.keys().cursor();
-        let keys = format!("{cursor} {}", db.tenant.key_state()?);
+        let now = format!("{cursor} {}", db.tenant.key_state()?);
         let directory = db.tenant.directory()?;
         let access = directory.is_enforced().then(|| (directory.serial, directory.admins_now()));
         let state = &index.table.state;
         if state.config != *config || state.epoch != epoch || state.access.is_some() != access.is_some() {
             let access = access.is_some().then(Access::default);
-            index.reset(State { config: config.clone(), epoch, access, ..State::default() })?;
+            let prints = state.prints.clone();
+            index.reset(State { config: config.clone(), epoch, access, prints, ..State::default() })?;
         }
         if access.is_some() && index.directory != access {
             self.rules_changed(&mut index, &directory)?;
@@ -613,11 +615,16 @@ impl HistoryIndex<'_> {
             })?;
         }
         index.removals = Some(removals);
-        if index.keys.as_ref() != Some(&keys) {
+        if index.keys.as_ref() != Some(&now) {
             let used = index.table.used_keys()?;
             let ring = db.ring(used.iter().map(String::as_str))?;
-            index.write(|t| t.keys_changed(|k| ring.has(k), &used))?;
-            index.keys = Some(keys);
+            let prints = db.tenant.keys().prints(db.tenant.id());
+            index.write(|t| {
+                t.keys_changed(|k| ring.has(k) && !keys::lost_version(&t.state.prints, &prints, k), &used)?;
+                t.state.prints = prints;
+                Ok(())
+            })?;
+            index.keys = Some(now);
         }
         Ok(())
     }

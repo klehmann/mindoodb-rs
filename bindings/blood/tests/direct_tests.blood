@@ -291,6 +291,18 @@ test "keys, readers, and what people get" {
         let written = mindoodb_direct.run(db.create_with_key("diary", Line { name: "dear" }))?
         let _ = checked(keys.renew("diary"))?
         let file = mindoodb_direct.run(keys.export_keys(["diary"], "pass"))?
+        for k in mindoodb_direct.run(keys.all())? {
+            if k.id == "diary" {
+                // Only with its first version.
+                assert k.versions.len() == 2 && k.versions[1].created.is_some()
+                let made = k.versions[1].id
+                let single = mindoodb_direct.run(keys.export_version("diary", made, "pass"))?
+                let _ = checked(keys.remove_version("diary", made))?
+                assert mindoodb_direct.run(db.document<Line>(written))?.is_none()
+                assert mindoodb_direct.run(keys.import_keys(single, "pass"))? == ["diary"]
+                assert mindoodb_direct.run(db.document<Line>(written))? == .Some(Line { name: "dear" })
+            }
+        }
         let _ = checked(keys.remove_local("diary"))?
         assert mindoodb_direct.run(db.document<Line>(written))?.is_none()
         assert (try mindoodb_direct.run(keys.import_keys(file, "wrong"))).is_err()

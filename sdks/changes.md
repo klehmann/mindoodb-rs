@@ -1,8 +1,9 @@
 **New in this version**
 
-- **Keys of your own.** `createLocal` makes a key without an administrator, `exportKeys` writes keys to a file with a password, and `importKeys` takes them over, also at every start of an app and from MindooDB Haven. `renew` makes a new version. See "Keys of your own" in the guide.
+- **Keys of your own.** `createLocal` makes a key without an administrator, `exportKeys` writes keys to a file with a password, and `importKeys` takes them over, also at every start of an app and from MindooDB Haven. `renew` makes a new version. Each version can be listed, exported and removed on its own (`versions`, `exportVersion`, `removeVersion`). See "Keys of your own" in the guide.
 - **Groups, such as the members of a chat.** Documents can have their readers from another document (`readersOf`). Members come with or without the earlier messages, and leave, without an administrator. Live messages can go to the members only. See "The members of a chat" in the guide.
 - Lists and the history show documents at once when their key arrives later.
+- Approving the same request to join twice no longer writes anything new.
 - Flutter: `updateView` is there, too.
 
 **What may need a change in your code**
