@@ -13,6 +13,7 @@ use crate::join_requests::{self, JoinLimits};
 use crate::limits::{challenge_key, ip_key, sync_key, AllowList, Count, Limiter, Limits, TrustProxy};
 use crate::live::{self, Listener, News, Pace, What};
 use crate::peers;
+use crate::rest::Rest;
 use crate::timestamps::{self, Provider};
 use anyhow::{Context, Result};
 use axum::body::{to_bytes, Body, Bytes};
@@ -346,7 +347,15 @@ async fn guard(State(app): S, mut req: Request, next: Next) -> Response {
         too_large().into_response()
     } else {
         req.extensions_mut().insert(meter.clone());
-        compress::answer(accept, next.run(req).await).await
+        // Who asks to be told before sending has sent nothing yet, and need not.
+        let waits = req.headers().contains_key(header::EXPECT);
+        let (head, body) = req.into_parts();
+        let (body, rest) = Rest::lend(body);
+        let r = next.run(Request::from_parts(head, body)).await;
+        if r.status().is_client_error() && !waits {
+            rest.discard(app.max_body).await;
+        }
+        compress::answer(accept, r).await
     };
     let h = r.headers_mut();
     meter.headers(h);
