@@ -396,7 +396,8 @@ SDKs wait and try again. To change it, add this to `config.json` and restart:
 "rateLimits": { "sync": { "windowMs": 60000, "max": 6000 } }
 ```
 
-There are `system`, `auth`, `sync`, `timestamps` and `global`.
+There are `system`, `auth`, `sync`, `timestamps`, `device` and `global`. `device` is how often an address may ask which tenants a device is in, 10 times a
+minute if not set. Whoever waits to be let in asks that again and again, so raise it if many are to join in the same Wi-Fi.
 
 Asking to join through an invitation link has limits of its own, also in `config.json`:
 

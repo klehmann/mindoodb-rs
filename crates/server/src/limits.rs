@@ -37,6 +37,9 @@ pub struct Settings {
     pub sync: Option<Setting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamps: Option<Setting>,
+    /// Devices that ask which tenants they are in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<Setting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub global: Option<Setting>,
 }
@@ -138,7 +141,7 @@ pub struct Limits {
     pub stamps_of_day: Limiter,
 }
 impl Limits {
-    /// `device`: device discovery within a minute, `join`: requests to join within an hour.
+    /// `device`: device discovery within a minute, unless it is configured, `join`: requests to join within an hour.
     pub fn new(s: &Settings, device: u64, join: u64) -> Self {
         let (auth, sync) = (Limit::of(s.auth, 120), Limit::of(s.sync, 3000));
         let (global, shadows) = global(s.global, sync, auth);
@@ -151,7 +154,7 @@ impl Limits {
             authenticate: Limiter::new(auth),
             sync: Limiter::new(sync),
             system: Limiter::new(Limit::of(s.system, 30)),
-            device: Limiter::new(Limit { window_ms: MINUTE, max: device }),
+            device: Limiter::new(Limit::of(s.device, device)),
             join: Limiter::new(Limit { window_ms: 60 * MINUTE, max: join }),
             peer: Limiter::new(Limit { window_ms: MINUTE, max: 600 }),
             stamps: Limiter::new(Limit::of(s.timestamps, 10)),
