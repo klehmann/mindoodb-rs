@@ -170,6 +170,8 @@ pub struct Hub {
     pub encrypt_stores: bool,
     /// Of tenants that are registered from now on.
     pub new_tenants: StoreType,
+    /// How many bytes each tenant may store, for tenants opened from now on.
+    pub max_tenant_bytes: Option<u64>,
     /// Join requests that wait, in all open tenants.
     join_requests: Arc<AtomicUsize>,
 }
@@ -196,6 +198,7 @@ impl Hub {
             token_ms: Logins::default().token_ms,
             encrypt_stores: false,
             new_tenants: StoreType::default(),
+            max_tenant_bytes: None,
             join_requests: Arc::default(),
         })
     }
@@ -322,7 +325,8 @@ impl Hub {
         logins.servers = self.known_servers.clone();
         logins.legacy = self.legacy.clone();
         let witness = Witness::of(&self.unlock()?);
-        let host = Host::new(tenant, logins, witness, Purges::open(dir.join("purged-docs.json"))?)?;
+        let mut host = Host::new(tenant, logins, witness, Purges::open(dir.join("purged-docs.json"))?)?;
+        host.max_bytes = self.max_tenant_bytes;
         let inbox = Inbox::open(dir.join("join-requests.json"), self.join_requests.clone());
         Ok((host.with_desk(Desk::open(dir.join("guest-tickets.json"))).with_inbox(inbox), in_memory))
     }

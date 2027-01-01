@@ -143,6 +143,17 @@ pub struct Host {
     purges: Mutex<Purges>,
     mail: Mutex<HashMap<(String, Kind), Counters>>,
     pub(crate) inbox: Inbox,
+    /// How many bytes the tenant may store. None: as much as there is room for.
+    pub max_bytes: Option<u64>,
+    stored: Mutex<Option<Stored>>,
+}
+
+/// What a tenant with a limit stores.
+#[derive(Clone, Copy)]
+struct Stored {
+    bytes: u64,
+    /// Nothing came since it was counted. Otherwise it is at most this much: some of it may have been refused.
+    is_exact: bool,
 }
 
 /// What is in no file, but must survive that a tenant is closed for a while: sign-ins
@@ -162,7 +173,8 @@ struct Origin {
 impl Host {
     pub fn new(tenant: Tenant, logins: Logins, witness: Witness, purges: Purges) -> Result<Self> {
         let guests = Reception::default();
-        let host = Self { tenant, logins, guests, witness, purges: Mutex::new(purges), mail: Mutex::default(), inbox: Inbox::default() };
+        let (mail, inbox, stored) = Default::default();
+        let host = Self { tenant, logins, guests, witness, purges: Mutex::new(purges), mail, inbox, max_bytes: None, stored };
         host.purge(&mut host.purges.lock().unwrap())?;
         Ok(host)
     }
@@ -367,6 +379,36 @@ impl Host {
         self.tenant.store(db, kind)
     }
 
+    /// Refuses what is more than the tenant may store. The directories stay open: without them nobody could be removed
+    /// and nothing purged.
+    fn make_room(&self, db: &str, new: u64) -> Result<(), Refused> {
+        let Some(max) = self.max_bytes.filter(|_| new > 0 && ![DIRECTORY_DB, USER_DIRECTORY_DB].contains(&db)) else { return Ok(()) };
+        let mut stored = self.stored.lock().unwrap();
+        let mut now = match *stored {
+            Some(s) => s,
+            None => self.count_stored()?,
+        };
+        if now.bytes.saturating_add(new) > max && !now.is_exact {
+            now = self.count_stored()?;
+        }
+        let bytes = now.bytes.saturating_add(new);
+        *stored = Some(if bytes > max { now } else { Stored { bytes, is_exact: false } });
+        if bytes > max {
+            return Err(Refused::Denied(format!("The tenant is full, it may store {} MB on this server", max / 1_000_000)));
+        }
+        Ok(())
+    }
+    fn count_stored(&self) -> Result<Stored> {
+        let mut bytes = 0;
+        for db in self.tenant.db_ids()? {
+            for kind in [Kind::Docs, Kind::Attachments] {
+                let sizes = self.store(&db, kind)?.lock().unwrap().sizes()?;
+                bytes += sizes.contents + sizes.descriptions;
+            }
+        }
+        Ok(Stored { bytes, is_exact: true })
+    }
+
     /// Checks entries and stores the good ones. One bad entry does not stop the others.
     pub fn put(&self, who: &Token, db: &str, kind: Kind, entries: Vec<Entry>, now: i64) -> Result<Ack, Refused> {
         let view = self.enter_for(who, db, kind, Op::Put)?;
@@ -386,6 +428,10 @@ impl Host {
         // They refer to documents that may be deleted by the same request.
         entries.sort_by_key(|e| e.meta.doc_id.starts_with(PURGE_REQUEST_PREFIX));
         let is_personal = self.tenant.owner_of(db)?.is_some();
+        // The owner of a personal database purges with documents in it.
+        let is_order = |e: &Entry| is_personal && e.meta.doc_id.starts_with(PURGE_REQUEST_PREFIX);
+        let new = entries.iter().filter(|e| !known.contains_key(&e.meta.id) && !is_order(e));
+        self.make_room(db, new.map(|e| e.data.len() as u64).sum())?;
         let check = Check {
             host: self,
             who,
@@ -447,6 +493,7 @@ impl Host {
     }
     /// Another server's entries are in a store. They may ask to erase something.
     pub(crate) fn after_pull(&self, db: &str, kind: Kind) -> Result<()> {
+        *self.stored.lock().unwrap() = None;
         if kind != Kind::Docs {
             return Ok(());
         }
@@ -531,9 +578,13 @@ impl Host {
     }
     pub(crate) fn erase(&self, db: &str, doc: &str) -> Result<()> {
         let (docs, files) = (self.store(db, Kind::Docs)?, self.store(db, Kind::Attachments)?);
-        let mut files = files.lock().unwrap();
-        let mut docs = docs.lock().unwrap();
-        mindoodb_core::store::purge(&mut docs, &mut files, doc).map(|_| ())
+        {
+            let mut files = files.lock().unwrap();
+            let mut docs = docs.lock().unwrap();
+            mindoodb_core::store::purge(&mut docs, &mut files, doc)?;
+        }
+        *self.stored.lock().unwrap() = None;
+        Ok(())
     }
 }
 

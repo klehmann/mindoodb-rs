@@ -30,13 +30,23 @@ fn serve(srv: &std::path::Path, boss: &PrivateUserId) -> (String, tokio::runtime
     serve_with(srv, boss, 1000)
 }
 fn serve_with(srv: &std::path::Path, boss: &PrivateUserId, device_requests: u64) -> (String, tokio::runtime::Runtime) {
+    serve_limited(srv, boss, device_requests, None)
+}
+fn serve_limited(
+    srv: &std::path::Path,
+    boss: &PrivateUserId,
+    device_requests: u64,
+    max_bytes: Option<u64>,
+) -> (String, tokio::runtime::Runtime) {
     std::fs::create_dir_all(srv).unwrap();
     let id = PrivateUserId::create("cn=server", "server-pass").unwrap();
     std::fs::write(srv.join("server.identity.json"), serde_json::to_vec(&id).unwrap()).unwrap();
     let options = http::Options { config_file: Some(srv.join("config.json")), device_requests, ..Default::default() };
     let who = json!({ "username": boss.username, "publicsignkey": boss.user_signing_key_pair.public_key });
     std::fs::write(srv.join("config.json"), json!({ "capabilities": { "ALL:/system/*": [who] } }).to_string()).unwrap();
-    let server = Arc::new(http::Server::new(Hub::open(srv, "server-pass").unwrap(), options).unwrap());
+    let mut hub = Hub::open(srv, "server-pass").unwrap();
+    hub.max_tenant_bytes = max_bytes;
+    let server = Arc::new(http::Server::new(hub, options).unwrap());
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2782,6 +2792,41 @@ fn groups_like_a_chat() {
     ben.send_live("chat", "typing", json!(null), Some(&key)).unwrap();
     assert_eq!(cleo_hears.recv_timeout(std::time::Duration::from_secs(20)).unwrap(), "typing");
     assert!(anna_hears.recv_timeout(std::time::Duration::from_millis(500)).is_err());
+}
+
+/// `MINDOODB_TENANT_MAX_MB`: what does not fit stays on the device until there is room.
+#[test]
+fn a_full_tenant() {
+    let dir = Dir::new("app-full");
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve_limited(&dir.0.join("server"), &boss, 1000, Some(200_000));
+    let anna = App::create(&dir.0.join("anna"), "Our team", "Anna/Team", "pass").unwrap();
+    anna.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    let link = anna.invite(None, 1, None).unwrap();
+    let file = mindoodb_core::crypto::random::<120_000>();
+    let with_file = |title: &str| {
+        let id = anna.create_doc("notes", &json!({ "title": title }).to_string()).unwrap();
+        anna.add_file("notes", &id, "a.bin", "application/octet-stream", &file).unwrap();
+        id
+    };
+    let first = with_file("First");
+    anna.sync(&["notes"]).unwrap();
+    with_file("Second");
+    let why = anna.sync(&["notes"]).unwrap_err();
+    assert!(format!("{why:#}").contains("The tenant is full"), "{why:#}");
+
+    // Others can still join and read.
+    App::ask_to_join(&dir.0.join("ben"), &link, "Ben/Team", "pass", "Phone").unwrap();
+    anna.admit_everyone().unwrap();
+    let ben = App::enter(&dir.0.join("ben"), "pass", None).unwrap().unwrap();
+    ben.sync(&["notes"]).unwrap();
+    assert!(titles(&ben).contains(&"First".into()));
+
+    anna.purge("notes", &[&first], None).unwrap();
+    anna.sync(&["directory"]).unwrap();
+    anna.sync(&["notes"]).unwrap();
+    ben.sync(&["notes"]).unwrap();
+    assert_eq!(titles(&ben), ["Second"]);
 }
 
 /// Links for people without an account.
