@@ -131,6 +131,9 @@ pub struct InvitationLink {
     /// None in a link that several people share.
     pub nonce: Option<String>,
     pub key_fingerprint: String,
+    /// Of the signing key of the administrator the tenant is anchored in, for
+    /// [`Delivery::expect`](crate::join::Delivery::expect). None in links from before there was one.
+    pub admin_fingerprint: Option<String>,
     /// What the tenant is called. Nothing vouches for it.
     pub tenant_label: Option<String>,
 }
@@ -181,6 +184,7 @@ impl InvitationLink {
             ("i", Some(&self.invitation_id)),
             ("n", self.nonce.as_deref().filter(|n| !n.is_empty())),
             ("f", Some(&self.key_fingerprint)),
+            ("a", self.admin_fingerprint.as_deref()),
             ("l", label.as_deref()),
         ];
         let part = |(k, v): (&str, Option<&str>)| Some(format!("{k}={}", escape(v?).replace("%20", "+")));
@@ -195,17 +199,19 @@ impl InvitationLink {
         };
         let (server, id, key_fingerprint) = (field("s")?, field("i")?, field("f")?);
         let scheme = server.split_once("://")?.0.to_lowercase();
-        let nonce = field("n");
+        let (nonce, admin_fingerprint) = (field("n"), field("a"));
         let ok = ["http", "https"].contains(&scheme.as_str())
             && is_invitation_id(&id)
             && is_token(&key_fingerprint)
-            && nonce.as_deref().is_none_or(is_token);
+            && nonce.as_deref().is_none_or(is_token)
+            && admin_fingerprint.as_deref().is_none_or(is_token);
         ok.then_some(Self {
             server_url: without_slash(&server).into(),
             tenant_id: field("t")?.to_lowercase(),
             invitation_id: id,
             nonce,
             key_fingerprint,
+            admin_fingerprint,
             tenant_label: field("l").as_deref().and_then(clean_label),
         })
     }
@@ -395,6 +401,8 @@ pub struct Invitation {
     pub max_uses: Option<u64>,
     pub server_url: Option<String>,
     pub server_signing_key: Option<String>,
+    /// Goes into the links.
+    admin_fingerprint: Option<String>,
     pub nonce_hashes: Vec<String>,
     /// By the hash of the nonce, for [`Invitee::open`]. None in old invitations.
     pub prefills: Option<BTreeMap<String, String>>,
@@ -420,6 +428,7 @@ impl Invitation {
             max_uses: v["maxUses"].as_f64().map(|n| n as u64),
             server_url: text("serverUrl").filter(|u| !u.is_empty()),
             server_signing_key: text("serverSigningPublicKey").filter(|k| !k.is_empty()),
+            admin_fingerprint: None,
             nonce_hashes: strings(&v["nonceHashes"]),
             prefills: v["prefills"].as_object().map(sealed),
             sealed: text("sealed").unwrap_or_default(),
@@ -469,6 +478,7 @@ impl Invitation {
             invitation_id: self.id.clone(),
             nonce: row.and_then(|r| r.nonce.clone()),
             key_fingerprint: self.key_fingerprint.clone(),
+            admin_fingerprint: self.admin_fingerprint.clone(),
             tenant_label: tenant_label.map(String::from),
         })
     }
@@ -529,6 +539,7 @@ impl Tenant {
             max_uses: n.max_uses.filter(|m| *m > 0),
             server_url: Some(without_slash(n.server_url).into()),
             server_signing_key: Some(n.server_signing_key.map_or_else(|| signing_key_of(n.server_url), |k| Ok(k.into()))?),
+            admin_fingerprint: Some(key_fingerprint(self.root_admin())?),
             nonce_hashes: vec![],
             prefills: None,
             sealed: serde_json::to_string(&AdminSeal::new(&serde_json::to_vec(&content)?, &self.admin_recipients(admin)?)?)?,
@@ -563,7 +574,9 @@ impl Tenant {
     pub fn invitations(&self, admin: Option<&Identity>) -> Result<Vec<Invitation>> {
         let d = self.directory()?;
         let mut all: Vec<Invitation> = d.invitations.iter().filter_map(|(_, v)| Invitation::read(v)).collect();
+        let root = key_fingerprint(self.root_admin())?;
         for i in &mut all {
+            i.admin_fingerprint = Some(root.clone());
             if let Some((c, _)) = admin.and_then(|a| i.open(a)) {
                 (i.rows, i.label) = (Some(c.rows), c.label);
             }
@@ -575,7 +588,8 @@ impl Tenant {
         let doc = format!("{PREFIX}{id}");
         let d = self.directory()?;
         let found = d.invitations.iter().find(|(i, _)| *i == doc).and_then(|(_, v)| Invitation::read(v));
-        Ok(found.filter(|i| i.id == id))
+        let root = key_fingerprint(self.root_admin())?;
+        Ok(found.filter(|i| i.id == id).map(|i| Invitation { admin_fingerprint: Some(root), ..i }))
     }
 
     fn change_invitation(&self, admin: &Identity, id: &str, change: impl FnOnce(&mut Invitation, &mut Content)) -> Result<Invitation> {

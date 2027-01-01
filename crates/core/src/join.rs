@@ -3,6 +3,8 @@
 //! tenant. The tenant's own key comes later through the directory, encrypted for the
 //! person.
 use crate::crypto::{b64, challenge_bytes, rsa_wrap, seal_for, unb64, EncryptedPrivateKey, Identity};
+use crate::invitations::key_fingerprint;
+use crate::join_inbox::InvitationRefused;
 use crate::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use crate::people::Device;
 use crate::person::SelfGrant;
@@ -285,6 +287,21 @@ pub struct Delivery {
     pub identity_hashes: Vec<String>,
 }
 
+impl Delivery {
+    /// Fails if this is not the tenant somebody was invited to. A server could hand out another one,
+    /// with an administrator of its own. `admin_fingerprint` is the one in the link, if it has one.
+    pub fn expect(&self, tenant: &str, admin_fingerprint: Option<&str>) -> Result<()> {
+        let is_it = self.tenant_id.eq_ignore_ascii_case(tenant)
+            && match admin_fingerprint {
+                Some(f) => key_fingerprint(&self.admin_signing_public_key).is_ok_and(|k| k == f),
+                None => true,
+            };
+        let message = "The server offers another tenant than the one in the invitation".into();
+        ensure!(is_it, InvitationRefused { status: 409, code: Some("tenant_mismatch".into()), message });
+        Ok(())
+    }
+}
+
 /// A new tenant.
 pub struct NewTenant<'a> {
     pub id: &'a str,
@@ -513,7 +530,8 @@ impl Tenant {
         let user = PrivateUserId { username: name.into(), ..user.clone() };
         Self::open(id, admin, &user, password, keys, at)
     }
-    /// The same with what a server handed out. Sync the directory next.
+    /// The same with what a server handed out. Sync the directory next. Whoever was invited
+    /// checks it with [`Delivery::expect`] first.
     pub fn from_delivery(
         d: &Delivery,
         user: &PrivateUserId,
