@@ -491,6 +491,11 @@ impl App {
             Request::CreateKey { id, title, comment, members } => {
                 json(self.create_key(&id, title.as_deref(), comment.as_deref(), &refs(&members))?)
             }
+            Request::CreateLocalKey { id } => json(self.create_local_key(&id)?),
+            Request::RenewKey { id } => json(self.renew_key(&id)?),
+            Request::RemoveLocalKey { id } => json(self.remove_local_key(&id)?),
+            Request::ExportKeys { ids, password } => json(self.export_keys(&refs(&ids), &password)?),
+            Request::ImportKeys { file, password } => json(self.import_keys(&file, &password)?),
             Request::ShareKey { id, members } => json(self.share_key(&id, &refs(&members))?),
             Request::UnshareKey { id, members } => json(self.unshare_key(&id, &refs(&members))?),
             Request::DeleteKey { id } => json(self.delete_key(&id)?),
@@ -631,6 +636,23 @@ enum Request {
         title: Option<String>,
         comment: Option<String>,
         members: Vec<String>,
+    },
+    CreateLocalKey {
+        id: String,
+    },
+    RenewKey {
+        id: String,
+    },
+    RemoveLocalKey {
+        id: String,
+    },
+    ExportKeys {
+        ids: Vec<String>,
+        password: String,
+    },
+    ImportKeys {
+        file: String,
+        password: String,
     },
     ShareKey {
         id: String,

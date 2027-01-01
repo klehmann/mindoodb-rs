@@ -393,6 +393,42 @@ let _ = run(administration.set_rule(mindoodb.AccessRule {
 read, not even the administrator. `readers`, `add_readers` and `remove_readers` change that. For whole databases, `team.keys()` makes keys that only
 some people have: `create`, `share`, and `set_for_database`.
 
+**Keys of your own** need no administrator. They are only on this device until they are passed on in a file with a password:
+
+```blood
+let _ = run(team.keys().create_local("diary"))?
+let id = run(notes.create_with_key("diary", Note { title: "Dear diary" }))?
+let file = run(team.keys().export_keys(["diary"], password))?               // a text, to save or to send
+let _ = run(team.keys().import_keys(file, password))?                       // on another device of the same tenant
+```
+
+Importing once is enough, but a program can also do it at every start: what is there already stays as it is. Whoever has the file and the password
+can read what was written with the keys. Without the key, nobody can open the documents again, so keep a copy. `renew` makes a new version for what
+comes; the others need a new file then. MindooDB Haven reads and writes the same files.
+
+**The members of a chat.** Make one document for the chat, whose readers are its members, and let every message have its readers from there. Every
+member can add and remove others, without an administrator:
+
+```blood
+let chat = team.database("chat")
+let lunch = run(chat.create_for(["Ben Miller/Acme"], Room { name: "Lunch" }))?
+let message = run(chat.create_with_readers_of(lunch, Message { text: "Pizza?" }))?
+let _ = run(chat.add_readers_without_history(lunch, ["Cleo Jones/Acme"]))?  // only what comes from now on
+let _ = run(chat.reveal_history(lunch, ["Cleo Jones/Acme"]))?               // what was there before, too
+let _ = run(chat.remove_readers(lunch, ["Ben Miller/Acme"]))?               // nothing of what comes
+let _ = run(chat.live_among_readers_of(lunch).send("typing", Typing {}))?   // only the members get it
+```
+
+- `add_readers` lets somebody in with all earlier messages. `readers` tells for everybody whether they see them, as `sees_history`.
+- `remove_readers` also makes a new key, and so does `renew_readers_key` without removing anybody, for example after a phone was lost.
+- Whoever is removed keeps the messages they had. The document of the chat leaves their list, because it goes on without them.
+- If your tenant has limits, see `set_access`, a member needs the right to make a snapshot of the chat for `add_readers_without_history`. An
+  administrator allows it for the database once: a rule for `.Snapshot` that is for everyone.
+- If two people change the members at the same time, `repair_readers` makes sure that exactly those on the list can read what comes.
+- What stays hidden from a new member are the older messages, each of which is a document of its own. Of the document of the chat itself they can
+  find out everything, such as earlier names and members. An older message that is changed very often after they came, about a hundred times, they
+  can read at some point, too.
+
 **Guests** need no tenant. An administrator allows links with `team.guests().set_access(..)`. Then `create_read_link` gives a link to a copy of one
 document, and `create_upload_link` one to hand documents in:
 

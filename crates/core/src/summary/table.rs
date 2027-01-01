@@ -540,6 +540,11 @@ impl Table {
         let entries = self.all(&Condition::since(at.seq), &Select { order: Some("seq".into()), ..Default::default() })?;
         Ok(Some(SummaryChanges { position: self.state.position.clone(), entries, removed }))
     }
+    /// The keys that the rows were read with. None if nothing came or went since `keys`.
+    pub fn used_keys(&self, keys: &str) -> Result<Option<Vec<String>>> {
+        let used = (self.keys.as_deref() != Some(keys)).then(|| self.strings("SELECT DISTINCT key_id FROM row"));
+        self.noting(used.transpose())
+    }
     pub fn strings(&self, sql: &str) -> Result<Vec<String>> {
         let mut q = self.db.prepare_cached(sql)?;
         let rows = q.query_map([], |r| r.get(0))?;

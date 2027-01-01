@@ -858,7 +858,47 @@ fn more_for_administrators() -> Result<()> {
     assert_eq!(keys.of_database("minutes")?.as_deref(), Some("board"));
     keys.set_for_database("minutes", None)?;
     keys.delete("board")?;
-    assert!(keys.all()?.is_empty());
+    assert!(!keys.all()?[0].is_shared);
+
+    // One that somebody made without an administrator, in a file.
+    let chat = cleo.database("chat");
+    cleo.keys().create_local("diary")?;
+    chat.create_with_key("diary", &json!({ "text": "Dear diary" }))?;
+    cleo.keys().renew("diary")?;
+    let file = cleo.keys().export_keys(&["diary"], "pass")?;
+    assert_eq!(ben.keys().import_keys(&file, "wrong").unwrap_err().kind(), ErrorKind::WrongPassword);
+    assert_eq!(ben.keys().import_keys(&file, "pass")?, ["diary"]);
+    let talk = |team: &Tenant| team.database("chat").query::<mindoodb::Value>(&Query::default()).unwrap().len();
+    let sync_chat = || (0..2).for_each(|_| sync(&["chat"]));
+    sync_chat();
+    assert_eq!((talk(&anna), talk(&ben)), (0, 1));
+    ben.keys().remove_local("diary")?;
+    assert_eq!(talk(&ben), 0);
+
+    // The members of a chat.
+    let group = chat.create_for(&[], &json!({ "name": "Lunch" }))?;
+    let first = chat.create_with_readers_of(&group, &json!({ "text": "One" }))?;
+    assert!(chat.add_readers_without_history(&group, &["Ben Miller/Acme"]).is_err());
+    let rule = AccessRule { everyone: true, ..AccessRule::allow(AccessOperation::Snapshot, "chat") };
+    administration.set_rule(&rule)?;
+    sync_chat();
+    chat.add_readers_without_history(&group, &["Ben Miller/Acme"])?;
+    sync_chat();
+    assert_eq!(talk(&ben), 1);
+    assert_eq!(chat.readers(&first)?.unwrap().iter().filter(|r| !r.sees_history).count(), 1);
+    let how = mindoodb::Creating { readers_of: Some(&group), id_prefix: Some("msg"), ..Default::default() };
+    ben.database("chat").create_with(&json!({ "text": "Two" }), &how)?;
+    chat.reveal_history(&group, &["Ben Miller/Acme"])?;
+    sync_chat();
+    assert_eq!((talk(&ben), talk(&anna)), (3, 0));
+    assert_eq!((ben.database("chat").readers_of(&first)?, chat.readers_of(&group)?), (Some(group.clone()), None));
+    chat.remove_readers(&group, &["Ben Miller/Acme"])?;
+    chat.renew_readers_key(&group)?;
+    assert!(!chat.repair_readers(&group)?);
+    chat.create_with_readers_of(&group, &json!({ "text": "Three" }))?;
+    sync_chat();
+    // The messages stay, the document of the chat goes.
+    assert_eq!(talk(&ben), 2);
 
     // Erased everywhere.
     administration.purge("notes", &[&secret], Some("By mistake"))?;

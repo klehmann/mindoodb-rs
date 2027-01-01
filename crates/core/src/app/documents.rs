@@ -29,6 +29,8 @@ enum Ask {
         readers: Option<Vec<String>>,
         /// Or for all who have this one, see `App::keys`.
         key: Option<String>,
+        /// Or for those who can read this document, now and later.
+        readers_of: Option<String>,
         /// The id starts with it and `_`.
         id_prefix: Option<String>,
     },
@@ -36,9 +38,29 @@ enum Ask {
     Readers {
         id: String,
     },
+    /// The document whose readers can read this one, see `Create`. Null if it is none.
+    ReadersOf {
+        id: String,
+    },
     AddReaders {
         id: String,
         readers: Vec<String>,
+        /// They see nothing that was written before.
+        #[serde(default)]
+        without_history: bool,
+    },
+    /// What was written before they were added `without_history`.
+    RevealHistory {
+        id: String,
+        readers: Vec<String>,
+    },
+    /// What is written from now on has a new key, for the same readers.
+    RenewReadersKey {
+        id: String,
+    },
+    /// After several people changed the readers at the same time. Whether there was something to do.
+    RepairReaders {
+        id: String,
     },
     RemoveReaders {
         id: String,
@@ -107,7 +129,7 @@ fn people(names: &[String]) -> Result<Vec<Reader>> {
     names.iter().map(|n| Ok(Reader::User(full_name(n)?))).collect()
 }
 fn shown(l: &Listed) -> Value {
-    json!({ "id": l.id, "label": l.label, "isDevice": l.is_device })
+    json!({ "id": l.id, "label": l.label, "isDevice": l.is_device, "seesHistory": l.history_from.is_none() })
 }
 /// Somebody who is not found is an error, and not left out.
 const ALL: ReaderOptions = ReaderOptions { without_me: false, strict: true, without_history: false, signer: None };
@@ -119,23 +141,52 @@ impl App {
         let name = db;
         let db = self.db(db)?;
         let out = match ask {
-            Ask::Create { fields, readers, key, id_prefix } => {
-                ensure!(readers.is_none() || key.is_none(), "a document has readers or a key, not both");
+            Ask::Create { fields, readers, key, readers_of, id_prefix } => {
+                let ways = [readers.is_some(), key.is_some(), readers_of.is_some()];
+                ensure!(ways.into_iter().filter(|w| *w).count() < 2, "a document has readers, a key or the readers of another one");
                 let readers = readers.as_deref().map(people).transpose()?;
                 let (key_id, id_prefix) = (key.as_deref(), id_prefix.as_deref());
-                json!(db.create_doc(NewDoc { values: fields, readers, key_id, id_prefix, strict: true, ..Default::default() })?.id)
+                let group = readers_of.as_deref();
+                json!(db.create_doc(NewDoc { values: fields, readers, key_id, group, id_prefix, strict: true, ..Default::default() })?.id)
             }
             Ask::Readers { id } => {
-                let doc = db.get(&id)?;
+                let mut doc = db.get(&id)?;
+                if let Some(group) = doc.group() {
+                    doc = db.get(group)?;
+                }
                 if doc.is_sealed() {
                     doc.readers()?.iter().map(shown).collect()
                 } else {
                     Value::Null
                 }
             }
-            Ask::AddReaders { id, readers } => {
-                db.add_readers(&mut db.get(&id)?, &people(&readers)?, &ALL)?;
+            Ask::ReadersOf { id } => json!(db.get(&id)?.group()),
+            Ask::AddReaders { id, readers, without_history } => {
+                // They would not see the document itself: its first change is closed to them, and nobody takes the snapshot.
+                let may = || self.can(super::Operation::Snapshot, db.id(), Some(&id), None).map(|d| d.allowed);
+                ensure!(
+                    !without_history || may()?,
+                    "readers without the history need a snapshot of the document, which the rules of this tenant do not let you make; \
+                     an administrator can allow it with a rule for snapshots"
+                );
+                db.add_readers(&mut db.get(&id)?, &people(&readers)?, &ReaderOptions { without_history, ..ALL })?;
                 Value::Null
+            }
+            Ask::RevealHistory { id, readers } => {
+                db.reveal_history(&mut db.get(&id)?, &people(&readers)?, &ALL)?;
+                Value::Null
+            }
+            Ask::RenewReadersKey { id } => {
+                db.repair_readers(&mut db.get(&id)?, &ReaderOptions { strict: false, ..ALL })?;
+                Value::Null
+            }
+            Ask::RepairReaders { id } => {
+                let mut doc = db.get(&id)?;
+                let is_needed = db.needs_repair(&doc)?.is_some();
+                if is_needed {
+                    db.repair_readers(&mut doc, &ReaderOptions { strict: false, ..ALL })?;
+                }
+                json!(is_needed)
             }
             Ask::RemoveReaders { id, readers } => {
                 db.remove_readers(&mut db.get(&id)?, &people(&readers)?, &ALL)?;

@@ -7,6 +7,8 @@ pub struct Live { priv db: Database, priv key: Option<str> }
 /// Messages that no server and no device keeps. What must arrive belongs in a document. With a `key` of `Tenant.keys`, only those who have it
 /// can read them, and only those who listen with it hear of them.
 pub fn Database.live(db: Database, key: Option<str> = .None) -> Live { Live { db: db.clone(), key: key.clone() } }
+/// The same among the readers of this document, such as the members of a chat, see `Database.create_with_readers_of`.
+pub fn Database.live_among_readers_of(db: Database, id: str) -> Live { Live { db: db.clone(), key: .Some("$$sealed:$id") } }
 
 /// Something that a person sent.
 @derive(Eq, Show, std.Json)

@@ -41,12 +41,19 @@ class Doc {
 
 /// Somebody who can read a document that not everybody can read.
 class Reader {
-  Reader._(Json r) : id = r['id'] as String, label = r['label'] as String?, isDevice = r['isDevice'] as bool;
+  Reader._(Json r)
+    : id = r['id'] as String,
+      label = r['label'] as String?,
+      isDevice = r['isDevice'] as bool,
+      seesHistory = r['seesHistory'] as bool;
 
   /// The name of a person, such as `cn=Anna Smith/o=Acme`, or the key of a device.
   final String id;
   final String? label;
   final bool isDevice;
+
+  /// Whether they can read what was written before they came, see `addReadersWithoutHistory`.
+  final bool seesHistory;
 }
 
 /// Two people set the same field without knowing of each other.
@@ -295,14 +302,15 @@ class Database {
 
   /// Messages to whoever uses this database right now, such as "is typing" or who looks at what. The server passes them on
   /// encrypted, and nobody keeps them: what has to last belongs in a document. With [key], one of `Tenant.keys`, only
-  /// those get them who listen with the same one.
+  /// those get them who listen with the same one. With [readersOf] only the readers of this document, see [create].
   ///
   /// ```dart
   /// final live = team['chat'].live();
   /// final listening = live.messages.listen((m) => print('${m.from} ${m.kind} ${m.data}'));
   /// await live.send('typing', {'room': 'lobby'});
   /// ```
-  LiveChannel live({String? key}) => LiveChannel(_core, name, key);
+  LiveChannel live({String? key, String? readersOf}) =>
+      LiveChannel(_core, name, readersOf == null ? key : '\$sealed:$readersOf');
 
   // ---- documents
 
@@ -310,10 +318,21 @@ class Database {
   /// the administrator. They are people of the tenant, by their names. Or with a [key], all who have that one: see
   /// `Tenant.keys`. With [idPrefix] the id starts with it and `_`: small letters and digits, a letter first, at most ten.
   /// For databases with several kinds of documents, see [query].
-  Future<String> create(Json fields, {List<String>? readers, String? key, String? idPrefix}) async =>
-      readers == null && key == null && idPrefix == null
+  ///
+  /// Or with [readersOf] the readers of that document can read it, now and later: who comes there can read this one,
+  /// too, and who is taken from there cannot read what comes. So the members of a chat are the readers of one document,
+  /// and every message is a document with them. Only for those who can read [readersOf] themselves.
+  Future<String> create(Json fields, {List<String>? readers, String? key, String? readersOf, String? idPrefix}) async =>
+      readers == null && key == null && readersOf == null && idPrefix == null
       ? await _core.createDoc(db: name, fields: encodeValues(fields))
-      : await _ask('create', {'fields': jsonDecode(encodeValues(fields)), 'readers': readers, 'key': key, 'idPrefix': idPrefix}) as String;
+      : await _ask('create', {
+              'fields': jsonDecode(encodeValues(fields)),
+              'readers': readers,
+              'key': key,
+              'readersOf': readersOf,
+              'idPrefix': idPrefix,
+            })
+            as String;
 
   /// Null if there is no such document.
   Future<Json?> document(String id) async => _object(await _core.doc(db: name, id: id));
@@ -386,8 +405,29 @@ class Database {
     final all => _list(all, Reader._),
   };
 
+  /// The document that it has its readers from, see `create`. Null if it has none.
+  Future<String?> readersOf(String id) async => await _ask('readersOf', {'id': id}) as String?;
+
   /// They can read all of it from now on, with its history and files. Only for documents that have readers.
   Future<void> addReaders(String id, List<String> names) => _ask('addReaders', {'id': id, 'readers': names});
+
+  /// They can read what is written from now on. For a document that others have their readers from, such as that of a
+  /// chat: they cannot open the older messages. Of `id` itself they can read everything, as it is a part of how
+  /// documents are kept, so this does not hide what a single document said before. `revealHistory` shows them the rest.
+  Future<void> addReadersWithoutHistory(String id, List<String> names) =>
+      _ask('addReaders', {'id': id, 'readers': names, 'withoutHistory': true});
+
+  /// For those who came with `addReadersWithoutHistory`: they can read what was written before, too. That cannot be
+  /// taken back.
+  Future<void> revealHistory(String id, List<String> names) => _ask('revealHistory', {'id': id, 'readers': names});
+
+  /// What is written from now on has a new key, for the same readers. `removeReaders` does that by itself.
+  Future<void> renewReadersKey(String id) => _ask('renewReadersKey', {'id': id});
+
+  /// After several people changed the readers at the same time, offline for example: makes sure that exactly those on
+  /// the list can read what comes. Returns whether there was something to do. Any reader can call it, as often as they
+  /// like.
+  Future<bool> repairReaders(String id) async => await _ask('repairReaders', {'id': id}) as bool;
 
   /// They keep what they have, but cannot read what is written from now on.
   Future<void> removeReaders(String id, List<String> names) => _ask('removeReaders', {'id': id, 'readers': names});

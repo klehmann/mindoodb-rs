@@ -532,7 +532,49 @@ void main() {
     expect(await keys.ofDatabase('minutes'), 'board');
     await keys.setForDatabase('minutes', null);
     await keys.delete('board');
-    expect((await keys.all()).length, 0);
+    expect((await keys.all()).single.isShared, false);
+
+    // One that somebody made without an administrator, in a file.
+    final chat = cleo['chat'];
+    await cleo.keys.createLocal('diary');
+    await chat.create({'text': 'Dear diary'}, key: 'diary');
+    await cleo.keys.renew('diary');
+    final file = await cleo.keys.exportKeys(['diary'], password: 'pass');
+    await expectLater(ben.keys.importKeys(file, password: 'wrong'), throwsA(isA<MindooException>()));
+    expect(await ben.keys.importKeys(file, password: 'pass'), ['diary']);
+    Future<int> talk(Tenant team) async => (await team['chat'].query()).length;
+    Future<void> syncChat() async {
+      await sync(['chat']);
+      await sync(['chat']);
+    }
+
+    await syncChat();
+    expect((await talk(anna), await talk(ben)), (0, 1));
+    await ben.keys.removeLocal('diary');
+    expect(await talk(ben), 0);
+
+    // The members of a chat.
+    final group = await chat.create({'name': 'Lunch'}, readers: []);
+    final first = await chat.create({'text': 'One'}, readersOf: group);
+    await expectLater(chat.addReadersWithoutHistory(group, ['Ben Miller/Acme']), throwsA(isA<MindooException>()));
+    await administration.setRule(const AccessRule(AccessOperation.snapshot, database: 'chat', everyone: true));
+    await syncChat();
+    await chat.addReadersWithoutHistory(group, ['Ben Miller/Acme']);
+    await syncChat();
+    expect(await talk(ben), 1);
+    expect((await chat.readers(first))!.where((r) => !r.seesHistory).length, 1);
+    await ben['chat'].create({'text': 'Two'}, readersOf: group, idPrefix: 'msg');
+    await chat.revealHistory(group, ['Ben Miller/Acme']);
+    await syncChat();
+    expect((await talk(ben), await talk(anna)), (3, 0));
+    expect((await ben['chat'].readersOf(first), await chat.readersOf(group)), (group, null));
+    await chat.removeReaders(group, ['Ben Miller/Acme']);
+    await chat.renewReadersKey(group);
+    expect(await chat.repairReaders(group), false);
+    await chat.create({'text': 'Three'}, readersOf: group);
+    await syncChat();
+    // The messages stay, the document of the chat goes.
+    expect(await talk(ben), 2);
 
     // Erased everywhere.
     await administration.purge('notes', [secret], reason: 'By mistake');
