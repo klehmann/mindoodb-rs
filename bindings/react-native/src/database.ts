@@ -214,15 +214,16 @@ export class Database<T extends object = Fields> {
   /**
    * Returns the id of the new document. With `readers` only they and the person at this device can read it, not even
    * the administrator. They are people of the tenant, by their names. Or with a `key`, all who have that one: see
-   * `Tenant.keys`. With `idPrefix` the id starts with it and `_`: small letters and digits, a letter first, at most ten.
-   * For databases with several kinds of documents, see `idPrefix` of {@link Query}.
+   * `Tenant.keys`. Or with a `group`, the id of a document of this database that has readers: all who can read that one,
+   * also those who are added there later. With `idPrefix` the id starts with it and `_`: small letters and digits, a
+   * letter first, at most ten. For databases with several kinds of documents, see `idPrefix` of {@link Query}.
    */
   create(
     fields: { [F in keyof T]: unknown },
-    { readers, key, idPrefix }: { readers?: string[]; key?: string; idPrefix?: string } = {},
+    { readers, key, group, idPrefix }: { readers?: string[]; key?: string; group?: string; idPrefix?: string } = {},
   ): Promise<string> {
-    if (readers || key !== undefined || idPrefix !== undefined)
-      return this.ask('create', { fields: JSON.parse(encodeValues(fields)), readers, key, idPrefix });
+    if (readers || key !== undefined || group !== undefined || idPrefix !== undefined)
+      return this.ask('create', { fields: JSON.parse(encodeValues(fields)), readers, key, group, idPrefix });
     return this.core.createDoc(this.name, encodeValues(fields));
   }
   /** Undefined if there is no such document. */
@@ -291,8 +292,16 @@ export class Database<T extends object = Fields> {
     return (await this.ask('readers', { id })) ?? undefined;
   }
   /** They can read all of it from now on, with its history and files. Only for documents that have readers. */
-  async addReaders(id: string, ...readers: string[]): Promise<void> {
-    await this.ask('addReaders', { id, readers });
+  addReaders(id: string, ...readers: string[]): Promise<void>;
+  /**
+   * With `withoutHistory` they read the document as it is now and what comes later, but nothing that was written before,
+   * also not in the documents that were created with it as `group`.
+   */
+  addReaders(id: string, readers: string[], options: { withoutHistory?: boolean }): Promise<void>;
+  async addReaders(id: string, first?: string | string[], ...more: unknown[]): Promise<void> {
+    if (!Array.isArray(first)) return void (await this.ask('addReaders', { id, readers: first === undefined ? [] : [first, ...more] }));
+    const { withoutHistory } = (more[0] ?? {}) as { withoutHistory?: boolean };
+    await this.ask('addReaders', { id, readers: first, withoutHistory });
   }
   /** They keep what they have, but cannot read what is written from now on. */
   async removeReaders(id: string, ...readers: string[]): Promise<void> {

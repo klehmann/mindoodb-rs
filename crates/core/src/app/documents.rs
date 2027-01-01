@@ -31,6 +31,8 @@ enum Ask {
         key: Option<String>,
         /// The id starts with it and `_`.
         id_prefix: Option<String>,
+        /// Or for the readers of this document, whoever they are from now on.
+        group: Option<String>,
     },
     /// Null if everybody with the key of the database can read it.
     Readers {
@@ -39,6 +41,9 @@ enum Ask {
     AddReaders {
         id: String,
         readers: Vec<String>,
+        /// They read the document as it is now, but nothing that was written before.
+        #[serde(default)]
+        without_history: bool,
     },
     RemoveReaders {
         id: String,
@@ -119,11 +124,12 @@ impl App {
         let name = db;
         let db = self.db(db)?;
         let out = match ask {
-            Ask::Create { fields, readers, key, id_prefix } => {
-                ensure!(readers.is_none() || key.is_none(), "a document has readers or a key, not both");
+            Ask::Create { fields, readers, key, id_prefix, group } => {
+                let ways = [readers.is_some(), key.is_some(), group.is_some()];
+                ensure!(ways.iter().filter(|w| **w).count() < 2, "a document has readers, a key or a group, only one of them");
                 let readers = readers.as_deref().map(people).transpose()?;
-                let (key_id, id_prefix) = (key.as_deref(), id_prefix.as_deref());
-                json!(db.create_doc(NewDoc { values: fields, readers, key_id, id_prefix, strict: true, ..Default::default() })?.id)
+                let (key_id, id_prefix, group) = (key.as_deref(), id_prefix.as_deref(), group.as_deref());
+                json!(db.create_doc(NewDoc { values: fields, readers, key_id, id_prefix, group, strict: true, ..Default::default() })?.id)
             }
             Ask::Readers { id } => {
                 let doc = db.get(&id)?;
@@ -133,8 +139,8 @@ impl App {
                     Value::Null
                 }
             }
-            Ask::AddReaders { id, readers } => {
-                db.add_readers(&mut db.get(&id)?, &people(&readers)?, &ALL)?;
+            Ask::AddReaders { id, readers, without_history } => {
+                db.add_readers(&mut db.get(&id)?, &people(&readers)?, &ReaderOptions { without_history, ..ALL })?;
                 Value::Null
             }
             Ask::RemoveReaders { id, readers } => {

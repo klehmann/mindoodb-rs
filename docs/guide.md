@@ -3095,6 +3095,20 @@ The person at this device always has it, too. `share` gives it to somebody else,
 takes it back: their devices delete it, and what the others write from then on has a new one. `setForDatabase` needs limits, see
 [`setAccess`](#groups-rights-and-people-who-leave).
 
+<!-- for react-native,web,node -->
+Without an administrator, a document with readers can keep the list for others. Create them with its id as their `group`, and whoever reads
+the first one can read them, too:
+
+```ts
+const project = await notes.create({ title: 'New office' }, { readers: ['Ben Miller/Acme'] });
+await notes.create({ title: 'First offer' }, { group: project });
+await notes.addReaders(project, ['Carla Jones/Acme'], { withoutHistory: true });
+```
+
+With `withoutHistory` somebody new can read the first document as it is now, and of the others only what is written from then on. Otherwise
+they can read everything, also what was there before.
+<!-- end -->
+
 ### Links for guests
 
 Somebody who is not in the tenant can read one document, or hand some in, with a link and a PIN. An administrator allows it once:

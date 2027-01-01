@@ -1999,6 +1999,50 @@ fn documents_for_some_people() {
     assert!(!titles(&ben).contains(&"New salaries".into()));
 }
 
+/// Somebody who comes later reads what is written from then on, in the document itself and in those of its group.
+#[test]
+fn readers_without_the_history() {
+    let dir = Dir::new("app-late-readers");
+    let ([anna, ben], _, _running) = team(&dir, [Arc::new(Loopback::default()), Arc::new(Loopback::default())]);
+    let ask =
+        |app: &App, request: Value| -> Value { serde_json::from_str(&app.documents("notes", &request.to_string()).unwrap()).unwrap() };
+    let create = |title: &str, more: (&str, Value)| {
+        ask(&anna, json!({ "do": "create", "fields": { "title": title }, more.0: more.1 })).as_str().unwrap().to_string()
+    };
+    let both = || [&anna, &ben].map(|app| app.sync(&["notes"]).unwrap());
+    let sorted = |app: &App| {
+        let mut all = titles(app);
+        all.sort();
+        all
+    };
+    let past = |app: &App, id: &str| {
+        let all: Value = serde_json::from_str(&app.history("notes", id, 0, 50).unwrap()).unwrap();
+        let first = all["changes"].as_array().unwrap().iter().min_by_key(|c| c["at"].as_i64()).unwrap()["id"].clone();
+        app.doc_after("notes", id, first.as_str().unwrap()).ok().flatten().unwrap_or_default()
+    };
+
+    let [whole, late] = ["whole", "late"].map(|name| {
+        let id = create("Draft", ("readers", json!([])));
+        anna.update_doc("notes", &id, &json!({ "title": name }).to_string()).unwrap();
+        create(&format!("old, {name}"), ("group", json!(id)));
+        id
+    });
+    ask(&anna, json!({ "do": "addReaders", "id": whole, "readers": ["Ben/Team"] }));
+    ask(&anna, json!({ "do": "addReaders", "id": late, "readers": ["Ben/Team"], "withoutHistory": true }));
+    create("new, late", ("group", json!(late)));
+    both();
+    assert_eq!(sorted(&ben), ["late", "new, late", "old, whole", "whole"]);
+    assert_eq!(sorted(&anna), ["late", "new, late", "old, late", "old, whole", "whole"]);
+    assert!(past(&ben, &whole).contains("Draft") && past(&anna, &late).contains("Draft"));
+    assert!(!past(&ben, &late).contains("Draft"), "{}", past(&ben, &late));
+
+    // Whoever leaves the group reads nothing new in it.
+    ask(&anna, json!({ "do": "removeReaders", "id": late, "readers": ["Ben/Team"] }));
+    create("after", ("group", json!(late)));
+    both();
+    assert!(titles(&anna).contains(&"after".into()) && !titles(&ben).contains(&"after".into()));
+}
+
 /// Nobody has what this test needs before `sync` on both sides.
 fn told(apps: &[&App]) {
     apps.iter().for_each(|a| assert_eq!(a.sync(&[]).unwrap().refused, 0));

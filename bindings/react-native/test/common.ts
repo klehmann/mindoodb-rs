@@ -329,6 +329,11 @@ test('more with documents', async (dir, assert: Assert) => {
   const mine = await notes.create({ title: 'Mine' }, { readers: [] });
   assert.deepEqual((await notes.readers(mine))!.map((r) => r.isDevice), [false]);
   await assert.rejects(notes.addReaders(mine, 'nobody/team'), /nobody/);
+  await assert.rejects(notes.addReaders(mine, ['nobody/team'], { withoutHistory: true }), /nobody/);
+  const along = await notes.create({ title: 'Along' }, { group: mine });
+  await assert.rejects(notes.addReaders(along, 'anna/team'), new RegExp(mine));
+  await assert.rejects(notes.create({ title: 'Both' }, { group: mine, readers: [] }), /only one/);
+  await notes.delete(along);
   const id = await notes.create({ title: 'One', state: atomic('new') });
   assert.equal(await notes.readers(id), undefined);
 

@@ -30,6 +30,29 @@ fn readers() {
 }
 
 #[test]
+fn for_the_readers_of_another() {
+    let (_dir, app) = app("documents-group");
+    let create = |more: Value| {
+        let mut request = json!({ "do": "create", "fields": { "title": "One" } });
+        request.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        ask(&app, "notes", request)
+    };
+    let group = create(json!({ "readers": [] })).unwrap();
+    let id = create(json!({ "group": group, "idPrefix": "note" })).unwrap();
+    assert!(id.as_str().unwrap().starts_with("note_") && app.doc("notes", id.as_str().unwrap()).unwrap().is_some());
+    // The list is the one of the group.
+    let wrong = ask(&app, "notes", json!({ "do": "addReaders", "id": id, "readers": ["Ada/Test"] })).unwrap_err();
+    assert!(wrong.to_string().contains(group.as_str().unwrap()), "{wrong}");
+    let open = create(json!({})).unwrap();
+    assert!(create(json!({ "group": open })).is_err() && create(json!({ "group": "nothing" })).is_err());
+    for more in
+        [json!({ "group": group, "readers": [] }), json!({ "group": group, "key": "default" }), json!({ "readers": [], "key": "default" })]
+    {
+        assert!(create(more.clone()).unwrap_err().to_string().contains("only one"), "{more}");
+    }
+}
+
+#[test]
 fn copies() {
     let (_dir, app) = app("documents-copies");
     let id = app.create_doc("notes", r#"{ "title": "One" }"#).unwrap();
