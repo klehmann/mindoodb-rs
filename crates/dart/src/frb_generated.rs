@@ -2956,7 +2956,7 @@ fn wire__crate__api__Mindoo_update_view_impl(
             let api_milliseconds = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move || {
+                transform_result_sse::<_, crate::api::MindooException>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false),
