@@ -100,14 +100,7 @@ impl App {
         let admin = self.need_admin()?;
         let mut push: Vec<Recipient> = vec![];
         for name in people {
-            // Whoever was removed from the tenant has no device that could open it.
-            if self.tenant.user_devices(name)?.is_empty() {
-                continue;
-            }
-            push.push(match self.tenant.wrap_key_for_user(&d.key_id, name)? {
-                Some(r) => r,
-                None => self.tenant.wrap_key_for_devices(&d.key_id, name)?,
-            });
+            push.extend(self.tenant.wrap_key_again(Some(d), &d.key_id, name)?);
         }
         let versions = self.tenant.key_versions(&d.key_id);
         let (title, comment) = (d.title.as_deref(), d.comment.as_deref());
