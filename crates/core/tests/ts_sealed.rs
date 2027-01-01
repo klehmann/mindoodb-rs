@@ -11,8 +11,10 @@ use mindoodb_core::copy::{CopyOptions, Target};
 use mindoodb_core::db::{Db, NewDoc};
 use mindoodb_core::doc::Document;
 use mindoodb_core::files::NewFile;
+use mindoodb_core::fulltext::TextConfig;
 use mindoodb_core::sealed::{DepositKey, Reader};
 use mindoodb_core::tenant::Kind;
+use mindoodb_core::user::PrivateUserId;
 use mindoodb_core::{names, Tenant};
 use readers::*;
 use serde_json::{json, Value};
@@ -764,4 +766,60 @@ fn copies() {
     assert!(b.get(&mine.id).is_err());
     let d = b.get(&shared.id).unwrap();
     assert_eq!(b.read_attachment(&d, &d.attachments().unwrap()[0].attachment_id).unwrap(), b"for two");
+}
+
+/// Nothing may leave the lists only because its key was not known yet: after a restart, or
+/// on a new device that gets the key of its person later than the documents.
+#[test]
+fn stay_in_the_lists() {
+    let (mut f, t) = crew(&["alice", "bob"]);
+    let [alice, bob] = &t[..] else { unreachable!() };
+    let phone = f.device(bob, "phone");
+    let keyless = phone.private_user(PW).unwrap();
+    f.sync_all();
+    let wanted = bob.pending_user_key_devices().unwrap().remove(0);
+    bob.approve_device(&wanted.fingerprint).unwrap();
+    let a = alice.open_db("mail").unwrap();
+    let group = sealed(&a, &[bob], json!({ "text": "apple" })).id;
+    (0..3).for_each(|_| _ = message(&a, &group, "apple").unwrap());
+    (0..4).for_each(|_| _ = sealed(&a, &[bob], json!({ "text": "apple" })));
+    // In the summary, found by a word, and not readable.
+    let lists = |db: &Db| {
+        let (s, text) = (db.summary().unwrap(), db.fulltext_with(TextConfig::on()).unwrap());
+        s.update().unwrap();
+        text.update().unwrap();
+        let hits = text.search(&"apple".into(), None).unwrap().hits.len();
+        (s.len().unwrap(), hits, s.unreadable().unwrap().len())
+    };
+    let [author, reader] = [alice, bob].map(|t| t.private_user(PW).unwrap());
+    for (mut id, name) in [(author, "author"), (reader, "reader"), (keyless, "phone")] {
+        let dir = Dir::new(&format!("sealed-{name}"));
+        let open = |id: &PrivateUserId| Tenant::open(T, admin_pem(), id, PW, bag(), Some(dir.0.clone())).unwrap();
+        {
+            let t = open(&id);
+            let get = |db: &str| pull(&t.open_db(db).unwrap(), &alice.open_db(db).unwrap());
+            get("directory");
+            get("mail");
+            let db = t.open_db("mail").unwrap();
+            if name == "phone" {
+                assert_eq!(lists(&db), (0, 0, 8));
+            }
+            pull(&t.open_db(UD).unwrap(), &bob.open_db(UD).unwrap());
+            settle(&t);
+            assert_eq!(lists(&db), (8, 8, 0), "{name}");
+            seen(&db).iter().for_each(|id| _ = db.get(id).unwrap());
+            t.save_caches().unwrap();
+            id = t.private_user(PW).unwrap();
+        }
+        for _ in 0..2 {
+            let t = open(&id);
+            let db = t.open_db("mail").unwrap();
+            // Each from the cache, before anything else looked for its key.
+            let ids: Vec<String> = db.summary().unwrap().entries().unwrap().into_iter().map(|e| e.doc_id).collect();
+            assert!(ids.len() == 8 && ids.iter().all(|id| db.get(id).is_ok()), "{name}");
+            assert_eq!((db.doc_cache_stats().restored, db.doc_cache_stats().replayed), (8, 0), "{name}");
+            assert_eq!(lists(&db), (8, 8, 0), "{name}");
+            t.save_caches().unwrap();
+        }
+    }
 }
