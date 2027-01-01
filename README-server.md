@@ -379,6 +379,7 @@ Environment variables. After `install.sh` they belong into `server.env`; after a
 | `MINDOODB_ADMIN_ALLOWED_IPS` | addresses or networks from which the server may be administered, such as `203.0.113.7,10.0.0.0/8`. In demo mode tenants can be created only from there too |
 | `MINDOODB_TRUST_PROXY` | how many proxies are in front, so that limits count for each client. `install.sh` sets `1` for Caddy |
 | `MINDOODB_JSON_BODY_LIMIT` | the largest request, `5mb` if not set |
+| `MINDOODB_TRANSFER_MEMORY` | how much memory large uploads and downloads use together, `32mb` if not set. Whoever does not fit in waits for up to five seconds. Very slow connections can go beyond it |
 | `MINDOODB_TENANT_IDLE_MINUTES` | after how many minutes an unused tenant is closed to save memory, `30` if not set, `0` for never |
 | `MINDOODB_DEFAULT_STORE_TYPE` | how new tenants are stored: `sqlite` (the default), `file` or `inmemory` |
 | `MINDOODB_TENANT_MAX_MB` | how many megabytes each tenant may store, in all its databases together. Not set, or `0`: no limit. A full tenant takes nothing new until documents are purged. Its directories still work, so that people can be removed. What this server fetches from other servers is not refused |
