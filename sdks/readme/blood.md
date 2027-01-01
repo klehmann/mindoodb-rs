@@ -4,8 +4,8 @@
 connection, and sync with others through a server that cannot read them. This is MindooDB for [Blood](https://blood-lang.org): for
 programs on a computer, and for apps in [Blood Native](https://github.com/erkamyaman/blood-native).
 
-> **Experimental.** Blood is young and changes with every version. This version is for **Blood 0.0.23** and **Blood Native 0.2.1** and
-> no others. Names may still change.
+> **Experimental.** Blood is young and changes with every version. This version is for programs with **Blood 0.0.29** and for
+> apps with **Blood Native 0.2.2**, which gets its own Blood 0.0.23. Names may still change.
 
 ```blood
 let list = mindoodb.tenant("shopping").database("list")
@@ -44,7 +44,7 @@ Package {
         Dep { name: "mindoodb", source: .Git { url: "https://github.com/klehmann/mindoodb-sdk-blood", tag: "@VERSION@", path: "mindoodb" } }
         Dep { name: "mindoodb_direct", source: .Git { url: "https://github.com/klehmann/mindoodb-sdk-blood", tag: "@VERSION@", path: "direct" }, allow_ffi: true }
     ]
-    ffi: Ffi { macos: Link { lib_dirs: ["mindoodb-lib"] } }
+    ffi: Ffi { links: [Link { lib_dirs: ["mindoodb-lib"] }] }
 }
 ```
 
@@ -119,7 +119,7 @@ What Blood itself prints after `blood crash:` has other addresses, which change 
 
 iOS 17 and Android 9, as a development or release build. Expo Go does not have the library. It comes with the SDK for React Native.
 
-**1.** `npx blood-native@0.2.1 new shop` makes an app. In it:
+**1.** `npx blood-native@0.2.2 new shop` makes an app. In it:
 
 ```sh
 npm install "git+https://github.com/klehmann/mindoodb-sdk-blood.git#@VERSION@" \
@@ -142,7 +142,8 @@ import 'blood-native/entry'
 Dep { name: "mindoodb", source: .Git { url: "https://github.com/klehmann/mindoodb-sdk-blood", tag: "@VERSION@", path: "mindoodb" } }
 ```
 
-Then `npx blood-native sync && blood pkg lock`, and `npx expo run:ios` or `npx expo run:android`.
+Then `npx blood-native sync && BLOOD_TOOLCHAIN=0.0.23 blood pkg lock`, and `npx expo run:ios` or `npx expo run:android`. A newer Blood refuses an app
+of Blood Native 0.2.2 without that variable, `blood check` too.
 
 [The guide](GUIDE.md) goes on from here, with an app of thirty lines first.
 

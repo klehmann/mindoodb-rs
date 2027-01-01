@@ -1,7 +1,7 @@
 # AGENTS.md
 
-MindooDB for Blood 0.0.23, for whoever writes a program or an app with it. Changes to MindooDB itself belong in
-[`mindoodb-rs`](https://github.com/klehmann/mindoodb-rs), of which this repository is made.
+MindooDB for Blood 0.0.29, and for the Blood 0.0.23 that Blood Native 0.2.2 brings along, for whoever writes a program or an app with
+it. Changes to MindooDB itself belong in [`mindoodb-rs`](https://github.com/klehmann/mindoodb-rs), of which this repository is made.
 
 Read [README.md](README.md) for the setup and [GUIDE.md](GUIDE.md) for the rest. `blood show mindoodb.Tenant.ask_to_join` prints one definition, `blood map
 --sig 'mindoodb.*'` all of them. Do not guess names: Blood is newer than what you learned, and `blood guide <topic>` explains it.
