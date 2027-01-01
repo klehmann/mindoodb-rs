@@ -414,7 +414,7 @@ The server and others keep what they have.
 
 ## Limits
 
-- Only Blood 0.0.23 and Blood Native 0.2.1. For programs, only macOS on Apple silicon.
+- Programs only with Blood 0.0.29, and only on macOS with Apple silicon. Apps only with Blood Native 0.2.2, which gets its own Blood 0.0.23.
 - `run` waits, and with it its thread. In an app nothing can wait, which is why the answers are messages.
 - Not here, though other SDKs of MindooDB have it: documents and databases as an archive, words in files, files as streams instead of paths, and
   going through a view with a navigator. Views come in pages.
