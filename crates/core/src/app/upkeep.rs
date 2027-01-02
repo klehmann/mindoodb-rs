@@ -113,7 +113,7 @@ impl App {
     }
     fn witnesses(&self) -> Result<Vec<(String, Option<String>)>> {
         let d = self.tenant.directory()?;
-        let now = d.versions().filter(|(id, _)| id.starts_with(trust::WITNESS)).filter_map(|(_, revs)| revs.last()?.data.as_ref());
+        let now = d.versions().filter(|(id, _)| id.starts_with(trust::WITNESS)).filter_map(|(_, revs)| revs.last());
         let text = |v: &Value, k: &str| v[k].as_str().map(String::from);
         Ok(now.filter_map(|v| Some((text(v, "witnessPublicKey")?, text(v, "serverUrl")))).collect())
     }

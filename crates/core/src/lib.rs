@@ -102,6 +102,7 @@ pub mod uri;
 pub mod user;
 pub mod validate;
 pub mod value;
+mod versions;
 pub mod view;
 pub mod visible;
 pub mod watch;

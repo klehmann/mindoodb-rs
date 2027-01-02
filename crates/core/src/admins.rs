@@ -7,8 +7,9 @@ use crate::crypto::Identity;
 use crate::join::{JoinResponse, SharedKey};
 use crate::keys::{KeyBag, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use crate::people::Device;
-use crate::trust::{admin_doc_id, is_acl, norm, text, Directory, Revision, States, DIRECTORY_DB, HEAD};
+use crate::trust::{admin_doc_id, is_acl, norm, text, Directory, DIRECTORY_DB, HEAD};
 use crate::user::PrivateUserId;
+use crate::versions::{Revision, Shared};
 use crate::{now_ms, uri, Tenant};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -185,7 +186,7 @@ impl Tenant {
     pub fn admin_keys_at(&self, at: i64) -> Result<Vec<AdminKey>> {
         let d = self.directory()?;
         let at_time = time(at);
-        let read = |(key, revs): (&String, &States)| {
+        let read = |(key, revs): (&String, &Shared)| {
             let window = window_at(revs, at_time)?;
             let last = revs.iter().rfind(|r| r.at <= at_time)?;
             let v = last.data.as_ref()?;
