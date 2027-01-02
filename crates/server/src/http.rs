@@ -955,10 +955,21 @@ fn put(c: &Caller, db: &str, entries: Vec<Entry>) -> R<Response> {
     Ok(Json(json!({ "success": true, "receipts": ack.receipts, "rejected": ack.rejected })).into_response())
 }
 
-/// Server-sent events: which databases of the tenant have something new, and messages.
+/// Server-sent events: which databases of the tenant have something new, and messages. The
+/// stream ends when the device loses its access, or the one to a database it listens to.
 async fn events(c: Caller, query: HashMap<String, String>) -> R<Response> {
     let mut news = c.app.news.subscribe();
-    let listener = blocking(move || Listener::new(&c.host, &c.who, c.kind, &query)).await?;
+    let host = Arc::downgrade(&c.host);
+    let from = Arc::new((c.who, c.kind, query));
+    let first = from.clone();
+    let listener = blocking(move || Listener::new(&c.host, &first.0, first.1, &first.2)).await?;
+    let may_stay = move || {
+        let (host, from) = (host.upgrade(), from.clone());
+        blocking(move || {
+            let who = host.as_ref().and_then(|h| h.still_valid(&from.0));
+            Ok(host.zip(who).is_some_and(|(h, who)| Listener::new(&h, &who, from.1, &from.2).is_ok()))
+        })
+    };
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
     tokio::spawn(async move {
         let mut frame = "event: hello\ndata: {\"protocolVersion\":\"sync-v5\"}\n\n".to_string();
@@ -967,14 +978,23 @@ async fn events(c: Caller, query: HashMap<String, String>) -> R<Response> {
             if !frame.is_empty() && tx.send(Ok(std::mem::take(&mut frame).into())).await.is_err() {
                 return;
             }
-            tokio::select! {
+            let check = tokio::select! {
                 _ = tx.closed() => return,
-                _ = beat.tick() => frame = format!(": heartbeat {}\n\n", now_ms()),
+                _ = beat.tick() => {
+                    frame = format!(": heartbeat {}\n\n", now_ms());
+                    true
+                }
                 n = news.recv() => match n {
-                    Ok(n) => frame = listener.frame(&n).unwrap_or_default(),
+                    Ok(n) => {
+                        frame = listener.frame(&n).unwrap_or_default();
+                        listener.is_about_access(&n)
+                    }
                     // Too slow, something is lost: the client connects again and catches up.
                     Err(_) => return,
                 },
+            };
+            if check && !may_stay().await.unwrap_or(false) {
+                return;
             }
         }
     });

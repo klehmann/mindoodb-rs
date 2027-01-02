@@ -234,6 +234,18 @@ impl Host {
         }
         self.logins.validate(&self.tenant, token)
     }
+    /// The same for who is connected already. A stream may outlast its token, but not the
+    /// access of its device.
+    pub fn still_valid(&self, who: &Token) -> Option<Token> {
+        let t = who.clone();
+        if t.is_guest() {
+            return self.guests.is_active(&self.tenant, &t).then_some(t);
+        }
+        if t.is_server {
+            return self.is_server(&t.device_signing_key).then_some(t);
+        }
+        self.logins.renew(&self.tenant, t)
+    }
     pub fn ticket_status(&self, who: &Token, tickets: &[String]) -> Result<Vec<Status>> {
         self.guests.desk.status(&self.tenant, &who.device_signing_key, tickets)
     }

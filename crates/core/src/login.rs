@@ -417,7 +417,10 @@ impl Logins {
     }
     /// The token if its device may still work in the tenant now.
     pub fn validate(&self, tenant: &Tenant, token: &str) -> Option<Token> {
-        let mut t = self.read(tenant, token)?;
+        self.renew(tenant, self.read(tenant, token)?)
+    }
+    /// The same for a sign-in that was checked before, however long ago.
+    pub fn renew(&self, tenant: &Tenant, mut t: Token) -> Option<Token> {
         let keys = self.keys(tenant, &t.sub).ok()?;
         t.wipe = has(&keys.wipe, &t.device_signing_key);
         (t.wipe || has(&keys.active, &t.device_signing_key)).then_some(t)

@@ -625,6 +625,29 @@ fn plans_of_a_server() {
     assert_eq!(copy.store().count().unwrap(), many);
 }
 
+/// Whoever lost their access hears nothing more, also on a stream that was open before.
+#[test]
+fn a_removed_device_stops_listening() {
+    let net = Net::new();
+    let (jane, bob) = (net.join("jane"), net.join("bob"));
+    let listen = |m: &Member| {
+        let mut events = m.at("main").listen(&Listen::default()).unwrap();
+        assert_eq!(events.next(), Some(Event::Open));
+        events
+    };
+    let (of_jane, mut of_bob) = (listen(&jane), listen(&bob));
+    until(|| net.server.listeners() == 2);
+    net.host.revoke_user(admin(), &jane.name, None).unwrap();
+    net.push_directory();
+    until(|| net.server.listeners() == 1);
+    // Her stream is over, his goes on.
+    assert!(!of_jane.into_iter().any(|e| matches!(e, Event::Change(c) if c.db_id == "main")));
+    bob.make("main", mail(&bob.name, "Hello"));
+    bob.push("main");
+    assert!(of_bob.any(|e| matches!(e, Event::Change(c) if c.db_id == "main")));
+    assert!(jane.t.id() == T && net.server.listeners() == 1);
+}
+
 /// Sends the head of an upload, then `n` times 16 KB and the end. Returns the answer.
 fn upload(net: &Net, head: &str, n: usize, end: &str) -> std::io::Result<String> {
     let mut s = TcpStream::connect(net.url.trim_start_matches("http://"))?;
