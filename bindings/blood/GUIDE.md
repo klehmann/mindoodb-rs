@@ -219,7 +219,7 @@ documents there are and when they change, but can neither read nor write them. I
 
 ```blood
 let key = run(team.fetch_key(saved))?                                  // `saved` is the one from last time, or ""
-let new = run(team.fetch_in_background(key, seconds: 25))?             // later, without the password
+let new = run(team.fetch_in_background(key, true, 25))?             // later, without the password
 ```
 
 What arrives stays encrypted until the next `open` or `sync`. Nothing is sent. The kind `.NotMember` means that the key is too old or the
