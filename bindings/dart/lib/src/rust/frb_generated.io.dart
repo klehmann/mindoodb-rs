@@ -149,6 +149,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double dco_decode_f_64(dynamic raw);
 
   @protected
+  FetchResult dco_decode_fetch_result(dynamic raw);
+
+  @protected
+  FetchedDatabase dco_decode_fetched_database(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
@@ -162,6 +168,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Device> dco_decode_list_device(dynamic raw);
+
+  @protected
+  List<FetchedDatabase> dco_decode_list_fetched_database(dynamic raw);
 
   @protected
   List<JoinRequest> dco_decode_list_join_request(dynamic raw);
@@ -361,6 +370,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
+  FetchResult sse_decode_fetch_result(SseDeserializer deserializer);
+
+  @protected
+  FetchedDatabase sse_decode_fetched_database(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
@@ -374,6 +389,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Device> sse_decode_list_device(SseDeserializer deserializer);
+
+  @protected
+  List<FetchedDatabase> sse_decode_list_fetched_database(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<JoinRequest> sse_decode_list_join_request(SseDeserializer deserializer);
@@ -602,6 +622,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_f_64(double self, SseSerializer serializer);
 
   @protected
+  void sse_encode_fetch_result(FetchResult self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_fetched_database(
+    FetchedDatabase self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -615,6 +644,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_device(List<Device> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_fetched_database(
+    List<FetchedDatabase> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_join_request(

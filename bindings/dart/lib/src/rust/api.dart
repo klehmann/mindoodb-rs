@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `err`, `failed`, `follow`, `hold`, `join_request`, `local`, `of`, `own_device`
+// These functions are ignored because they are not marked as `pub`: `err`, `failed`, `fetch_options`, `fetched`, `follow`, `hold`, `join_request`, `local`, `of`, `own_device`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `FLUTTER_RUST_BRIDGE_HANDLER`, `Source`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `deref`, `from`, `from`, `initialize`
 
@@ -56,6 +56,23 @@ Future<String?> waitingCode({required String dir}) =>
 
 int? secondsToWait({required String dir}) =>
     RustLib.instance.api.crateApiSecondsToWait(dir: dir);
+
+/// Gets what is new without a password, see `App::fetch_in_background`.
+Future<FetchResult> fetchInBackground({
+  required String dir,
+  required String key,
+  required bool files,
+  int? seconds,
+}) => RustLib.instance.api.crateApiFetchInBackground(
+  dir: dir,
+  key: key,
+  files: files,
+  seconds: seconds,
+);
+
+/// Ends the one that is running.
+void cancelFetching({required String dir}) =>
+    RustLib.instance.api.crateApiCancelFetching(dir: dir);
 
 Future<Mindoo?> enter({
   required String dir,
@@ -238,6 +255,9 @@ abstract class Mindoo implements RustOpaqueInterface {
     required List<String> docs,
   });
 
+  /// For `fetch_in_background`. `old` is made to last longer.
+  Future<String> fetchKey({String? old});
+
   Future<Uint8List> file({
     required String db,
     required String id,
@@ -349,6 +369,8 @@ abstract class Mindoo implements RustOpaqueInterface {
   Future<void> startDirect({required Reach reach, required String label});
 
   Future<void> stopDirect();
+
+  Future<void> stopFetching();
 
   /// `done` comes last, or an error.
   Stream<SyncEvent> syncNow({String? device, required List<String> dbs});
@@ -464,6 +486,56 @@ class Device {
           label == other.label &&
           isMine == other.isMine &&
           isNearby == other.isNearby;
+}
+
+/// What `fetch_in_background` brought.
+class FetchResult {
+  /// Those with something new.
+  final List<FetchedDatabase> databases;
+
+  /// False if it was ended early. The next one goes on from there.
+  final bool complete;
+
+  const FetchResult({required this.databases, required this.complete});
+
+  @override
+  int get hashCode => databases.hashCode ^ complete.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FetchResult &&
+          runtimeType == other.runtimeType &&
+          databases == other.databases &&
+          complete == other.complete;
+}
+
+class FetchedDatabase {
+  final String name;
+
+  /// New versions of documents, among them deletions.
+  final int changes;
+
+  /// Parts of files.
+  final int files;
+
+  const FetchedDatabase({
+    required this.name,
+    required this.changes,
+    required this.files,
+  });
+
+  @override
+  int get hashCode => name.hashCode ^ changes.hashCode ^ files.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FetchedDatabase &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          changes == other.changes &&
+          files == other.files;
 }
 
 /// Somebody who asks to join.

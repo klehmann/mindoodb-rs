@@ -4,6 +4,7 @@ use crate::clock::now;
 use crate::crypto::{aes_open, b64, challenge_bytes, unb64, Identity};
 use crate::dense;
 use crate::entry::{Entry, EntryMeta};
+use crate::fetch_key::FetchKey;
 use crate::files::ReadPlan;
 use crate::framing::{put_chunk, put_json, size, Reader, GET_FORMAT, PUT_FORMAT};
 use crate::gate::{Gate, Paused};
@@ -87,6 +88,8 @@ impl Shared {
 enum Login {
     /// With the device key, and a name unless the server should find it out.
     Device(Option<String>),
+    /// With a fetch key, which only reads. What the device says about it.
+    Fetch(Arc<crate::fetch_key::Certificate>),
     /// The token of a guest, who has to sign in in another way.
     Guest(String),
     /// A server at another one with this address, for all tenants at once.
@@ -148,6 +151,14 @@ impl HttpClient {
         let shared = Shared::of(server, format!("{base}\n{}\n{device}", username.unwrap_or_default()));
         let (tenant, db, who, login) = (tenant.into(), db.into(), who.clone(), Login::Device(username.map(String::from)));
         Self { http: Transport::default(), base, tenant, db, kind: Kind::Docs, who, login, shared, attempts: ATTEMPTS }
+    }
+    /// `connect` while the keys of the device are locked. It can only pull.
+    pub fn connect_to_fetch(server: &str, db: &str, key: &FetchKey) -> Result<Self> {
+        let (c, who) = (&key.certificate, key.identity()?);
+        // The sign-in is good for one device.
+        let device: String = c.device_signing_public_key.split_whitespace().collect();
+        let login = Login::Fetch(c.clone().into());
+        Ok(Self { login, ..Self::to(server, &c.tenant_id, db, &who, Some(&device)) })
     }
     /// Guests have no name there. `more`: what goes with the signature.
     pub(crate) fn sign_in_as_guest(server: &str, tenant: &str, who: &Identity, more: impl FnOnce(&str) -> Value) -> Result<SignedIn> {
@@ -216,6 +227,7 @@ impl HttpClient {
         let (base, at, who) = match &self.login {
             Login::Server(url) => (url, "system/peer", json!({ "publicsignkey": key })),
             Login::Device(name) => (&self.base, "auth", json!({ "username": name, "signingPublicKey": key })),
+            Login::Fetch(c) => (&self.base, "auth", json!({ "fetchKey": **c, "signingPublicKey": key })),
             Login::Guest(_) => unreachable!("has a token"),
         };
         let post = |path: &str, body: Value| -> Result<Value> {
@@ -223,7 +235,13 @@ impl HttpClient {
             let answer = self.request_at(base, None, &path, "application/json", body.to_string().as_bytes(), self.attempts)?;
             Ok(serde_json::from_slice(&answer)?)
         };
-        let r = post("challenge", who)?;
+        let r = post("challenge", who).map_err(|e| match e.downcast_ref::<SignInRefused>() {
+            // One that knows fetch keys does not say that. An older one looks for the key itself in the directory.
+            Some(r) if matches!(self.login, Login::Fetch(_)) && r.0.contains("HTTP 404") => {
+                Failed { status: 404, message: "this server does not know fetch keys yet".into() }.into()
+            }
+            _ => e,
+        })?;
         let challenge = r["challenge"].as_str().ok_or_else(|| anyhow!("no challenge"))?;
         let signature = b64(&self.who.sign(&challenge_bytes(challenge)?));
         let r = post("authenticate", json!({ "challenge": challenge, "signature": signature }))?;

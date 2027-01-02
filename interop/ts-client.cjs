@@ -56,6 +56,11 @@ const f = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), mainUrl = proces
   await files.append(db, "Datei aus Rust");
   await db.pushChangesTo(remoteFiles, { storeKind: "attachments" });
   await db.pushChangesTo(remote);
+  // With a key that only reads, the same entries come.
+  const { fetchInBackground } = require(`${MDB}/dist/appendonlystores/network/fetchInBackground.js`);
+  const copy = new InMemoryContentAddressedStoreFactory().createStore("main").docStore;
+  const fetched = await fetchInBackground(crypto, mainUrl, await tenant.createFetchKey(), [{ dbId: "main", target: copy }]);
+  require("assert").deepStrictEqual((await copy.getAllIds()).sort(), (await db.getStore().getAllIds()).sort());
   const history = await require("./history.cjs").check(db);
   const archivesRead = await require("./archive.cjs").exchange(tenant, db, process.argv[2]);
   let edited = null;
@@ -63,6 +68,6 @@ const f = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), mainUrl = proces
     await db.changeDoc(await db.getDocument(target), (d) => { d.getData().title = "Zurück aus TypeScript"; });
     await db.pushChangesTo(remote); edited = target;
   }
-  print(JSON.stringify({ docs: ids.length, readable, fromRust, kindsFromRust, filesRead, archivesRead, history, editedByRust, editedByTs: edited, pullSeconds, pullPeakRssMb, peakRssMb: Math.round(process.resourceUsage().maxRSS / 1024) }));
+  print(JSON.stringify({ docs: ids.length, readable, fromRust, kindsFromRust, filesRead, archivesRead, history, editedByRust, editedByTs: edited, fetched: fetched.received.main, pullSeconds, pullPeakRssMb, peakRssMb: Math.round(process.resourceUsage().maxRSS / 1024) }));
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

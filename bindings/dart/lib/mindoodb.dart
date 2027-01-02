@@ -14,6 +14,6 @@ export 'src/keys.dart';
 export 'src/live.dart';
 export 'src/provisioning.dart';
 export 'src/query.dart';
-export 'src/rust/api.dart' show Device, JoinRequest, LocalDatabase, MindooException, OwnDevice, Reach, Storage, SyncProgress, SyncResult;
+export 'src/rust/api.dart' show Device, FetchResult, FetchedDatabase, JoinRequest, LocalDatabase, MindooException, OwnDevice, Reach, Storage, SyncProgress, SyncResult;
 export 'src/tenant.dart';
 export 'src/values.dart' hide encodeValues;

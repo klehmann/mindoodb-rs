@@ -1,6 +1,7 @@
 package de.mindoo.mindoodb
 
 import java.io.File
+import kotlin.time.Duration
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -17,6 +18,7 @@ import kotlinx.coroutines.withContext
 import uniffi.mindoodb_ffi.ChangeListener
 import uniffi.mindoodb_ffi.Mindoo
 import uniffi.mindoodb_ffi.SyncListener
+import uniffi.mindoodb_ffi.cancelFetching
 import uniffi.mindoodb_ffi.deleteAt
 import uniffi.mindoodb_ffi.hasTenant
 import uniffi.mindoodb_ffi.setStorage
@@ -99,6 +101,24 @@ class Tenant internal constructor(
          */
         fun secondsToWait(directory: File): Int? = uniffi.mindoodb_ffi.secondsToWait(directory.path)?.toInt()
         /**
+         * Gets what is new on the server for the tenant in this directory, with a [fetchKey] and without a password, such as
+         * in a worker of Android. It stays encrypted, and is there after the next [open], also without a network, or [sync].
+         * Nothing is sent. Without [files] the next [sync] brings their contents. It ends after [atMost], or soon after
+         * the coroutine is cancelled, and the next one goes on from there. Fails with the kind `NOT_MEMBER` if the key is
+         * too old or the device was removed: then somebody has to open the app.
+         */
+        suspend fun fetchInBackground(directory: File, key: String, files: Boolean = true, atMost: Duration? = null): FetchResult = coroutineScope {
+            var isDone = false
+            val stopper = launch(start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { if (!isDone) cancelFetching(directory.path) }
+            }
+            val seconds = atMost?.inWholeSeconds?.coerceIn(1, Int.MAX_VALUE.toLong())?.toUInt()
+            val result = inBackground { uniffi.mindoodb_ffi.fetchInBackground(directory.path, key, files, seconds) }
+            isDone = true
+            stopper.cancelAndJoin()
+            result
+        }
+        /**
          * Null as long as nobody let this device in. Asking every 15 seconds is enough, servers limit it. After
          * `requestToJoin` it needs the address of the `server` once, or what an administrator with another program
          * answered, `mdb://join-response/…`.
@@ -160,6 +180,18 @@ class Tenant internal constructor(
     }
     /** Something is new on the server, or the connection is back: time for [sync]. */
     val serverChanges: Flow<Unit> get() = changes { core.followServer(it) }
+
+    // ---- in the background
+
+    /**
+     * A key with which the app gets what is new while nobody has entered the password. Encrypt it with a key of the Android
+     * keystore. Whoever has it sees which documents there are and when they change, but can neither read nor change them:
+     * the password is still needed for that. It is good for 30 days. So do this after each [open], with the [old] one:
+     * the new one lasts longer. Without an old one it may take some seconds.
+     */
+    suspend fun fetchKey(old: String? = null): String = inBackground { core.fetchKey(old) }
+    /** What is fetched is not kept any more. Delete the key, too. */
+    suspend fun stopFetching() = inBackground { core.stopFetching() }
 
     // ---- drafts
 

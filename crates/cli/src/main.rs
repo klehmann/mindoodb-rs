@@ -3,12 +3,13 @@
 //!   mdb identity info|change-password|export-public <file>
 //!   mdb identity create --name <anna/acme> <file>
 //!   mdb add-to-network --new-server <url> --servers <url,url> --identity <file>
-//!   mdb pull|push|verify|create|edit|files <fixture.json> <store.db> [arg] ; MDB_SERVER overrides the URL
+//!   mdb pull|fetch|push|verify|create|edit|files <fixture.json> <store.db> [arg] ; MDB_SERVER overrides the URL
 use anyhow::{bail, ensure, Context, Result};
 use mindoodb_core::archive::{Archive, ExportOptions, ImportOptions, ManifestSignature};
 use mindoodb_core::copy::OriginStatus;
 use mindoodb_core::crypto::{b64, unb64, unlock_key};
 use mindoodb_core::edit::{DocumentUpdate, Path};
+use mindoodb_core::fetch_key::FetchKey;
 use mindoodb_core::keys::{KeyBag, WrappingKey, DEFAULT_KEY, PUBLIC_INFOS_KEY};
 use mindoodb_core::lock::Mutex;
 use mindoodb_core::tenant::Kind;
@@ -66,7 +67,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if a.len() < 4 {
-        bail!("usage: mdb pull|push|verify|create|edit|files <fixture.json> <store.db> [arg]");
+        bail!("usage: mdb pull|fetch|push|verify|create|edit|files <fixture.json> <store.db> [arg]");
     }
     let fix: Value = serde_json::from_slice(&std::fs::read(&a[2]).context("fixture")?)?;
     let s = |k: &str| fix[k].as_str().unwrap_or_default().to_string();
@@ -82,6 +83,11 @@ fn main() -> Result<()> {
     let t = Instant::now();
     let mut out = match a[1].as_str() {
         "pull" => json!(HttpClient::login(&server, &s("tenantId"), &s("dbId"), &who)?.pull(&Mutex::new(store))?),
+        "fetch" => {
+            // As `pull`, with a key that only reads.
+            let key = FetchKey::of(&who, &s("tenantId"), 60_000, None)?;
+            json!(HttpClient::connect_to_fetch(&server, &s("dbId"), &key)?.pull(&Mutex::new(store))?)
+        }
         "push" => {
             json!(HttpClient::login(&server, &s("tenantId"), &s("dbId"), &who)?.push(&Mutex::new(store))?)
         }

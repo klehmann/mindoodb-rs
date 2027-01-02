@@ -107,6 +107,18 @@ public struct Tenant: @unchecked Sendable {
     /// So many seconds the server wants to be left alone, if this device, or others with the same address on the
     /// internet, asked it too often. Until then `enter` returns nil whether somebody let it in or not.
     public static func secondsToWait(at directory: URL) -> Int? { MindooDB.secondsToWait(dir: directory.path).map(Int.init) }
+    /// Gets what is new on the server for the tenant in this directory, with a `fetchKey` and without a password, such as in
+    /// a `BGAppRefreshTask`. It stays encrypted, and is there after the next `open`, also without a network, or `sync`.
+    /// Nothing is sent. Without `files` the next `sync` brings their contents. It ends after `atMost`, or soon after the
+    /// task is cancelled, and the next one goes on from there. Fails with the kind `notMember` if the key is too old or the
+    /// device was removed: then somebody has to open the app.
+    public static func fetchInBackground(at directory: URL, key: String, files: Bool = true, atMost: Duration? = nil) async throws -> FetchResult {
+        let seconds = atMost.map { UInt32(clamping: max(1, $0.components.seconds)) }
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await inBackground { try MindooDB.fetchInBackground(dir: directory.path, key: key, files: files, seconds: seconds) }
+        } onCancel: { MindooDB.cancelFetching(dir: directory.path) }
+    }
     /// Nil as long as nobody let this device in. Asking every 15 seconds is enough, servers limit it. After
     /// `requestToJoin` it needs the address of the `server` once, or what an administrator with another program
     /// answered, `mdb://join-response/…`.
@@ -167,6 +179,16 @@ public struct Tenant: @unchecked Sendable {
     }
     /// Something is new on the server, or the connection is back: time for `sync`.
     public var serverChanges: AsyncThrowingStream<Void, Error> { changes { try core.followServer(listener: $0) } }
+
+    // MARK: In the background
+
+    /// A key with which the app gets what is new while nobody has entered the password, for the keychain
+    /// (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`). Whoever has it sees which documents there are and when they
+    /// change, but can neither read nor change them: the password is still needed for that. It is good for 30 days. So do
+    /// this after each `open`, with the `old` one: the new one lasts longer. Without an old one it may take some seconds.
+    public func fetchKey(old: String? = nil) async throws -> String { try await inBackground { try core.fetchKey(old: old) } }
+    /// What is fetched is not kept any more. Delete the key, too.
+    public func stopFetching() async throws { try await inBackground { try core.stopFetching() } }
 
     // MARK: Directly between devices
 

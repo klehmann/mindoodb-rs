@@ -83,6 +83,22 @@ pub struct SyncProgress {
     pub entries: f64,
     pub bytes: f64,
 }
+/// What `fetch_in_background` brought.
+#[derive(uniffi::Record)]
+pub struct FetchResult {
+    /// Those with something new.
+    pub databases: Vec<FetchedDatabase>,
+    /// False if it was ended early. The next one goes on from there.
+    pub complete: bool,
+}
+#[derive(uniffi::Record)]
+pub struct FetchedDatabase {
+    pub name: String,
+    /// New versions of documents, among them deletions.
+    pub changes: u32,
+    /// Parts of files.
+    pub files: u32,
+}
 /// A database of which there is something on this device.
 #[derive(uniffi::Record)]
 pub struct LocalDatabase {
@@ -160,6 +176,13 @@ fn join_request(r: mindoodb_core::app::JoinRequest) -> JoinRequest {
         is_own_name: r.is_own_name,
         problems: r.problems,
     }
+}
+fn fetched(f: mindoodb_core::app::Fetched) -> FetchResult {
+    let one = |d: mindoodb_core::app::FetchedDatabase| FetchedDatabase { name: d.name, changes: d.changes as u32, files: d.files as u32 };
+    FetchResult { databases: f.databases.into_iter().map(one).collect(), complete: f.complete }
+}
+fn fetch_options(files: bool, seconds: Option<u32>) -> mindoodb_core::app::FetchOptions {
+    mindoodb_core::app::FetchOptions { files, at_most: seconds.map(|s| std::time::Duration::from_secs(s.into())) }
 }
 fn local(d: mindoodb_core::app::LocalDatabase) -> LocalDatabase {
     LocalDatabase { name: d.name, unsent: d.unsent as u32 }
@@ -389,6 +412,16 @@ pub async fn open_tenant(dir: String, password: String) -> Result<Arc<Mindoo>> {
 pub fn seconds_to_wait(dir: String) -> Option<u32> {
     placed(|| App::seconds_to_wait(Path::new(&dir)))
 }
+/// Gets what is new without a password, see `App::fetch_in_background`.
+#[uniffi::export]
+pub async fn fetch_in_background(dir: String, key: String, files: bool, seconds: Option<u32>) -> Result<FetchResult> {
+    aside(move || App::fetch_in_background(Path::new(&dir), &key, &fetch_options(files, seconds)).map(fetched)).await
+}
+/// Ends the one that is running.
+#[uniffi::export]
+pub fn cancel_fetching(dir: String) {
+    placed(|| App::cancel_fetching(Path::new(&dir)))
+}
 /// None as long as nobody let this device in. After `requestToJoin` it needs the server.
 #[uniffi::export]
 pub async fn enter(dir: String, password: String, server: Option<String>) -> Result<Option<Arc<Mindoo>>> {
@@ -535,6 +568,9 @@ aside! {
     is_approved() -> bool = |app| app.is_approved();
     /// Devices of the same person that are not approved yet, after a sync.
     waiting_devices() -> Vec<OwnDevice> = |app| app.waiting_devices().map(own_devices);
+    /// For `fetchInBackground`. `old` is made to last longer.
+    fetch_key(old: Option<String>) -> String = |app| app.fetch_key(old.as_deref());
+    stop_fetching() -> () = |app| app.stop_fetching();
     /// The databases that this device has something of.
     databases() -> Vec<LocalDatabase> = |app| app.databases().map(|all| all.into_iter().map(local).collect());
     /// Only from this device. Fails if there are changes that are not on the server, unless `unsentToo`.

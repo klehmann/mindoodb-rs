@@ -1222,11 +1222,108 @@ To stop it, call `team.cancelSync()` on another thread, or in the closure for th
 <!-- end -->
 If the connection breaks or the app is closed, nothing is lost: the next sync goes on from there.
 
-- **There is no sync in the background.** Changes stay on the device until you call `sync`.
+- **Changes stay on the device until you call `sync`.** MindooDB does not do that by itself.
+<!-- for web -->
+- **Nothing is fetched while no page is open.** Browsers would have to let a service worker read the files of the tenant, and they do not.
+<!-- end -->
 - **Name a database on a new device.** `sync` without names takes the databases that this device has already.
 - **Before `publish` there is no server:** `server` returns nothing, `sync` fails, and listening to the server ends with an error. So begin to
   listen when the tenant is on a server. `publish` also sends the documents that are there already.
 - **`refused`** in the result says how many changes the server did not take, because the person may not make them.
+
+<!-- for swift,kotlin,jvm,dart,react-native,node,rust -->
+### While the app is closed
+
+<!-- for swift,kotlin,dart,react-native -->
+The system can start an app for a moment, so that what is new is there before anybody looks. But then there is nobody to enter the
+password, or to hold a finger on the sensor. For this there is a key that only fetches. Keep it where the system keeps secrets, in a
+place that can be read after the phone was unlocked once.
+<!-- end -->
+<!-- for jvm,node,rust -->
+A task of the system can get what is new before anybody starts the program. But then there is nobody to enter the password. For this
+there is a key that only fetches. Keep it where the system keeps secrets.
+<!-- end -->
+Whoever finds it sees which documents there are and when they change, but
+can neither read nor write them, and after 30 days it is worth nothing.
+
+```swift
+// After each `open`, so that it is good for another 30 days.
+let key = try await team.fetchKey(old: savedKey)
+save(key)
+
+// Later, in a BGAppRefreshTask, without the password:
+let new = try await Tenant.fetchInBackground(at: directory, key: key, atMost: .seconds(25))
+print(new.databases.map(\.name), new.complete)
+```
+
+```kotlin
+// After each `open`, so that it is good for another 30 days.
+val key = team.fetchKey(old = savedKey)
+save(key)
+
+// Later, without the password:
+val new = Tenant.fetchInBackground(directory, key, atMost = 9.minutes)
+println("${new.databases.map { it.name }} ${new.complete}")
+```
+
+```rust
+// After each `open`, so that it is good for another 30 days.
+let key = team.fetch_key(saved_key.as_deref())?;
+save_key(&key);
+
+// Later, without the password:
+let options = FetchOptions { at_most: Some(Duration::from_secs(25)), ..Default::default() };
+let new = Tenant::fetch_in_background(&directory, &key, &options)?;
+println!("{} {}", new.databases.len(), new.complete);
+```
+
+```dart
+// After each `open`, so that it is good for another 30 days.
+final key = await team.fetchKey(old: savedKey);
+await save(key);
+
+// Later, without the password:
+final news = await Tenant.fetchInBackground(directory, key: key, atMost: const Duration(seconds: 25));
+print('${news.databases.map((d) => d.name)} ${news.complete}');
+```
+
+```ts
+// After each `open`, so that it is good for another 30 days.
+const key = await team.fetchKey(savedKey);
+await save(key);
+
+// Later, without the password:
+const news = await Tenant.fetchInBackground(directory, { key, seconds: 25 });
+console.log(news.databases.map((d) => d.name), news.complete);
+```
+
+- **What arrives stays encrypted** beside the tenant. The next `open` takes it in, also without a network, and so does `sync`.
+- **Nothing is sent.** What was changed on this device waits for the next `sync`.
+- **Only a tenant that was synced before** has something to go on from: it fetches the databases that are on this device.
+- **It may end at any time.** Then `complete` is false, and the next one goes on from there. Documents come before files. Without
+  `files` only documents come, for example to save mobile data.
+- **The kind `notMember`** means that the key is too old, or that this device was removed. Delete the key, and wait until somebody opens the app.
+- **`stopFetching`** deletes what was fetched and not taken in yet. Delete the key as well.
+- **The server has to know such keys.** An older one refuses them, and `sync` works as before.
+
+<!-- for swift -->
+iOS decides when it starts an app: often for one that is used every day, rarely for others, and never for one that was swiped away.
+It takes `BGTaskSchedulerPermittedIdentifiers` and the background mode `fetch` in Info.plist, and in SwiftUI
+`.backgroundTask(.appRefresh(…))`. Open the tenant only when the scene becomes active, for iOS also starts the app without showing it.
+In the keychain, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` is right for this key.
+<!-- end -->
+<!-- for kotlin -->
+On Android use WorkManager: a `CoroutineWorker` with a periodic request, every 15 minutes at most, which needs a network. Encrypt the
+key with one from the Android Keystore that asks for no finger.
+<!-- end -->
+<!-- for dart -->
+Starting the app at times is the task of a package such as `workmanager`, whose callback can call this directly. `flutter_secure_storage` can keep the key, on iOS with `KeychainAccessibility.first_unlock_this_device`.
+<!-- end -->
+<!-- for react-native -->
+Starting the app at times is the task of a package such as `expo-background-task` or `react-native-background-fetch`.
+`react-native-keychain` can keep the key, on iOS with `ACCESSIBLE.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`.
+<!-- end -->
+<!-- end -->
 
 ### When something goes wrong
 

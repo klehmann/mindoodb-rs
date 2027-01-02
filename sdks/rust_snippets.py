@@ -34,10 +34,11 @@ fn show_list(rows: Vec<Doc<Item>>) {}
 fn words_of_pdf(bytes: &[u8]) -> Result<String> { todo!() }
 fn save(id: &str, film: Film) {}
 fn remove(id: &str) {}
+fn save_key(key: &str) {}
 fn editor(text: &str) -> String { todo!() }
 fn next_piece() -> Option<Vec<u8>> { None }
 struct Given {
-    directory: PathBuf, north_directory: PathBuf, south_directory: PathBuf, password: String, old: String, another: String, link: String,
+    directory: PathBuf, north_directory: PathBuf, south_directory: PathBuf, password: String, saved_key: Option<String>, old: String, another: String, link: String,
     identity_file: String, identity_password: String, id: String, trip: String, points: String, request: String,
     text_of_ben: String, password_of_ben: String, text_of_cleo: String, password_of_cleo: String, pin: String, printed_code: String, sheet_text: String, sheet_password: String, last_day: mindoodb::Timestamp,
     anna: Tenant, ben: Tenant, team: Tenant, phone: Tenant, tablet: Tenant, administration: Administration, change: Change, note: Doc<Item>, range: Range<u64>,

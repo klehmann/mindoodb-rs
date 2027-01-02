@@ -10,7 +10,7 @@ import { Draft } from './draft.ts';
 import { follow, type Stop } from './follow.ts';
 import type { Fields } from './values.ts';
 
-export type { Device, JoinRequest, LocalDatabase, OwnDevice, SyncProgress, SyncResult } from '#core';
+export type { Device, FetchedDatabase, FetchResult, JoinRequest, LocalDatabase, OwnDevice, SyncProgress, SyncResult } from '#core';
 
 /**
  * How entries are kept. `encrypted` is the default. MindooDB for Node.js can use `plain` and `files`
@@ -137,6 +137,20 @@ export class Tenant {
     return core.secondsToWait(toPath(directory));
   }
   /**
+   * Gets what is new on the server for the tenant in this directory, with a {@link fetchKey} and without a password, such as in
+   * a task that the system starts. It stays encrypted, and is there after the next {@link open}, also without a network, or
+   * {@link sync}. Nothing is sent. Without `files` the next {@link sync} brings their contents. It ends after `seconds`, and the
+   * next one goes on from there. Fails with the kind `notMember` if the key is too old or the device was removed: then
+   * somebody has to open the app. Not in a browser, which closes the core together with the page.
+   */
+  static fetchInBackground(directory: string, { key, files = true, seconds }: { key: string; files?: boolean; seconds?: number }): Promise<core.FetchResult> {
+    return core.fetchInBackground(toPath(directory), key, files, seconds && Math.max(1, Math.round(seconds)));
+  }
+  /** Ends the {@link fetchInBackground} that is running soon. */
+  static cancelFetching(directory: string): void {
+    core.cancelFetching(toPath(directory));
+  }
+  /**
    * Undefined as long as nobody let this device in. Asking every 15 seconds is enough, servers limit it. After
    * `requestToJoin` it needs the address of the `server` once, or what an administrator with another program
    * answered, `mdb://join-response/…`.
@@ -218,6 +232,22 @@ export class Tenant {
   /** Something is new on the server, or the connection is back: time for {@link sync}. */
   onServerChange(changed: () => void, failed?: (e: unknown) => void): Stop {
     return follow(() => this.core.serverChanges(), changed, { failed });
+  }
+
+  // ---- in the background
+
+  /**
+   * A key with which the app gets what is new while nobody has entered the password, for the keychain of the system. Whoever
+   * has it sees which documents there are and when they change, but can neither read nor change them: the password is still
+   * needed for that. It is good for 30 days. So do this after each {@link open}, with the `old` one: the new one lasts longer.
+   * Without an old one it may take some seconds.
+   */
+  fetchKey(old?: string): Promise<string> {
+    return this.core.fetchKey(old);
+  }
+  /** What is fetched is not kept any more. Delete the key, too. */
+  stopFetching(): Promise<void> {
+    return this.core.stopFetching();
   }
 
   // ---- drafts

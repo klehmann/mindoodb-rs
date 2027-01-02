@@ -576,7 +576,15 @@ private let serverForAll = ProcessInfo.processInfo.environment["MINDOODB_SERVER_
     try await ben.addOwnDevice(ask("ben-2", "Ben Miller/Acme", "Tablet"))
     let second = try await enter("ben-2", server: url)
     #expect(try await titles(second) == ["A", "B"])
+    let key = try await ben.fetchKey()
     try await add(second, "C")
+
+    // Without the password.
+    let some = try await Tenant.fetchInBackground(at: at("ben"), key: key, atMost: .seconds(20))
+    #expect(some.complete && some.databases.map(\.name) == ["notes"] && some.databases[0].changes > 0)
+    #expect(try await Tenant.fetchInBackground(at: at("ben"), key: ben.fetchKey(old: key)).databases.isEmpty)
+    await #expect(throws: MindooError.self) { try await Tenant.fetchInBackground(at: at("ben"), key: "{}") }
+    try await ben.stopFetching()
 
     // With a link for one person.
     let link = try await anna.invite(person: "Cleo Jones/Acme")

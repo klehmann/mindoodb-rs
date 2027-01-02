@@ -1,6 +1,7 @@
 //! Login of devices at a server: challenge, signature, token
 //! (reference: `AuthenticationService.ts`). How guests sign in is up to the server.
 use crate::crypto::{challenge_bytes, random, verify_ed25519};
+use crate::fetch_key::Certificate;
 use crate::lock::Mutex;
 use crate::people::DeviceKeys;
 use crate::trust::norm;
@@ -60,6 +61,9 @@ pub struct Token {
     pub guest_encryption_public_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_admission_id: Option<String>,
+    /// A fetch key signed in for the device, which then only reads. What it gets is encrypted with this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_encryption_public_key: Option<String>,
 }
 impl Token {
     pub fn new(sub: impl Into<String>, tenant: &str, key: &str, valid_ms: i64) -> Self {
@@ -75,10 +79,14 @@ impl Token {
             guest_ticket_id: None,
             guest_encryption_public_key: None,
             guest_admission_id: None,
+            fetch_encryption_public_key: None,
         }
     }
     pub fn is_guest(&self) -> bool {
         self.guest_ticket_id.is_some() || self.guest_admission_id.is_some()
+    }
+    pub fn only_fetches(&self) -> bool {
+        self.fetch_encryption_public_key.is_some()
     }
     /// For whoever got the token: what it says, without a check who signed it.
     pub(crate) fn peek(token: &str) -> Result<Self> {
@@ -241,6 +249,14 @@ pub struct Known {
     pub encryption_key: String,
 }
 
+/// Whom a challenge is for.
+#[derive(Clone)]
+enum Subject {
+    /// User and, if the client named one, device.
+    Device(String, Option<String>),
+    Fetch(Box<Certificate>),
+}
+
 pub struct Logins {
     secret: Secret,
     pub known: Vec<Known>,
@@ -250,8 +266,7 @@ pub struct Logins {
     pub token_ms: i64,
     /// Shared by all tenants of a server.
     pub legacy: Arc<LegacySignatures>,
-    /// User and, if the client named one, device.
-    challenges: Challenges<(String, Option<String>)>,
+    challenges: Challenges<Subject>,
 }
 impl Default for Logins {
     fn default() -> Self {
@@ -382,12 +397,43 @@ impl Logins {
                 ))
             });
         }
-        Ok(self.challenges.issue((user, device.map(String::from)), self.challenge_ms))
+        Ok(self.challenges.issue(Subject::Device(user, device.map(String::from)), self.challenge_ms))
+    }
+
+    /// A challenge for a fetch key. The device that vouches for it has to have access right now.
+    pub fn challenge_to_fetch(&self, tenant: &Tenant, c: Certificate) -> Result<String, Denied> {
+        let refused = |why: &str| Denied::Revoked(format!("Fetch key refused: {why}"));
+        if let Some(why) = c.refusal(tenant.id(), now_ms()) {
+            return Err(refused(why));
+        }
+        self.active_device(tenant, &c.device_signing_public_key)?.ok_or_else(|| refused("its device has no access on this server"))?;
+        Ok(self.challenges.issue(Subject::Fetch(c.into()), self.challenge_ms))
+    }
+    /// User and key of a device that has access. One to be erased has none: it learns of that with its own key.
+    fn active_device(&self, tenant: &Tenant, device: &str) -> Result<Option<(String, String)>, Denied> {
+        let Some(user) = tenant.user_of_device(device).map_err(internal)? else { return Ok(None) };
+        let keys = self.keys(tenant, &user).map_err(internal)?;
+        let key = keys.active.iter().find(|k| same_key(k, device)).filter(|_| !has(&keys.wipe, device));
+        Ok(key.map(|k| (user, k.clone())))
+    }
+    fn authenticate_to_fetch(&self, tenant: &Tenant, challenge: &str, signature: &[u8], c: Certificate) -> Result<String, Denied> {
+        if !signed_by(&c.signing_public_key, challenge, signature, &self.legacy, "sync") {
+            return Err(Denied::Failed("Invalid signature".into()));
+        }
+        let left = c.expires_at.saturating_sub(now_ms());
+        let device = self.active_device(tenant, &c.device_signing_public_key)?.filter(|_| left > 0);
+        let (user, key) = device.ok_or_else(|| Denied::Revoked("Fetch key refused: it has expired or its device has no access".into()))?;
+        let mut token = Token::new(user, tenant.id(), &key, self.token_ms.min(left));
+        token.fetch_encryption_public_key = Some(c.encryption_public_key);
+        self.sign(&token).map_err(internal)
     }
 
     /// The token for a signed challenge. Each challenge works once.
     pub fn authenticate(&self, tenant: &Tenant, challenge: &str, signature: &[u8]) -> Result<String, Denied> {
-        let (user, device) = self.challenges.take(challenge)?;
+        let (user, device) = match self.challenges.take(challenge)? {
+            Subject::Device(user, device) => (user, device),
+            Subject::Fetch(c) => return self.authenticate_to_fetch(tenant, challenge, signature, *c),
+        };
         // Read again: the directory may have changed since the challenge.
         let keys = self.keys(tenant, &user).map_err(internal)?;
         let mut candidates = keys.active.iter().chain(&keys.wipe).filter(|k| device.as_ref().is_none_or(|d| norm(d) == norm(k))).peekable();
@@ -423,6 +469,9 @@ impl Logins {
     pub fn renew(&self, tenant: &Tenant, mut t: Token) -> Option<Token> {
         let keys = self.keys(tenant, &t.sub).ok()?;
         t.wipe = has(&keys.wipe, &t.device_signing_key);
+        if t.wipe && t.only_fetches() {
+            return None;
+        }
         (t.wipe || has(&keys.active, &t.device_signing_key)).then_some(t)
     }
 }

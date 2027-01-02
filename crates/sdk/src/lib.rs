@@ -70,7 +70,10 @@ pub use query::{field, Filter, Geo, Near, Query, Sort};
 pub use recovery::{Help, Recovery, RecoveryContacts, RecoveryProtection};
 #[cfg(feature = "direct")]
 pub use tenant::Reach;
-pub use tenant::{Device, JoinRequest, LocalDatabase, OwnDevice, ServerSubscription, Storage, SyncProgress, SyncResult, Tenant};
+pub use tenant::{
+    Device, FetchOptions, Fetched, FetchedDatabase, JoinRequest, LocalDatabase, OwnDevice, ServerSubscription, Storage, SyncProgress,
+    SyncResult, Tenant,
+};
 pub use values::{Atomic, Bytes, Counter, Timestamp, Vector};
 pub use view::{EntryId, ViewPage, ViewPhase, ViewProgress, ViewRow, ViewRows};
 

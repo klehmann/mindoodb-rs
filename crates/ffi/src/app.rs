@@ -36,6 +36,22 @@ pub struct SyncProgress {
 pub trait SyncListener: Send + Sync {
     fn progressed(&self, progress: SyncProgress);
 }
+/// What `fetch_in_background` brought.
+#[derive(uniffi::Record)]
+pub struct FetchResult {
+    /// Those with something new.
+    pub databases: Vec<FetchedDatabase>,
+    /// False if it was ended early. The next one goes on from there.
+    pub complete: bool,
+}
+#[derive(uniffi::Record)]
+pub struct FetchedDatabase {
+    pub name: String,
+    /// New versions of documents, among them deletions.
+    pub changes: u32,
+    /// Parts of files.
+    pub files: u32,
+}
 /// A database of which there is something on this device.
 #[derive(uniffi::Record)]
 pub struct LocalDatabase {
@@ -123,6 +139,13 @@ fn join_request(r: app::JoinRequest) -> JoinRequest {
         problems: r.problems,
     }
 }
+fn fetched(f: mindoodb_core::app::Fetched) -> FetchResult {
+    let one = |d: mindoodb_core::app::FetchedDatabase| FetchedDatabase { name: d.name, changes: d.changes as u32, files: d.files as u32 };
+    FetchResult { databases: f.databases.into_iter().map(one).collect(), complete: f.complete }
+}
+fn fetch_options(files: bool, seconds: Option<u32>) -> mindoodb_core::app::FetchOptions {
+    mindoodb_core::app::FetchOptions { files, at_most: seconds.map(|s| std::time::Duration::from_secs(s.into())) }
+}
 fn local(d: mindoodb_core::app::LocalDatabase) -> LocalDatabase {
     LocalDatabase { name: d.name, unsent: d.unsent as u32 }
 }
@@ -209,6 +232,18 @@ pub fn waiting_code(dir: String) -> Result<Option<String>, MindooError> {
 pub fn seconds_to_wait(dir: String) -> Option<u32> {
     crash::watch();
     App::seconds_to_wait(Path::new(&dir))
+}
+/// Gets what is new without a password, see `App::fetch_in_background`.
+#[uniffi::export]
+pub fn fetch_in_background(dir: String, key: String, files: bool, seconds: Option<u32>) -> Result<FetchResult, MindooError> {
+    crash::watch();
+    App::fetch_in_background(Path::new(&dir), &key, &fetch_options(files, seconds)).map(fetched).map_err(err)
+}
+/// Ends the one that is running.
+#[uniffi::export]
+pub fn cancel_fetching(dir: String) {
+    crash::watch();
+    App::cancel_fetching(Path::new(&dir));
 }
 /// None as long as nobody let this device in. After `request_to_join` it needs the server.
 #[uniffi::export]
@@ -381,6 +416,13 @@ impl Mindoo {
     /// Ends the `sync` that is running after the batches that are on their way.
     pub fn cancel_sync(&self) {
         self.0.cancel_sync();
+    }
+    /// For `fetch_in_background`. `old` is made to last longer.
+    pub fn fetch_key(&self, old: Option<String>) -> Result<String, MindooError> {
+        self.0.fetch_key(old.as_deref()).map_err(err)
+    }
+    pub fn stop_fetching(&self) -> Result<(), MindooError> {
+        self.0.stop_fetching().map_err(err)
     }
     /// Whether this device has the keys of its person. A second device has them once it was
     /// approved on the first one.

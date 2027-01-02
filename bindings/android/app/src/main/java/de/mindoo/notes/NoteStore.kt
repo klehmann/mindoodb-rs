@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import de.mindoo.mindoodb.ErrorKind
 import de.mindoo.mindoodb.MindooException
 import de.mindoo.mindoodb.OwnDevice
 import de.mindoo.mindoodb.Doc
@@ -14,9 +15,9 @@ import de.mindoo.mindoodb.Reach
 import de.mindoo.mindoodb.Sort
 import de.mindoo.mindoodb.field
 import de.mindoo.mindoodb.fieldsOf
+import de.mindoo.mindoodb.kind
 import de.mindoo.mindoodb.observe
 import de.mindoo.mindoodb.Tenant
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,6 +50,9 @@ class NoteStore(app: Application) : AndroidViewModel(app) {
     /** Other devices of this person that wait here. */
     var devices by mutableStateOf<List<OwnDevice>>(emptyList())
         private set
+    /** What the last fetch in the background brought. */
+    var background by mutableStateOf(Background.last(app))
+        private set
     var problem by mutableStateOf<String?>(null)
     var search by mutableStateOf("")
         private set
@@ -56,7 +60,7 @@ class NoteStore(app: Application) : AndroidViewModel(app) {
 
     private var tenant: Tenant? = null
     private var list: Job? = null
-    private val dir = File(app.filesDir, "mindoodb")
+    private val dir = Background.directory(app)
     private val prefs = app.getSharedPreferences("notes", 0)
     private suspend fun password() = withContext(Dispatchers.IO) { Password.get(getApplication()) }
 
@@ -127,9 +131,13 @@ class NoteStore(app: Application) : AndroidViewModel(app) {
             // New keys may show notes that were there already.
             if (unapproved != null) follow()
             checkDevices()
+            Background.renew(getApplication(), t)
         } catch (e: MindooException) {
             android.util.Log.i("notes", "sync", e)
-            syncNearby(t)
+            if (e.kind == ErrorKind.Revoked || e.kind == ErrorKind.Wiped) {
+                Background.stop(getApplication(), t)
+                problem = e.message
+            } else syncNearby(t)
         } finally {
             syncing = false
         }

@@ -76,6 +76,20 @@ pub struct SyncEvent {
     pub progress: Option<SyncProgress>,
     pub done: Option<SyncResult>,
 }
+/// What `fetch_in_background` brought.
+pub struct FetchResult {
+    /// Those with something new.
+    pub databases: Vec<FetchedDatabase>,
+    /// False if it was ended early. The next one goes on from there.
+    pub complete: bool,
+}
+pub struct FetchedDatabase {
+    pub name: String,
+    /// New versions of documents, among them deletions.
+    pub changes: u32,
+    /// Parts of files.
+    pub files: u32,
+}
 /// A database of which there is something on this device.
 pub struct LocalDatabase {
     pub name: String,
@@ -189,6 +203,15 @@ pub fn waiting_code(dir: String) -> Result<Option<String>> {
 pub fn seconds_to_wait(dir: String) -> Option<u32> {
     App::seconds_to_wait(Path::new(&dir))
 }
+/// Gets what is new without a password, see `App::fetch_in_background`.
+pub fn fetch_in_background(dir: String, key: String, files: bool, seconds: Option<u32>) -> Result<FetchResult> {
+    App::fetch_in_background(Path::new(&dir), &key, &fetch_options(files, seconds)).map(fetched).map_err(err)
+}
+/// Ends the one that is running.
+#[frb(sync)]
+pub fn cancel_fetching(dir: String) {
+    App::cancel_fetching(Path::new(&dir));
+}
 pub fn enter(dir: String, password: String, server: Option<String>) -> Result<Option<Mindoo>> {
     Ok(App::enter(Path::new(&dir), &password, server.as_deref()).map_err(err)?.map(Mindoo::of))
 }
@@ -210,6 +233,13 @@ fn join_request(r: mindoodb_core::app::JoinRequest) -> JoinRequest {
         is_own_name: r.is_own_name,
         problems: r.problems,
     }
+}
+fn fetched(f: mindoodb_core::app::Fetched) -> FetchResult {
+    let one = |d: mindoodb_core::app::FetchedDatabase| FetchedDatabase { name: d.name, changes: d.changes as u32, files: d.files as u32 };
+    FetchResult { databases: f.databases.into_iter().map(one).collect(), complete: f.complete }
+}
+fn fetch_options(files: bool, seconds: Option<u32>) -> mindoodb_core::app::FetchOptions {
+    mindoodb_core::app::FetchOptions { files, at_most: seconds.map(|s| std::time::Duration::from_secs(s.into())) }
 }
 fn local(d: mindoodb_core::app::LocalDatabase) -> LocalDatabase {
     LocalDatabase { name: d.name, unsent: d.unsent as u32 }
@@ -508,6 +538,13 @@ impl Mindoo {
     #[frb(sync)]
     pub fn cancel_sync(&self) {
         self.0.cancel_sync();
+    }
+    /// For `fetch_in_background`. `old` is made to last longer.
+    pub fn fetch_key(&self, old: Option<String>) -> Result<String> {
+        self.0.fetch_key(old.as_deref()).map_err(err)
+    }
+    pub fn stop_fetching(&self) -> Result<()> {
+        self.0.stop_fetching().map_err(err)
     }
     pub fn change_password(&self, old: String, new: String) -> Result<()> {
         self.0.change_password(&old, &new).map_err(err)

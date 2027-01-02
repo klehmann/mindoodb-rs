@@ -152,6 +152,13 @@ export function module({ sdk, place, keychain, tenants = new Map() }) {
     },
 
     cancel_sync: (a) => tenant(a.tenant).cancelSync(),
+    fetch_key: (a) => tenant(a.tenant).fetchKey(a.old || undefined),
+    stop_fetching: (a) => tenant(a.tenant).stopFetching(),
+    async fetch_in_background(a) {
+      const { databases, complete } = await Tenant.fetchInBackground(place(a.tenant), { key: a.key, files: a.files, seconds: a.seconds || undefined })
+      return { databases: databases.map(({ name, changes, files }) => ({ name, changes, files })), complete }
+    },
+    cancel_fetching: (a) => Tenant.cancelFetching(place(a.tenant)),
     start_direct: (a) => tenant(a.tenant).startDirect({ label: a.label, reach: a.reach }),
     stop_direct: (a) => tenant(a.tenant).stopDirect(),
     is_direct: (a) => tenant(a.tenant).isDirect,

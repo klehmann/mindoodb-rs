@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 #[cfg(feature = "direct")]
 pub use mdb_iroh::Reach;
-pub use mindoodb_core::app::{Device, JoinRequest, LocalDatabase, OwnDevice, SyncProgress, Synced as SyncResult};
+pub use mindoodb_core::app::{
+    Device, FetchOptions, Fetched, FetchedDatabase, JoinRequest, LocalDatabase, OwnDevice, SyncProgress, Synced as SyncResult,
+};
 pub use mindoodb_core::store::Storage;
 
 /// The server's news are told as long as this exists.
@@ -153,6 +155,32 @@ impl Tenant {
     /// [`sync`](Self::sync), which `f` may do itself.
     pub fn on_server_change(&self, f: impl FnMut() + Send + 'static) -> Result<ServerSubscription> {
         Ok(ServerSubscription(self.0.follow_server(f)?))
+    }
+
+    // ---- in the background
+
+    /// A key with which a phone gets what is new while nobody has entered the password, for the keychain of the system.
+    /// Whoever has it sees which documents there are and when they change, but can neither read nor change them, and the
+    /// password is still needed for that. It is good for 30 days. So do this after each [`open`](Self::open), with
+    /// the `old` one: the new one lasts longer. Without an old one it may take some seconds.
+    pub fn fetch_key(&self, old: Option<&str>) -> Result<String> {
+        Ok(self.0.fetch_key(old)?)
+    }
+    /// What is fetched is not kept any more. Delete the key, too.
+    pub fn stop_fetching(&self) -> Result<()> {
+        Ok(self.0.stop_fetching()?)
+    }
+    /// Gets what is new on the server for the tenant in `directory`, with a [`fetch_key`](Self::fetch_key) and without a
+    /// password. It stays encrypted, and is there after the next [`open`](Self::open), also without a network, or
+    /// [`sync`](Self::sync). Nothing is sent. Fails with [`ErrorKind::NotMember`](crate::ErrorKind::NotMember) if the key
+    /// is too old or the device was removed.
+    pub fn fetch_in_background(directory: impl AsRef<Path>, key: &str, options: &FetchOptions) -> Result<Fetched> {
+        Ok(App::fetch_in_background(directory.as_ref(), key, options)?)
+    }
+    /// Ends the [`fetch_in_background`](Self::fetch_in_background) that is running on another thread, after what is on its
+    /// way. The next one goes on from there.
+    pub fn cancel_fetching(directory: impl AsRef<Path>) {
+        App::cancel_fetching(directory.as_ref());
     }
 
     // ---- drafts

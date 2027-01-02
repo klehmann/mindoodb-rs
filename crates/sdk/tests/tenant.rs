@@ -669,7 +669,15 @@ fn all_ways_into_a_tenant() -> Result<()> {
     ben.add_own_device(&ask("ben-2", "Ben Miller/Acme", "Tablet")?)?;
     let second = enter(&dir, "ben-2", Some(&url));
     assert_eq!(read(&second), ["A", "B"]);
+    let key = ben.fetch_key(None)?;
     add(&second, "C");
+
+    // Without the password.
+    let some = Tenant::fetch_in_background(dir.at("ben"), &key, &FetchOptions::default())?;
+    assert!(some.complete && some.databases.len() == 1 && some.databases[0].name == "notes");
+    assert!(Tenant::fetch_in_background(dir.at("ben"), &ben.fetch_key(Some(&key))?, &FetchOptions::default())?.databases.is_empty());
+    assert!(Tenant::fetch_in_background(dir.at("ben"), "{}", &FetchOptions::default()).is_err());
+    ben.stop_fetching()?;
 
     // With a link for one person.
     let link = anna.invite(None, 7, Some("Cleo Jones/Acme"))?;

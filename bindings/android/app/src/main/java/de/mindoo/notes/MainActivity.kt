@@ -111,7 +111,7 @@ private fun Notes(store: NoteStore) {
             })
         },
         bottomBar = {
-            Text(store.status, Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp), textAlign = TextAlign.Center,
+            Text(listOfNotNull(store.status.ifEmpty { null }, store.background).joinToString("\n"), Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp), textAlign = TextAlign.Center,
                 style = MaterialTheme.typography.bodySmall)
         },
     ) { inner ->

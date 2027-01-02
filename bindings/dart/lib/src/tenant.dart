@@ -119,6 +119,17 @@ class Tenant {
   /// internet, asked it too often. Until then [enter] returns null whether somebody let it in or not.
   static int? secondsToWait(String directory) => rust.secondsToWait(dir: directory);
 
+  /// Gets what is new on the server for the tenant in this directory, with a [fetchKey] and without a password, such as in a
+  /// task that the system starts. It stays encrypted, and is there after the next [open], also without a network, or [sync].
+  /// Nothing is sent. Without [files] the next [sync] brings their contents. It ends after [atMost], and the next one goes
+  /// on from there. Fails with the kind `notMember` if the key is too old or the device was removed: then somebody has to open
+  /// the app.
+  static Future<rust.FetchResult> fetchInBackground(String directory, {required String key, bool files = true, Duration? atMost}) =>
+      rust.fetchInBackground(dir: directory, key: key, files: files, seconds: atMost?.inSeconds.clamp(1, 0x7fffffff));
+
+  /// Ends the [fetchInBackground] that is running soon.
+  static void cancelFetching(String directory) => rust.cancelFetching(dir: directory);
+
   /// Null as long as nobody let this device in. Asking every 15 seconds is enough, servers limit it. After
   /// `requestToJoin` it needs the address of the `server` once, or what an administrator with another program
   /// answered, `mdb://join-response/…`.
@@ -191,6 +202,17 @@ class Tenant {
 
   /// Something is new on the server, or the connection is back: time for [sync].
   Stream<void> get serverChanges => follow(_core, (name) => _core.followServer(name: name));
+
+  // ---- in the background
+
+  /// A key with which the app gets what is new while nobody has entered the password, for the keychain of the system.
+  /// Whoever has it sees which documents there are and when they change, but can neither read nor change them: the password
+  /// is still needed for that. It is good for 30 days. So do this after each [open], with the [old] one: the new one lasts
+  /// longer. Without an old one it may take some seconds.
+  Future<String> fetchKey({String? old}) => _core.fetchKey(old: old);
+
+  /// What is fetched is not kept any more. Delete the key, too.
+  Future<void> stopFetching() => _core.stopFetching();
 
   // ---- drafts
 

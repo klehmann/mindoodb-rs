@@ -174,6 +174,7 @@ impl From<Refused> for Fail {
         match r {
             Refused::Invalid(m) => Self::invalid(m),
             Refused::Denied(m) => Self(StatusCode::FORBIDDEN, Some("ACCESS_DENIED"), m),
+            Refused::Token(m) => Self(StatusCode::UNAUTHORIZED, Some("INVALID_TOKEN"), m),
             Refused::Failed(e) => e.into(),
         }
     }
@@ -449,7 +450,11 @@ async fn challenge(State(app): S, Path(tenant): Path<String>, Extension(meter): 
         if user.is_some_and(|u| u.is_empty() || u.chars().count() > 256 || u.contains(|c: char| c.is_ascii_control())) {
             return Err(Fail::invalid("username must have 1 to 256 characters and no control characters"));
         }
-        let c = host.challenge(user, device).map_err(|e| match e {
+        let c = match &body["fetchKey"] {
+            Value::Null => host.challenge(user, device),
+            certificate => host.challenge_to_fetch(certificate.clone()),
+        };
+        let c = c.map_err(|e| match e {
             Denied::Unknown(m) => Fail(StatusCode::NOT_FOUND, Some("USER_NOT_FOUND"), m),
             Denied::Revoked(m) => Fail(StatusCode::FORBIDDEN, Some("USER_REVOKED"), m),
             Denied::Failed(m) => anyhow::anyhow!("challenge: {m}").into(),
@@ -568,7 +573,7 @@ async fn caller(app: &Arc<Server>, tenant: String, kind: &str, headers: &HeaderM
         meter.spend(&app.limits.sync, &key, "Too many sync requests, please try again later")?;
         let who = match server {
             Some(s) => s,
-            None => host.validate(&token?).ok_or_else(|| Fail::token("Invalid or expired token"))?,
+            None => host.validate_to_read(&token?).ok_or_else(|| Fail::token("Invalid or expired token"))?,
         };
         Ok(Caller { app, host, who, kind })
     })
@@ -599,7 +604,7 @@ async fn sync_get(
                 "supportsCompactionStatus": true, "supportsMaterializationPlanning": true,
                 "supportsBatchMaterializationPlanning": true, "supportsAttachmentReadPlanning": true,
                 "serverTime": now_ms(), "supportsAccessControlV1": true, "supportsRemoteWipeV1": true,
-                "supportsStoreHead": true, "supportsSessionKeyWrap": true, "supportsBinaryEntries": true,
+                "supportsStoreHead": true, "supportsFetchKeys": true, "supportsSessionKeyWrap": true, "supportsBinaryEntries": true,
                 "supportsPayloadOnlyEntries": true, "supportsChangeEvents": true, "supportsLiveChannel": true,
             } }))
             .into_response()),
@@ -658,6 +663,7 @@ async fn sync_post(
             | "findNewEntries"
             | "findNewEntriesForDoc"
             | "getEntryMetadata" => Op::Read,
+            "getStoreHead" | "getIdBloomSummary" => Op::Compare,
             _ => Op::Survey,
         };
         let view = c.host.enter_for(&c.who, &db, c.kind, does)?;

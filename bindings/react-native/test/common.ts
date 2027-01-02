@@ -564,7 +564,18 @@ export async function waysIn(dir: string, assert: Assert, url: string, user: { f
   await ben.addOwnDevice(await ask(`${dir}/ben-2`, 'Ben Miller/Acme', 'Tablet'));
   const second = await enter(`${dir}/ben-2`, url);
   assert.deepEqual(await titles(second), ['A', 'B']);
+  // Browsers run nothing without a page.
+  const canFetch = typeof document === 'undefined';
+  const key = canFetch ? await ben.fetchKey() : '';
   await add(second, 'C');
+  if (canFetch) {
+    // Without the password.
+    const some = await Tenant.fetchInBackground(`${dir}/ben`, { key, seconds: 20 });
+    assert.deepEqual([some.complete, some.databases.map((d) => [d.name, d.changes > 0])], [true, [['notes', true]]]);
+    assert.deepEqual((await Tenant.fetchInBackground(`${dir}/ben`, { key: await ben.fetchKey(key) })).databases, []);
+    await assert.rejects(Tenant.fetchInBackground(`${dir}/ben`, { key: '{}' }));
+    await ben.stopFetching();
+  }
 
   // With a link for one person.
   const link = await anna.invite({ person: 'Cleo Jones/Acme' });

@@ -223,6 +223,13 @@ The notes apps in `bindings` are built the same way:
   the keys. `waiting_devices` lists it there with a code to compare, `decide_device` answers. Until then `is_approved` is false.
 - Servers answer an address only a few times in a minute when it asks for its tenants. `enter` takes that for "not yet".
 - When the app goes to the background it calls `pause`, so the next start is quick.
+- **Swift and Kotlin: new notes come while the app is closed.** After each sync `Background.renew` keeps a fetch key in the keychain or the keystore.
+  A `BGAppRefreshTask`, or a periodic worker of WorkManager, calls `Tenant.fetchInBackground` with it. On iOS the password cannot be read while the phone
+  is locked, and the tenant is only opened once the scene is active. The line at the bottom says what the last fetch brought. To try it on an iPhone,
+  stop the app in the debugger after it went to the background and enter
+  `e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"de.mindoo.notes.fetch"]`. Simulators have no such
+  tasks: there `xcrun simctl launch booted de.mindoo.notes --fetch` does the same without opening the tenant. On Android
+  `adb shell cmd jobscheduler run -f de.mindoo.notes JOB` with the number that `adb shell dumpsys jobscheduler` shows.
 
 ## Packages
 

@@ -19,7 +19,14 @@ struct NotesApp: App {
             .environment(store)
             .alert("That did not work", isPresented: $store.hasProblem) {} message: { Text(store.problem ?? "") }
         }
-        .onChange(of: phase) { if phase == .background { store.pause() } }
+        .onChange(of: phase, initial: true) {
+            switch phase {
+            case .active: store.start()
+            case .background: store.pause()
+            default: break
+            }
+        }
+        .backgroundTask(.appRefresh(Background.name)) { await store.syncInBackground() }
     }
 }
 
@@ -118,7 +125,13 @@ struct NotesView: View {
                     Button("Sync", systemImage: "arrow.triangle.2.circlepath") { Task { await store.sync() } }.disabled(store.isSyncing)
                 }
             }
-            .safeAreaInset(edge: .bottom) { Text(store.status).font(.caption).foregroundStyle(.secondary) }
+            .safeAreaInset(edge: .bottom) {
+                VStack {
+                    Text(store.status)
+                    if let background = store.background { Text(background).accessibilityIdentifier("background") }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .task {
             while !Task.isCancelled && store.hasServer {
