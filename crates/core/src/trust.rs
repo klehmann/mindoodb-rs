@@ -456,6 +456,15 @@ impl Directory {
         let then = spans.filter(|(from, to, _)| *from <= at && (at < *to || *to == HEAD)).max_by_key(|(from, _, _)| *from);
         then.map(|(_, _, hash)| hash.as_str())
     }
+    /// Since when a device that was somebody's is nobody's any more.
+    pub(crate) fn removed_at(&self, pem: &str) -> Option<i64> {
+        let key = norm(pem);
+        if self.is_granted_at(pem, HEAD) {
+            return None;
+        }
+        let ends = self.owners.get(&key).into_iter().flatten().map(|(_, to, _)| *to);
+        ends.chain(self.retired.get(&key).into_iter().flatten().map(|(at, _)| *at)).max()
+    }
     /// The person who made something with this device, also if they lost it since.
     pub fn creator_hash_at(&self, pem: &str, at: i64) -> Option<&str> {
         let key = norm(pem);
