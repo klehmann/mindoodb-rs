@@ -6,7 +6,9 @@ use axum::http::StatusCode;
 use mindoodb_core::admissions::{is_call_channel, is_live_channel, LOBBY};
 use mindoodb_core::lock::Mutex;
 use mindoodb_core::login::Token;
+use mindoodb_core::rights::USER_DIRECTORY_DB;
 use mindoodb_core::tenant::Kind;
+use mindoodb_core::trust::DIRECTORY_DB;
 use mindoodb_core::{now_ms, validate};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -123,6 +125,11 @@ impl Listener {
         Ok(Self { tenant, kind, changes: true, stream, dbs, channels, answers: None })
     }
 
+    /// Whether someone may have lost their access with this.
+    pub fn is_about_access(&self, news: &News) -> bool {
+        let What::Change(Kind::Docs, data) = &news.what else { return false };
+        news.tenant == self.tenant && [DIRECTORY_DB, USER_DIRECTORY_DB].iter().any(|db| data["dbId"] == *db)
+    }
     /// As a server-sent event; None if it is not for this stream.
     pub fn frame(&self, news: &News) -> Option<String> {
         if news.tenant != self.tenant {

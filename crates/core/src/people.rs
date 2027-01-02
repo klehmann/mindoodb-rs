@@ -638,7 +638,7 @@ impl Tenant {
         ];
         let db = self.open_db(DIRECTORY_DB)?;
         match old {
-            Some(id) => db.change_as(admin, &mut db.get(&id)?, &fields),
+            Some(id) => db.bring_as(admin, &mut db.get(&id)?, &fields, &[]),
             None => db.create_as(admin, None, PUBLIC_INFOS_KEY, &fields).map(|_| ()),
         }
     }

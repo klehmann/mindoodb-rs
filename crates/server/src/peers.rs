@@ -258,13 +258,13 @@ fn text(body: &Value, name: &str) -> R<Option<String>> {
     Ok(login_field(body, name)?.filter(|s| !s.is_empty()).map(String::from))
 }
 async fn challenge(State(app): S, body: Body) -> R<Json<Value>> {
-    let body = app.json(body).await?;
+    let body = app.open_json(body).await?;
     let key = text(&body, "publicsignkey")?.ok_or_else(|| Fail::invalid("publicsignkey is required"))?;
     let c = app.cluster.peers.challenge(&app.hub.trusted_servers(), &key).ok_or_else(|| no("Unknown peer"))?;
     Ok(Json(json!({ "challenge": c })))
 }
 async fn authenticate(State(app): S, body: Body) -> R<Json<Value>> {
-    let body = app.json(body).await?;
+    let body = app.open_json(body).await?;
     let (Some(c), Some(signature)) = (text(&body, "challenge")?, text(&body, "signature")?) else {
         return Err(Fail::invalid("challenge and signature are required"));
     };

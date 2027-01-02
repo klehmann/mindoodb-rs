@@ -11,6 +11,8 @@ use mindoodb_core::tenant::Kind;
 use mindoodb_core::transfer::{AccessDenied, Class, InvalidToken, Peer, RateLimited, Rejected, SignInRefused, TooLarge};
 use mindoodb_core::{clock, now_ms, Entry, HttpClient, Identity};
 use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -621,4 +623,83 @@ fn plans_of_a_server() {
     assert!(copy.get(&gone).is_err());
     copy.pull_from(&c, &Default::default()).unwrap();
     assert_eq!(copy.store().count().unwrap(), many);
+}
+
+/// Whoever lost their access hears nothing more, also on a stream that was open before.
+#[test]
+fn a_removed_device_stops_listening() {
+    let net = Net::new();
+    let (jane, bob) = (net.join("jane"), net.join("bob"));
+    let listen = |m: &Member| {
+        let mut events = m.at("main").listen(&Listen::default()).unwrap();
+        assert_eq!(events.next(), Some(Event::Open));
+        events
+    };
+    let (of_jane, mut of_bob) = (listen(&jane), listen(&bob));
+    until(|| net.server.listeners() == 2);
+    net.host.revoke_user(admin(), &jane.name, None).unwrap();
+    net.push_directory();
+    until(|| net.server.listeners() == 1);
+    // Her stream is over, his goes on.
+    assert!(!of_jane.into_iter().any(|e| matches!(e, Event::Change(c) if c.db_id == "main")));
+    bob.make("main", mail(&bob.name, "Hello"));
+    bob.push("main");
+    assert!(of_bob.any(|e| matches!(e, Event::Change(c) if c.db_id == "main")));
+    assert!(jane.t.id() == T && net.server.listeners() == 1);
+}
+
+/// Sends the head of an upload, then `n` times 16 KB and the end. Returns the answer.
+fn upload(net: &Net, head: &str, n: usize, end: &str) -> std::io::Result<String> {
+    let mut s = TcpStream::connect(net.url.trim_start_matches("http://"))?;
+    s.set_read_timeout(Some(Duration::from_secs(60)))?;
+    write!(
+        s,
+        "POST /{T}/sync/docs/putEntriesBinary HTTP/1.1\r\nhost: x\r\nauthorization: Bearer old\r\nconnection: close\r\n{head}\r\n\r\n"
+    )?;
+    let chunked = head.contains("chunked");
+    for _ in 0..n {
+        if chunked {
+            s.write_all(b"4000\r\n")?;
+        }
+        s.write_all(&[b'x'; 16 * 1024])?;
+        if chunked {
+            s.write_all(b"\r\n")?;
+        }
+        // Like a network, so that the answer could come in between.
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    s.write_all(end.as_bytes())?;
+    let mut answer = String::new();
+    s.read_to_string(&mut answer)?;
+    Ok(answer)
+}
+
+/// The server refuses an upload without reading it, and the client still learns why: after 401 it signs in again.
+#[test]
+fn a_refusal_arrives_during_an_upload() {
+    let net = Net::new();
+    for _ in 0..5 {
+        let answer = upload(&net, &format!("content-length: {}", 64 * 16 * 1024), 64, "").unwrap();
+        assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+    }
+    let answer = upload(&net, "transfer-encoding: chunked", 64, "0\r\n\r\n").unwrap();
+    assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+    // Whoever waits to be asked for the body is not asked.
+    let answer = upload(&net, "content-length: 1000000\r\nexpect: 100-continue", 0, "").unwrap();
+    assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+    // More than any request may have is not read to the end.
+    assert!(upload(&net, "transfer-encoding: chunked", 4096, "0\r\n\r\n").is_err());
+
+    let jane = net.join("jane");
+    let at = jane.at("main").with_attempts(1);
+    for _ in 0..5 {
+        let noise: Vec<u8> = (0..500).flat_map(|_| mindoodb_core::crypto::random::<4096>()).collect();
+        jane.make("main", NewDoc { values: values(json!({ "text": mindoodb_core::crypto::b64(&noise) })), ..Default::default() });
+        // Ends all sign-ins of the tenant, like a restart.
+        for kind in ["file", "sqlite"] {
+            net.server.hub.set_store_type(T, kind).unwrap();
+        }
+        let out = jane.db("main").push_to(&at, &Default::default()).unwrap();
+        assert_eq!((out.transferred, reasons(&out)), (1, vec![]));
+    }
 }

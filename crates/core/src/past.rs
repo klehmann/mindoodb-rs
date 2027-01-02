@@ -8,7 +8,7 @@ use crate::admins::Window;
 use crate::people::{devices, strings, WIPE};
 use crate::person::SelfGrant;
 use crate::policy::{read_policy, read_rule};
-use crate::trust::{is_acl, is_group, norm, text, unescape, Directory, Revision, DB_POLICY, DEFAULT_POLICY, HEAD};
+use crate::trust::{is_acl, is_group, norm, text, unescape, Directory, DB_POLICY, DEFAULT_POLICY, HEAD};
 use crate::{now_ms, Tenant};
 use anyhow::Result;
 use serde::Serialize;
@@ -201,19 +201,20 @@ impl Walk {
 impl Directory {
     /// All steps, oldest first.
     pub fn past(&self) -> Vec<Step> {
-        let mut all: Vec<(i64, &str, &Value, bool)> = vec![];
-        for (id, revs) in self.versions() {
-            let mut last = None;
-            for Revision { at, data } in revs.iter() {
-                last = data.as_ref().or(last);
-                all.extend(last.map(|v| (*at, id, v, data.is_none())));
-            }
+        let mut docs: Vec<_> = self.versions().map(|(id, revs)| (id, revs.replay())).collect();
+        let mut order: Vec<(i64, usize)> = vec![];
+        for (i, (_, revs)) in self.versions().enumerate() {
+            order.extend(revs.times().map(|at| (at, i)));
         }
         // Stable, so the versions of a document stay in their order.
-        all.sort_by_key(|(at, ..)| *at);
+        order.sort_by_key(|(at, _)| *at);
         let (now, mut walk) = (now_ms(), Walk::default());
-        for (at, id, v, deleted) in all {
-            walk.take(if at == HEAD { now } else { at }, id, v, deleted);
+        for (_, i) in order {
+            let (id, replay) = &mut docs[i];
+            // Null: it was deleted before it was anything.
+            if let Some((at, deleted, v)) = replay.next().filter(|(.., v)| !v.is_null()) {
+                walk.take(if at == HEAD { now } else { at }, id, v, deleted);
+            }
         }
         walk.steps
     }

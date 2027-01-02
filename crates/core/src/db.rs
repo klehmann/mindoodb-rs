@@ -581,6 +581,13 @@ impl Db<'_> {
             remove.iter().try_for_each(|k| d.remove(*k))
         })
     }
+    /// For lists and objects that grow with the tenant: what they had already is not written again.
+    pub(crate) fn bring_as(&self, who: &Identity, doc: &mut Document, fields: &[(&str, Value)], remove: &[&str]) -> Result<()> {
+        self.write_as(who, doc, None, |d| {
+            crate::edit::set_changed(d, fields)?;
+            remove.iter().try_for_each(|k| d.remove(*k))
+        })
+    }
     /// Does `f` to every one of the documents, with few writes. `f` gets the position in `ids`; an id that occurs twice is
     /// changed twice.
     ///

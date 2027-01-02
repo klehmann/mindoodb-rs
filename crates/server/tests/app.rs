@@ -1,7 +1,7 @@
 //! The interface for native apps, `core::app`, on two devices and a real server.
 use mdb_server::{http, hub::Hub};
 use mindoodb_core::app::{App, Walk};
-use mindoodb_core::invitations::{LinkKind, NewInvitation};
+use mindoodb_core::invitations::{key_fingerprint, InvitationLink, LinkKind, NewInvitation};
 use mindoodb_core::rpc::loopback::Loopback;
 use mindoodb_core::rpc::{Endpoint, PeerStore};
 use mindoodb_core::server_admin::ServerAdmin;
@@ -3272,4 +3272,32 @@ fn a_recovery_sheet_of_a_lost_device_can_be_taken_back() {
         assert!(back.is_err(), "by an administrator: {by_admin}");
     }
     assert!(!phone.recovery_protection().unwrap().has_sheet);
+}
+
+/// A server cannot pass off another tenant as the one somebody was invited to.
+#[test]
+fn only_the_tenant_of_the_invitation() {
+    let dir = Dir::new("app-pinned");
+    let at = |n: &str| dir.0.join(n);
+    let boss = PrivateUserId::create("cn=boss/o=team", "boss-pass").unwrap();
+    let (url, _running) = serve(&at("server"), &boss);
+    let anna = App::create(&at("anna"), "Our team", "Anna/Team", "pass").unwrap();
+    anna.publish(&url, Some((&serde_json::to_string(&boss).unwrap(), "boss-pass"))).unwrap();
+    let link = InvitationLink::parse(&anna.invite(None, 7, None).unwrap()).unwrap();
+    let print = key_fingerprint(anna.tenant().root_admin()).unwrap();
+    assert_eq!(link.admin_fingerprint.as_ref(), Some(&print));
+
+    // To these devices the administrator of the server's tenant is not the one in the link.
+    let other = key_fingerprint(&boss.user_signing_key_pair.public_key).unwrap();
+    let wrong = InvitationLink { admin_fingerprint: Some(other), ..link.clone() };
+    let old = InvitationLink { admin_fingerprint: None, ..link.clone() };
+    for (name, link) in [("wrong", &wrong), ("old", &old), ("ben", &link)] {
+        App::ask_to_join(&at(name), &link.fragment(), &format!("{name}/Team"), "pass", "Phone").unwrap();
+    }
+    assert_eq!(anna.admit_everyone().unwrap().len(), 3);
+    let e = App::enter(&at("wrong"), "pass", None).err().unwrap();
+    assert!(format!("{e:#}").contains("another tenant") && App::waiting(&at("wrong")).unwrap().is_some());
+    assert_eq!(mindoodb_core::error::kind(&e), mindoodb_core::error::ErrorKind::LinkRefused);
+    assert!(App::enter(&at("old"), "pass", None).unwrap().is_some());
+    assert!(App::enter(&at("ben"), "pass", None).unwrap().is_some());
 }

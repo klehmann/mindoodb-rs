@@ -207,7 +207,7 @@ impl Tenant {
         match db.find(id)? {
             Some(mut doc) => {
                 let has: Vec<&str> = remove.iter().filter(|k| matches!(doc.get(**k), Ok(Some(_)))).copied().collect();
-                db.edit_as(admin, &mut doc, fields, &has)
+                db.bring_as(admin, &mut doc, fields, &has)
             }
             None => db.create_as(admin, Some(id), PUBLIC_INFOS_KEY, fields).map(|_| ()),
         }
@@ -239,13 +239,14 @@ impl Tenant {
         Ok(())
     }
     fn add_groups_in(&self, d: &Directory, who: &mut Who, at: i64) {
-        let groups = d.groups_for(at);
+        let (mut new, mut found): (Vec<String>, BTreeSet<&str>) = (who.hashes.iter().cloned().collect(), BTreeSet::new());
         // Groups can be members of groups.
-        while let Some((name, _)) =
-            groups.iter().find(|(name, members)| !who.groups.contains(name) && members.iter().any(|m| who.hashes.contains(m)))
-        {
-            who.groups.push(name.clone());
-            who.hashes.extend(self.name_hashes(name));
+        loop {
+            found.extend(new.iter().flat_map(|hash| d.groups_with(hash, at)));
+            let Some(name) = found.iter().copied().find(|name| !who.groups.iter().any(|g| g == name)) else { return };
+            who.groups.push(name.into());
+            new = self.name_hashes(name).into_iter().collect();
+            who.hashes.extend(new.iter().cloned());
         }
     }
     /// Without groups. Empty for an administrator, who is no person of the
@@ -256,11 +257,15 @@ impl Tenant {
         if d.is_admin_at(pem, at) || !d.is_granted_at(pem, at) {
             return who;
         }
-        let holds = |v: &Value| v["type"] == "grantaccess" && devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key);
-        let certified =
-            |v: &Value| d.is_certified_at(pem, at) && v["type"] == "grantaccess" && v["username_hash"].as_str() == d.user_hash_at(pem, at);
-        let mut grants = d.records.iter().rev();
-        let Some((_, grant)) = grants.clone().find(|(_, v)| holds(v)).or_else(|| grants.find(|(_, v)| certified(v))) else {
+        // Whose it was at `at`, also if it was removed since or is somebody else's by now: what a
+        // person wrote before stays theirs, and rules may ask for the name.
+        let owner = d.user_hash_at(pem, at);
+        let grants = || d.records.iter().rev().map(|(_, v)| v).filter(|v| v["type"] == "grantaccess");
+        let holds = |v: &Value| devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key);
+        let of_owner = |v: &Value| owner.is_some() && v["username_hash"].as_str() == owner;
+        let Some(grant) =
+            grants().find(|v| of_owner(v) && holds(v)).or_else(|| grants().find(|v| of_owner(v))).or_else(|| grants().find(|v| holds(v)))
+        else {
             return who;
         };
         who.hashes.extend(strings(&grant["identity_hashes"]));
@@ -294,9 +299,10 @@ impl Tenant {
             grants.extend(d.owners_of(&key).filter_map(|hash| by_owner.get(hash)).flatten());
             let of_grant = |i: usize| {
                 let (id, v) = &d.records[i];
-                let holds = devices(v).iter().any(|d| !d.revoked && norm(&d.signing_public_key) == key);
+                let all = devices(v);
+                let here = |revoked| all.iter().any(|d| d.revoked == revoked && norm(&d.signing_public_key) == key);
                 let name = v["user_details_encrypted"].as_str().and_then(|s| self.unseal(s));
-                format!("{id} {holds} {} {} {name:?}\n", v["username_hash"], v["identity_hashes"])
+                format!("{id} {} {} {} {} {name:?}\n", here(false), here(true), v["username_hash"], v["identity_hashes"])
             };
             let grants: String = grants.into_iter().map(of_grant).collect();
             sha256_hex(format!("{grants}{}{}", d.guests.about(pem), d.is_admin_at(pem, HEAD)).as_bytes())

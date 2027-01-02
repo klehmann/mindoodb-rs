@@ -101,6 +101,29 @@ impl Tenant {
         let wraps = devices.iter().map(|d| Ok((fingerprint(d), self.wrap_versions(key_id, d)?))).collect::<Result<_>>()?;
         Ok(Recipient { username: username.into(), wraps })
     }
+    /// For a person who may have the key already: then it stays as it was encrypted for them. None if they have no
+    /// device: whoever was removed from the tenant could not open it, and `publish_key` refuses them.
+    pub(crate) fn wrap_key_again(&self, old: Option<&Distribution>, key_id: &str, username: &str) -> Result<Option<Recipient>> {
+        if self.user_devices(username)?.is_empty() {
+            return Ok(None);
+        }
+        let user_key = self.published_user_key(username)?;
+        let keys = user_key.map_or_else(|| self.encryption_keys(username), |k| Ok(vec![k.public_key]))?;
+        if keys.is_empty() {
+            return Ok(None);
+        }
+        let versions: HashSet<String> = self.key_versions(key_id).into_iter().map(|v| v.fingerprint).collect();
+        let hash = self.name_hash(username);
+        let mut wraps = BTreeMap::new();
+        for key in &keys {
+            let print = fingerprint(key);
+            let known = old.and_then(|d| serde_json::from_value(d.push_keys.get(&format!("{hash}|{print}"))?.clone()).ok());
+            let known = known.filter(|w: &BTreeMap<String, String>| w.len() == versions.len() && w.keys().all(|v| versions.contains(v)));
+            let wrapped = known.map_or_else(|| self.wrap_versions(key_id, key), Ok)?;
+            wraps.insert(print, wrapped);
+        }
+        Ok(Some(Recipient { username: username.into(), wraps }))
+    }
     pub(crate) fn encryption_keys(&self, username: &str) -> Result<Vec<String>> {
         let keys = self.user_devices(username)?.into_iter().map(|d| d.encryption_public_key);
         Ok(keys.filter(|k| !k.is_empty()).collect())
@@ -249,16 +272,7 @@ impl Tenant {
             let names = |n: Option<&Vec<String>>| -> Vec<String> { n.into_iter().flatten().filter(|n| !same(n)).cloned().collect() };
             let mut push = vec![];
             for other in names(old.as_ref().and_then(|d| d.push_names.as_ref())) {
-                // Whoever was removed from the tenant has no device that could open it, and `publish_key` refuses them.
-                if self.user_devices(&other)?.is_empty() {
-                    continue;
-                }
-                let wrapped = match self.wrap_key_for_user(key_id, &other)? {
-                    None if self.encryption_keys(&other)?.is_empty() => continue,
-                    None => self.wrap_key_for_devices(key_id, &other)?,
-                    Some(w) => w,
-                };
-                push.push(wrapped);
+                push.extend(self.wrap_key_again(old.as_ref(), key_id, &other)?);
             }
             push.push(new);
             self.publish_key(
