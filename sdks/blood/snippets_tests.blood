@@ -613,6 +613,16 @@ test "the snippets of the Learning Center" {
         approve(team)?
         enter(bens, password)?
         assert run(bens.database("shopping").query<Note>(mindoodb.Query {}))?.rows[0].fields.title == "Milk"
+        let key = run(bens.fetch_key())?
+        let _ = run(team.database("shopping").create(Note { title: "Bread" }))?
+        sync(team)?
+        let _ = run(bens.close())?
+        let some = run(bens.fetch_in_background(key, true, 20))?   // without the password
+        assert some.complete && some.databases[0].name == "shopping" && some.databases[0].changes > 0
+        assert (try run(bens.fetch_in_background("{}"))).is_err()
+        open(dir.join("ben")?, password)?
+        assert run(bens.database("shopping").query<Note>(mindoodb.Query {}))?.rows.len() == 2
+        let _ = run(bens.stop_fetching())?
         request(team, mindoodb.tenant(dir.join("ben2")?), password)?
         let tablet = mindoodb.tenant(dir.join("tablet")?)
         device(team, tablet, password)?

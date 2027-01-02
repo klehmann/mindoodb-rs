@@ -5,6 +5,7 @@ import java.nio.file.Files
 import java.time.Instant
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -351,7 +352,15 @@ class TenantTest {
             ben.addOwnDevice(ask("ben-2", "Ben Miller/Acme", "Tablet"))
             val second = enter("ben-2", url)
             assertEquals(listOf("A", "B"), titles(second))
+            val key = ben.fetchKey()
             add(second, "C")
+
+            // Without the password.
+            val some = Tenant.fetchInBackground(File(dir, "ben"), key, atMost = 20.seconds)
+            assertTrue(some.complete && some.databases.single().let { it.name == "notes" && it.changes > 0u })
+            assertEquals(emptyList<FetchedDatabase>(), Tenant.fetchInBackground(File(dir, "ben"), ben.fetchKey(key)).databases)
+            fails { Tenant.fetchInBackground(File(dir, "ben"), "{}") }
+            ben.stopFetching()
 
             // With a link for one person.
             val link = anna.invite(person = "Cleo Jones/Acme")

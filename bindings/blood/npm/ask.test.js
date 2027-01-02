@@ -41,6 +41,8 @@ function made() {
     changePassword: async (how) => told.push(['password', how]),
     adminKey: { askAndWait: async (...a) => (told.push(['wait', ...a]), { access: 'open', openUntil: new Date(7), devices: ['Phone'] }) },
     cancelSync: async () => told.push(['cancel']),
+    fetchKey: async (old) => `key after ${old}`,
+    stopFetching: async () => told.push(['stop fetching']),
     startDirect: async (how) => told.push(['start', how]),
     stopDirect: async () => told.push(['stop']),
     isDirect: true,
@@ -53,6 +55,8 @@ function made() {
   let waiting
   const Tenant = {
     exists: async () => here,
+    fetchInBackground: async (at, how) => (told.push(['fetch', at, how]), { databases: [{ name: 'list', changes: 2, files: 0, more: 1 }], complete: true }),
+    cancelFetching: (at) => void told.push(['cancel fetching', at]),
     waitingCode: async () => waiting && '1234',
     waitingRequest: async () => waiting,
     requestToJoin: async (at, who) => { told.push(['request', at, who]); return (waiting = 'mdb://join-request/x') },
@@ -173,6 +177,17 @@ test('what is on this device is listed and deleted', async () => {
   await ask('create', { label: 'List', name: 'Anna/Acme', password: 'p' })
   assert.deepEqual(await order('delete_from_device', { anyway: true }), { ok: {} })
   assert.match((await ask('databases')).error, /not open/)
+})
+
+test('what is new comes without the password', async () => {
+  const { ask, order, told } = made()
+  await ask('create', { label: 'List', name: 'Anna/Acme', password: 'p' })
+  assert.deepEqual(await ask('fetch_key', { old: '' }), { ok: 'key after undefined' })
+  await ask('close')
+  const some = { databases: [{ name: 'list', changes: 2, files: 0 }], complete: true }
+  assert.deepEqual(await ask('fetch_in_background', { key: 'k', files: false, seconds: 0 }), { ok: some })
+  assert.deepEqual(told.at(-1).slice(2), [{ key: 'k', files: false, seconds: undefined }])
+  assert.deepEqual(await order('cancel_fetching'), { ok: {} })
 })
 
 test('devices sync with each other', async () => {

@@ -321,6 +321,10 @@ impl Identity {
     pub(crate) fn store_key(&self, tenant: &str) -> crate::sqlite::Key {
         crate::sqlite::Key::new(hkdf(&self.signing.to_bytes(), &format!("mindoodb-store/v1 {tenant}")))
     }
+    /// For what has arrived while the keys were locked. Nobody gets to another key from it.
+    pub(crate) fn inbox_key(&self, tenant: &str) -> [u8; 32] {
+        hkdf(&self.signing.to_bytes(), &format!("mindoodb-inbox/v1 {tenant}"))
+    }
     /// The secret key under which other devices of this tenant reach this one.
     pub fn endpoint_key(&self, tenant: &str) -> [u8; 32] {
         hkdf(&self.signing.to_bytes(), &format!("mindoodb-endpoint/v1 {tenant}"))

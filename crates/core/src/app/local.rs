@@ -104,7 +104,8 @@ impl App {
         let unsent = if unsent_too { 0 } else { self.unsent(db)? };
         ensure!(unsent == 0, OnlyHere(format!("database \"{db}\" has {unsent} changes that are not on the server")));
         self.directory_mark(db, true)?;
-        self.tenant.delete_db(db)
+        self.tenant.delete_db(db)?;
+        self.plan_without(db)
     }
     /// Deletes everything of the tenant from this device, also the person's keys. Nothing works with this
     /// `App` afterwards. The server and others keep what they have. Fails with [`OnlyHere`] if there are
@@ -134,6 +135,7 @@ impl App {
     pub fn delete_at(dir: &Path) -> Result<()> {
         Self::delete_keys(dir)?;
         crate::disk::delete_dir(&dir.join("data"))?;
+        Self::delete_fetched(dir)?;
         crate::disk::delete(&dir.join(STORAGE))
     }
     /// First: without them there is no tenant, also if this is interrupted.
@@ -147,6 +149,7 @@ impl App {
         self.tenant.wipe_for_good()?;
         // An app may have files of its own beside it.
         let _ = crate::disk::delete_dir(&self.dir.join("data"));
+        Self::delete_fetched(&self.dir)?;
         crate::disk::delete(&self.dir.join(STORAGE))
     }
     /// Ends the one that is running, and no other one starts.

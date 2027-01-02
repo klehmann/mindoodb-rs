@@ -63,9 +63,22 @@ mod here {
     pub struct Lock(#[allow(dead_code)] std::fs::File);
     pub fn lock(path: &Path) -> Result<Option<Lock>> {
         let file = std::fs::File::create(path)?;
+        Ok(try_lock(&file)?.then_some(Lock(file)))
+    }
+    #[cfg(not(target_os = "android"))]
+    fn try_lock(file: &std::fs::File) -> std::io::Result<bool> {
         match file.try_lock() {
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            locked => Ok(locked.map(|()| Some(Lock(file)))?),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+            Ok(()) => Ok(true),
+        }
+    }
+    /// The standard library has no locks for Android and always fails there.
+    #[cfg(target_os = "android")]
+    fn try_lock(file: &std::fs::File) -> std::io::Result<bool> {
+        match rustix::fs::flock(file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            Err(rustix::io::Errno::WOULDBLOCK) => Ok(false),
+            locked => Ok(locked.map(|()| true)?),
         }
     }
 }

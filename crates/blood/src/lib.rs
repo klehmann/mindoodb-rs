@@ -8,7 +8,7 @@
 //! upper half is a ticket and nothing is written: `mdb_take` gets it into a buffer that is large enough.
 use anyhow::{bail, Context, Result};
 use mdb_iroh::Reach;
-use mindoodb_core::app::{App, Device, JoinRequest, LiveMessage, OwnDevice};
+use mindoodb_core::app::{App, Device, FetchOptions, FetchedDatabase, JoinRequest, LiveMessage, OwnDevice};
 use mindoodb_core::error::{self, ErrorKind};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -234,6 +234,15 @@ fn answer(ask: &Ask) -> Result<String> {
         }
 
         "cancel_sync" => nothing(ask.app()?.cancel_sync()),
+        "fetch_key" => quoted(ask.app()?.fetch_key(ask.maybe("old"))?),
+        "stop_fetching" => nothing(ask.app()?.stop_fetching()?),
+        "fetch_in_background" => {
+            let at_most = Some(ask.number("seconds", 0)).filter(|s| *s > 0).map(|s| Duration::from_secs(s as u64));
+            let f = App::fetch_in_background(ask.dir()?, ask.text("key")?, &FetchOptions { files: ask.yes("files"), at_most })?;
+            let one = |d: FetchedDatabase| json!({ "name": d.name, "changes": d.changes, "files": d.files });
+            json!({ "databases": f.databases.into_iter().map(one).collect::<Vec<_>>(), "complete": f.complete }).to_string()
+        }
+        "cancel_fetching" => nothing(App::cancel_fetching(ask.dir()?)),
         "start_direct" => {
             let reach = match ask.text("reach")? {
                 "everywhere" => Reach::Everywhere,

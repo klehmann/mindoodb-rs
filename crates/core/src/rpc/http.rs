@@ -88,7 +88,7 @@ impl Request {
                 get(format!("/.well-known/mindoodb-tenants/{}/publicinfos-fingerprints", escape(text(call.args.first()).trim())), false)
             }
             "requestChallenge" => {
-                let body = json!({ "username": arg(0), "signingPublicKey": arg(1)["signingPublicKey"] });
+                let body = json!({ "username": arg(0), "signingPublicKey": arg(1)["signingPublicKey"], "fetchKey": arg(1)["fetchKey"] });
                 post(format!("/{}/auth/challenge", escape(&tenant()?)), false, body)
             }
             "authenticate" => {
@@ -279,6 +279,9 @@ pub(crate) fn ask(verb: &str, url: &str, auth: Option<&str>, body: &[u8]) -> Res
             let mut key = json!({});
             if b["signingPublicKey"].is_string() {
                 key["signingPublicKey"] = b["signingPublicKey"].take();
+            }
+            if b["fetchKey"].is_object() {
+                key["fetchKey"] = b["fetchKey"].take();
             }
             ("requestChallenge", json!([b["username"], key]), of_tenant(tenant))
         }

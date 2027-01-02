@@ -33,6 +33,8 @@ pub enum Refused {
     Invalid(String),
     /// The device may not do this.
     Denied(String),
+    /// As if it had not signed in: its token is good for other things only.
+    Token(String),
     Failed(anyhow::Error),
 }
 impl From<anyhow::Error> for Refused {
@@ -52,6 +54,8 @@ pub enum Op {
     Put,
     /// Asks what the server can do.
     Probe,
+    /// Asks how much there is, to find out what is new.
+    Compare,
     /// Waits for news or tells others something.
     Listen,
 }
@@ -206,6 +210,11 @@ impl Host {
     }
 
     /// A challenge for a device: of a member, an administrator, a server or a guest.
+    pub fn challenge_to_fetch(&self, certificate: Value) -> Result<String, Denied> {
+        let c =
+            serde_json::from_value(certificate).map_err(|_| Denied::Revoked("Fetch key refused: the certificate is malformed".into()))?;
+        self.logins.challenge_to_fetch(&self.tenant, c)
+    }
     pub fn challenge(&self, user: Option<&str>, device: Option<&str>) -> Result<String, Denied> {
         let device = device.filter(|d| !d.is_empty());
         if let Some(d) = device.filter(|_| user.is_none_or(str::is_empty)) {
@@ -226,8 +235,13 @@ impl Host {
             Err(e) => (false, json!({ "success": false, "error": e.to_string() })),
         }
     }
-    /// The token if its device may still work in the tenant now.
+    /// The token if its device may still work in the tenant now. That of a fetch key is as good as none: it is
+    /// only for `validate_to_read`.
     pub fn validate(&self, token: &str) -> Option<Token> {
+        self.validate_to_read(token).filter(|t| !t.only_fetches())
+    }
+    /// For what goes through `enter_for`, which looks at what the token is good for.
+    pub fn validate_to_read(&self, token: &str) -> Option<Token> {
         let t = self.logins.read(&self.tenant, token)?;
         if t.is_guest() {
             return self.guests.is_active(&self.tenant, &t).then_some(t);
@@ -244,13 +258,16 @@ impl Host {
         if t.is_server {
             return self.is_server(&t.device_signing_key).then_some(t);
         }
-        self.logins.renew(&self.tenant, t)
+        self.logins.renew(&self.tenant, t).filter(|t| !t.only_fetches())
     }
     pub fn ticket_status(&self, who: &Token, tickets: &[String]) -> Result<Vec<Status>> {
         self.guests.desk.status(&self.tenant, &who.device_signing_key, tickets)
     }
     /// The key that payloads for a device are encrypted with.
     pub fn encryption_key(&self, who: &Token) -> Result<Option<String>> {
+        if who.only_fetches() {
+            return Ok(who.fetch_encryption_public_key.clone());
+        }
         if who.guest_ticket_id.is_some() {
             return Ok(who.guest_encryption_public_key.clone());
         }
@@ -281,6 +298,9 @@ impl Host {
             let view =
                 if who.guest_ticket_id.is_some() { self.enter_with_ticket(who, db, op)? } else { self.enter_chat(who, db, kind, op)? };
             return view.map_err(|why| Refused::Denied(format!("Access denied to database \"{db}\": {why}")));
+        }
+        if who.only_fetches() && ![Op::Read, Op::Probe, Op::Compare].contains(&op) {
+            return Err(Refused::Token("A fetch key may only read".into()));
         }
         let view = self.enter_as_member(who, db, kind)?;
         // Who may only drop documents there may push and ask about them.
@@ -326,7 +346,7 @@ impl Host {
     }
     fn enter_chat(&self, who: &Token, db: &str, kind: Kind, op: Op) -> Result<Result<View, String>> {
         let no = |why: &str| Ok(Err(why.to_string()));
-        if [Op::Listen, Op::Survey].contains(&op) {
+        if [Op::Listen, Op::Survey, Op::Compare].contains(&op) {
             return no("not available to guests");
         }
         let found = self.tenant.check_admission(&who.device_signing_key, now_ms())?;

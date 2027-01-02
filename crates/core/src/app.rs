@@ -4,6 +4,7 @@
 mod admin;
 mod admin_key;
 mod admins;
+mod background;
 mod clients;
 mod database;
 mod direct;
@@ -27,6 +28,7 @@ mod walk;
 pub use crate::guest::GuestRefused;
 pub use admin::{Access, AccessRule, Group, Member, MemberDevice, Operation};
 pub use admins::{Admin, AdminRequest, AdminStatus};
+pub use background::{FetchOptions, Fetched, FetchedDatabase};
 pub use clients::{Audience, GroupMail, PublishedApp, Service, SyncSetup, SyncedDatabase, TeamMailbox};
 pub use direct::Device;
 pub use files::FileReader;
@@ -292,7 +294,7 @@ impl App {
         let tenant = Tenant::open(&account.tenant, &account.admin_key, user, password, keys, Self::location(dir)?)?;
         let admin = AdminState::of(&account, password)?;
         let saved = Mutex::new(tenant.keys().cursor());
-        Ok(Self {
+        let app = Self {
             tenant: others::opened(tenant),
             dir: dir.into(),
             account: Mutex::new(account),
@@ -307,7 +309,9 @@ impl App {
             direct: Mutex::default(),
             known: Mutex::default(),
             steps: Arc::default(),
-        })
+        };
+        app.take_fetched_on_open();
+        Ok(app)
     }
     fn new_user(dir: &Path, name: &str, password: &str) -> Result<PrivateUserId> {
         ensure!(!Self::is_in(dir), "there is a tenant in {} already", dir.display());
@@ -704,6 +708,9 @@ impl App {
         let _one = self.syncing.lock().unwrap();
         self.wipe_if_requested()?;
         self.stop.store(false, Ordering::Relaxed);
+        if run.step == 0 && run.known.is_none() {
+            self.take_fetched_on_open();
+        }
         while !run.is_over() && !run.done.cancelled {
             let (i, id) = (run.step / STEPS, run.dbs[run.step / STEPS].clone());
             if self.stays_deleted(&id, run)? {
@@ -729,7 +736,9 @@ impl App {
                 self.settle_if_needed()?;
             }
         }
-        self.settle_if_needed()
+        self.settle_if_needed()?;
+        self.plan_after(run);
+        Ok(())
     }
     fn result(&self, run: SyncRun) -> Result<Synced> {
         run.closed.map_or(Ok(run.done), Err)

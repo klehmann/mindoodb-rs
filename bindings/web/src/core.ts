@@ -24,6 +24,19 @@ export interface SyncResult {
   /** What came goes on being there, and the next sync goes on from here. */
   cancelled: boolean;
 }
+export interface FetchResult {
+  /** Those with something new. */
+  databases: FetchedDatabase[];
+  /** False if it was ended early. The next one goes on from there. */
+  complete: boolean;
+}
+export interface FetchedDatabase {
+  name: string;
+  /** New versions of documents, among them deletions. */
+  changes: number;
+  /** Parts of files. */
+  files: number;
+}
 /** As the original has them. */
 export interface Refusal {
   id: string;
@@ -86,6 +99,11 @@ export const guest = (request: string): Promise<string> => ask('guest', [request
 export const waitingRequest = (dir: string): Promise<string | undefined> => ask('waitingRequest', [dir]);
 export const waitingCode = (dir: string): Promise<string | undefined> => ask('waitingCode', [dir]);
 export const secondsToWait = (dir: string): Promise<number | undefined> => ask('secondsToWait', [dir]);
+
+const noBackground = 'A browser does not run the core while no page is open. In one, sync does the same.';
+export const fetchInBackground = (_dir: string, _key: string, _files: boolean, _seconds?: number): Promise<FetchResult> =>
+  Promise.reject(new MindooError(noBackground, { kind: 'invalid' }));
+export const cancelFetching = (_dir: string): void => {};
 
 /** What the worker says about an open tenant. */
 interface About {
@@ -208,6 +226,8 @@ export class Mindoo {
   waitingDevices = (): Promise<OwnDevice[]> => this.ask('waitingDevices');
   decideDevice = (id: string, approve: boolean): Promise<void> => this.ask('decideDevice', id, approve);
   databases = (): Promise<LocalDatabase[]> => this.ask('databases');
+  fetchKey = (_old?: string): Promise<string> => Promise.reject(new MindooError(noBackground, { kind: 'invalid' }));
+  stopFetching = async (): Promise<void> => {};
   deleteDatabase = (db: string, unsentToo: boolean): Promise<void> => this.ask('deleteDatabase', db, unsentToo);
   deleteTenant = (anyway: boolean): Promise<void> => this.ask('deleteTenant', anyway);
   canAddDevices = (): Promise<boolean> => this.ask('canAddDevices');

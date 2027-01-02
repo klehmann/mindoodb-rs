@@ -157,6 +157,15 @@ one itself (`Table::is_reading`) and keeps up to twelve of these.
 move that. It sees only encrypted entries. A local store, a server over HTTP (`sync.rs`), a server over Iroh and another device (`rpc/store.rs`) are
 all `Peer`s.
 
+**Fetching without the password** (`fetch_key.rs`, `app/background.rs`). An operating system starts an app for a moment while nobody is there to enter the
+password. For this the app keeps a *fetch key*: two fresh keys and a certificate for them, signed by the device, good for 30 days (90 at most). It signs in at
+a server like the device (`login.rs`), but the token only allows calls that read, and the server wraps entries for the fetch key instead of the device. It
+checks the device as always, so a removed device gets nothing. Whoever steals the key learns which entries there are, but can neither open nor write any.
+
+Such a run never opens the tenant. It reads a plan, which the last sync left behind, writes what arrives into an *inbox* beside the tenant, and ends whenever it
+has to. Both are encrypted with a key of their own, which is part of the fetch key. The next `open` or `sync` of the app checks and takes in the entries
+like those of any other peer, and moves the place of the last sync forward only if nobody else moved it meanwhile.
+
 ## Who may do what
 
 `trust.rs` reads the `directory` database into a `Directory`: administrators, people, devices, servers whose receipts count, and since when each of
@@ -217,6 +226,7 @@ let tenant = Tenant::open(id, admin_key, &user, password, keys, None)?.with_stor
 <tenant>/<database>/history.cache      values of fields over time, SQLite
 <tenant>/<database>/activity.cache     events, SQLite
 <tenant>/views.cache                   rows of views, SQLite
+<tenant>/fetched/                      plan and inbox of fetches without the password
 ```
 
 By default a client encrypts these files with SQLCipher, with keys derived from the user's signing key; in `documents.cache` the values are encrypted one by one. A server

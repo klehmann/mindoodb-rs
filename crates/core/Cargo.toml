@@ -41,6 +41,9 @@ p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecd
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher", "blob", "functions", "serialize"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "brotli"] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { version = "0.4", features = ["sys_rng", "wasm_js"] }
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher", "blob", "functions", "wasm-bindgen", "serialize"] }

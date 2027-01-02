@@ -7,6 +7,8 @@ typealias JoinRequest = uniffi.mindoodb_ffi.JoinRequest
 /** A further device of the person at this one. */
 typealias OwnDevice = uniffi.mindoodb_ffi.OwnDevice
 typealias LocalDatabase = uniffi.mindoodb_ffi.LocalDatabase
+typealias FetchResult = uniffi.mindoodb_ffi.FetchResult
+typealias FetchedDatabase = uniffi.mindoodb_ffi.FetchedDatabase
 /** How entries are kept. The keys and what is derived from documents are encrypted in any case. */
 typealias Storage = uniffi.mindoodb_ffi.Storage
 typealias SyncResult = uniffi.mindoodb_ffi.SyncResult

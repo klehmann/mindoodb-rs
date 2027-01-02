@@ -20,7 +20,7 @@ use std::thread::{Scope, ScopedJoinHandle};
 
 pub const PURGE_REQUEST_PREFIX: &str = "purgereq_";
 /// Stands for the epoch of a store that does not tell it.
-const DROP_ONLY: &str = "drop-only";
+pub(crate) const DROP_ONLY: &str = "drop-only";
 /// One of these per entry the target holds, or…
 const BLOOM_BYTES: i64 = 2;
 /// …one of these per entry on offer: what is cheaper to ask.

@@ -341,7 +341,16 @@ void main() {
     await ben.addOwnDevice(await ask('ben-2', 'Ben Miller/Acme', 'Tablet'));
     final second = await enter('ben-2', server: server);
     expect(await titles(second), ['A', 'B']);
+    final key = await ben.fetchKey();
     await add(second, 'C');
+
+    // Without the password.
+    final some = await Tenant.fetchInBackground('${dir.path}/ben', key: key, atMost: const Duration(seconds: 20));
+    expect(some.complete, isTrue);
+    expect([for (final d in some.databases) (d.name, d.changes > 0)], [('notes', true)]);
+    expect((await Tenant.fetchInBackground('${dir.path}/ben', key: await ben.fetchKey(old: key))).databases, isEmpty);
+    await expectLater(Tenant.fetchInBackground('${dir.path}/ben', key: '{}'), fails);
+    await ben.stopFetching();
 
     // With a link for one person.
     final link = await anna.invite(person: 'Cleo Jones/Acme');

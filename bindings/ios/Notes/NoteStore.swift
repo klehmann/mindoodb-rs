@@ -18,6 +18,8 @@ final class NoteStore {
     private(set) var notes: [Doc<Note>] = []
     private(set) var status = ""
     private(set) var isSyncing = false
+    /// What the last fetch in the background brought.
+    private(set) var background: String?
     /// The code to compare, as long as another device of this person has to approve this one.
     private(set) var unapproved: String?
     /// Other devices of this person that wait here.
@@ -28,11 +30,23 @@ final class NoteStore {
     var hasServer: Bool { tenant?.server != nil }
 
     private var tenant: Tenant?
+    @ObservationIgnored private var isStarted = false
     @ObservationIgnored private var list: Task<Void, Never>?
-    @ObservationIgnored private let directory = URL.applicationSupportDirectory.appending(path: "mindoodb")
+    @ObservationIgnored private let directory = Background.directory
     private var author: String { UserDefaults.standard.string(forKey: "author") ?? "" }
 
-    init() {
+    /// When somebody sees the app. iOS also starts it to fetch in the background, without the password.
+    func start() {
+        background = Background.last?.text
+        guard !isStarted else { return }
+        isStarted = true
+        #if targetEnvironment(simulator)
+        // It never starts an app in the background. To try what would happen: xcrun simctl launch booted de.mindoo.notes --fetch
+        if CommandLine.arguments.contains("--fetch") {
+            Task { await Background.fetch() }
+            return
+        }
+        #endif
         run(failed: .empty) { [self] in
             if Tenant.exists(at: directory) {
                 show(try await Tenant.open(at: directory, password: Password.get()))
@@ -110,7 +124,15 @@ final class NoteStore {
             checkDevices()
         }
     }
-    func pause() { with { try await $0.pause() } }
+    func pause() {
+        with { try await $0.pause() }
+        Background.schedule()
+    }
+    /// Called by iOS. While the app is still in memory, the tenant is open and sends, too.
+    func syncInBackground() async {
+        if tenant == nil { await Background.fetch() } else { await sync() }
+        Background.schedule()
+    }
     func sync() async {
         guard let tenant, !isSyncing else { return }
         isSyncing = true
@@ -123,6 +145,10 @@ final class NoteStore {
             // New keys may show notes that were there already.
             if unapproved != nil { follow() }
             checkDevices()
+            try await Background.renew(tenant)
+        } catch let error as MindooError where error.kind == .revoked || error.kind == .wiped {
+            await Background.stop(tenant)
+            report(error)
         } catch {
             print(error)
             await syncNearby(tenant)

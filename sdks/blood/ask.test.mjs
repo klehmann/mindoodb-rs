@@ -159,6 +159,15 @@ test('messages that nobody keeps are heard, and another device opens the key', {
   }
   const state = await waiting
   assert.ok(state.access === 'open' && state.until > Date.now())
+
+  // Without the password.
+  const key = await tablet('fetch_key', { old: '' })
+  await anna('create_doc', { db: 'directory-of-films', fields: { title: 'Sea' }, id: null })
+  await anna('sync', { dbs: ['directory-of-films'] })
+  const { complete } = await tablet('fetch_in_background', { key, files: true, seconds: 20 })
+  assert.equal(complete, true)
+  await tablet('cancel_fetching', { done: true })
+  await tablet('stop_fetching', { done: true })
   await anna('close')
   await tablet('close')
 })

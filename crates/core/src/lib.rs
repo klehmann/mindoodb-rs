@@ -32,6 +32,7 @@ pub mod entry;
 pub mod error;
 pub mod expr;
 pub mod feed;
+pub mod fetch_key;
 pub mod fields;
 pub mod files;
 pub mod filing;

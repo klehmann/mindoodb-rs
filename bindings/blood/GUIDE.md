@@ -214,6 +214,17 @@ meanwhile. `offline` and `why` tell when one failed: try again after a while. `e
 A sync takes long the first time. A program starts it with `mindoodb_direct.start(ask)` and hears of the end from `mindoodb_direct.next(..)`.
 `cancel_sync` ends it early.
 
+**While nobody has entered the password,** a program can still get what is new, with a key that only fetches. Whoever finds it sees which
+documents there are and when they change, but can neither read nor write them. It is good for 30 days, so renew it after each `open`:
+
+```blood
+let key = run(team.fetch_key(saved))?                                  // `saved` is the one from last time, or ""
+let new = run(team.fetch_in_background(key, true, 25))?             // later, without the password
+```
+
+What arrives stays encrypted until the next `open` or `sync`. Nothing is sent. The kind `.NotMember` means that the key is too old or the
+device was removed. `stop_fetching` deletes what nobody has taken in yet: delete the key as well.
+
 **Without a server,** devices that are in the tenant can sync with each other:
 
 ```blood
