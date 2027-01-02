@@ -14,6 +14,7 @@ pub mod join_requests;
 pub mod limits;
 pub mod live;
 pub mod mail;
+mod memory;
 pub mod peer_url;
 pub mod peers;
 pub mod purges;

@@ -16,6 +16,7 @@ use std::future::IntoFuture;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use tokio::runtime::Runtime;
+use tokio_stream::StreamExt;
 use tower::ServiceExt;
 
 #[path = "../../core/tests/common/mod.rs"]
@@ -338,6 +339,52 @@ fn metadata() {
     assert_eq!((ids(&plan["entryIdsToApply"]), &plan["snapshotEntryId"]), (names[..2].iter().map(String::as_str).collect(), &json!(null)));
     let batch = &q("planDocumentMaterializationBatch", json!({ "docIds": [b, a] }))["plan"]["plans"];
     assert_eq!((&batch[0]["docId"], &batch[1]), (&json!(b), plan));
+}
+
+/// Not in TypeScript: answers are read and sent in parts, by their size.
+#[test]
+fn large_answers() {
+    let lab = Lab::new(true);
+    let token = lab.login(me());
+    let text = || b64(&mindoodb_core::crypto::random::<300_000>());
+    let entries: Vec<Entry> = (0..8).map(|_| Document::create(&bag().ring(T), me(), &[("body", json!(text()))]).unwrap().1).collect();
+    for e in &entries {
+        let message = Message {
+            header: json!({ "format": PUT_FORMAT, "dbId": "main" }),
+            entries: vec![(serde_json::to_value(&e.meta).unwrap(), e.data.clone())],
+        };
+        let r = Request::post(format!("/{T}/sync/docs/putEntriesBinary")).header("authorization", format!("Bearer {token}"));
+        assert_eq!(lab.send(r.body(message.encode().unwrap().into()).unwrap()).0, 200);
+    }
+    let mut names: Vec<&str> = entries.iter().map(|e| e.meta.id.as_str()).collect();
+    // What is not there is left out, at the end too.
+    names.insert(3, "none");
+    names.push("none");
+    let bytes = |v: &Value| unb64(v.as_str().unwrap()).unwrap();
+    for op in ["getEntries", "getEntriesBinary"] {
+        let body = json!({ "dbId": "main", "ids": names, "sessionKeyWrap": true }).to_string();
+        let r = Request::post(format!("/{T}/sync/docs/{op}")).header("authorization", format!("Bearer {token}"));
+        let parts: Vec<Vec<u8>> = rt().block_on(async {
+            let r = lab.app.clone().oneshot(r.body(Body::from(body)).unwrap()).await.unwrap();
+            r.into_body().into_data_stream().map(|p| p.unwrap().to_vec()).collect().await
+        });
+        assert!(parts.len() > 3 && parts.iter().all(|p| p.len() < 1_100_000), "{:?}", parts.iter().map(Vec::len).collect::<Vec<_>>());
+        let all = parts.concat();
+        let (key, got): (Value, Vec<(Value, Vec<u8>)>) = if op == "getEntries" {
+            let v: Value = serde_json::from_slice(&all).unwrap();
+            let list = v["entries"].as_array().unwrap().iter();
+            (v["wrappedSessionKey"].clone(), list.map(|e| (e.clone(), bytes(&e["sessionEncryptedPayload"]))).collect())
+        } else {
+            let m = Message::decode(&all).unwrap();
+            (m.header["wrappedSessionKey"].clone(), m.entries)
+        };
+        let key = me().rsa_unwrap(&bytes(&key)).unwrap();
+        assert_eq!(got.len(), entries.len());
+        for ((meta, data), e) in got.iter().zip(&entries) {
+            assert_eq!(meta["id"], json!(e.meta.id));
+            assert_eq!(aes_open(&key, &bytes(&meta["iv"]), data).unwrap(), e.data);
+        }
+    }
 }
 
 // ts: NetworkSync › should get entries and decrypt them
@@ -944,7 +991,7 @@ fn administrators_without_a_grant() {
     assert!(why(e).contains("different admin key"));
 }
 
-/// Asking twice does not make an answer longer, and a JSON answer has a limit.
+/// Asking twice does not make an answer longer, and it may be larger than what the server keeps in memory.
 #[test]
 fn answers_have_a_size() {
     let lab = Lab::new(true);
@@ -978,7 +1025,7 @@ fn answers_have_a_size() {
     };
     assert_eq!(ask(2).0, 200);
     let (status, answer) = ask(large.len());
-    assert!(status == 413 && answer["error"].as_str().unwrap().contains("ask for fewer"), "{status}");
+    assert_eq!((status, ids(&answer["entries"])), (200, large.iter().map(String::as_str).collect()));
 }
 
 /// Whoever has not signed in sends little.

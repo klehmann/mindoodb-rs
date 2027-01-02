@@ -29,9 +29,13 @@ pub fn handler(server: &Arc<Server>, rt: Handle) -> Arc<Handler> {
         if let Some(t) = &asked.token {
             q = q.header("authorization", format!("Bearer {t}"));
         }
-        let body = if asked.body.is_null() { Body::empty() } else { Body::from(asked.body.to_string()) };
+        let body = if asked.body.is_null() { String::new() } else { asked.body.to_string() };
         let invalid = |_| Refused { message: "Invalid request".into(), kind: None, status: Some(400) };
-        let q = q.extension(Endpoint(call.peer.unwrap_or("unknown").into())).body(body).map_err(invalid)?;
+        let q = q
+            .header("content-length", body.len())
+            .extension(Endpoint(call.peer.unwrap_or("unknown").into()))
+            .body(Body::from(body))
+            .map_err(invalid)?;
         let answer = rt.block_on(router.clone().oneshot(q))?;
         let status = answer.status().as_u16();
         if asked.is_feed && status == 200 {

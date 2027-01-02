@@ -12,6 +12,7 @@ use crate::hub::Hub;
 use crate::join_requests::{self, JoinLimits};
 use crate::limits::{challenge_key, ip_key, sync_key, AllowList, Count, Limiter, Limits, TrustProxy};
 use crate::live::{self, Listener, News, Pace, What};
+use crate::memory::{Budget, Chunks};
 use crate::peers;
 use crate::rest::Rest;
 use crate::timestamps::{self, Provider};
@@ -24,7 +25,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use mindoodb_core::crypto::{aes_seal, b64, random, rsa_wrap, seal_for, unb64};
-use mindoodb_core::framing::{put_chunk, put_json, Reader, GET_FORMAT, PUT_FORMAT};
+use mindoodb_core::framing::{put_chunk, put_json, GET_FORMAT, PUT_FORMAT};
 use mindoodb_core::lock::{Mutex, MutexGuard};
 use mindoodb_core::log;
 use mindoodb_core::login::{Denied, Token};
@@ -47,9 +48,12 @@ const MAX_LOGIN_FIELD: usize = 4096;
 /// Of a request that anybody may send. The largest is a request to join, with 16 KB.
 const MAX_OPEN_BODY: usize = 64 * 1024;
 const MAX_SCAN_PAGE: usize = 1000;
-const GET_BATCH: usize = 50;
-/// Payloads of one JSON answer, which is put together in memory. Clients ask for far less.
-const MAX_JSON_PAYLOADS: usize = 64 * 1024 * 1024;
+/// What a download reads at once.
+const PART_BYTES: usize = 512 * 1024;
+/// Parts of a download that are in memory: one is sent, one waits, one is read.
+const PARTS: usize = 3;
+/// Smaller requests do not count for the memory of transfers.
+const SMALL_BODY: usize = 64 * 1024;
 pub(crate) const HEARTBEAT: Duration = Duration::from_secs(30);
 
 const TOO_MANY_LOGINS: &str = "Too many authentication attempts, please try again later";
@@ -76,6 +80,8 @@ pub fn origins(configured: Option<&str>) -> Vec<String> {
 pub struct Options {
     /// Of one request, like `5mb`, `512kb` or a number of bytes.
     pub max_body: String,
+    /// What large uploads and downloads use together, like `32mb`. Who does not fit in waits a little.
+    pub transfer_memory: String,
     /// Web pages from these addresses may use the server.
     pub origins: Vec<String>,
     pub proxies: TrustProxy,
@@ -97,6 +103,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             max_body: "5mb".into(),
+            transfer_memory: "32mb".into(),
             origins: origins(None),
             proxies: TrustProxy::None,
             admin_ips: AllowList::new(None),
@@ -115,6 +122,7 @@ pub struct Server {
     pub cluster: Arc<Cluster>,
     max_body: usize,
     max_body_text: String,
+    transfers: Budget,
     origins: Vec<String>,
     proxies: TrustProxy,
     news: broadcast::Sender<News>,
@@ -194,9 +202,11 @@ impl Server {
         let ask = move |id: &str, key: &str| ask.host(id)?.deliver(key);
         let limits = Limits::new(&config.limits, o.device_requests, join_limits.per_ip_and_hour);
         let (news, config) = (broadcast::channel(256).0, Arc::new(RwLock::new(config)));
+        let bytes = |text: &str| mindoodb_core::framing::size(text).with_context(|| format!("{text} is not a size"));
         Ok(Self {
+            transfers: Budget::new(bytes(&o.transfer_memory)?),
             cluster: Cluster::new(hub.clone(), index.clone(), news.clone(), config.clone()),
-            max_body: mindoodb_core::framing::size(&o.max_body).with_context(|| format!("{} is not a size", o.max_body))?,
+            max_body: bytes(&o.max_body)?,
             max_body_text: o.max_body,
             origins: o.origins,
             proxies: o.proxies,
@@ -250,7 +260,7 @@ impl Server {
             if source.is_some_and(|s| s.is::<http_body_util::LengthLimitError>()) {
                 too_large()
             } else {
-                Fail::invalid("The request body could not be read")
+                unreadable()
             }
         })
     }
@@ -263,13 +273,16 @@ impl Server {
     }
 }
 
+pub(crate) fn unreadable() -> Fail {
+    Fail::invalid("The request body could not be read")
+}
 fn parse(body: &[u8]) -> R<Value> {
     if body.is_empty() {
         return Ok(json!({}));
     }
     serde_json::from_slice(body).map_err(|_| Fail::invalid("Invalid JSON body"))
 }
-fn too_large() -> Fail {
+pub(crate) fn too_large() -> Fail {
     Fail(StatusCode::PAYLOAD_TOO_LARGE, None, "Request body too large".into())
 }
 
@@ -340,6 +353,10 @@ pub fn router(server: Arc<Server>) -> Router {
         .with_state(server)
 }
 
+fn length(headers: &HeaderMap) -> Option<usize> {
+    headers.get(header::CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
+}
+
 /// Applies to every request: limits, and headers for web pages.
 async fn guard(State(app): S, mut req: Request, next: Next) -> Response {
     let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
@@ -351,7 +368,7 @@ async fn guard(State(app): S, mut req: Request, next: Next) -> Response {
     let allowed = origin.filter(|o| app.origins.iter().any(|a| a == "*" || a.as_bytes() == o.as_bytes()));
     let preflight = req.method() == Method::OPTIONS;
     let accept = req.headers().get(header::ACCEPT_ENCODING).cloned();
-    let size = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
+    let size = length(req.headers());
     let mut r = if preflight {
         StatusCode::NO_CONTENT.into_response()
     } else if let Err(f) = meter.spend(&app.limits.global, &meter.key(), "Too many requests, please try again later") {
@@ -606,15 +623,25 @@ async fn sync_post(
 ) -> R<Response> {
     // Nobody unknown gets to send large bodies.
     let c = caller(&app, tenant, &kind, &headers, meter).await?;
+    let size = length(&headers).unwrap_or(app.max_body);
+    let binary = op == "putEntriesBinary";
+    // JSON is in memory twice, as text and as values.
+    let _place = match size {
+        ..SMALL_BODY => None,
+        _ => app.transfers.take(if binary { size } else { 2 * size }).await,
+    };
+    if binary {
+        let (db, entries) = read_entries(Chunks::new(body, app.max_body)).await?;
+        return blocking(move || put(&c, &db, entries)).await;
+    }
     let body = app.body(body).await?;
     blocking(move || {
-        if op == "putEntriesBinary" {
-            return put_binary(&c, &body);
-        }
-        let body: Value = serde_json::from_slice(&body).map_err(|_| Fail::invalid("Invalid JSON body"))?;
+        let parsed = serde_json::from_slice(&body).map_err(|_| Fail::invalid("Invalid JSON body"));
+        drop(body);
+        let body: Value = parsed?;
         let db = body["dbId"].as_str().unwrap_or_default().to_string();
         if op == "putEntries" {
-            return put_json_entries(&c, &db, &body);
+            return put_json_entries(&c, &db, body);
         }
         if op == "publishLive" {
             let message = live::message(&c.host, &c.who, c.kind, &body, &c.app.pace)?;
@@ -831,7 +858,19 @@ fn scan(store: &Mutex<Store>, view: &View, body: &Value) -> R<Response> {
         (entries.iter().map(serde_json::to_string).collect::<Result<_, _>>().map_err(anyhow::Error::from)?, next, page.more)
     };
     let next = json!(next);
-    Ok(raw_json(format!("{{\"entries\":[{}],\"nextCursor\":{next},\"hasMore\":{more},\"epoch\":\"{}\"}}", rows.join(","), view.epoch(&s))))
+    let end = format!("],\"nextCursor\":{next},\"hasMore\":{more},\"epoch\":\"{}\"}}", view.epoch(&s));
+    drop(s);
+    let start = "{\"entries\":[";
+    // Its size is known, so that the text does not move while it grows.
+    let mut out = String::with_capacity(start.len() + rows.iter().map(|r| r.len() + 1).sum::<usize>() + end.len());
+    out += start;
+    for (i, row) in rows.into_iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out += &row;
+    }
+    Ok(raw_json(out + &end))
 }
 
 /// Payloads are encrypted once more for the device that asked.
@@ -842,15 +881,24 @@ fn get_entries(c: &Caller, store: Arc<Mutex<Store>>, view: View, body: &Value, b
         device.ok_or_else(|| Fail(StatusCode::NOT_FOUND, Some("USER_NOT_FOUND"), "No encryption key is known for this device".into()))?;
     let key = random::<32>();
     let wrapped = b64(&rsa_wrap(&device, &key)?);
+    let list = Entries { store, view, ids: asked, at: 0 };
     if binary {
-        return Ok(stream_entries(store, view, asked, body["payloadOnly"] == true, key, wrapped));
+        let payload_only = body["payloadOnly"] == true;
+        let mut head = vec![];
+        put_json(&mut head, &json!({ "format": GET_FORMAT, "wrappedSessionKey": wrapped, "payloadOnly": payload_only }))?;
+        let write = move |out: &mut Vec<u8>, e: Entry| {
+            let iv = random::<12>();
+            let mut meta = if payload_only { json!({ "id": e.meta.id }) } else { serde_json::to_value(&e.meta)? };
+            meta["iv"] = json!(b64(&iv));
+            put_json(out, &meta)?;
+            put_chunk(out, &aes_seal(&key, &iv, &e.data)?);
+            Ok(())
+        };
+        return send_entries(&c.app, list, "application/octet-stream", head, Box::new(write), String::new());
     }
     let for_all = body["sessionKeyWrap"] == true;
-    let (mut entries, mut size): (Vec<Value>, usize) = (vec![], 0);
-    let asked = visible(&store, &view, asked)?;
-    let read = lock(&store).for_each(&asked, |e| {
-        size += e.data.len();
-        anyhow::ensure!(size <= MAX_JSON_PAYLOADS, "the entries are too large for one answer");
+    let mut comma = "";
+    let write = move |out: &mut Vec<u8>, e: Entry| {
         let iv = random::<12>();
         let mut m = serde_json::to_value(&e.meta)?;
         if for_all {
@@ -860,87 +908,100 @@ fn get_entries(c: &Caller, store: Arc<Mutex<Store>>, view: View, body: &Value, b
             // Old clients: a key of its own for each entry.
             m["rsaEncryptedPayload"] = json!(b64(&seal_for(&device, &e.data)?));
         }
-        entries.push(m);
-        Ok(())
-    });
-    if size > MAX_JSON_PAYLOADS {
-        let why = format!("The entries have more than {MAX_JSON_PAYLOADS} bytes: ask for fewer at once, or use getEntriesBinary");
-        return Err(Fail(StatusCode::PAYLOAD_TOO_LARGE, None, why));
-    }
-    read?;
-    let mut out = json!({ "entries": entries });
-    if for_all {
-        out["wrappedSessionKey"] = json!(wrapped);
-    }
-    Ok(Json(out).into_response())
+        out.extend_from_slice(std::mem::replace(&mut comma, ",").as_bytes());
+        Ok(serde_json::to_writer(out, &m)?)
+    };
+    let end = if for_all { format!("],\"wrappedSessionKey\":{}}}", json!(wrapped)) } else { "]}".into() };
+    send_entries(&c.app, list, "application/json", b"{\"entries\":[".to_vec(), Box::new(write), end)
 }
 
-/// Reads the next entries only when the client has taken the ones before, so a slow
-/// one costs neither much memory nor a thread.
-fn stream_entries(store: Arc<Mutex<Store>>, view: View, ids: Vec<String>, payload_only: bool, key: [u8; 32], wrapped: String) -> Response {
-    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(2);
-    let head = json!({ "format": GET_FORMAT, "wrappedSessionKey": wrapped, "payloadOnly": payload_only });
-    let from = Arc::new((store, view, ids));
+/// Entries that were asked for, without those that the device may not see.
+struct Entries {
+    store: Arc<Mutex<Store>>,
+    view: View,
+    ids: Vec<String>,
+    at: usize,
+}
+type Write = Box<dyn FnMut(&mut Vec<u8>, Entry) -> Result<()> + Send>;
+impl Entries {
+    fn is_done(&self) -> bool {
+        self.at == self.ids.len()
+    }
+    /// Adds the next ones until there is a part of some size.
+    fn part(&mut self, out: &mut Vec<u8>, write: &mut Write) -> R<()> {
+        while !self.is_done() && out.len() < PART_BYTES {
+            let id = std::mem::take(&mut self.ids[self.at]);
+            self.at += 1;
+            let shown = visible(&self.store, &self.view, vec![id])?;
+            lock(&self.store).for_each(&shown, |e| write(out, e))?;
+        }
+        Ok(())
+    }
+}
+
+/// Reads the next part only when the client has taken the ones before, so a slow one costs neither much memory nor a
+/// thread.
+fn send_entries(app: &Arc<Server>, mut list: Entries, kind: &'static str, head: Vec<u8>, mut write: Write, end: String) -> R<Response> {
+    let mut out = head;
+    list.part(&mut out, &mut write)?;
+    let kind = [(header::CONTENT_TYPE, kind)];
+    if list.is_done() {
+        out.extend_from_slice(end.as_bytes());
+        return Ok((kind, out).into_response());
+    }
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(PARTS - 2);
+    let app = app.clone();
     tokio::spawn(async move {
-        let mut out = vec![];
-        put_json(&mut out, &head).expect("writing to memory");
-        for start in (0..from.2.len()).step_by(GET_BATCH) {
-            if !out.is_empty() && tx.send(Ok(std::mem::take(&mut out).into())).await.is_err() {
-                return; // client is gone
+        let mut place = None;
+        loop {
+            if tx.send(Ok(out.into())).await.is_err() || list.is_done() {
+                return; // client is gone, or has everything
             }
-            let from = from.clone();
+            if place.is_none() {
+                place = Some(app.transfers.take(PARTS * PART_BYTES).await);
+            }
+            let (mut l, mut w, end) = (list, write, end.clone());
             let part = blocking(move || {
-                let (store, view, ids) = &*from;
                 let mut out = vec![];
-                let ids = visible(store, view, ids[start..ids.len().min(start + GET_BATCH)].to_vec())?;
-                lock(store).for_each(&ids, |e| {
-                    let iv = random::<12>();
-                    let mut meta = if payload_only { json!({ "id": e.meta.id }) } else { serde_json::to_value(&e.meta)? };
-                    meta["iv"] = json!(b64(&iv));
-                    put_json(&mut out, &meta)?;
-                    put_chunk(&mut out, &aes_seal(&key, &iv, &e.data)?);
-                    Ok(())
-                })?;
-                Ok(out)
+                l.part(&mut out, &mut w)?;
+                if l.is_done() {
+                    out.extend_from_slice(end.as_bytes());
+                }
+                Ok((l, w, out))
             });
             match part.await {
-                Ok(part) => out = part,
+                Ok(next) => (list, write, out) = next,
                 // Breaks the connection, so that the client notices.
                 Err(_) => return drop(tx.send(Err(std::io::Error::other("read failed"))).await),
             }
         }
-        if !out.is_empty() {
-            let _ = tx.send(Ok(out.into())).await;
-        }
     });
-    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
-    ([(header::CONTENT_TYPE, "application/octet-stream")], Body::from_stream(stream)).into_response()
+    Ok((kind, Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx))).into_response())
 }
 
-fn put_binary(c: &Caller, body: &[u8]) -> R<Response> {
-    let bad = |e: anyhow::Error| Fail::invalid(e.to_string());
-    let meta = |b: &[u8]| serde_json::from_slice(b).map_err(|_| Fail::invalid("an entry's metadata is invalid"));
-    let mut r = Reader(body);
-    let head: Value = serde_json::from_slice(r.require().map_err(bad)?).map_err(|_| Fail::invalid("the message header is invalid"))?;
+/// The database and the entries of an upload. They are taken from the message while it arrives, so that it is never in
+/// memory as a whole beside them.
+async fn read_entries(mut from: Chunks) -> R<(String, Vec<Entry>)> {
+    let head: Value = serde_json::from_slice(&from.require().await?).map_err(|_| Fail::invalid("the message header is invalid"))?;
     if head["format"] != PUT_FORMAT {
         return Err(Fail::invalid(format!("Unsupported binary entry format: {}", head["format"])));
     }
     let mut entries = vec![];
-    while let Some(m) = r.next_chunk().map_err(bad)? {
+    while let Some(m) = from.next().await? {
         at_most(entries.len() + 1, MAX_PUT_ENTRIES, "entries")?;
-        entries.push(Entry { meta: meta(m)?, data: r.require().map_err(bad)?.to_vec() });
+        let meta = serde_json::from_slice(&m).map_err(|_| Fail::invalid("an entry's metadata is invalid"))?;
+        entries.push(Entry { meta, data: from.require().await? });
     }
-    put(c, head["dbId"].as_str().unwrap_or_default(), entries)
+    Ok((head["dbId"].as_str().unwrap_or_default().into(), entries))
 }
-fn put_json_entries(c: &Caller, db: &str, body: &Value) -> R<Response> {
-    let list = body["entries"].as_array().map(Vec::as_slice).unwrap_or_default();
+fn put_json_entries(c: &Caller, db: &str, mut body: Value) -> R<Response> {
+    let list = body["entries"].as_array_mut().map(std::mem::take).unwrap_or_default();
     at_most(list.len(), MAX_PUT_ENTRIES, "entries")?;
-    let read = |v: &Value| -> Option<Entry> {
-        let mut v = v.clone();
+    let read = |mut v: Value| -> Option<Entry> {
         let data = unb64(v.as_object_mut()?.remove("encryptedData")?.as_str()?).ok()?;
         Some(Entry { meta: serde_json::from_value(v).ok()?, data })
     };
-    let entries: Option<Vec<Entry>> = list.iter().map(read).collect();
+    let entries: Option<Vec<Entry>> = list.into_iter().map(read).collect();
     put(c, db, entries.ok_or_else(|| Fail::invalid("an entry is invalid"))?)
 }
 fn put(c: &Caller, db: &str, entries: Vec<Entry>) -> R<Response> {
