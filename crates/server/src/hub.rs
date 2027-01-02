@@ -280,6 +280,12 @@ impl Hub {
         closed.sort();
         closed
     }
+    /// Closes single databases that nobody used for so long, in tenants that are in use. Returns how many.
+    pub fn close_idle_dbs(&self, idle_ms: i64) -> usize {
+        let all: Vec<Arc<Slot>> = self.open.lock().unwrap().values().cloned().collect();
+        let hosts = all.iter().filter_map(|s| s.try_lock().ok()?.host.clone());
+        hosts.map(|h| h.tenant.close_idle_dbs(now_ms() - idle_ms).len()).sum()
+    }
     /// How many tenants are in memory.
     pub fn loaded(&self) -> usize {
         let all: Vec<Arc<Slot>> = self.open.lock().unwrap().values().cloned().collect();

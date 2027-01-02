@@ -133,7 +133,8 @@ impl Cluster {
     pub(crate) fn changed(&self, host: &Host, db: &str, kind: Kind, origin: Option<&str>) -> Result<()> {
         let tenant = host.tenant.id();
         let data = {
-            let store = host.store(db, kind)?;
+            // Telling others is no reason to keep it open.
+            let store = host.tenant.open_store(db, kind).map_or_else(|| host.store(db, kind), Ok)?;
             let s = store.lock().unwrap();
             json!({ "dbId": db, "storeKind": kind.name(), "epoch": s.epoch, "maxReceiptOrder": s.max_order() })
         };

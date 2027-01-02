@@ -32,6 +32,7 @@ fn rt() -> &'static Runtime {
 struct Lab {
     dir: PathBuf,
     app: Router,
+    server: Arc<http::Server>,
     client: Tenant,
 }
 impl Drop for Lab {
@@ -57,8 +58,8 @@ impl Lab {
         let mut keys = KeyBag::new(WrappingKey::derive(&p.other.user_encryption_key_pair.private_key, PW).unwrap());
         keys.set(T, PUBLIC_INFOS_KEY, vec![2; 32], None).unwrap();
         std::fs::write(dir.join("server.keybag"), keys.save().unwrap()).unwrap();
-        let app = http::router(Arc::new(http::Server::new(Hub::open(&dir, PW).unwrap(), Default::default()).unwrap()));
-        let lab = Self { dir, app, client: tenant() };
+        let server = Arc::new(http::Server::new(Hub::open(&dir, PW).unwrap(), Default::default()).unwrap());
+        let lab = Self { dir, app: http::router(server.clone()), server, client: tenant() };
         if synced {
             let entries = all(&lab.client, "directory");
             let ack = lab.put(&lab.login(&p.admin_key), "directory", &entries);
@@ -520,6 +521,80 @@ fn change_feed() {
     assert_eq!((&data["dbId"], &data["storeKind"], &data["maxReceiptOrder"]), (&json!("main"), &json!("docs"), &json!(2)));
 }
 
+/// Databases that nobody uses are closed while others of the tenant are in use, and nobody notices.
+#[test]
+fn idle_databases() {
+    use tokio_stream::StreamExt;
+    let lab = Lab::new(true);
+    let token = lab.login(me());
+    let hub = &lab.server.hub;
+    let close = |since: i64| hub.host(T).unwrap().tenant.close_idle_dbs(since);
+    let is_open = |db: &str| hub.host(T).unwrap().tenant.open_store(db, Kind::Docs).is_some();
+    let now = || {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        mindoodb_core::now_ms()
+    };
+    // Somebody listens all the time.
+    let feed = Request::builder().uri(format!("/{T}/sync/docs/events?dbId=old")).header("authorization", format!("Bearer {token}"));
+    let mut frames = rt().block_on(lab.app.clone().oneshot(feed.body(Body::empty()).unwrap())).unwrap().into_body().into_data_stream();
+    let mut changed = || {
+        let frame = rt().block_on(async { tokio::time::timeout(std::time::Duration::from_secs(20), frames.next()).await });
+        let frame = String::from_utf8(frame.unwrap().unwrap().unwrap().to_vec()).unwrap();
+        frame.strip_prefix("event: change\ndata: ").map(|d| serde_json::from_str::<Value>(d).unwrap())
+    };
+    assert!(changed().is_none());
+    lab.put(&token, "old", &doc().1);
+    let before = changed().unwrap();
+    let since = now();
+    lab.put(&token, "new", &doc().1);
+    assert_eq!(changed().unwrap()["dbId"], json!("new"));
+    assert_eq!((close(since), is_open("old"), is_open("new")), (vec!["old".to_string()], false, true));
+    assert!(close(since).is_empty());
+    // The next one who asks finds it as it was, and the listener hears of it.
+    assert_eq!(ids(&lab.call(&format!("/{T}/sync/docs/getAllIds?dbId=old"), &token, None).1["ids"]).len(), 2);
+    close(now());
+    assert!(!is_open("old"));
+    lab.put(&token, "old", &doc().1);
+    let after = changed().unwrap();
+    assert_eq!((&after["epoch"], &after["maxReceiptOrder"]), (&before["epoch"], &json!(4)));
+    // Telling it did not count as using it, nor does looking whether it is open.
+    let since = now();
+    assert!(is_open("old"));
+    assert_eq!(close(since), ["old"]);
+    // Somebody works with it right now.
+    let store = hub.host(T).unwrap().store("new", Kind::Docs).unwrap();
+    assert!(close(now()).is_empty());
+    store.lock().unwrap().put(&doc().1).unwrap();
+    drop(store);
+    assert_eq!(close(now()), ["new"]);
+    // The directory stays, and hub closes those of all tenants.
+    assert!(is_open("directory"));
+    lab.put(&token, "new", &doc().1);
+    assert_eq!((hub.close_idle_dbs(3_600_000), hub.close_idle_dbs(-1000), hub.loaded()), (0, 1, 1));
+}
+
+/// Requests that come while a database is closed.
+#[test]
+fn closing_while_others_write() {
+    let lab = Lab::new(true);
+    let token = lab.login(me());
+    let mut closed = 0;
+    std::thread::scope(|s| {
+        let write = || {
+            for _ in 0..25 {
+                let ack = lab.put(&token, "busy", &doc().1);
+                assert_eq!((ack["receipts"].as_array().unwrap().len(), &ack["rejected"]), (2, &json!([])), "{ack}");
+            }
+        };
+        let all: Vec<_> = (0..4).map(|_| s.spawn(write)).collect();
+        while !all.iter().all(|t| t.is_finished()) {
+            closed += lab.server.hub.close_idle_dbs(-1000);
+        }
+    });
+    assert!(closed > 0);
+    assert_eq!(ids(&lab.call(&format!("/{T}/sync/docs/getAllIds?dbId=busy"), &token, None).1["ids"]).len(), 200);
+}
+
 /// What one run wrote, the next one finds; a wrong password opens nothing.
 #[test]
 fn restart() {
@@ -527,8 +602,8 @@ fn restart() {
     lab.put(&lab.login(me()), "main", &doc().1);
     let keys = |t: &Tenant| t.keys().key_ids(T).contains(&DEFAULT_KEY.to_string());
     assert!(keys(&lab.client));
-    let app = http::router(Arc::new(http::Server::new(Hub::open(&lab.dir, PW).unwrap(), Default::default()).unwrap()));
-    let again = Lab { dir: PathBuf::from("/nonexistent"), app, client: tenant() };
+    let server = Arc::new(http::Server::new(Hub::open(&lab.dir, PW).unwrap(), Default::default()).unwrap());
+    let again = Lab { dir: PathBuf::from("/nonexistent"), app: http::router(server.clone()), server, client: tenant() };
     let (_, v) = again.call(&format!("/{T}/sync/docs/getAllIds?dbId=main"), &again.login(me()), None);
     assert_eq!(ids(&v["ids"]).len(), 2);
     assert!(Hub::open(&lab.dir, "wrong").is_err());

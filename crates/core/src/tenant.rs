@@ -46,7 +46,9 @@ pub struct Tenant {
     pub(crate) dir: Option<PathBuf>,
     pub(crate) places: Box<dyn Stores>,
     pub(crate) stores: Mutex<HashMap<(String, Kind), SharedStore>>,
-    /// Who listens to databases that were deleted here, for the case that they come back.
+    /// When somebody asked for each of them last.
+    asked: Mutex<HashMap<(String, Kind), i64>>,
+    /// Who listens to databases that were closed or deleted here, for the case that they come back.
     left: Mutex<HashMap<(String, Kind), Vec<crate::watch::Watcher>>>,
     /// Everything of it was deleted from this device.
     gone: AtomicBool,
@@ -201,6 +203,7 @@ impl Tenant {
             keys: Mutex::new(keys),
             dir: at.dir,
             stores: Mutex::default(),
+            asked: Mutex::default(),
             left: Mutex::default(),
             gone: AtomicBool::default(),
             signers: Mutex::new([norm(&user.user_signing_key_pair.public_key)].into()),
@@ -280,6 +283,7 @@ impl Tenant {
         validate::database_id(db_id)?;
         let mut stores = self.stores.lock().unwrap();
         let key = (db_id.to_string(), kind);
+        self.asked.lock().unwrap().insert(key.clone(), crate::now_ms());
         if let Some(s) = stores.get(&key) {
             return Ok(s.clone());
         }
@@ -294,6 +298,40 @@ impl Tenant {
     pub(crate) fn tell_of_keys(&self) {
         let stores: Vec<SharedStore> = self.stores.lock().unwrap().values().cloned().collect();
         stores.iter().for_each(|s| s.lock().unwrap().changed());
+    }
+    /// The same if it is open already, and this does not count as using it.
+    pub fn open_store(&self, db_id: &str, kind: Kind) -> Option<SharedStore> {
+        self.stores.lock().unwrap().get(&(db_id.to_string(), kind)).cloned()
+    }
+    /// Closes the databases that nobody has asked for since then and nobody works with, to have their memory back.
+    /// Whoever asks for one the next time opens it again and notices nothing. For servers. Returns their ids.
+    pub fn close_idle_dbs(&self, since: i64) -> Vec<String> {
+        // Somebody opens one right now, which may take a while: then later.
+        let Ok(mut stores) = self.stores.try_lock() else { return vec![] };
+        if !self.places.are_durable() {
+            return vec![];
+        }
+        let mut idle: BTreeSet<String> = stores.keys().map(|(db, _)| db.clone()).collect();
+        {
+            let asked = self.asked.lock().unwrap();
+            let is_idle = |db: &String, kind| asked.get(&(db.clone(), kind)).is_none_or(|at| *at < since);
+            idle.retain(|db| db != DIRECTORY_DB && !db.contains(':') && [Kind::Docs, Kind::Attachments].iter().all(|k| is_idle(db, *k)));
+        }
+        idle.retain(|db| {
+            let both = [Kind::Docs, Kind::Attachments].map(|kind| (db.clone(), kind));
+            // Nobody gets it as long as `stores` is locked, so who does not have it now will not have it.
+            let is_used = |key| stores.get(key).is_some_and(|s| Arc::strong_count(s) > 1);
+            if both.iter().any(is_used) {
+                return false;
+            }
+            for key in &both {
+                let listening = stores.get(key).map(|s| s.lock().unwrap().take_watchers()).filter(|w| !w.is_empty());
+                listening.into_iter().for_each(|w| _ = self.left.lock().unwrap().insert(key.clone(), w));
+                self.asked.lock().unwrap().remove(key);
+            }
+            self.close_in(&mut stores, db)
+        });
+        idle.into_iter().collect()
     }
     /// All databases that are on this device. Not what drafts keep, which nobody else may get.
     pub fn db_ids(&self) -> Result<BTreeSet<String>> {
