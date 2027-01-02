@@ -968,6 +968,12 @@ fn more_for_administrators() -> Result<()> {
     administration.remove_team_mailbox("Sales")?;
     assert!(provisioning.apps()?.is_empty() && provisioning.sync_setups()?.is_empty() && administration.team_mailboxes()?.is_empty());
 
+    // A service of the operator.
+    let signed = administration.sign_for_service("PUT https://service.example.org/storage")?;
+    assert!(signed.signature.len() == 88 && signed.key.contains("PUBLIC KEY"));
+    assert_eq!(administration.sign_for_service("DELETE")?.key, signed.key);
+    assert!(cleo.administration().sign_for_service("PUT https://service.example.org/storage").is_err());
+
     // Servers and databases.
     let server = administration.trusted_servers()?.remove(0);
     administration.distrust_server(&server)?;

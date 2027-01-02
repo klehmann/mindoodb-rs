@@ -388,6 +388,8 @@ let _ = run(administration.set_rule(mindoodb.AccessRule {
   delete the tenant at their next sync.
 - More administrators: `request_to_be_admin` there, `add_admin` here. `purge` has documents deleted everywhere, `set_allowed_databases` names the
   databases there may be.
+- A service of the operator beside the server, such as one for billing, knows the key of the administrator. `sign_for_service(text)` signs a request
+  to it, over `mindoodb-service/v1`, a zero byte and the text. Say in the text for which service it is, what it asks for and when.
 
 **Documents only for some people.** `create_for(["Ben Miller/Acme"], fields)` makes a document that only they and the person at this device can
 read, not even the administrator. `readers`, `add_readers` and `remove_readers` change that. For whole databases, `team.keys()` makes keys that only

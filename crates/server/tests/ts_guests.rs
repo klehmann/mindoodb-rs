@@ -360,6 +360,9 @@ fn signature_first() {
         (res.status().as_u16(), serde_json::from_str::<Value>(&res.body_mut().read_to_string().unwrap()).unwrap())
     };
     let (_, v) = post("challenge", json!({ "signingPublicKey": guest.public_key }));
+    // With a name that nobody has it is about devices of the tenant only, as the guide says for services beside the server.
+    let (status, _) = post("challenge", json!({ "username": "nobody has this name", "signingPublicKey": guest.public_key }));
+    assert_eq!(status, 404);
     let forged = json!({ "challenge": v["challenge"], "signature": mindoodb_core::crypto::b64(&[0; 64]), "pin": "0000" });
     assert_eq!(post("authenticate", forged).0, 401);
     assert_eq!(s.status(&t)["failedPinAttempts"], 0);

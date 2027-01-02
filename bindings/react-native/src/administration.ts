@@ -314,6 +314,25 @@ export class Administration {
     await manage(this.core, { do: 'distrustServer', id: server.id });
   }
 
+  // ---- a service of the operator
+
+  /**
+   * For a service that the operator runs beside the server and that knows the key of the administrator, such as one for
+   * storage or billing. The signature (base64) is over `mindoodb-service/v1`, a zero byte and the text, so it is good for
+   * nothing else in MindooDB. The text has to say for which service it is, what it asks for and when: whoever gets it could
+   * send it somewhere else, or again. `key` is the public key it belongs to.
+   */
+  signForService(text: string): Promise<{ signature: string; key: string }> {
+    return manage(this.core, { do: 'signForService', text });
+  }
+  /**
+   * The same with the key of this device, not only for administrators. The service can ask the server whether the device is in
+   * the tenant: only those that are get a challenge for their key. It gets nothing that it could use at the server.
+   */
+  signForServiceAsDevice(text: string): Promise<{ signature: string; key: string }> {
+    return manage(this.core, { do: 'signForServiceAsDevice', text });
+  }
+
   // ---- mail of groups
 
   /** Where mail for all members of a group goes. */

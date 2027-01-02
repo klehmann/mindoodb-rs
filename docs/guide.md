@@ -1102,6 +1102,7 @@ What somebody did as administrator stays when their time is over. `resumeAdmin` 
 |---|---|---|---|---|---|
 | erase documents everywhere | `purge("notes", documents: ids)` | `purge("notes", ids)` | `purge('notes', ids)` | `purge('notes', ids)` | `purge("notes", &ids, None)` |
 | allow only some databases | `setAllowedDatabases(["notes"])` | `setAllowedDatabases(listOf("notes"))` | `setAllowedDatabases(['notes'])` | `setAllowedDatabases(['notes'])` | `set_allowed_databases(Some(&["notes"]))` |
+| ask a service of the operator | `signForService(text)` | `signForService(text)` | `signForService(text)` | `signForService(text)` | `sign_for_service(text)` |
 | trust another server | `trustServer(url)` | `trustServer(url)` | `trustServer(url)` | `trustServer(url)` | `trust_server(url)` |
 
 - **`purge` is for good.** `delete` leaves the history, so that `undelete` works. `purge` erases documents with their history and files, here
@@ -1110,6 +1111,13 @@ What somebody did as administrator stays when their time is over. `resumeAdmin` 
   open and sync those.
 - **Trusted servers** are those whose word counts for when something was written, see
   [`confirmed`](#as-it-was-and-at-the-same-time). `publish` adds the server of the tenant.
+- **A service beside the server**, such as one for billing, which its operator runs and which has the key of the administrator.
+  `signForService(text)` signs a request to it, and the signature is good for nothing else in MindooDB. The
+  service checks it over `mindoodb-service/v1`, a zero byte and the text. Say in the text for which service it is, what it asks for and when,
+  and let the service refuse what it has seen before.
+  `signForServiceAsDevice(text)` (only in TypeScript, in Rust `App::sign_for_service_as_device`) does the same with the key of the device, for everybody. The
+  service can ask the server whether that device is in the tenant: `POST /{tenant}/auth/challenge` with `username` and `signingPublicKey` answers 200 only if
+  it is. Send a name that nobody has: with a real one it is about that person, and without a name guests get an answer, too.
 
 ### Apps, databases and services for people
 

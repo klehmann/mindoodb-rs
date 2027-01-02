@@ -44,7 +44,7 @@ mod view;
 pub use admin_key::{AdminAccess, AdminKey, AdminKeyRequest, AdminKeySheet, AdminKeyState};
 pub use administration::{
     Access, AccessOperation, AccessRule, Admin, AdminRequest, AdminStatus, Administration, GroupMail, Member, MemberDevice, MemberGroup,
-    Purge, TeamMailbox, TrustedServer,
+    Purge, ServiceSignature, TeamMailbox, TrustedServer,
 };
 pub use database::{
     Attachment, BulkChange, Change, ChangedDocument, ChangedDocuments, Conflict, Copying, Creating, Database, Doc, FileWriter, History,

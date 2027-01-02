@@ -154,6 +154,8 @@ internal suspend fun Mindoo.tell(what: String, vararg more: Pair<String, Any?>):
 }
 /** A server that says when it received something. [url] is null if nobody noted it. */
 @Serializable data class TrustedServer(val id: String, val url: String? = null)
+/** What an administrator signed for a service: in base64, and the public key it belongs to, which the service has to know from before. */
+@Serializable data class ServiceSignature(val signature: String, val key: String)
 @Serializable data class GroupMail(val group: String, val address: String)
 /**
  * Its databases are `tmail_<id>` for mail and `tcal_<id>` for appointments, which only the group can read. Others can put
@@ -292,6 +294,16 @@ class Administration internal constructor(private val core: Mindoo) {
     suspend fun distrustServer(server: TrustedServer) {
         core.tell("distrustServer", "id" to server.id)
     }
+
+    // ---- a service of the operator
+
+    /**
+     * For a service that the operator runs beside the server and that knows the key of the administrator, such as one for
+     * storage or billing. The signature is over `mindoodb-service/v1`, a zero byte and the text, so it is good for nothing
+     * else in MindooDB. The text has to say for which service it is, what it asks for and when: whoever gets it could send it
+     * somewhere else, or again.
+     */
+    suspend fun signForService(text: String): ServiceSignature = core.ask("signForService", "text" to text)
 
     // ---- mail of groups
 

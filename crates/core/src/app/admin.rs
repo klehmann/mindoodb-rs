@@ -533,6 +533,8 @@ impl App {
             Request::RemoveTeamMailbox { group } => json(self.remove_team_mailbox(&group)?),
             Request::Service { service } => json(self.service(service)?),
             Request::SetService { service, settings } => json(self.set_service(service, settings.as_ref())?),
+            Request::SignForService { text } => json(self.sign_for_service(&text)?),
+            Request::SignForServiceAsDevice { text } => json(self.sign_for_service_as_device(&text)?),
             Request::Can { operation, database, id, fields } => json(self.can(operation, &database, id.as_deref(), fields)?.allowed),
         }
     }
@@ -755,6 +757,12 @@ enum Request {
     SetService {
         service: super::Service,
         settings: Option<Value>,
+    },
+    SignForService {
+        text: String,
+    },
+    SignForServiceAsDevice {
+        text: String,
     },
     Can {
         operation: Operation,
