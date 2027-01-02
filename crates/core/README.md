@@ -260,8 +260,9 @@ everything built on it and listed in `Db::quarantine_log`.
 
 An entry counts at the time a trusted witness signed for. One without that is judged as of now, so a device that lost its access
 cannot date anything back. Only entries from before there were witnesses are judged at their author's `createdAt`: those with neither
-`entryVersion` nor `metadataSignature`. New tenants accept none of them (`requireMetadataSignatureSince`), and older ones can set the
-same with `requireV2EntrySignatures`.
+`entryVersion` nor `metadataSignature`. New tenants accept none of them (`requireMetadataSignatureSince`), and older ones can refuse
+those from a given time on with `requireV2EntrySignatures`. That does not cover an entry in the old format that is dated before this time: it counts if its
+author had access then. A server refuses it from a device that was removed since, but a device that gets it some other way cannot tell it from a genuine old entry.
 
 ## Browser
 
