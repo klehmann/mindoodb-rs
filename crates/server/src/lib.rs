@@ -19,4 +19,5 @@ pub mod peer_url;
 pub mod peers;
 pub mod purges;
 pub mod replicator;
+mod rest;
 pub mod timestamps;

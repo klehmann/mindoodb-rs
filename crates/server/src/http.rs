@@ -14,9 +14,10 @@ use crate::limits::{challenge_key, ip_key, sync_key, AllowList, Count, Limiter, 
 use crate::live::{self, Listener, News, Pace, What};
 use crate::memory::{Budget, Chunks};
 use crate::peers;
+use crate::rest::Rest;
 use crate::timestamps::{self, Provider};
 use anyhow::{Context, Result};
-use axum::body::{to_bytes, Body, Bytes, HttpBody};
+use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{ConnectInfo, Extension, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -44,6 +45,8 @@ use tokio::sync::{broadcast, mpsc};
 const MAX_IDS: usize = 100_000;
 const MAX_PUT_ENTRIES: usize = 10_000;
 const MAX_LOGIN_FIELD: usize = 4096;
+/// Of a request that anybody may send. The largest is a request to join, with 16 KB.
+const MAX_OPEN_BODY: usize = 64 * 1024;
 const MAX_SCAN_PAGE: usize = 1000;
 /// What a download reads at once.
 const PART_BYTES: usize = 512 * 1024;
@@ -249,7 +252,10 @@ impl Server {
         Ok(self.hub.host(&id)?)
     }
     async fn body(&self, body: Body) -> R<Bytes> {
-        to_bytes(body, self.max_body).await.map_err(|e| {
+        Self::read(body, self.max_body).await
+    }
+    async fn read(body: Body, max: usize) -> R<Bytes> {
+        to_bytes(body, max).await.map_err(|e| {
             let source = std::error::Error::source(&e);
             if source.is_some_and(|s| s.is::<http_body_util::LengthLimitError>()) {
                 too_large()
@@ -259,16 +265,22 @@ impl Server {
         })
     }
     pub(crate) async fn json(&self, body: Body) -> R<Value> {
-        let b = self.body(body).await?;
-        if b.is_empty() {
-            return Ok(json!({}));
-        }
-        serde_json::from_slice(&b).map_err(|_| Fail::invalid("Invalid JSON body"))
+        parse(&self.body(body).await?)
+    }
+    /// Before it is known who asks.
+    pub(crate) async fn open_json(&self, body: Body) -> R<Value> {
+        parse(&Self::read(body, self.max_body.min(MAX_OPEN_BODY)).await?)
     }
 }
 
 pub(crate) fn unreadable() -> Fail {
     Fail::invalid("The request body could not be read")
+}
+fn parse(body: &[u8]) -> R<Value> {
+    if body.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(body).map_err(|_| Fail::invalid("Invalid JSON body"))
 }
 pub(crate) fn too_large() -> Fail {
     Fail(StatusCode::PAYLOAD_TOO_LARGE, None, "Request body too large".into())
@@ -365,7 +377,15 @@ async fn guard(State(app): S, mut req: Request, next: Next) -> Response {
         too_large().into_response()
     } else {
         req.extensions_mut().insert(meter.clone());
-        compress::answer(accept, next.run(req).await).await
+        // Who asks to be told before sending has sent nothing yet, and need not.
+        let waits = req.headers().contains_key(header::EXPECT);
+        let (head, body) = req.into_parts();
+        let (body, rest) = Rest::lend(body);
+        let r = next.run(Request::from_parts(head, body)).await;
+        if r.status().is_client_error() && !waits {
+            rest.discard(app.max_body).await;
+        }
+        compress::answer(accept, r).await
     };
     let h = r.headers_mut();
     meter.headers(h);
@@ -421,7 +441,7 @@ pub(crate) fn login_field<'a>(body: &'a Value, name: &str) -> R<Option<&'a str>>
 }
 
 async fn challenge(State(app): S, Path(tenant): Path<String>, Extension(meter): Extension<Meter>, body: Body) -> R<Json<Value>> {
-    let body = app.json(body).await?;
+    let body = app.open_json(body).await?;
     meter.challenge(&app, &tenant.to_lowercase(), body["username"].as_str(), body["signingPublicKey"].as_str())?;
     blocking(move || {
         let host = app.host(&tenant)?;
@@ -441,7 +461,7 @@ async fn challenge(State(app): S, Path(tenant): Path<String>, Extension(meter): 
 
 async fn authenticate(State(app): S, Path(tenant): Path<String>, Extension(meter): Extension<Meter>, body: Body) -> R<Response> {
     meter.authenticate(&app, &tenant.to_lowercase())?;
-    let body = app.json(body).await?;
+    let body = app.open_json(body).await?;
     blocking(move || {
         let host = app.host(&tenant)?;
         let text = |name| login_field(&body, name).map(|f| f.filter(|s| !s.is_empty()));
@@ -481,7 +501,7 @@ async fn ticket_status(
     body: Body,
 ) -> R<Json<Value>> {
     meter.authenticate(&app, &tenant.to_lowercase())?;
-    let body = app.json(body).await?;
+    let body = app.open_json(body).await?;
     let token = bearer(&headers)?;
     blocking(move || {
         let list = body["ticketIds"].as_array().filter(|l| l.iter().all(Value::is_string));
@@ -500,12 +520,12 @@ fn required<'a>(body: &'a Value, name: &str) -> R<&'a str> {
 }
 async fn device_challenge(State(app): S, Extension(meter): Extension<Meter>, body: Body) -> R<Json<Value>> {
     meter.device(&app)?;
-    let body = app.json(body).await?;
+    let body = app.open_json(body).await?;
     Ok(Json(json!({ "challenge": app.devices.challenge(required(&body, "signingPublicKey")?) })))
 }
 async fn device_discover(State(app): S, Extension(meter): Extension<Meter>, body: Body) -> R<Json<Value>> {
     meter.device(&app)?;
-    let body = app.json(body).await?;
+    let body = app.open_json(body).await?;
     blocking(move || {
         let signature = unb64(required(&body, "signature")?).map_err(|_| Fail::invalid("signature must be base64"))?;
         let found = app.devices.discover(required(&body, "challenge")?, &signature, &app.hub.legacy);
@@ -603,7 +623,7 @@ async fn sync_post(
 ) -> R<Response> {
     // Nobody unknown gets to send large bodies.
     let c = caller(&app, tenant, &kind, &headers, meter).await?;
-    let size = length(&headers).or_else(|| body.size_hint().exact().map(|n| n as usize)).unwrap_or(app.max_body);
+    let size = length(&headers).unwrap_or(app.max_body);
     let binary = op == "putEntriesBinary";
     // JSON is in memory twice, as text and as values.
     let _place = match size {
@@ -743,10 +763,12 @@ fn at_most(n: usize, max: usize, name: &str) -> R<()> {
     }
     Ok(())
 }
+/// Each id once, or a short request could ask for the same large entry many times.
 fn ids(body: &Value, name: &str) -> R<Vec<String>> {
     let list = body[name].as_array().map(Vec::as_slice).unwrap_or_default();
     at_most(list.len(), MAX_IDS, name)?;
-    Ok(list.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+    let mut seen = HashSet::new();
+    Ok(list.iter().filter_map(Value::as_str).filter(|id| seen.insert(*id)).map(String::from).collect())
 }
 
 /// The ids, without entries the device may not see.
@@ -960,14 +982,6 @@ fn send_entries(app: &Arc<Server>, mut list: Entries, kind: &'static str, head: 
 /// The database and the entries of an upload. They are taken from the message while it arrives, so that it is never in
 /// memory as a whole beside them.
 async fn read_entries(mut from: Chunks) -> R<(String, Vec<Entry>)> {
-    let r = read_message(&mut from).await;
-    if r.is_err() {
-        // A client that still sends would not see the answer.
-        from.discard().await;
-    }
-    r
-}
-async fn read_message(from: &mut Chunks) -> R<(String, Vec<Entry>)> {
     let head: Value = serde_json::from_slice(&from.require().await?).map_err(|_| Fail::invalid("the message header is invalid"))?;
     if head["format"] != PUT_FORMAT {
         return Err(Fail::invalid(format!("Unsupported binary entry format: {}", head["format"])));

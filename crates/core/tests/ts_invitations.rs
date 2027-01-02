@@ -2,7 +2,7 @@
 use mindoodb_core::admins::NewAdmin;
 use mindoodb_core::db::NewDoc;
 use mindoodb_core::invitations::*;
-use mindoodb_core::join::JoinRequest;
+use mindoodb_core::join::{Delivery, JoinRequest};
 use mindoodb_core::join_inbox::{Decision, Match};
 use mindoodb_core::keys::PUBLIC_INFOS_KEY;
 use mindoodb_core::people::Device;
@@ -24,6 +24,7 @@ fn link(server: &str, id: &str, nonce: Option<&str>, label: Option<&str>) -> Inv
         invitation_id: id.into(),
         nonce: nonce.map(String::from),
         key_fingerprint: PRINT.into(),
+        admin_fingerprint: None,
         tenant_label: label.map(String::from),
     }
 }
@@ -41,7 +42,11 @@ fn links() {
     let whole = InvitationLink::parse(&format!("https://haven.example/welcome/join#{fragment}")).unwrap();
     assert_eq!(whole, link("https://sync.example.com", &id, Some(&nonce), None));
     let shared = link("https://s", &id, None, None);
-    assert_eq!(InvitationLink::parse(&shared.fragment()), Some(shared));
+    assert_eq!(InvitationLink::parse(&shared.fragment()), Some(shared.clone()));
+    let pinned = InvitationLink { admin_fingerprint: Some(new_nonce()), ..shared.clone() };
+    assert_eq!(InvitationLink::parse(&pinned.fragment()), Some(pinned));
+    let broken = InvitationLink { admin_fingerprint: Some("short".into()), ..shared };
+    assert_eq!(InvitationLink::parse(&broken.fragment()), None);
 
     assert_eq!(InvitationLink::parse("#s=ftp://x&t=a&i=bad&f=x"), None);
     assert_eq!(InvitationLink::parse(&link("ftp://s", &id, None, None).fragment()), None);
@@ -252,4 +257,18 @@ fn who_may_write_requests() {
     assert!(t.join_requests(admin, false).unwrap().is_empty());
     assert_eq!(t.join_requests(admin, true).unwrap().len(), 1);
     assert_eq!(t.purge_decided_requests().unwrap().len(), 1);
+}
+
+/// What a server hands out is the tenant of the link, or it is refused.
+#[test]
+fn another_tenant() {
+    let (root, other) = (admin_pem(), &people().me.user_signing_key_pair.public_key);
+    let d = |tenant: &str, admin: &str| Delivery { tenant_id: tenant.into(), admin_signing_public_key: admin.into(), ..Default::default() };
+    let print = key_fingerprint(root).unwrap();
+    d("acme", root).expect("Acme", Some(&print)).unwrap();
+    d("acme", other).expect("acme", None).unwrap();
+    for wrong in [d("acme", other), d("other", root), d("acme", "no key")] {
+        assert!(why(wrong.expect("acme", Some(&print))).contains("another tenant"));
+    }
+    assert!(d("other", root).expect("acme", None).is_err());
 }

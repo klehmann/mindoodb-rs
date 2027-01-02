@@ -990,3 +990,58 @@ fn administrators_without_a_grant() {
     let e = a.answer.accept(&crew::identity(2), PW, None);
     assert!(why(e).contains("different admin key"));
 }
+
+/// Asking twice does not make an answer longer, and it may be larger than what the server keeps in memory.
+#[test]
+fn answers_have_a_size() {
+    let lab = Lab::new(true);
+    let token = lab.login(me());
+    let (id, entries) = doc();
+    lab.put(&token, "main", &entries);
+    let first = entries[0].meta.id.as_str();
+    let twice = json!({ "dbId": "main", "ids": [first, first, first] });
+    assert_eq!(ids(&lab.sync(&token, "getEntries", twice.clone())["entries"]), [first]);
+    assert_eq!(ids(&lab.sync(&token, "hasEntries", twice.clone())["ids"]), [first]);
+    let r = Request::builder()
+        .uri(format!("/{T}/sync/docs/getEntriesBinary"))
+        .method("POST")
+        .header("authorization", format!("Bearer {token}"));
+    let m = Message::decode(&lab.send(r.body(twice.to_string().into()).unwrap()).2).unwrap();
+    assert_eq!(m.entries.len(), 1);
+    let plan = lab.sync(&token, "planDocumentMaterializationBatch", json!({ "dbId": "main", "docIds": [id, id] }));
+    assert_eq!(plan["plan"]["plans"].as_array().unwrap().len(), 1);
+
+    // 23 times 3 MB.
+    let mut large = vec![];
+    for i in 0..23 {
+        let noise: Vec<u8> = (0..560).flat_map(|_| mindoodb_core::crypto::random::<4096>()).collect();
+        let text = b64(&noise);
+        let (_, e) = Document::create(&bag().ring(T), me(), &[("title", json!(format!("{i}{text}")))]).unwrap();
+        lab.put(&token, "main", std::slice::from_ref(&e));
+        large.push(e.meta.id);
+    }
+    let ask = |n: usize| {
+        lab.call(&format!("/{T}/sync/docs/getEntries"), &token, Some(json!({ "dbId": "main", "ids": large[..n], "sessionKeyWrap": true })))
+    };
+    assert_eq!(ask(2).0, 200);
+    let (status, answer) = ask(large.len());
+    assert_eq!((status, ids(&answer["entries"])), (200, large.iter().map(String::as_str).collect()));
+}
+
+/// Whoever has not signed in sends little.
+#[test]
+fn small_bodies_before_a_login() {
+    let lab = Lab::new(true);
+    let large = || Some(json!({ "x": "x".repeat(100_000) }));
+    let auth = [format!("/{T}/auth/challenge"), format!("/{T}/auth/authenticate"), format!("/{T}/guest-tickets/status")];
+    let join = ["", "/summary", "/jr_aaaaaaaaaaaaaaaa/withdraw"].map(|p| format!("/{T}/join-requests{p}"));
+    let other = ["/device/challenge", "/device/discover", "/system/auth/challenge", "/system/auth/authenticate"].map(String::from);
+    let peer = ["/system/peer/challenge", "/system/peer/authenticate"].map(String::from);
+    for path in auth.iter().chain(&join).chain(&other).chain(&peer) {
+        assert_eq!(lab.call(path, "", large()).0, 413, "{path}");
+    }
+    // A member may send more.
+    let token = lab.login(me());
+    let asked = json!({ "dbId": "main", "ids": ["x".repeat(100_000)] });
+    assert_eq!(ids(&lab.sync(&token, "hasEntries", asked)["ids"]), [""; 0]);
+}

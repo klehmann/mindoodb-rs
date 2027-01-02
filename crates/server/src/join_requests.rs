@@ -461,7 +461,7 @@ async fn invitation(
     at(app, tenant, move |h| h.show_invitation(&id, hash.as_deref())).await
 }
 async fn submit(State(app): S, Path(tenant): Path<String>, Extension(meter): Extension<Meter>, body: Body) -> Result<Response, No> {
-    let s = read_submission(&app.json(body).await?, &tenant.to_lowercase())?;
+    let s = read_submission(&app.open_json(body).await?, &tenant.to_lowercase())?;
     meter.spend(&app.limits.join, &meter.key(), "Too many join requests, please try again later")?;
     let limits = app.join_limits;
     let taken = at(app, tenant, move |h| h.take_request(s, &limits)).await?;
@@ -476,11 +476,11 @@ async fn state(State(app): S, Path((tenant, id)): Path<(String, String)>) -> Res
     at(app, tenant, move |h| h.request_state(&id)).await
 }
 async fn withdraw(State(app): S, Path((tenant, id)): Path<(String, String)>, body: Body) -> Result<Json<Value>, No> {
-    let body = app.json(body).await?;
+    let body = app.open_json(body).await?;
     at(app, tenant, move |h| h.withdraw_request(&id, &body)).await
 }
 async fn summary(State(app): S, Path(tenant): Path<String>, body: Body) -> Result<Json<Value>, No> {
-    let body = app.json(body).await?;
+    let body = app.open_json(body).await?;
     at(app, tenant, move |h| h.count_requests(&body)).await
 }
 

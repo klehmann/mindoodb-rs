@@ -82,15 +82,6 @@ impl Chunks {
     pub async fn require(&mut self) -> R<Vec<u8>> {
         self.next().await?.ok_or_else(|| Fail::invalid("Truncated binary message"))
     }
-    /// Reads the rest without keeping it.
-    pub async fn discard(&mut self) {
-        loop {
-            self.rest.clear();
-            if !matches!(self.fill().await, Ok(true)) {
-                return;
-            }
-        }
-    }
 }
 
 #[cfg(test)]
