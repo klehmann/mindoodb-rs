@@ -239,13 +239,14 @@ impl Tenant {
         Ok(())
     }
     fn add_groups_in(&self, d: &Directory, who: &mut Who, at: i64) {
-        let groups = d.groups_for(at);
+        let (mut new, mut found): (Vec<String>, BTreeSet<&str>) = (who.hashes.iter().cloned().collect(), BTreeSet::new());
         // Groups can be members of groups.
-        while let Some((name, _)) =
-            groups.iter().find(|(name, members)| !who.groups.contains(name) && members.iter().any(|m| who.hashes.contains(m)))
-        {
-            who.groups.push(name.clone());
-            who.hashes.extend(self.name_hashes(name));
+        loop {
+            found.extend(new.iter().flat_map(|hash| d.groups_with(hash, at)));
+            let Some(name) = found.iter().copied().find(|name| !who.groups.iter().any(|g| g == name)) else { return };
+            who.groups.push(name.into());
+            new = self.name_hashes(name).into_iter().collect();
+            who.hashes.extend(new.iter().cloned());
         }
     }
     /// Without groups. Empty for an administrator, who is no person of the

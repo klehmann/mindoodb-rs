@@ -19,6 +19,7 @@ use crate::lock::Mutex;
 use crate::people::devices;
 use crate::rights::JOIN_REQUESTS_DB;
 use crate::shares::AllShares;
+use crate::versions::{Revision, Shared, Versions};
 use crate::{foreign, now_ms, Store};
 use anyhow::{ensure, Context, Result};
 use automerge::{AutoCommit, AutoSerde};
@@ -80,16 +81,6 @@ impl Reason {
     }
 }
 
-/// Document state after one entry; `data` is None while deleted.
-#[derive(Clone)]
-pub(crate) struct Revision {
-    pub at: i64,
-    pub data: Option<Value>,
-}
-
-/// Hashes of the members, by the name of the group.
-pub(crate) type Members = BTreeMap<String, BTreeSet<String>>;
-
 /// PEM without whitespace, the form in which keys are compared.
 pub(crate) fn norm(pem: &str) -> String {
     pem.split_whitespace().collect()
@@ -129,7 +120,7 @@ pub struct Directory {
     witnesses: HashMap<String, Vec<(i64, i64)>>,
     /// The keys of all witnesses there ever were, as they were written.
     witness_pems: BTreeSet<String>,
-    pub(crate) admins: HashMap<String, States>,
+    pub(crate) admins: HashMap<String, Shared>,
     /// The last change to these has no receipt yet.
     pub(crate) unstamped_admins: HashSet<String>,
     /// A default policy exists and does not switch the checks off.
@@ -140,10 +131,11 @@ pub struct Directory {
     generation_signature_since: Option<i64>,
     /// All other `acl_` documents by id: policies, rules, key distributions, purges.
     acl: Vec<(String, States)>,
+    /// The policies and rules among them.
+    rules: Vec<(String, States)>,
     /// When the rules changed, and what they were from each time on.
     epochs: Vec<i64>,
     by_epoch: Mutex<HashMap<usize, Arc<Rules>>>,
-    groups_by_epoch: Mutex<HashMap<usize, Arc<Members>>>,
     /// Another one each time the directory is read.
     pub(crate) serial: u64,
     /// Current user grants, groups and settings by document id, oldest first.
@@ -152,6 +144,7 @@ pub struct Directory {
     pub(crate) invitations: Vec<(String, Value)>,
     /// All versions of the documents about groups.
     groups: Vec<States>,
+    memberships: Memberships,
     /// All versions of what is not in `acl`, with the times of servers: grants, groups, witnesses and administrators.
     other_versions: Vec<(String, States)>,
     /// Documents left out for lack of a key.
@@ -210,24 +203,25 @@ impl Directory {
                 let last = mine.iter().max_by(|a, b| a.replay_order().cmp(&b.replay_order()));
                 let unstamped = last.is_some_and(|m| m.receipt_time().is_none());
                 let revs = doc.states(store, keys, &mine, |m| m.received_at.unwrap_or(m.created_at))?;
+                let revs = revs.all();
                 let key = revs.iter().rev().find_map(|r| text(r.data.as_ref()?, "signingPublicKey")).map(norm);
                 // The document id is derived from the key it speaks for.
                 if let Some(k) = key.filter(|k| *id == admin_doc_id(k)) {
                     d.unstamped_admins.extend(unstamped.then(|| k.clone()));
                     d.other_versions.push((id.clone(), doc.states(store, keys, &mine, |m| m.trusted_time(HEAD))?));
-                    d.admins.insert(k, revs);
+                    d.admins.insert(k, Arc::new(revs));
                 }
             } else {
                 let named = |v: &Value| {
                     let key = text(v, "witnessPublicKey").filter(|_| is_acl(v, "trustedwitness"));
                     key.map(norm).into_iter().collect::<Vec<_>>()
                 };
-                let revs = doc.states(store, keys, &mine, |m| m.received_at.unwrap_or(m.created_at))?;
+                let revs = doc.states(store, keys, &mine, |m| m.received_at.unwrap_or(m.created_at))?.all();
                 let found = revs.iter().filter_map(|r| r.data.as_ref()).filter(|v| is_acl(v, "trustedwitness"));
                 d.witness_pems.extend(found.filter_map(|v| text(v, "witnessPublicKey")).map(String::from));
                 add_spans(&mut stamped_by, &revs, named);
                 let revs = doc.states(store, keys, &mine, |m| m.trusted_time(HEAD))?;
-                add_spans(&mut d.witnesses, &revs, named);
+                add_spans(&mut d.witnesses, &revs.all(), named);
                 d.other_versions.push((id.clone(), revs));
             }
         }
@@ -247,17 +241,19 @@ impl Directory {
                 continue;
             }
             let revs = doc.states(store, keys, &good, |m| m.trusted_time(HEAD))?;
+            let is_grant = |v: &Value| v["form"] == "useroperation" && v["type"] == "grantaccess";
+            let grants = if revs.any(is_grant) { revs.all() } else { vec![] };
             let mut spans: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
-            add_spans(&mut spans, &revs, granted_keys);
-            let hash = revs.iter().rev().find_map(|r| r.data.as_ref()?["username_hash"].as_str()).unwrap_or_default();
-            for r in revs.iter() {
-                let Some(grant) = r.data.as_ref().filter(|v| v["form"] == "useroperation" && v["type"] == "grantaccess") else { continue };
+            add_spans(&mut spans, &grants, granted_keys);
+            let hash = grants.iter().rev().find_map(|r| r.data.as_ref()?["username_hash"].as_str()).unwrap_or_default();
+            for r in &grants {
+                let Some(grant) = r.data.as_ref().filter(|v| is_grant(v)) else { continue };
                 for device in devices(grant).iter().filter(|d| d.revoked) {
                     d.retired.entry(norm(&device.signing_public_key)).or_default().push((r.at, hash.to_string()));
                 }
             }
             for c in &d.certificates {
-                let valid = certified_spans(&revs, c);
+                let valid = certified_spans(&grants, c);
                 if !valid.is_empty() {
                     d.certified.entry(norm(&c.signing_public_key)).or_default().extend(&valid);
                     spans.entry(norm(&c.signing_public_key)).or_default().extend(valid);
@@ -267,38 +263,39 @@ impl Directory {
                 d.owners.entry(key.clone()).or_default().extend(spans.iter().map(|(from, to)| (*from, *to, hash.to_string())));
                 d.grants.entry(key).or_default().extend(spans);
             }
-            if let Some(v) = revs
-                .last()
-                .and_then(|r| r.data.as_ref())
-                .filter(|v| matches!(v["form"].as_str(), Some("useroperation" | "group" | "dbsettings" | "tenantsettings")))
+            if let Some(v) =
+                revs.last().filter(|v| matches!(v["form"].as_str(), Some("useroperation" | "group" | "dbsettings" | "tenantsettings")))
             {
                 d.records.push((id.clone(), v.clone()));
             }
-            if let Some(v) = revs.last().and_then(|r| r.data.as_ref()).filter(|_| id.starts_with(crate::invitations::PREFIX)) {
+            if let Some(v) = revs.last().filter(|_| id.starts_with(crate::invitations::PREFIX)) {
                 d.invitations.push((id.clone(), v.clone()));
                 continue;
             }
             if !id.starts_with("acl_") {
                 d.other_versions.push((id.clone(), revs.clone()));
             }
-            if !id.starts_with("acl_") && revs.iter().any(|r| r.data.as_ref().is_some_and(is_group)) {
-                d.epochs.extend(revs.iter().map(|r| r.at));
+            if !id.starts_with("acl_") && revs.any(is_group) {
+                add_memberships(&mut d.memberships, &revs);
                 d.groups.push(revs);
                 continue;
             }
             if id == DEFAULT_POLICY {
-                let head = revs.iter().rev().find_map(|r| r.data.as_ref()).filter(|v| is_acl(v, "defaultpolicy"));
+                let head = revs.latest(HEAD, |_| true).filter(|v| is_acl(v, "defaultpolicy"));
+                let head = head.as_ref();
                 d.enforced = head.is_some_and(|v| v["disableAllAccessChecksAndPolicies"] != true);
                 let since = |k: &str| head.and_then(|v| v[k].as_f64()).map(|v| v as i64);
                 d.metadata_signature_since = since("requireMetadataSignatureSince");
                 d.generation_signature_since = since("requireUserKeyGenerationSignatureSince");
             }
             if id.starts_with("acl_") {
+                if id == DEFAULT_POLICY || id.starts_with(DB_POLICY) || revs.any(is_rule) {
+                    d.epochs.extend(revs.times());
+                    d.rules.push((id.clone(), revs.clone()));
+                }
                 d.acl.push((id.clone(), revs));
             }
         }
-        let changed = d.acl.iter().flat_map(|(_, revs)| revs.iter().map(|r| r.at));
-        d.epochs.extend(changed);
         d.epochs.sort_unstable();
         d.epochs.dedup();
         Ok(d)
@@ -354,12 +351,10 @@ impl Directory {
     /// Policies and rules as they were at `at`.
     pub fn rules_at(&self, at: i64) -> Rules {
         let mut out = Rules::default();
-        for (id, revs) in &self.acl {
-            let past = &revs[..revs.partition_point(|r| r.at <= at)];
+        for (id, revs) in &self.rules {
             if id == DEFAULT_POLICY || id.starts_with(DB_POLICY) {
                 // Deleting a policy does not lift it: the last version stays.
-                let mut versions = past.iter().rev().filter_map(|r| r.data.as_ref());
-                let Some(policy) = versions.find(|v| is_acl(v, "defaultpolicy")).cloned() else { continue };
+                let Some(policy) = revs.latest(at, |v| is_acl(v, "defaultpolicy")) else { continue };
                 match id.strip_prefix(DB_POLICY).and_then(unescape) {
                     Some(db) => _ = out.databases.insert(db, policy),
                     None if id == DEFAULT_POLICY => out.default = Some(policy),
@@ -367,8 +362,7 @@ impl Directory {
                 }
                 continue;
             }
-            let rule = past.last().and_then(|r| r.data.as_ref()).filter(|v| v["form"] == "accesscontrol" && v["ruleId"].is_string());
-            out.rules.extend(rule.filter(|v| is_rule_type(v["type"].as_str().unwrap_or_default())).cloned());
+            out.rules.extend(revs.at(at).filter(is_rule));
         }
         out
     }
@@ -380,18 +374,16 @@ impl Directory {
     /// Members of the groups at `at`, as hashes. Several documents may be about one group.
     pub(crate) fn groups_at(&self, at: i64) -> BTreeMap<String, BTreeSet<String>> {
         let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let then = self.groups.iter().filter_map(|revs| revs[..revs.partition_point(|r| r.at <= at)].last()?.data.as_ref());
-        for g in then.filter(|v| is_group(v)) {
-            let Some(name) = text(g, "groupName") else { continue };
-            let members = g["members_hashes"].as_array().into_iter().flatten().filter_map(Value::as_str);
-            out.entry(group_name(name)).or_default().extend(members.map(String::from));
+        for g in self.groups.iter().filter_map(|revs| revs.at(at)).filter(is_group) {
+            let Some(name) = text(&g, "groupName") else { continue };
+            out.entry(group_name(name)).or_default().extend(members(&g).map(String::from));
         }
         out
     }
-    /// The same, without putting them together each time.
-    pub(crate) fn groups_for(&self, at: i64) -> Arc<Members> {
-        let epoch = self.epochs.partition_point(|e| *e <= at);
-        self.groups_by_epoch.lock().unwrap().entry(epoch).or_insert_with(|| Arc::new(self.groups_at(at))).clone()
+    /// The groups that list one of these hashes at `at`.
+    pub(crate) fn groups_with<'a>(&'a self, hash: &str, at: i64) -> impl Iterator<Item = &'a str> {
+        let all = self.memberships.get(hash).into_iter().flatten();
+        all.filter(move |(from, to, _)| *from <= at && to.is_none_or(|to| at < to)).map(|(_, _, name)| &**name)
     }
     /// Everything that verdicts about the entries of a database read as of the time of the
     /// entry, by the time from which it counts, in no order. What they read as of now is in
@@ -401,23 +393,28 @@ impl Directory {
         for (id, revs) in &self.acl {
             let of = id.strip_prefix(DB_POLICY).and_then(unescape);
             if id == DEFAULT_POLICY || of.as_deref() == Some(db) {
-                out.extend(revs.iter().map(|r| (r.at, format!("{id} {:?}", r.data.as_ref().map(decisive)))));
+                revs.each(|at, data| out.push((at, format!("{id} {:?}", data.map(decisive)))));
             } else if of.is_none() {
                 // Of interest as long as it is about this database, and when that ends.
                 let mut before = None;
-                for r in revs.iter() {
-                    let rule = r.data.as_ref().filter(|v| is_write_rule(v, db)).map(Value::to_string);
+                revs.each(|at, data| {
+                    let rule = data.filter(|v| is_write_rule(v, db)).map(Value::to_string);
                     if rule != before {
-                        out.push((r.at, format!("{id} {rule:?}")));
+                        out.push((at, format!("{id} {rule:?}")));
                     }
                     before = rule;
-                }
+                });
             }
         }
         for revs in &self.groups {
-            let of = |r: &Revision| r.data.as_ref().filter(|v| is_group(v)).map(|v| format!("{} {}", v["groupName"], v["members_hashes"]));
-            let name = revs.iter().find_map(of);
-            out.extend(revs.iter().map(|r| (r.at, format!("group {name:?} {:?}", of(r)))));
+            let of = |v: &Value| short(format!("{} {}", v["groupName"], v["members_hashes"]));
+            let (mut name, mut all) = (None, vec![]);
+            revs.each(|at, data| {
+                let now = data.filter(|v| is_group(v)).map(of);
+                name = name.take().or_else(|| now.clone());
+                all.push((at, now));
+            });
+            out.extend(all.into_iter().map(|(at, now)| (at, format!("group {name:?} {now:?}"))));
         }
         for (key, revs) in &self.admins {
             out.extend(revs.iter().map(|r| (r.at, format!("admin {key} {:?}", r.data.as_ref().map(Value::to_string)))));
@@ -450,7 +447,7 @@ impl Directory {
     }
     /// Current documents of one kind, such as `keydistribution`.
     pub(crate) fn acl_docs<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = (&'a String, &'a Value)> {
-        self.acl.iter().filter_map(|(id, revs)| Some((id, revs.last()?.data.as_ref()?))).filter(move |(_, v)| is_acl(v, kind))
+        self.acl.iter().filter_map(|(id, revs)| Some((id, revs.last()?))).filter(move |(_, v)| is_acl(v, kind))
     }
 
     /// Hash of the name of the user a device belonged to.
@@ -604,8 +601,58 @@ fn certified_spans(revs: &[Revision], c: &Certificate) -> Vec<(i64, i64)> {
     out
 }
 
+/// Hash of a member -> [from, to) with the name of the group. None: until now.
+type Memberships = HashMap<String, Vec<(i64, Option<i64>, Arc<str>)>>;
+
+/// From when to when somebody was listed by a group.
+fn add_memberships(to: &mut Memberships, revs: &Versions) {
+    let times: Vec<i64> = revs.times().collect();
+    let (mut i, mut open): (usize, HashMap<String, i64>) = (0, HashMap::new());
+    let mut name: Option<Arc<str>> = None;
+    revs.each(|at, data| {
+        i += 1;
+        // Of several revisions at one time only the last counts.
+        if times.get(i) == Some(&at) {
+            return;
+        }
+        let group = data.filter(|v| is_group(v));
+        let now = group.and_then(|v| text(v, "groupName")).map(group_name);
+        let listed: HashSet<&str> = group.filter(|_| now.is_some()).into_iter().flat_map(members).collect();
+        let is_same = now.as_deref() == name.as_deref();
+        open.retain(|hash, from| {
+            let stays = is_same && listed.contains(hash.as_str());
+            if let Some(name) = name.as_ref().filter(|_| !stays) {
+                to.entry(hash.clone()).or_default().push((*from, Some(at), name.clone()));
+            }
+            stays
+        });
+        if !is_same {
+            name = now.map(Arc::from);
+        }
+        for hash in listed {
+            if !open.contains_key(hash) {
+                open.insert(hash.into(), at);
+            }
+        }
+    });
+    for (hash, from) in open {
+        to.entry(hash).or_default().extend(name.iter().map(|n| (from, None, n.clone())));
+    }
+}
+fn members(group: &Value) -> impl Iterator<Item = &str> {
+    group["members_hashes"].as_array().into_iter().flatten().filter_map(Value::as_str)
+}
+/// A checksum in place of a text that is long.
+fn short(text: String) -> String {
+    if text.len() > 4096 {
+        sha256_hex(text.as_bytes())
+    } else {
+        text
+    }
+}
+
 /// All versions of a document, shared with everyone who reads the directory.
-pub(crate) type States = Arc<Vec<Revision>>;
+pub(crate) type States = Arc<Versions>;
 
 /// The documents of the directory as read last. Checking signatures and decrypting is
 /// most of the work, so only what is new goes through it again.
@@ -671,12 +718,12 @@ impl Doc {
         // much quicker than one by one: the list of all members has an entry for each of them.
         let same = |o: &[(i64, String)]| o.iter().zip(&order).take_while(|(a, b)| a == b).count();
         let known = self.states.iter().map(|(o, s)| (same(o), s)).max_by_key(|(n, _)| *n).filter(|(n, _)| *n > 0);
-        let (mut am, mut out) = (AutoCommit::new(), vec![]);
+        let (mut am, mut out) = (AutoCommit::new(), Versions::default());
         if let Some((n, states)) = known {
             add(&mut am, &entries[..n])?;
-            out.extend_from_slice(&states[..n]);
+            out = states.first(n);
         }
-        let mut deleted = out.last().is_some_and(|r| r.data.is_none());
+        let mut deleted = out.len() > 0 && out.last().is_none();
         for ((at, _), e) in order.iter().zip(&entries).skip(out.len()) {
             add(&mut am, std::slice::from_ref(e))?;
             match e.meta.entry_type.as_str() {
@@ -685,7 +732,7 @@ impl Doc {
                 _ => {}
             }
             let data = if deleted { None } else { Some(foreign::guarded(|| Ok(serde_json::to_value(AutoSerde::from(&am))?))?) };
-            out.push(Revision { at: *at, data });
+            out.push(*at, data);
         }
         let out = Arc::new(out);
         if self.states.len() > 1 {
@@ -717,6 +764,10 @@ pub(crate) fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 }
 pub(crate) fn is_group(v: &Value) -> bool {
     v["form"] == "group" && v["type"] == "group"
+}
+/// An access rule, not a policy.
+fn is_rule(v: &Value) -> bool {
+    v["form"] == "accesscontrol" && v["ruleId"].is_string() && is_rule_type(v["type"].as_str().unwrap_or_default())
 }
 pub(crate) fn is_acl(v: &Value, kind: &str) -> bool {
     v["form"] == "accesscontrol" && v["type"] == kind
@@ -767,5 +818,44 @@ mod tests {
         }
         assert_eq!((escape("test-db"), escape("a_b"), escape("Sales")), ("test_2ddb".into(), "a_5fb".into(), "_53ales".into()));
         assert_ne!(escape("ab"), escape("a_b"));
+    }
+
+    /// Who is in which group when, asked for one member, is the same as read from the documents at that time.
+    #[test]
+    fn memberships() {
+        let mut x = 11u64;
+        let mut next = |n: u64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 33) % n
+        };
+        for _ in 0..200 {
+            let mut d = Directory::default();
+            for _ in 0..2 {
+                let (mut revs, mut at, mut list) = (Versions::default(), 0, vec![]);
+                for _ in 0..12 {
+                    // Some have the time of the one before, and the last ones have no receipt yet.
+                    at = if next(12) == 0 { HEAD } else { at.saturating_add(next(3) as i64) };
+                    if next(3) == 0 && !list.is_empty() {
+                        list.remove(next(list.len() as u64) as usize);
+                    } else {
+                        list.push(format!("m{}", next(4)));
+                    }
+                    let form = if next(8) == 0 { "other" } else { "group" };
+                    let name = ["Sales", "sales", "team", " "][next(4) as usize];
+                    let v = serde_json::json!({ "form": form, "type": "group", "groupName": name, "members_hashes": list });
+                    revs.push(at, (next(6) > 0).then_some(v));
+                }
+                add_memberships(&mut d.memberships, &revs);
+                d.groups.push(Arc::new(revs));
+            }
+            for at in (0..30).chain([HEAD - 1, HEAD]) {
+                let all = d.groups_at(at);
+                for m in ["m0", "m1", "m2", "m3"] {
+                    let by_member: BTreeSet<&str> = d.groups_with(m, at).collect();
+                    let by_group: BTreeSet<&str> = all.iter().filter(|(_, l)| l.contains(m)).map(|(n, _)| n.as_str()).collect();
+                    assert_eq!(by_member, by_group, "{m} at {at}");
+                }
+            }
+        }
     }
 }
