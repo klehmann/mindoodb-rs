@@ -154,6 +154,13 @@ public struct TrustedServer: Decodable, Sendable, Identifiable {
     /// Nil if nobody noted it.
     public let url: String?
 }
+/// What an administrator signed for a service.
+public struct ServiceSignature: Decodable, Sendable, Equatable {
+    /// In base64.
+    public let signature: String
+    /// The public key it belongs to. The service has to know it from before.
+    public let key: String
+}
 public struct GroupMail: Decodable, Sendable, Equatable {
     public let group: String
     public let address: String
@@ -269,6 +276,14 @@ public struct Administration: Sendable {
     public func trustServer(_ url: URL) async throws { try await core.tell("trustServer", ["url": url.absoluteString]) }
     /// Its word does not count any more for what comes from now on.
     public func distrustServer(_ server: TrustedServer) async throws { try await core.tell("distrustServer", ["id": server.id]) }
+
+    // MARK: A service of the operator
+
+    /// For a service that the operator runs beside the server and that knows the key of the administrator, such as one for
+    /// storage or billing. The signature is over `mindoodb-service/v1`, a zero byte and the text, so it is good for nothing else
+    /// in MindooDB. The text has to say for which service it is, what it asks for and when: whoever gets it could send it
+    /// somewhere else, or again.
+    public func signForService(_ text: String) async throws -> ServiceSignature { try await core.ask("signForService", ["text": text]) }
 
     // MARK: Mail of groups
 

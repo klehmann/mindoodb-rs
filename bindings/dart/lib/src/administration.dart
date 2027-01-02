@@ -251,6 +251,17 @@ class TrustedServer {
   final String? url;
 }
 
+/// What an administrator signed for a service.
+class ServiceSignature {
+  ServiceSignature._(Json r) : signature = r['signature'] as String, key = r['key'] as String;
+
+  /// In base64.
+  final String signature;
+
+  /// The public key it belongs to. The service has to know it from before.
+  final String key;
+}
+
 class GroupMail {
   GroupMail._(Json r) : group = r['group'] as String, address = r['address'] as String;
   final String group;
@@ -379,6 +390,15 @@ class Administration {
 
   /// Its word does not count any more for what comes from now on.
   Future<void> distrustServer(TrustedServer server) => manage(_core, 'distrustServer', {'id': server.id});
+
+  // ---- a service of the operator
+
+  /// For a service that the operator runs beside the server and that knows the key of the administrator, such as one for
+  /// storage or billing. The signature is over `mindoodb-service/v1`, a zero byte and the text, so it is good for nothing else
+  /// in MindooDB. The text has to say for which service it is, what it asks for and when: whoever gets it could send it
+  /// somewhere else, or again.
+  Future<ServiceSignature> signForService(String text) async =>
+      ServiceSignature._(await manage(_core, 'signForService', {'text': text}) as Json);
 
   // ---- mail of groups
 

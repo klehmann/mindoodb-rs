@@ -633,6 +633,12 @@ class TenantTest {
             assertTrue(provisioning.apps().isEmpty() && provisioning.syncSetups().isEmpty() && administration.teamMailboxes().isEmpty())
             assertNull(provisioning.service(Service.LLM))
 
+            // A service of the operator.
+            val signed = administration.signForService("PUT https://service.example.org/storage")
+            assertTrue(signed.signature.length == 88 && "PUBLIC KEY" in signed.key)
+            assertEquals(signed.key, administration.signForService("DELETE").key)
+            fails { cleo.administration.signForService("PUT https://service.example.org/storage") }
+
             // Servers and databases.
             administration.distrustServer(administration.trustedServers().single())
             assertTrue(administration.trustedServers().isEmpty())

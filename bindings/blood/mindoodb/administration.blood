@@ -223,6 +223,21 @@ pub fn Administration.trust_server(a: Administration, url: str) -> Ask<Done> { a
 /// Its word does not count any more for what comes from now on.
 pub fn Administration.distrust_server(a: Administration, server: TrustedServer) -> Ask<Done> { a.tenant.arrange("distrustServer", ",\"id\":${q(server.id)}") }
 
+// ---- a service of the operator
+
+/// What an administrator signed for a service.
+@derive(Eq, Show, std.Json)
+pub struct ServiceSignature {
+    /// In base64.
+    pub signature: str
+    /// The public key it belongs to. The service has to know it from before.
+    pub key: str
+}
+/// For a service that the operator runs beside the server and that knows the key of the administrator, such as one for storage or
+/// billing. The signature is over `mindoodb-service/v1`, a zero byte and the text, so it is good for nothing else in MindooDB. The
+/// text has to say for which service it is, what it asks for and when: whoever gets it could send it somewhere else, or again.
+pub fn Administration.sign_for_service(a: Administration, text: str) -> Ask<ServiceSignature> { a.tenant.manage("signForService", ",\"text\":${q(text)}") }
+
 // ---- mail of groups
 
 @derive(Eq, Show, std.Json)

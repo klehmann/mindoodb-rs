@@ -238,6 +238,10 @@ test "groups, limits and rules, and what that means here" {
         let _ = checked(admin.delete_group("Editors"))?
         assert mindoodb_direct.run(admin.groups())?.is_empty()
 
+        let signed = mindoodb_direct.run(admin.sign_for_service("PUT https://service.example.org/storage"))?
+        assert signed.signature.len() == 88 && signed.key.contains("PUBLIC KEY")
+        assert mindoodb_direct.run(admin.sign_for_service("DELETE"))?.key == signed.key
+
         let _ = checked(admin.set_allowed_databases(.Some(["notes"])))?
         assert mindoodb_direct.run(admin.allowed_databases())? == .Some(["notes"])
         let _ = checked(admin.set_allowed_databases(.None))?

@@ -857,6 +857,12 @@ export async function moreForAdministrators(dir: string, assert: Assert, url: st
   assert.deepEqual([await provisioning.apps(), await provisioning.syncSetups(), await administration.teamMailboxes()], [[], [], []]);
   assert.equal(await provisioning.service('llm'), undefined);
 
+  // A service of the operator.
+  const signed = await administration.signForService('PUT https://service.example.org/storage');
+  assert.deepEqual([signed.signature.length, signed.key.includes('PUBLIC KEY')], [88, true]);
+  assert.equal((await administration.signForService('DELETE')).key, signed.key);
+  await assert.rejects(cleo.administration.signForService('PUT https://service.example.org/storage'));
+
   // Servers and databases.
   const server = (await administration.trustedServers())[0]!;
   await administration.distrustServer(server);

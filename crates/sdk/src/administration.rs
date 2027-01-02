@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 pub use mindoodb_core::app::{
     Access, AccessRule, Admin, AdminRequest, AdminStatus, Group as MemberGroup, GroupMail, Member, MemberDevice,
-    Operation as AccessOperation, Purge, TeamMailbox, TrustedServer,
+    Operation as AccessOperation, Purge, ServiceSignature, TeamMailbox, TrustedServer,
 };
 
 /// Who is in the tenant, in which groups, and what they may do. Members can read all of it, only administrators can
@@ -143,6 +143,16 @@ impl Administration {
     /// Its word does not count any more for what comes from now on.
     pub fn distrust_server(&self, server: &TrustedServer) -> Result<()> {
         Ok(self.0.distrust_server(&server.id)?)
+    }
+
+    // ---- a service of the operator
+
+    /// For a service that the operator runs beside the server and that knows the key of the administrator, such as one
+    /// for storage or billing. The signature is over `mindoodb-service/v1`, a zero byte and the text, so it is good for
+    /// nothing else in MindooDB. The text has to say for which service it is, what it asks for and when: whoever gets it
+    /// could send it somewhere else, or again.
+    pub fn sign_for_service(&self, text: &str) -> Result<ServiceSignature> {
+        Ok(self.0.sign_for_service(text)?)
     }
 
     // ---- mail of groups

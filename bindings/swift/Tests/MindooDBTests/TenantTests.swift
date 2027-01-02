@@ -855,6 +855,12 @@ private let serverForAll = ProcessInfo.processInfo.environment["MINDOODB_SERVER_
     #expect(try await [provisioning.apps().count, provisioning.syncSetups().count, administration.teamMailboxes().count] == [0, 0, 0])
     #expect(try await provisioning.service(.llm) == nil)
 
+    // A service of the operator.
+    let signed = try await administration.signForService("PUT https://service.example.org/storage")
+    #expect(Data(base64Encoded: signed.signature)?.count == 64 && signed.key.contains("PUBLIC KEY"))
+    #expect(try await administration.signForService("DELETE").key == signed.key)
+    await #expect(throws: MindooError.self) { try await cleo.administration.signForService("PUT https://service.example.org/storage") }
+
     // Servers and databases.
     try await administration.distrustServer(administration.trustedServers()[0])
     #expect(try await administration.trustedServers().isEmpty)

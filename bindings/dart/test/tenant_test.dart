@@ -649,6 +649,12 @@ void main() {
     await administration.removeTeamMailbox('Sales');
     expect(((await provisioning.apps()).length, (await provisioning.syncSetups()).length, await provisioning.service(Service.llm)), (0, 0, null));
 
+    // A service of the operator.
+    final signed = await administration.signForService('PUT https://service.example.org/storage');
+    expect((signed.signature.length, signed.key.contains('PUBLIC KEY')), (88, true));
+    expect((await administration.signForService('DELETE')).key, signed.key);
+    await expectLater(cleo.administration.signForService('PUT https://service.example.org/storage'), fails);
+
     // Servers and databases.
     await administration.distrustServer((await administration.trustedServers()).single);
     expect((await administration.trustedServers()).length, 0);
