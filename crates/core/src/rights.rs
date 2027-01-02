@@ -207,7 +207,7 @@ impl Tenant {
         match db.find(id)? {
             Some(mut doc) => {
                 let has: Vec<&str> = remove.iter().filter(|k| matches!(doc.get(**k), Ok(Some(_)))).copied().collect();
-                db.edit_as(admin, &mut doc, fields, &has)
+                db.bring_as(admin, &mut doc, fields, &has)
             }
             None => db.create_as(admin, Some(id), PUBLIC_INFOS_KEY, fields).map(|_| ()),
         }

@@ -13,7 +13,7 @@
 use crate::access::{decisive, group_name, is_rule_type, is_write_rule, Rules};
 use crate::certificates::{self, Certificate};
 use crate::crypto::{sha256_hex, KeyRing};
-use crate::entry::EntryMeta;
+use crate::entry::{Entry, EntryMeta};
 use crate::guests::Guests;
 use crate::lock::Mutex;
 use crate::people::devices;
@@ -81,6 +81,7 @@ impl Reason {
 }
 
 /// Document state after one entry; `data` is None while deleted.
+#[derive(Clone)]
 pub(crate) struct Revision {
     pub at: i64,
     pub data: Option<Value>,
@@ -630,7 +631,9 @@ impl Docs {
         }
         let at = (store.max_order(), store.removals());
         for (id, _) in store.changed_docs(self.at.0, None)? {
-            let mut doc = Doc::default();
+            // What it was after its earlier entries stays true, also when there are more.
+            let states = self.all.remove(&id).map(|d| d.states).unwrap_or_default();
+            let mut doc = Doc { states, ..Default::default() };
             for e in store.doc_entries(&id)?.into_iter().filter(|e| e.meta.is_replay()) {
                 match e.verify() {
                     Ok(()) => doc.metas.push(e.meta),
@@ -655,11 +658,27 @@ impl Doc {
         let ids: Vec<String> = order.iter().map(|(_, id)| id.clone()).collect();
         let entries = store.get(&ids)?;
         ensure!(entries.len() == ids.len(), "directory entries disappeared while they were read");
-        let (mut am, mut deleted, mut out) = (AutoCommit::new(), false, vec![]);
-        for ((at, _), e) in order.iter().zip(&entries) {
-            // Failing is safer than skipping: this could be a revocation.
-            let plain = keys.decrypt(&e.meta.decryption_key_id, &e.data).with_context(|| format!("directory entry {}", e.meta.id))?;
-            foreign::add(&mut am, &plain).with_context(|| format!("directory entry {}", e.meta.id))?;
+        // Failing is safer than skipping: this could be a revocation.
+        let add = |am: &mut AutoCommit, some: &[Entry]| {
+            let mut plain = vec![];
+            for e in some {
+                let one = keys.decrypt(&e.meta.decryption_key_id, &e.data).with_context(|| format!("directory entry {}", e.meta.id))?;
+                plain.extend(one);
+            }
+            foreign::add(am, &plain).with_context(|| format!("directory entry {}", some.last().map_or("", |e| &e.meta.id)))
+        };
+        // Most of the time there is only more at the end. What was there before is as it was, and adding it in one go is
+        // much quicker than one by one: the list of all members has an entry for each of them.
+        let same = |o: &[(i64, String)]| o.iter().zip(&order).take_while(|(a, b)| a == b).count();
+        let known = self.states.iter().map(|(o, s)| (same(o), s)).max_by_key(|(n, _)| *n).filter(|(n, _)| *n > 0);
+        let (mut am, mut out) = (AutoCommit::new(), vec![]);
+        if let Some((n, states)) = known {
+            add(&mut am, &entries[..n])?;
+            out.extend_from_slice(&states[..n]);
+        }
+        let mut deleted = out.last().is_some_and(|r| r.data.is_none());
+        for ((at, _), e) in order.iter().zip(&entries).skip(out.len()) {
+            add(&mut am, std::slice::from_ref(e))?;
             match e.meta.entry_type.as_str() {
                 "doc_delete" => deleted = true,
                 "doc_create" | "doc_undelete" => deleted = false,
