@@ -6,6 +6,7 @@
 - Lists and the history show documents at once when their key arrives later.
 - Approving the same request to join twice no longer writes anything new.
 - Flutter: `updateView` is there, too.
+- Android, also with Flutter and React Native: what queries, views and the search for words have computed is kept, so an app starts faster. Until now it was computed again at each start.
 
 **What may need a change in your code**
 

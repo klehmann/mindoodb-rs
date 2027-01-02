@@ -136,6 +136,10 @@ The library gets into an app as an xcframework, as an AAR with one `.so` per pro
 picks the file for the platform out of `native/`. For Java on servers and desktops it is one jar with a library per platform. For React Native it is a library that `@ubjs/react-native` opens; the same TypeScript
 runs in Node with `@ubjs/node`, which is how the tests run.
 
+**What the tests do not show.** They run on this computer, so nothing tests the library for phones but the example apps. Android is not Linux for the
+standard library of Rust: `File::try_lock` always fails there, and the caches of queries were never kept until `disk.rs` got a lock of its own. After a change that
+touches files, run the notes app in an emulator and look whether `data/notes/summary.cache` is there.
+
 **Node.js** (`bindings/node`) is that made into a package: `build.sh` compiles the TypeScript of React Native with `#core` for Node, and puts the library
 for macOS, Linux and Windows next to it. `library.js` picks the one that fits. The core works in threads of its own, so a server goes on
 meanwhile. A process ends when nothing listens any more. `sdks/computers.sh` builds the libraries, for this and for Java.
@@ -229,7 +233,8 @@ The notes apps in `bindings` are built the same way:
   stop the app in the debugger after it went to the background and enter
   `e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"de.mindoo.notes.fetch"]`. Simulators have no such
   tasks: there `xcrun simctl launch booted de.mindoo.notes --fetch` does the same without opening the tenant. On Android
-  `adb shell cmd jobscheduler run -f de.mindoo.notes JOB` with the number that `adb shell dumpsys jobscheduler` shows.
+  `adb shell cmd jobscheduler run -f -n androidx.work.systemjobscheduler de.mindoo.notes JOB` with the number that `adb shell dumpsys jobscheduler` shows
+  does it, but not within 15 minutes after the last time: WorkManager then only makes a new job.
 
 ## Packages
 
