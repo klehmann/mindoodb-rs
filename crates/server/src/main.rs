@@ -111,6 +111,10 @@ fn main() -> Result<()> {
             if !closed.is_empty() {
                 log!(Info, "unloaded {} idle tenants: {}", closed.len(), closed.join(", "));
             }
+            let dbs = hub.close_idle_dbs(ms);
+            if dbs > 0 {
+                log!(Info, "closed {dbs} idle databases of tenants that are in use");
+            }
         })?;
     }
     let bind = format!("{}:{}", a.get(3).map_or("127.0.0.1", String::as_str), a[2]);
