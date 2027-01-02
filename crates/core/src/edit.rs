@@ -218,6 +218,28 @@ impl<'a> Draft<'a> {
         let insert = matches!(key, Prop::Seq(i) if i == self.am.length(at));
         put(self.am, at, key, value, insert)
     }
+    /// Makes the value what `value` is by changing only what differs, also inside of objects and lists. What stays is not
+    /// written again, so the history of a long list does not get a copy of it with each change.
+    fn bring(&mut self, at: &ObjId, key: Prop, value: &Value) -> Result<()> {
+        match (find(self.am, at, &key)?, value) {
+            (Some(Found::Object(id, ObjType::Map)), Value::Object(new)) if matches!(stored(value)?, Stored::Map(_)) => {
+                let gone: Vec<String> = self.am.keys(&id).filter(|k| !new.contains_key(k)).collect();
+                gone.into_iter().try_for_each(|k| self.delete(&id, Prop::from(k)))?;
+                new.iter().try_for_each(|(k, v)| self.bring(&id, Prop::from(k.as_str()), v))
+            }
+            (Some(Found::Object(id, ObjType::List)), Value::Array(new)) => {
+                let old = value::read(self.am, &id, ObjType::List, As::Typed)?;
+                let old = old.as_array().map(Vec::as_slice).unwrap_or_default();
+                let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+                let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+                (start..old.len() - end).try_for_each(|_| self.am.delete(&id, start))?;
+                let middle = new[start..new.len() - end].iter().enumerate();
+                middle.into_iter().try_for_each(|(i, v)| put(self.am, &id, Prop::Seq(start + i), v, true))
+            }
+            (Some(old), _) if old.read(self.am, As::Typed)? == *value => Ok(()),
+            _ => self.assign(at, key, value),
+        }
+    }
     fn splice_changed(&mut self, text: &ObjId, new: &str) -> Result<()> {
         if let Some(s) = diff_text(&self.am.text(text)?, new) {
             self.am.splice_text(text, s.index, s.delete_count as isize, &s.insert)?;
@@ -1050,4 +1072,8 @@ impl JsonPatch {
 /// Fields as the callers of the short forms write them.
 pub(crate) fn set_all(d: &mut Draft, fields: &[(&str, Value)]) -> Result<()> {
     fields.iter().try_for_each(|(k, v)| d.set(*k, v.clone()))
+}
+/// The same, but writes only what differs, see `Draft::bring`.
+pub(crate) fn set_changed(d: &mut Draft, fields: &[(&str, Value)]) -> Result<()> {
+    fields.iter().try_for_each(|(k, v)| check(v).and_then(|()| d.bring(&d.root.clone(), Prop::from(*k), v)))
 }

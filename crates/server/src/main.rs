@@ -6,7 +6,8 @@
 //! MINDOODB_TRUST_PROXY, MINDOODB_ADMIN_ALLOWED_IPS, MINDOODB_ALLOW_INSECURE_SYNC_URLS,
 //! MINDOODB_ACCEPT_LEGACY_CHALLENGE_SIGNATURES, MINDOODB_TSA_PROVIDERS,
 //! MINDOODB_TENANT_IDLE_MINUTES, MINDOODB_DEFAULT_STORE_TYPE. MINDOODB_ENCRYPT_STORES=on is only for this server: it
-//! encrypts the stores with SQLCipher. So is MINDOODB_TENANT_MAX_MB: how much each tenant may store.
+//! encrypts the stores with SQLCipher. So are MINDOODB_TENANT_MAX_MB: how much each tenant may store, and
+//! MINDOODB_TRANSFER_MEMORY: what large uploads and downloads use together.
 //!
 //! With `"iroh": { "enabled": true }` in config.json others can also connect directly,
 //! with the ticket that is in the log. MINDOODB_IROH_RELAYS=off for a closed
@@ -88,6 +89,7 @@ fn main() -> Result<()> {
     let insecure_peers = env("MINDOODB_ALLOW_INSECURE_SYNC_URLS").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let options = http::Options {
         max_body: env("MINDOODB_JSON_BODY_LIMIT").unwrap_or_else(|| "5mb".into()),
+        transfer_memory: env("MINDOODB_TRANSFER_MEMORY").unwrap_or_else(|| "32mb".into()),
         origins: http::origins(env("MINDOODB_CORS_ORIGIN").as_deref()),
         proxies: TrustProxy::new(env("MINDOODB_TRUST_PROXY").as_deref())?,
         admin_ips: AllowList::new(env("MINDOODB_ADMIN_ALLOWED_IPS").as_deref()),

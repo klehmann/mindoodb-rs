@@ -10,6 +10,8 @@ use std::io::Write;
 const MIN: u64 = 1024;
 /// The window of brotli as a power of two. The usual 22 costs megabytes per answer.
 const WINDOW: u32 = 18;
+/// From a first piece of 1 MB on, brotli takes tables of several megabytes.
+const PIECE: usize = 64 * 1024;
 
 /// The best one that `Accept-Encoding` allows.
 pub fn choose(accept: &str) -> Option<&'static str> {
@@ -26,7 +28,8 @@ pub fn choose(accept: &str) -> Option<&'static str> {
 fn pack(raw: &[u8], how: &str) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(raw.len() / 4);
     if how == "br" {
-        brotli::CompressorWriter::new(&mut out, 4096, 4, WINDOW).write_all(raw)?;
+        let mut w = brotli::CompressorWriter::new(&mut out, 4096, 4, WINDOW);
+        raw.chunks(PIECE).try_for_each(|piece| w.write_all(piece))?;
     } else {
         let mut w = flate2::write::GzEncoder::new(&mut out, Default::default());
         w.write_all(raw)?;
