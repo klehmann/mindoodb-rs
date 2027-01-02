@@ -97,7 +97,7 @@ fn unauthorized(why: &str) -> Response {
 }
 
 async fn challenge(State(app): S, Extension(meter): Extension<Meter>, body: Body) -> R<Json<Value>> {
-    let body = app.json(body).await?;
+    let body = app.open_json(body).await?;
     let name = |n: &str| body[n].as_str();
     meter.challenge(&app, "system", name("username"), name("publicsignkey"))?;
     let user = required(&body, "username")?;
@@ -118,7 +118,7 @@ async fn challenge(State(app): S, Extension(meter): Extension<Meter>, body: Body
 
 async fn authenticate(State(app): S, Extension(meter): Extension<Meter>, body: Body) -> R<Response> {
     meter.authenticate(&app, "system")?;
-    let body = app.json(body).await?;
+    let body = app.open_json(body).await?;
     blocking(move || {
         let text = |name| login_field(&body, name).map(|f| f.filter(|s| !s.is_empty()));
         let (Some(c), Some(signature)) = (text("challenge")?, text("signature")?) else {

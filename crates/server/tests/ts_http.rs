@@ -980,3 +980,21 @@ fn answers_have_a_size() {
     let (status, answer) = ask(large.len());
     assert!(status == 413 && answer["error"].as_str().unwrap().contains("ask for fewer"), "{status}");
 }
+
+/// Whoever has not signed in sends little.
+#[test]
+fn small_bodies_before_a_login() {
+    let lab = Lab::new(true);
+    let large = || Some(json!({ "x": "x".repeat(100_000) }));
+    let auth = [format!("/{T}/auth/challenge"), format!("/{T}/auth/authenticate"), format!("/{T}/guest-tickets/status")];
+    let join = ["", "/summary", "/jr_aaaaaaaaaaaaaaaa/withdraw"].map(|p| format!("/{T}/join-requests{p}"));
+    let other = ["/device/challenge", "/device/discover", "/system/auth/challenge", "/system/auth/authenticate"].map(String::from);
+    let peer = ["/system/peer/challenge", "/system/peer/authenticate"].map(String::from);
+    for path in auth.iter().chain(&join).chain(&other).chain(&peer) {
+        assert_eq!(lab.call(path, "", large()).0, 413, "{path}");
+    }
+    // A member may send more.
+    let token = lab.login(me());
+    let asked = json!({ "dbId": "main", "ids": ["x".repeat(100_000)] });
+    assert_eq!(ids(&lab.sync(&token, "hasEntries", asked)["ids"]), [""; 0]);
+}
