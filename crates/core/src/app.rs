@@ -43,7 +43,7 @@ pub use walk::Walk;
 use crate::crypto::Identity;
 use crate::db::NewDoc;
 use crate::error::{NoServer, WrongPassword};
-use crate::invitations::InvitationLink;
+use crate::invitations::{key_fingerprint, InvitationLink};
 use crate::join::{discover, JoinResponse, NewTenant};
 use crate::join_inbox::{verification_code, Admit, Admitted};
 use crate::keys::{KeyBag, WrappingKey};
@@ -110,6 +110,9 @@ struct Waiting {
     server: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tenant: Option<String>,
+    /// The fingerprint of its administrator's key, if the link or the answer named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    admin: Option<String>,
     code: String,
     /// See `App::request_to_join`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -318,7 +321,8 @@ impl App {
         let link = InvitationLink::parse(link).ok_or_else(|| anyhow!("this is not an invitation link"))?;
         let user = Self::new_user(dir, name, password)?;
         let sent = link.send(&user.unlock(password)?, &user.join_request(Some(device)), None)?;
-        let waiting = Waiting { user, server: Some(link.server_url), tenant: Some(link.tenant_id), code: sent.code.clone(), request: None };
+        let (server, tenant, admin) = (Some(link.server_url), Some(link.tenant_id), link.admin_fingerprint);
+        let waiting = Waiting { user, server, tenant, admin, code: sent.code.clone(), request: None };
         crate::disk::replace(&dir.join(REQUEST), &serde_json::to_vec(&waiting)?)?;
         Ok(sent.code)
     }
@@ -330,7 +334,7 @@ impl App {
         let user = Self::new_user(dir, name, password)?;
         let request = user.join_request(Some(device));
         let (code, text) = (verification_code(&request), request.to_uri()?);
-        let waiting = Waiting { user, server: None, tenant: None, code, request: Some(text.clone()) };
+        let waiting = Waiting { user, server: None, tenant: None, admin: None, code, request: Some(text.clone()) };
         crate::disk::replace(&dir.join(REQUEST), &serde_json::to_vec(&waiting)?)?;
         Ok(text)
     }
@@ -360,6 +364,7 @@ impl App {
                 w.server = Some(at.trim_end_matches('/').into());
             } else {
                 let answer = JoinResponse::from_uri(at)?;
+                w.admin = Some(key_fingerprint(&answer.admin_signing_public_key)?);
                 (w.server, w.tenant) = (Some(answer.server_url.context("the answer does not name a server")?), Some(answer.tenant_id));
             }
         }
@@ -385,6 +390,9 @@ impl App {
             }
             return Ok(None);
         };
+        if let Some(tenant) = &w.tenant {
+            found.expect(tenant, w.admin.as_deref())?;
+        }
         let keys = w.user.new_key_bag(password)?;
         let (t, _) = Tenant::enter(&server, &found, &w.user, password, keys, Self::location(dir)?)?;
         let app = Self::keep(t, dir, password, None, Some(server))?;
